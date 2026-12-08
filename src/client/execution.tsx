@@ -1,15 +1,15 @@
 /** Execution status view (active Tickets and pause control) and Execution settings group (Executor capacity and workspace environment). */
-import { useRef, useState } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
 import { TICKET_FILTERS, type TicketFilter } from '../app/api.ts'
 import { LIMITS } from '../limits.ts'
 import { usePoll, type SettingsView, type SourceView, type StateView } from './api.ts'
-import { DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch } from './controls.tsx'
+import { Button, DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch, Tag } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { localized } from './text.ts'
-import { ConfirmButton, Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
+import { ConfirmButton, Hint, KeyValues, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
 export function ExecutionStatus({ filter: current, state, reload }: {
   filter: TicketFilter; state: StateView; reload: () => Promise<void>
@@ -72,6 +72,33 @@ function EnvironmentVariables({ groups, sources,
     </div>
   </DisclosureRow>
 }
+function CodexRuntimeCard() {
+  const { t, call } = usePanel()
+  const [refreshTick, setRefreshTick] = useState(0)
+  const { data, error, reload } = usePoll(() => call('GET execution/codex-runtime', refreshTick > 0 ? { query: { refresh: '1' } } : undefined), [refreshTick])
+  const recheck = async () => {
+    setRefreshTick(n => n + 1)
+    await reload()
+  }
+  const tone = data?.state === 'available' ? 'success' : data?.state === 'misconfigured' ? 'danger' : 'warning'
+  return <Section title={t('codexRuntime')} hint={t('codexRuntimeHint')}>
+    <LoadState error={error} loading={!data} />
+    {data && <div className="dt-kv-stack">
+      <div className="dt-row-meta">
+        <Tag tone={tone}>{t(`codexState.${data.state}`)}</Tag>
+        <Button size="sm" variant="outline" onClick={() => { void recheck() }}>{t('codexRecheck')}</Button>
+      </div>
+      <KeyValues rows={[
+        [t('codexSourceLabel'), t(`codexSource.${data.source}`)],
+        ...data.binaryPath ? [[t('codexPathLabel'), <span className="dt-mono">{data.binaryPath}</span>] as [string, ReactNode]] : [],
+        ...data.binaryVersion ? [[t('codexVersionLabel'), <span className="dt-mono">{data.binaryVersion}</span>] as [string, ReactNode]] : [],
+        [t('codexAuthLabel'), t(`codexAuth.${data.authentication}`)],
+      ]} />
+      {data.detail && <Hint>{data.detail}</Hint>}
+    </div>}
+  </Section>
+}
+
 export function ExecutionSettings() {
   const { t } = usePanel()
   const { blocks, environment, sources } = useSettings().settings
@@ -81,7 +108,6 @@ export function ExecutionSettings() {
     ...executor,
     driver: executor.driver ?? 'embedded-dsh',
     codex: {
-      binary: executor.codex?.binary ?? 'codex',
       model: executor.codex?.model ?? '',
       sandbox: executor.codex?.sandbox ?? 'workspace-write',
     },
@@ -134,10 +160,7 @@ export function ExecutionSettings() {
             />
           </Field>
           {value.driver === 'codex' ? <>
-            <Field label={t('codexBinary')} hint={t('codexBinaryHint')}>
-              <Input className="dt-mono" value={value.codex.binary} placeholder="codex" spellCheck={false}
-                onChange={event => editCodex({ binary: event.target.value })} />
-            </Field>
+            <CodexRuntimeCard />
             <Field label={t('codexModel')} hint={t('codexModelHint')}>
               <Input className="dt-mono" value={value.codex.model} placeholder="o4-mini / gpt-5-codex" spellCheck={false}
                 onChange={event => editCodex({ model: event.target.value })} />

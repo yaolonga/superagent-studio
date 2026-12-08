@@ -88,7 +88,6 @@ export const EvalConfigSchema = z.object({
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
 export const CodexOptionsSchema = z.object({
-  binary: z.string().trim().default('codex'),
   model: z.string().trim().default(''),
   sandbox: z.enum(['workspace-write', 'read-only', 'danger-full-access']).default('workspace-write'),
 }).strict()

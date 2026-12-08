@@ -254,7 +254,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   private targetFor(settings: Settings): ExecutionTarget {
     const codex = settings.executor.codex
-    const rev = digestOf(codex ?? { binary: 'codex', model: '', sandbox: 'workspace-write' })
+    const rev = digestOf(codex ?? { model: '', sandbox: 'workspace-write' })
     return {
       id: 'local-codex',
       placement: 'local',

@@ -96,6 +96,7 @@ export interface PanelServer {
   skillEnv?: ApiResponse<'GET skill-env'>
   tickets: { open: TicketRow[]; ended: TicketRow[] }; ticketDetails: Record<string, TicketPageView>
   transcripts?: Record<string, ApiResponse<'GET tickets/:id/transcript'>>
+  codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
   person: TicketRow[]; search: Pick<ApiResponse<'GET search'>, 'items' | 'threads'>; history: HistoryView
@@ -337,6 +338,14 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET tickets/:id/transcript': { query: ['cursor'], answer: ({ params }) => {
     if (!ticketOf(params.id)) return refuse(404, 'Ticket not found')
     return server.transcripts?.[params.id] ?? { entries: [] }
+  } },
+  'GET execution/codex-runtime': { query: ['refresh'], answer: () => server.codexRuntime ?? {
+    state: 'available',
+    source: 'default-install',
+    binaryPath: '/usr/local/bin/codex',
+    binaryVersion: 'codex-cli 0.174.0',
+    authentication: 'known-valid',
+    checkedAt: '2026-12-08T00:00:00Z',
   } },
   'POST tickets/:id/retry': { answer: ({ params }) => {
     const ticket = ticketOf(params.id)

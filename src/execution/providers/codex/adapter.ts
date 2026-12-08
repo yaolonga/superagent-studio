@@ -48,6 +48,7 @@ export const CODEX_CAPABILITIES: ExecutionCapabilities = {
 
 export interface CodexAdapterHost {
   readonly stateDir: string
+  readonly codexHome?: string
   toolsForTicket(ticketId: string): ToolSchemaInfo[]
   environmentForTicket(ticketId: string): Record<string, string>
 }
@@ -106,7 +107,6 @@ export class CodexAdapter implements AgentAdapter {
       configSchema: {
         type: 'object',
         properties: {
-          binary: { type: 'string' },
           model: { type: 'string' },
           sandbox: { type: 'string', enum: ['workspace-write', 'read-only', 'danger-full-access'] },
         },
@@ -181,6 +181,7 @@ export class CodexAdapter implements AgentAdapter {
     })
 
     const stateDir = this.host.stateDir
+    const defaultCodexHome = this.host.codexHome
     const hostEnv = () => this.host.environmentForTicket(ticketId)
 
     const mcpOverrides = (): string[] => [
@@ -207,10 +208,12 @@ export class CodexAdapter implements AgentAdapter {
         // `agentVariables(stateDir)` isolates git config, GH_TOKEN, and prepends `workerBin(stateDir)` so gh/gitea-api shims enforce DSH_SUPERAGENT_BASE_BRANCH.
         const stateDirBin = workerBin(stateDir)
         const scrubbed = scrubbedParentEnv()
+        const codexHome = openSpec.runtime.credentialRef || defaultCodexHome
         const env: Record<string, string | undefined> = {
           ...scrubbed,
           ...hostEnv(),
           ...agentVariables(stateDir),
+          ...(codexHome ? { CODEX_HOME: codexHome } : {}),
           PATH: [stateDirBin, withoutDirectory(scrubbed.PATH ?? process.env.PATH ?? '', stateDirBin)].filter(Boolean).join(delimiter),
         }
 

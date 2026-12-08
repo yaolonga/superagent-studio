@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CodexJsonlDecoder } from '../src/execution/providers/codex/jsonl.ts'
 import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
+import { codexHomeOverride, discoverCodexRuntime, resolveCodexCandidates } from '../src/execution/providers/codex/discovery.ts'
 import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
 import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
@@ -476,7 +477,7 @@ it('routes new tickets per configured driver, pins existing tickets immutably ac
     executor: {
       driver: currentDriver,
       maxWorkers: 1,
-      codex: { binary: 'codex', model: 'codex-mini', sandbox: 'workspace-write' },
+      codex: { model: 'codex-mini', sandbox: 'workspace-write' },
     },
   })
 
@@ -564,7 +565,7 @@ it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting 
     executor: {
       driver: 'codex',
       maxWorkers: 2,
-      codex: { binary: fakeCodex, model: 'o4-mini', sandbox: 'workspace-write' },
+      codex: { model: 'o4-mini', sandbox: 'workspace-write' },
     },
   }))
 
@@ -685,4 +686,89 @@ it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting 
   await driver.shutdown()
   await host.shutdown()
   store.close()
+})
+
+it('discovers trusted Codex runtime (env override > native PATH > default install locations), filters /mnt wrappers on Linux, and passes DSH_SUPERAGENT_CODEX_HOME', async () => {
+  const fakeHome = join(dir, 'home')
+  const stateDir = join(dir, 'state')
+  const defaultLocalBin = join(fakeHome, '.local', 'bin')
+  const systemBin = join(dir, 'usr-local-bin')
+  const mntBin = '/mnt/c/Windows/FakeCodex'
+  const codexHome = join(dir, 'custom-codex-home')
+  mkdirSync(stateDir, { recursive: true })
+  mkdirSync(defaultLocalBin, { recursive: true })
+  mkdirSync(systemBin, { recursive: true })
+  mkdirSync(codexHome, { recursive: true })
+  writeFileSync(join(codexHome, 'auth.json'), '{}', 'utf8')
+
+  const defaultCodex = join(defaultLocalBin, 'codex')
+  const sysCodex = join(systemBin, 'codex')
+  const makeStub = (p: string, ver: string) => {
+    writeFileSync(p, `#!/bin/sh\necho "${ver}"\n`, 'utf8')
+    chmodSync(p, 0o755)
+  }
+  makeStub(defaultCodex, 'codex-cli 0.200.0-default')
+  makeStub(sysCodex, 'codex-cli 0.174.0-system')
+
+  // 1) Linux/WSL skips /mnt/* wrapper paths from PATH; DSH_SUPERAGENT_CODEX_BIN takes highest precedence
+  const injectedBin = join(dir, 'injected-codex')
+  makeStub(injectedBin, 'codex-cli 0.999.0-override')
+  const candsWithEnv = resolveCodexCandidates({
+    stateDir,
+    homeDir: fakeHome,
+    platform: 'linux',
+    execPath: join(dir, 'node-bin', 'node'),
+    env: {
+      DSH_SUPERAGENT_CODEX_BIN: injectedBin,
+      PATH: `${mntBin}:${systemBin}`,
+    },
+  })
+  expect(candsWithEnv[0]).toEqual({ source: 'env-override', path: injectedBin })
+  expect(candsWithEnv.some(c => c.path.startsWith('/mnt/'))).toBe(false)
+
+  const statusInjected = await discoverCodexRuntime({
+    stateDir,
+    homeDir: fakeHome,
+    platform: 'linux',
+    execPath: join(dir, 'node-bin', 'node'),
+    env: {
+      DSH_SUPERAGENT_CODEX_BIN: injectedBin,
+      DSH_SUPERAGENT_CODEX_HOME: codexHome,
+      PATH: systemBin,
+    },
+  })
+  expect(statusInjected.state).toBe('available')
+  expect(statusInjected.source).toBe('env-override')
+  expect(statusInjected.binaryPath).toBe(injectedBin)
+  expect(statusInjected.binaryVersion).toBe('codex-cli 0.999.0-override')
+  expect(statusInjected.authentication).toBe('known-valid')
+  expect(statusInjected.codexHome).toBe(codexHome)
+  expect(codexHomeOverride({ DSH_SUPERAGENT_CODEX_HOME: ` ${codexHome} ` })).toBe(codexHome)
+
+  // 2) Broken env override returns misconfigured cleanly
+  const brokenStatus = await discoverCodexRuntime({
+    stateDir: join(dir, 'no-default-state'),
+    homeDir: join(dir, 'no-default-home'),
+    platform: 'linux',
+    execPath: join(dir, 'node-bin', 'node'),
+    env: {
+      DSH_SUPERAGENT_CODEX_BIN: join(dir, 'does-not-exist'),
+      PATH: '',
+    },
+  })
+  expect(brokenStatus.state).toBe('misconfigured')
+  expect(brokenStatus.source).toBe('env-override')
+
+  // 3) Discovers default install path (~/.local/bin/codex) when PATH is empty without needing any manager-specific path
+  const defaultStatus = await discoverCodexRuntime({
+    stateDir,
+    homeDir: fakeHome,
+    platform: 'linux',
+    execPath: join(dir, 'node-bin', 'node'),
+    env: { PATH: '' },
+  })
+  expect(defaultStatus.state).toBe('available')
+  expect(defaultStatus.source).toBe('default-install')
+  expect(defaultStatus.binaryPath).toBe(defaultCodex)
+  expect(defaultStatus.authentication).toBe('required')
 })

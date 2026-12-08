@@ -276,11 +276,13 @@ it('shows hosted execution transcript instead of SessionButton when sessionId is
   expect(text()).toContain('Patched the failing check')
   expect(server.requests.some(r => r.path === 'tickets/t5/transcript')).toBe(true)
 
-  // Switch settings to Codex driver and verify codex fields + save payload
+  // Switch settings to Codex driver and verify read-only runtime status + model/sandbox fields (no arbitrary binary input)
   await click(zh['tab.settings'])
   await click(find(zh['settingsGroup.execution'], '.dt-settings-link'))
   await click(zh.driverCodex)
-  expect(text()).toContain(zh.codexBinary)
+  expect(text()).toContain(zh.codexRuntime)
+  expect(text()).toContain('codex-cli 0.174.0')
+  expect(text()).not.toContain('Codex 可执行文件')
   expect(text()).toContain(zh.codexModel)
   await type(field<HTMLInputElement>(zh.codexModel), 'gpt-5-codex')
   await click(zh.save)

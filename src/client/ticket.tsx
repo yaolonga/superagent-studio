@@ -66,6 +66,24 @@ function Assignments({ ticket }: { ticket: TicketPageView }) {
       sessionId={item.ref} /></div>}
   </li>)}</ul>
 }
+function ExecutionTranscript({ id }: { id: string }) {
+  const { t, call } = usePanel()
+  const { data, error } = usePoll(() => call('GET tickets/:id/transcript', { id }), [id])
+  return <Details icon="session" title={t('executionTranscript')} open>
+    {error && <LoadState error={error} loading={false} />}
+    {data && (data.entries.length === 0 ? <Hint>{t('executionTranscriptEmpty')}</Hint> : <ul className="dt-list">
+      {data.entries.map(entry => <li key={entry.id} className="dt-row">
+        <div className="dt-row-main">
+          <div className="dt-row-meta">
+            <Tag tone={entry.role === 'assistant' ? 'info' : entry.role === 'tool' ? 'neutral' : 'outline'}>{entry.role}</Tag>
+            {entry.at && <When at={entry.at} />}
+          </div>
+          <div className="dt-row-quote"><MarkdownLite text={entry.text} /></div>
+        </div>
+      </li>)}
+    </ul>)}
+  </Details>
+}
 function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: string }) {
   const { t, navigate } = usePanel()
   const { mandate, decision } = ticket
@@ -184,6 +202,7 @@ export function TicketPage({ id }: { id: string }) {
       {/* A single Assignment adds nothing beyond the status line; list Assignments only once work has been resumed or handed over. */}
       {data.assignments.length > 1 && <Details icon="queue" title={`${t('term.assignment')} · ${data.assignments.length}`} open><Assignments
         ticket={data} /></Details>}
+      {!data.sessionId && data.assignments.some(item => item.startedAt) && <ExecutionTranscript id={data.id} />}
       {data.environment.length > 0 && <Details icon="settings" title={t('term.environment')}>
         <table className="dt-table"><tbody>{data.environment.map(variable => <tr key={variable.key} title={localized(t,
           variable.description)}>

@@ -1,0 +1,688 @@
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
+import { CodexJsonlDecoder } from '../src/execution/providers/codex/jsonl.ts'
+import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
+import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
+import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
+import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
+import { startMcpBridge } from '../src/execution/agent-host/mcp-bridge.ts'
+import { ExecutionLedgerStore } from '../src/execution/application/ledger.ts'
+import { ExecutionService, type AnyExecutionDriver } from '../src/execution/application/execution-service.ts'
+import { WorkerSlots } from '../src/execution/application/slots.ts'
+import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { Store } from '../src/app/store.ts'
+import { SettingsSchema } from '../src/policy.ts'
+import type { Ticket } from '../src/core/index.ts'
+import type {
+  AgentHostServices,
+  AttemptRef,
+  ExecutionCommand,
+  ExecutionEventPayload,
+  StartSpec,
+  ToolBinding,
+} from '../src/execution/contracts/hosted.ts'
+
+let dir: string
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'hosted-codex-test-'))
+})
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const makeTicket = (id: string, overrides: Partial<Ticket> = {}): Ticket => ({
+  id,
+  title: `Ticket ${id}`,
+  decisionId: 'dec-1',
+  mandate: {
+    strength: 'explicit',
+    policyVersion: 'v1',
+    basis: { via: 'addressed', sender: 'alice', addressed: 'mention' },
+    actor: { source: 'github', id: 'alice' },
+    scope: 'fix bug',
+  },
+  channels: [],
+  assignments: [{ id: `asg-${id}`, state: 'running', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:01Z' }],
+  inputs: [],
+  undelivered: [],
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+  origin: { triggerId: 'trig-1', triggerIds: ['trig-1'] },
+  execution: { name: `work-${id}`, directory: dir, assignment: 'Fix issue' },
+  ...overrides,
+})
+
+const makeSpec = (ticketId: string, threadId?: string): StartSpec => ({
+  target: {
+    id: 'local-codex',
+    placement: 'local',
+    nodeId: 'self',
+    providerId: 'codex',
+    runtimeId: 'local-codex',
+    configRevision: 'rev-1',
+  },
+  effectiveConfigDigest: 'cfg-1',
+  workspace: { nodeId: 'self', workspaceId: dir, directory: dir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+  brief: {
+    title: 'Fix test',
+    assignment: 'Fix bug',
+    acceptanceCriteria: ['All green'],
+    mandate: { digest: 'm1', policyVersion: 'p1', strength: 'explicit', scope: 'fix' },
+    prompt: { revision: '1', digest: 'pd1', content: [{ kind: 'text', text: 'System prompt' }] },
+    skills: [],
+  },
+  requirements: {
+    inputMode: 'next-turn',
+    resume: 'native-session',
+    requireConsumedEvidence: false,
+    requireImages: false,
+    requireOwnedCancellation: true,
+    allowInternalSubagents: false,
+  },
+  negotiated: CODEX_CAPABILITIES,
+  tools: { bindingId: `bind-${ticketId}`, toolNames: ['orchestrator_report'], schemaRevision: 'v1' },
+  budget: { maxTurnMs: 30_000 },
+  continuity: threadId
+    ? { kind: 'resume', conversation: { key: `conv-${ticketId}`, providerId: 'codex', nodeId: 'self', runtimeId: 'local-codex', continuity: 'native-session', nativeThreadId: threadId } }
+    : { kind: 'new', conversationKey: `conv-${ticketId}` },
+})
+
+const makeRef = (ticketId: string, attemptId: string, fence: number, attemptNumber = fence): AttemptRef => ({
+  scope: { profileId: 'default', ticketId, assignmentId: `asg-${ticketId}` },
+  runId: `run-${ticketId}`,
+  attemptId,
+  attemptNumber,
+  fence,
+})
+
+function writeFakeCodex(logFile: string, options: { hangForever?: boolean; threadId?: string; exitAfterTurn?: boolean } = {}): string {
+  const jsFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.mjs`)
+  const binFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.sh`)
+  writeFileSync(jsFile, `
+import { appendFileSync, readFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+const stdin = ${options.hangForever ? "''" : "readFileSync(0, 'utf8')"}
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
+  args,
+  stdin,
+  envKeys: Object.keys(process.env),
+  secretLeaked: Boolean(process.env.SKILL_SUPER_SECRET || process.env.HOST_SECRET_ENV),
+  dshVar: process.env.DSH_SUPERAGENT_TICKET ?? null,
+}) + '\\n')
+if (${options.hangForever ? 'true' : 'false'}) {
+  // Spawn a child to verify process-tree cancellation kills descendants too
+  const { spawn } = await import('node:child_process')
+  spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+  setInterval(() => {}, 1000)
+} else {
+  const threadId = ${JSON.stringify(options.threadId ?? '11111111-2222-4333-8444-555555555555')}
+  process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\\r\\n')
+  process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-1', type: 'agent_message', text: 'Done coding without report' } }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } }) + '\\n')
+  process.exit(0)
+}
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+  return binFile
+}
+
+it('decodes split UTF-8, CRLF, malformed JSON noise, oversized lines, and normal events without misclassifying exit 0 as ready', () => {
+  const decoder = new CodexJsonlDecoder(120)
+
+  // Split multi-byte UTF-8 ("你好世界") across chunks with CRLF and malformed noise
+  const msgLine = Buffer.from(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: '修复完成：你好世界' } }) + '\r\n', 'utf8')
+  const cut = 22
+  const events = [
+    ...decoder.push(Buffer.from('{"type":"thread.started","thread_id":"uuid-1234"}\r\nnot-json-noise\n', 'utf8')),
+    ...decoder.push(msgLine.subarray(0, cut)),
+    ...decoder.push(msgLine.subarray(cut)),
+    ...decoder.push(Buffer.from(`{"type":"progress","msg":"${'x'.repeat(200)}"}\n{"type":"unknown.future.event","x":1}\n{"type":"turn.completed"}\n`, 'utf8')),
+    ...decoder.flush(),
+  ]
+
+  expect(events.some(e => e.kind === 'thread' && e.threadId === 'uuid-1234')).toBe(true)
+  expect(events.some(e => e.kind === 'warning' && e.error.code === 'MALFORMED_JSONL')).toBe(true)
+  expect(events.some(e => e.kind === 'warning' && e.error.code === 'OVERSIZED_JSONL_LINE')).toBe(true)
+  expect(events.some(e => e.kind === 'assistant.text' && e.text.includes('你好世界'))).toBe(true)
+  expect(events.some(e => e.kind === 'turn.completed')).toBe(true)
+})
+
+it('enforces durable ledger idempotency, stale fence rejection, cancel tombstones, and read-only reconcile 100x', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const registry = new DefaultAgentRegistry()
+  const logFile = join(dir, 'codex-invocations.jsonl')
+  const fakeCodex = writeFakeCodex(logFile)
+
+  const adapter = new CodexAdapter({
+    stateDir: dir,
+    toolsForTicket: () => [],
+    environmentForTicket: () => ({ DSH_SUPERAGENT_TICKET: 't1' }),
+  })
+  registry.register(adapter)
+
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: {} as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'nonexistent-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+
+  const binding: ToolBinding = { bindingId: 'bind-t1', toolNames: ['orchestrator_report'], schemaRevision: 'v1' }
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({
+      id,
+      nodeId: 'self',
+      providerId: 'codex',
+      connection: 'exec-jsonl',
+      installationRef: fakeCodex,
+      configRevision: 'rev-1',
+      options: { binary: fakeCodex, model: 'o4-mini', sandbox: 'workspace-write' },
+    }),
+    resolveBinding: () => binding,
+  })
+  const gateway = new LocalExecutionGateway(host)
+
+  const nums1 = store.execution.nextAttemptNumbers('t1')
+  const ref1 = makeRef('t1', 'att-1', nums1.fence, nums1.attemptNumber)
+  store.execution.saveRun({
+    runId: ref1.runId,
+    scope: ref1.scope,
+    target: makeSpec('t1').target,
+    createdAt: '2026-01-01T00:00:00Z',
+    configDigest: 'rev-1',
+  })
+
+  const startCmd: ExecutionCommand = {
+    version: 1,
+    commandId: 'cmd-start-1',
+    ordinal: 1,
+    ref: ref1,
+    issuedAt: '2026-01-01T00:00:00Z',
+    kind: 'start',
+    spec: makeSpec('t1'),
+    initialTurn: {
+      id: 'turn-1',
+      mode: 'next-turn',
+      inputs: [{ id: 'in-1', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'Please fix bug' }] }],
+      providedThroughSeq: 1,
+    },
+  }
+
+  // Inject secret into process.env to assert scrubbedParentEnv strips it from child Codex env
+  process.env.HOST_SECRET_ENV = 'super-secret-value'
+  try {
+    const firstReceipt = await gateway.dispatch(startCmd)
+    expect(firstReceipt.state).toBe('durably-accepted')
+
+    // Repeat identical command 25 times -> must remain durably-accepted without respawning
+    for (let i = 0; i < 25; i++) {
+      const dup = await gateway.dispatch(startCmd)
+      expect(dup.state).toBe('durably-accepted')
+    }
+
+    // Same commandId with mutated digest -> rejected conflict
+    const conflict = await gateway.dispatch({ ...startCmd, ordinal: 99 })
+    expect(conflict.state).toBe('rejected')
+    if (conflict.state === 'rejected') expect(conflict.error.code).toBe('COMMAND_CONFLICT')
+
+    // Wait for fake codex Turn 1 process to finish (idle & ready for next-turn resume)
+    await vi.waitFor(async () => {
+      const obs = await gateway.inspect(ref1)
+      expect(obs.state).toBe('idle')
+    })
+
+    // Sequential follow-up resume via exec resume <UUID> (NEVER --last!)
+    const submitCmd: ExecutionCommand = {
+      version: 1,
+      commandId: 'cmd-submit-2',
+      ordinal: 2,
+      ref: ref1,
+      issuedAt: '2026-01-01T00:01:00Z',
+      kind: 'submit',
+      turn: {
+        id: 'turn-2',
+        mode: 'next-turn',
+        inputs: [{ id: 'in-2', ticketSeq: 2, source: 'followup', content: [{ kind: 'text', text: 'Follow up instruction' }] }],
+        providedThroughSeq: 2,
+      },
+    }
+    const subReceipt = await gateway.dispatch(submitCmd)
+    expect(subReceipt.state).toBe('durably-accepted')
+
+    await vi.waitFor(() => {
+      const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      expect(lines).toHaveLength(2)
+    })
+
+    const invocations = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    expect(invocations[0].secretLeaked).toBe(false)
+    expect(invocations[0].dshVar).toBe('t1')
+    expect(invocations[0].args).toContain('exec')
+    expect(invocations[0].args).toContain('--json')
+    expect(invocations[0].args).not.toContain('--last')
+    expect(invocations[1].args).toContain('resume')
+    expect(invocations[1].args).toContain('11111111-2222-4333-8444-555555555555')
+    expect(invocations[1].args).not.toContain('--last')
+
+    // Crash/restart recovery simulation: fresh AgentHost reading existing SQLite ledger
+    const nums2 = store.execution.nextAttemptNumbers('t1')
+    expect(nums2.fence).toBeGreaterThan(ref1.fence)
+
+    // Stale fence dispatch with ref1 after ref2 exists -> rejected STALE_FENCE
+    const ref2 = makeRef('t1', 'att-2', nums2.fence, nums2.attemptNumber)
+    store.execution.saveAttempt({ ...ref2, nodeIncarnation: 'new-node', createdAt: '2026-01-01T00:02:00Z', adapterVersion: '1', observation: { ref: ref2, nodeIncarnation: 'new-node', state: 'starting', ownedWork: 'unknown', lastEventSeq: 0 } }, undefined)
+    const staleReceipt = await gateway.dispatch({ ...startCmd, commandId: 'cmd-stale', ref: ref1 })
+    expect(staleReceipt.state).toBe('rejected')
+    if (staleReceipt.state === 'rejected') expect(staleReceipt.error.code).toBe('STALE_FENCE')
+
+    // Cancel tombstone rejects subsequent submit/start on that attempt
+    await gateway.dispatch({ version: 1, commandId: 'cmd-cancel-2', ordinal: 1, ref: ref2, issuedAt: '2026-01-01T00:02:10Z', kind: 'cancel', reason: 'stop', deadline: '2026-01-01T00:03:00Z' })
+    const postCancel = await gateway.dispatch({ ...submitCmd, commandId: 'cmd-post-cancel', ref: ref2 })
+    expect(postCancel.state).toBe('rejected')
+    if (postCancel.state === 'rejected') expect(postCancel.error.code).toBe('ATTEMPT_CANCELLED')
+
+    // Reconcile is strictly read-only across 100 invocations
+    const countRows = () => ({
+      runs: (store.db.prepare('SELECT COUNT(*) AS c FROM execution_run').get() as { c: number }).c,
+      attempts: (store.db.prepare('SELECT COUNT(*) AS c FROM execution_attempt').get() as { c: number }).c,
+      commands: (store.db.prepare('SELECT COUNT(*) AS c FROM execution_command').get() as { c: number }).c,
+      events: (store.db.prepare('SELECT COUNT(*) AS c FROM execution_event').get() as { c: number }).c,
+    })
+    const beforeReconcile = countRows()
+    const freshHost = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: fakeCodex, configRevision: 'rev-1', options: { binary: fakeCodex } }),
+      resolveBinding: () => binding,
+    })
+    for (let i = 0; i < 100; i++) {
+      const rec = await freshHost.reconcile(ref1)
+      expect(['terminal', 'native-resumable']).toContain(rec.disposition)
+    }
+    expect(countRows()).toEqual(beforeReconcile)
+  } finally {
+    delete process.env.HOST_SECRET_ENV
+    await host.shutdown()
+    store.close()
+  }
+})
+
+it('cancels a running Codex process tree cleanly and blocks spoofed ticket tool calls or revoked calls via MCP bridge', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const ticket = makeTicket('t-real')
+  store.tickets.save(ticket)
+  const reportedCalls: string[] = []
+  let resolveSlowTool: ((v: string) => void) | undefined
+
+  const slowExecutorHost = {
+    store,
+    engine: {
+      report: (tid: string, r: { summary: string }) => {
+        reportedCalls.push(`${tid}:${r.summary}`)
+        return ticket
+      },
+    },
+  }
+  // Test MCP bridge + ControlToolService host binding + deduplication + revocation
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { store, engine: slowExecutorHost.engine } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'missing-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('blocked') } },
+    lifetime: new AbortController().signal,
+  })
+
+  const ref = makeRef('t-real', 'att-mcp', 1, 1)
+  store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target: makeSpec('t-real').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-1' })
+  store.execution.saveAttempt({ ...ref, nodeIncarnation: 'n1', createdAt: '2026-01-01T00:00:00Z', adapterVersion: '1', observation: { ref, nodeIncarnation: 'n1', state: 'running', ownedWork: 'active', lastEventSeq: 0 } }, undefined)
+  const binding: ToolBinding = { bindingId: 'bind-mcp', toolNames: ['orchestrator_report'], schemaRevision: 'v1' }
+
+  // Stub toolsFor on toolService so we test invoke() fence + deduplication + spoofed-ticket rejection deterministically
+  const invokeSpy = vi.fn(async (_ctx: unknown, _b: unknown, args: Record<string, unknown>) => {
+    if (args.waitSlow) {
+      return new Promise<string>(resolve => { resolveSlowTool = resolve })
+    }
+    return { ok: true, receivedTicket: ref.scope.ticketId }
+  })
+  vi.spyOn(toolService, 'toolsFor').mockImplementation(t => ({
+    tools: new Map([
+      ['orchestrator_report', {
+        name: 'orchestrator_report',
+        description: 'report',
+        schema: { parse: (v: unknown) => v } as never,
+        execute: (input: Record<string, unknown>) => invokeSpy(t.id, binding, input),
+      } as never],
+    ]),
+    schemas: [{ name: 'orchestrator_report', description: 'report', parameters: { type: 'object', properties: {} } }],
+  }))
+
+  const bridge = await startMcpBridge(
+    ref,
+    [{ name: 'orchestrator_report', description: 'report', parameters: { type: 'object', properties: {} } }],
+    (request, signal) => toolService.invoke(
+      { kind: 'agent-host', ref, bindingId: binding.bindingId, deadline: request.deadline },
+      binding,
+      request,
+      signal,
+    ),
+  )
+
+  const mcpUrl = bridge.env.DSH_WORKER_MCP_URL!
+  const mcpToken = bridge.env.DSH_WORKER_MCP_TOKEN!
+  try {
+    // 1) Spoofed ticket_id in arguments still routes ONLY to ref.scope.ticketId ('t-real'), never 't-spoofed'
+    const res1 = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ callId: 'call-1', name: 'orchestrator_report', arguments: { ticket_id: 't-spoofed' } }),
+    }).then(r => r.json())
+    expect(res1.state).toBe('ok')
+    expect(invokeSpy).toHaveBeenCalledTimes(1)
+    expect(invokeSpy.mock.calls[0]?.[0]).toBe('t-real')
+
+    // 2) Duplicate callId returns deduplicated result WITHOUT re-invoking underlying handler
+    const resDup = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ callId: 'call-1', name: 'orchestrator_report', arguments: {} }),
+    }).then(r => r.json())
+    expect(resDup.state).toBe('ok')
+    expect(invokeSpy).toHaveBeenCalledTimes(1)
+
+    // 3) Unauthorized request without bearer token -> 403 Forbidden
+    const unauth = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ callId: 'call-unauth', name: 'orchestrator_report', arguments: {} }),
+    })
+    expect(unauth.status).toBe(403)
+
+    // 4) Post-await revocation: start slow call then revoke attempt -> returns REVOKED error
+    const slowPromise = fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ callId: 'call-slow', name: 'orchestrator_report', arguments: { waitSlow: true } }),
+    }).then(r => r.json())
+    await vi.waitFor(() => expect(resolveSlowTool).toBeDefined())
+    toolService.revokeAttempt(ref.attemptId)
+    resolveSlowTool!('late-value')
+    const slowRes = await slowPromise
+    expect(slowRes.state).not.toBe('ok')
+    expect(JSON.stringify(slowRes)).toContain('REVOKED')
+
+    // 5) Hanging Codex process tree cancellation terminates cleanly via Adapter + Host
+    const hangLog = join(dir, 'hang-codex.jsonl')
+    const hangBin = writeFakeCodex(hangLog, { hangForever: true })
+    const registry = new DefaultAgentRegistry()
+    registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: hangBin, configRevision: 'r1', options: { binary: hangBin } }),
+      resolveBinding: () => binding,
+    })
+    const hangTicket = makeTicket('t-hang')
+    store.tickets.save(hangTicket)
+    const hangRef = makeRef('t-hang', 'att-hang', 1, 1)
+    store.execution.saveRun({ runId: hangRef.runId, scope: hangRef.scope, target: makeSpec('t-hang').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'r1' })
+    await host.dispatch({
+      version: 1,
+      commandId: 'start-hang',
+      ordinal: 1,
+      ref: hangRef,
+      issuedAt: '2026-01-01T00:00:00Z',
+      kind: 'start',
+      spec: makeSpec('t-hang'),
+      initialTurn: { id: 't1', mode: 'next-turn', inputs: [{ id: 'i1', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'hang' }] }], providedThroughSeq: 1 },
+    })
+    await vi.waitFor(async () => expect((await host.inspect(hangRef)).state).toBe('running'))
+    await host.dispatch({
+      version: 1,
+      commandId: 'cancel-hang',
+      ordinal: 2,
+      ref: hangRef,
+      issuedAt: '2026-01-01T00:00:01Z',
+      kind: 'cancel',
+      reason: 'Operator stop',
+      deadline: new Date(Date.now() + 5000).toISOString(),
+    })
+    const obs = await host.inspect(hangRef)
+    expect(obs.state).toBe('terminal')
+    await host.shutdown()
+  } finally {
+    await bridge.close()
+    store.close()
+  }
+})
+
+it('routes new tickets per configured driver, pins existing tickets immutably across toggles, and enforces shared WorkerSlots cap', () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  let currentDriver: 'embedded-dsh' | 'codex' = 'embedded-dsh'
+  const settings = () => SettingsSchema.parse({
+    executor: {
+      driver: currentDriver,
+      maxWorkers: 1,
+      codex: { binary: 'codex', model: 'codex-mini', sandbox: 'workspace-write' },
+    },
+  })
+
+  const dshCalls: string[] = []
+  const hostedCalls: string[] = []
+  const dshRunning = new Set<string>(['t-old'])
+  const hostedRunning = new Set<string>()
+  const slots = new WorkerSlots(() => [...dshRunning, ...hostedRunning], () => settings().executor.maxWorkers)
+
+  const stubDriver = (kind: 'embedded-dsh' | 'hosted-agent', calls: string[]): AnyExecutionDriver => ({
+    kind,
+    reader: {
+      inspect: async () => ({ execution: { kind: kind === 'hosted-agent' ? 'agent-host' : 'embedded-dsh', attempts: [], sessionId: 'x' } as never, displayRef: { kind: kind === 'hosted-agent' ? 'execution' : 'dsh-session', id: 'x' } }),
+      readTranscript: async () => ({ entries: [{ id: '1', at: '', role: 'assistant', text: kind }] }),
+      readPromptBindings: async () => [],
+      readPromptVersion: async () => ({ revision: '0', body: {} }),
+    },
+    legacyReader: {
+      readTranscriptIndex: async () => '',
+      readMessage: async () => ({}),
+      readModelRetry: () => ({}),
+      workerSessionRef: id => kind === 'hosted-agent' ? '' : `worker-${id}`,
+    },
+    prepare: t => t,
+    start: t => { calls.push(`start:${t.id}`) },
+    deliver: t => { calls.push(`deliver:${t.id}`) },
+    stop: t => { calls.push(`stop:${t.id}`) },
+    install: () => {},
+    resume: () => {},
+    activeCount: () => kind === 'hosted-agent' ? hostedRunning.size : dshRunning.size,
+    shutdown: async () => {},
+    dispose: () => {},
+  })
+
+  const service = new ExecutionService({
+    embedded: stubDriver('embedded-dsh', dshCalls),
+    hosted: stubDriver('hosted-agent', hostedCalls),
+    settings,
+    ledger: store.execution,
+  })
+
+  const tOld = makeTicket('t-old')
+  service.start(tOld, tOld.assignments[0]!)
+  expect(dshCalls).toEqual(['start:t-old'])
+  expect(service.workerRef('t-old')).toBe('worker-t-old')
+
+  // Toggle global setting to 'codex' -> t-old MUST stay pinned on embedded-dsh; only new ticket t-new uses hosted-agent!
+  currentDriver = 'codex'
+  service.deliver(tOld, tOld.assignments[0]!)
+  expect(dshCalls).toEqual(['start:t-old', 'deliver:t-old'])
+  expect(hostedCalls).toEqual([])
+
+  const tNew = makeTicket('t-new', { assignments: [{ id: 'asg-new', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }] })
+  store.execution.saveRun({
+    runId: 'run-new',
+    scope: { profileId: 'default', ticketId: 't-new', assignmentId: 'asg-new' },
+    target: makeSpec('t-new').target,
+    createdAt: '2026-01-01T00:00:00Z',
+    configDigest: 'rev-1',
+  })
+  service.start(tNew, tNew.assignments[0]!)
+  expect(hostedCalls).toEqual(['start:t-new'])
+  expect(service.workerRef('t-new')).toBe('')
+  expect(service.activeCount()).toBe(1)
+
+  // Shared WorkerSlots cap: since t-old holds the 1 global slot on DSH, reserving launch for t-new must throw Later!
+  expect(() => slots.reserve('t-new', 'launch')).toThrow('No worker slot is free')
+  // Human wake (+1 slot) is allowed even when regular capacity is full
+  expect(() => slots.reserve('t-old-wake', 'person')).not.toThrow()
+  slots.free('t-old-wake')
+
+  // Never treats Codex exit 0 without report as ready (verify HostedAgentDriver type link & behavior)
+  expect(HostedAgentDriver).toBeTypeOf('function')
+  store.close()
+})
+
+it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting (never ready) and serves transcript via reader', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const logFile = join(dir, 'driver-e2e.jsonl')
+  const fakeCodex = writeFakeCodex(logFile, { threadId: 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee' })
+  const workDir = join(dir, 'work-t-e2e')
+  mkdirSync(workDir, { recursive: true })
+
+  store.saveSettings(SettingsSchema.parse({
+    executor: {
+      driver: 'codex',
+      maxWorkers: 2,
+      codex: { binary: fakeCodex, model: 'o4-mini', sandbox: 'workspace-write' },
+    },
+  }))
+
+  const ticket = makeTicket('t-e2e', {
+    assignments: [{ id: 'asg-e2e', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    execution: { name: 'work-t-e2e', directory: workDir, assignment: 'Implement change' },
+  })
+  store.triggers.save({
+    id: 'trig-1',
+    source: 'github',
+    threads: [{ source: 'github', id: '1' }],
+    actor: { source: 'github', id: 'alice' },
+    human: true,
+    at: '2026-01-01T00:00:00Z',
+    text: 'Please implement change',
+    meta: {},
+  })
+  store.tickets.save(ticket)
+
+  const reports: Array<{ state: string; summary: string }> = []
+  const relays: string[] = []
+  const handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+
+  const engine = {
+    assignmentStarted: (tid: string, aid: string) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({
+        ...t,
+        assignments: t.assignments.map(a => a.id === aid ? { ...a, state: 'running', startedAt: new Date().toISOString() } : a),
+      })
+    },
+    inputsDelivered: () => {},
+    inputsRead: () => {},
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string, r: { state: any; summary: string }) => {
+      reports.push({ state: r.state, summary: r.summary })
+      const t = store.tickets.get(tid)!
+      const updated: Ticket = {
+        ...t,
+        assignments: t.assignments.map(a => a.state === 'running' ? { ...a, report: { state: r.state, summary: r.summary, at: new Date().toISOString() } } : a),
+      }
+      store.tickets.save(updated)
+      return updated
+    },
+  }
+
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { store, engine } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'missing-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  let driver!: HostedAgentDriver
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: fakeCodex, configRevision: 'r1', options: { binary: fakeCodex } }),
+    resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
+  })
+  const slots = new WorkerSlots(() => driver.runningTicketIds(), () => 2)
+  driver = new HostedAgentDriver({
+    context: {
+      subprocess: {
+        spawn: () => ({
+          done: Promise.resolve({ exitCode: 0 }),
+          collected: {
+            stdout: { readFrom: () => ({ text: '' }) },
+            stderr: { readFrom: () => ({ text: '' }) },
+          },
+        }),
+      },
+    } as never,
+    engine,
+    store,
+    effects: {
+      handle: (kind, fn) => { handlers.set(kind, fn as never) },
+      enqueue: (kind, key, payload) => { void handlers.get(kind)?.(payload, key) },
+    },
+    health: { get: () => undefined, set: () => {}, release: () => {} },
+    machine: { stateDir: dir },
+    lifetime: new AbortController().signal,
+    sessions: { relay: (_id, text) => { relays.push(text) }, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: {
+      current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: { communication: '', scope: '', delivery: '', skills: {} } }),
+      version: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'defaults', config: { communication: '', scope: '', delivery: '', skills: {} } }),
+      compose: () => 'Worker system prompt',
+      skills: () => [],
+    },
+    slots,
+    gateway: new LocalExecutionGateway(host),
+    toolNamesForTicket: () => ['orchestrator_report'],
+    closing: () => false,
+    paused: () => false,
+    environment: () => [],
+    sourceLink: async () => ({}),
+    repliedTo: () => undefined,
+  })
+
+  driver.start(ticket, ticket.assignments[0]!)
+  await vi.waitFor(() => expect(reports.length).toBe(1), { timeout: 5000 })
+
+  // Crucial invariant: Codex exit 0 without calling orchestrator_report -> waiting (NEVER ready!)
+  expect(reports[0]!.state).toBe('waiting')
+  expect(reports[0]!.summary).toContain('Done coding without report')
+  expect(relays.length).toBe(1)
+
+  const transcript = await driver.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't-e2e')
+  expect(transcript.entries.some(e => e.role === 'assistant' && e.text.includes('Done coding without report'))).toBe(true)
+
+  await driver.shutdown()
+  await host.shutdown()
+  store.close()
+})

@@ -1,4 +1,6 @@
-/** Stage 1 execution contracts: decouples domain/control plane from concrete DSH or external agent implementations. */
+/** Stage 1 & 2 execution contracts: decouples domain/control plane from concrete DSH or external agent implementations. */
+export type * from './hosted.ts'
+import type { HostedWorkerObservation } from './hosted.ts'
 
 export type ExecutionReadContext =
   | { kind: 'control'; subjectKey: string }
@@ -6,6 +8,7 @@ export type ExecutionReadContext =
 
 export type WorkerObservation =
   | { kind: 'embedded-dsh'; sessionId: string }
+  | HostedWorkerObservation
 
 export interface ExecutionInspection {
   execution: WorkerObservation

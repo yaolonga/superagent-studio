@@ -1,0 +1,446 @@
+/**
+ * SQLite-backed durable execution ledger stored inside `orchestrator.sqlite`.
+ * Tracks HostedAgent runs, monotonic Attempt ownership/fencing, command idempotency and cancel tombstones,
+ * ordered event streams, input delivery evidence, and control-call completion deduplication.
+ */
+import type { DatabaseSync } from 'node:sqlite'
+import type {
+  AttemptObservation,
+  AttemptRef,
+  CommandReceipt,
+  ControlCompletionReceipt,
+  ControlRequest,
+  ControlResponse,
+  ConversationRef,
+  Digest,
+  EventPage,
+  EvidenceLevel,
+  ExecutionAttempt,
+  ExecutionCommand,
+  ExecutionError,
+  ExecutionEvent,
+  ExecutionEventPayload,
+  ExecutionRun,
+  StartSpec,
+} from '../contracts/hosted.ts'
+
+const nowIso = (): string => new Date().toISOString()
+
+function executionError(
+  code: string,
+  message: string,
+  phase: ExecutionError['phase'],
+  retryable = false,
+): ExecutionError {
+  return { code, message, phase, retryable }
+}
+
+export class ExecutionLedgerStore {
+  constructor(private readonly db: DatabaseSync) {
+    this.db.exec(`
+      CREATE TABLE IF NOT EXISTS execution_run (
+        run_id TEXT PRIMARY KEY,
+        ticket_id TEXT NOT NULL,
+        assignment_id TEXT NOT NULL UNIQUE,
+        target_json TEXT NOT NULL,
+        config_digest TEXT NOT NULL,
+        current_attempt_id TEXT,
+        conversation_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS execution_run_ticket ON execution_run(ticket_id);
+
+      CREATE TABLE IF NOT EXISTS execution_attempt (
+        attempt_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        ticket_id TEXT NOT NULL,
+        assignment_id TEXT NOT NULL,
+        attempt_number INTEGER NOT NULL,
+        fence INTEGER NOT NULL,
+        node_incarnation TEXT NOT NULL,
+        adapter_version TEXT NOT NULL,
+        binary_version TEXT,
+        cancelled INTEGER NOT NULL DEFAULT 0,
+        cancel_reason TEXT,
+        observation_json TEXT NOT NULL,
+        start_spec_json TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS execution_attempt_ticket ON execution_attempt(ticket_id, fence);
+
+      CREATE TABLE IF NOT EXISTS execution_command (
+        command_id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        ordinal INTEGER NOT NULL,
+        request_digest TEXT NOT NULL,
+        receipt_json TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS execution_command_attempt ON execution_command(attempt_id, ordinal);
+
+      CREATE TABLE IF NOT EXISTS execution_event (
+        event_id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL,
+        seq INTEGER NOT NULL,
+        occurred_at TEXT NOT NULL,
+        recorded_at TEXT NOT NULL,
+        native_event_id TEXT,
+        payload_json TEXT NOT NULL,
+        UNIQUE(attempt_id, seq)
+      );
+
+      CREATE TABLE IF NOT EXISTS execution_input (
+        ticket_id TEXT NOT NULL,
+        input_id TEXT NOT NULL,
+        ticket_seq INTEGER NOT NULL,
+        turn_id TEXT,
+        evidence TEXT NOT NULL,
+        native_message_id TEXT,
+        updated_at TEXT NOT NULL,
+        PRIMARY KEY (ticket_id, input_id)
+      );
+
+      CREATE TABLE IF NOT EXISTS execution_control_call (
+        call_id TEXT PRIMARY KEY,
+        attempt_id TEXT NOT NULL,
+        fence INTEGER NOT NULL,
+        deadline TEXT NOT NULL,
+        state TEXT NOT NULL,
+        response_digest TEXT,
+        response_json TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS execution_control_attempt ON execution_control_call(attempt_id);
+    `)
+  }
+
+  saveRun(run: ExecutionRun): void {
+    this.db.prepare(`
+      INSERT INTO execution_run (run_id, ticket_id, assignment_id, target_json, config_digest, current_attempt_id, conversation_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(run_id) DO UPDATE SET
+        current_attempt_id = excluded.current_attempt_id,
+        conversation_json = excluded.conversation_json
+    `).run(
+      run.runId,
+      run.scope.ticketId,
+      run.scope.assignmentId,
+      JSON.stringify(run.target),
+      run.configDigest,
+      run.currentAttemptId ?? null,
+      run.conversation ? JSON.stringify(run.conversation) : null,
+      run.createdAt,
+    )
+  }
+
+  private rowToRun(row: Record<string, unknown>): ExecutionRun {
+    return {
+      runId: String(row.run_id),
+      scope: { profileId: 'default', ticketId: String(row.ticket_id), assignmentId: String(row.assignment_id) },
+      target: JSON.parse(String(row.target_json)) as ExecutionRun['target'],
+      configDigest: String(row.config_digest),
+      ...(row.current_attempt_id ? { currentAttemptId: String(row.current_attempt_id) } : {}),
+      ...(row.conversation_json ? { conversation: JSON.parse(String(row.conversation_json)) as ConversationRef } : {}),
+      createdAt: String(row.created_at),
+    }
+  }
+
+  getRun(runId: string): ExecutionRun | undefined {
+    const row = this.db.prepare('SELECT * FROM execution_run WHERE run_id = ?').get(runId) as Record<string, unknown> | undefined
+    return row ? this.rowToRun(row) : undefined
+  }
+
+  getRunByAssignment(assignmentId: string): ExecutionRun | undefined {
+    const row = this.db.prepare('SELECT * FROM execution_run WHERE assignment_id = ?').get(assignmentId) as Record<string, unknown> | undefined
+    return row ? this.rowToRun(row) : undefined
+  }
+
+  listRunsForTicket(ticketId: string): ExecutionRun[] {
+    const rows = this.db.prepare('SELECT * FROM execution_run WHERE ticket_id = ? ORDER BY created_at ASC').all(ticketId) as Record<string, unknown>[]
+    return rows.map(row => this.rowToRun(row))
+  }
+
+  updateRunConversation(runId: string, conversation: ConversationRef): void {
+    this.db.prepare('UPDATE execution_run SET conversation_json = ? WHERE run_id = ?').run(JSON.stringify(conversation), runId)
+  }
+
+  /** Computes the next strictly monotonic attemptNumber and fence for `ticketId`. */
+  nextAttemptNumbers(ticketId: string): { attemptNumber: number; fence: number } {
+    const row = this.db.prepare('SELECT COALESCE(MAX(attempt_number), 0) AS max_num, COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?')
+      .get(ticketId) as { max_num: number; max_fence: number }
+    return { attemptNumber: row.max_num + 1, fence: row.max_fence + 1 }
+  }
+
+  saveAttempt(attempt: ExecutionAttempt, startSpec?: StartSpec): void {
+    this.db.prepare(`
+      INSERT INTO execution_attempt (
+        attempt_id, run_id, ticket_id, assignment_id, attempt_number, fence,
+        node_incarnation, adapter_version, binary_version, cancelled, observation_json, start_spec_json, created_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      ON CONFLICT(attempt_id) DO UPDATE SET
+        binary_version = excluded.binary_version,
+        observation_json = excluded.observation_json,
+        start_spec_json = COALESCE(excluded.start_spec_json, execution_attempt.start_spec_json)
+    `).run(
+      attempt.attemptId,
+      attempt.runId,
+      attempt.scope.ticketId,
+      attempt.scope.assignmentId,
+      attempt.attemptNumber,
+      attempt.fence,
+      attempt.nodeIncarnation,
+      attempt.adapterVersion,
+      attempt.binaryVersion ?? null,
+      JSON.stringify(attempt.observation),
+      startSpec ? JSON.stringify(startSpec) : null,
+      attempt.createdAt,
+    )
+    this.db.prepare('UPDATE execution_run SET current_attempt_id = ? WHERE run_id = ?').run(attempt.attemptId, attempt.runId)
+  }
+
+  private rowToAttempt(row: Record<string, unknown>): ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec } {
+    return {
+      runId: String(row.run_id),
+      attemptId: String(row.attempt_id),
+      attemptNumber: Number(row.attempt_number),
+      fence: Number(row.fence),
+      scope: { profileId: 'default', ticketId: String(row.ticket_id), assignmentId: String(row.assignment_id) },
+      nodeIncarnation: String(row.node_incarnation),
+      adapterVersion: String(row.adapter_version),
+      ...(row.binary_version ? { binaryVersion: String(row.binary_version) } : {}),
+      observation: JSON.parse(String(row.observation_json)) as AttemptObservation,
+      createdAt: String(row.created_at),
+      cancelled: Number(row.cancelled) === 1,
+      ...(row.start_spec_json ? { startSpec: JSON.parse(String(row.start_spec_json)) as StartSpec } : {}),
+    }
+  }
+
+  getAttempt(attemptId: string): (ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }) | undefined {
+    const row = this.db.prepare('SELECT * FROM execution_attempt WHERE attempt_id = ?').get(attemptId) as Record<string, unknown> | undefined
+    return row ? this.rowToAttempt(row) : undefined
+  }
+
+  listAttemptsForTicket(ticketId: string): Array<ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }> {
+    const rows = this.db.prepare('SELECT * FROM execution_attempt WHERE ticket_id = ? ORDER BY fence ASC').all(ticketId) as Record<string, unknown>[]
+    return rows.map(row => this.rowToAttempt(row))
+  }
+
+  updateAttemptObservation(attemptId: string, observation: AttemptObservation): void {
+    this.db.prepare('UPDATE execution_attempt SET observation_json = ? WHERE attempt_id = ?').run(JSON.stringify(observation), attemptId)
+    if (observation.conversation) {
+      this.updateRunConversation(observation.ref.runId, observation.conversation)
+    }
+  }
+
+  /** Marks an attempt cancelled (tombstone) even if `start` has not arrived yet, and returns whether it is now cancelled. */
+  markAttemptCancelled(ref: AttemptRef, reason: string): void {
+    const existing = this.getAttempt(ref.attemptId)
+    if (!existing) {
+      const obs: AttemptObservation = {
+        ref,
+        nodeIncarnation: 'self',
+        state: 'terminal',
+        lastEventSeq: 0,
+        ownedWork: 'confirmed-stopped',
+        exit: { kind: 'cancelled', at: nowIso(), error: executionError('CANCELLED', reason, 'stop') },
+      }
+      this.db.prepare(`
+        INSERT INTO execution_attempt (
+          attempt_id, run_id, ticket_id, assignment_id, attempt_number, fence,
+          node_incarnation, adapter_version, cancelled, cancel_reason, observation_json, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, 'self', 'tombstone', 1, ?, ?, ?)
+      `).run(ref.attemptId, ref.runId, ref.scope.ticketId, ref.scope.assignmentId, ref.attemptNumber, ref.fence, reason, JSON.stringify(obs), nowIso())
+      return
+    }
+    this.db.prepare('UPDATE execution_attempt SET cancelled = 1, cancel_reason = ? WHERE attempt_id = ?').run(reason, ref.attemptId)
+  }
+
+  /** Validates whether `ref` holds current, non-cancelled ownership for the ticket. */
+  isCurrentAttempt(ref: AttemptRef): boolean {
+    const row = this.db.prepare('SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?').get(ref.scope.ticketId) as { max_fence: number }
+    if (ref.fence < row.max_fence) return false
+    const attempt = this.getAttempt(ref.attemptId)
+    if (attempt?.cancelled) return false
+    return !attempt || (attempt.fence === ref.fence && attempt.observation.state !== 'terminal')
+  }
+
+  /**
+   * Durably records a command by `commandId`.
+   * Replaying the same `commandId` with the same `requestDigest` returns `{ duplicate: true, receipt }`.
+   * Replaying with a different digest, sending against a stale fence, or starting/submitting after a cancel tombstone returns a rejected receipt.
+   */
+  recordCommand(command: ExecutionCommand, requestDigest: Digest): { duplicate: boolean; receipt: CommandReceipt } {
+    const existing = this.db.prepare('SELECT request_digest, receipt_json FROM execution_command WHERE command_id = ?')
+      .get(command.commandId) as { request_digest: string; receipt_json: string } | undefined
+    if (existing) {
+      if (existing.request_digest === requestDigest) {
+        return { duplicate: true, receipt: JSON.parse(existing.receipt_json) as CommandReceipt }
+      }
+      return {
+        duplicate: false,
+        receipt: {
+          commandId: command.commandId,
+          ref: command.ref,
+          requestDigest,
+          state: 'rejected',
+          error: executionError('COMMAND_CONFLICT', `commandId ${command.commandId} reused with different payload`, 'start'),
+        },
+      }
+    }
+
+    const attempt = this.getAttempt(command.ref.attemptId)
+    const maxRow = this.db.prepare('SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?')
+      .get(command.ref.scope.ticketId) as { max_fence: number }
+
+    let rejected: ExecutionError | undefined
+    if (command.ref.fence < maxRow.max_fence) {
+      rejected = executionError('STALE_FENCE', `Attempt fence ${command.ref.fence} is superseded by ${maxRow.max_fence}`, 'start')
+    } else if (command.kind !== 'cancel' && attempt?.cancelled) {
+      rejected = executionError('ATTEMPT_CANCELLED', 'Attempt already cancelled by tombstone', command.kind === 'submit' ? 'input' : 'start')
+    } else if (command.kind === 'submit' && (!attempt || attempt.observation.state === 'terminal')) {
+      rejected = executionError('ATTEMPT_TERMINAL', 'Cannot submit turn to missing or terminal attempt', 'input')
+    }
+
+    if (command.kind === 'cancel' && !rejected) {
+      this.markAttemptCancelled(command.ref, command.reason)
+    }
+
+    const receipt: CommandReceipt = rejected
+      ? { commandId: command.commandId, ref: command.ref, requestDigest, state: 'rejected', error: rejected }
+      : { commandId: command.commandId, ref: command.ref, requestDigest, state: 'durably-accepted', recordedAt: nowIso() }
+
+    this.db.prepare(`
+      INSERT INTO execution_command (command_id, attempt_id, kind, ordinal, request_digest, receipt_json, recorded_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(command.commandId, command.ref.attemptId, command.kind, command.ordinal, requestDigest, JSON.stringify(receipt), nowIso())
+
+    return { duplicate: false, receipt }
+  }
+
+  appendEvent(ref: AttemptRef, eventId: string, payload: ExecutionEventPayload, occurredAt = nowIso(), nativeEventId?: string): ExecutionEvent {
+    const seqRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM execution_event WHERE attempt_id = ?')
+      .get(ref.attemptId) as { max_seq: number }
+    const seq = seqRow.max_seq + 1
+    const recordedAt = nowIso()
+    const event: ExecutionEvent = { version: 1, eventId, ref, seq, occurredAt, recordedAt, ...(nativeEventId ? { nativeEventId } : {}), payload }
+    this.db.prepare(`
+      INSERT INTO execution_event (event_id, attempt_id, seq, occurred_at, recorded_at, native_event_id, payload_json)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+    `).run(eventId, ref.attemptId, seq, occurredAt, recordedAt, nativeEventId ?? null, JSON.stringify(payload))
+    return event
+  }
+
+  readEvents(ref: AttemptRef, afterSeq: number, limit: number): EventPage {
+    const bounded = Math.max(1, Math.min(500, limit))
+    const rows = this.db.prepare('SELECT * FROM execution_event WHERE attempt_id = ? AND seq > ? ORDER BY seq ASC LIMIT ?')
+      .all(ref.attemptId, afterSeq, bounded + 1) as Record<string, unknown>[]
+    const hasMore = rows.length > bounded
+    const pageRows = rows.slice(0, bounded)
+    const firstRow = this.db.prepare('SELECT COALESCE(MIN(seq), 0) AS first_seq FROM execution_event WHERE attempt_id = ?')
+      .get(ref.attemptId) as { first_seq: number }
+    const events: ExecutionEvent[] = pageRows.map(row => ({
+      version: 1,
+      eventId: String(row.event_id),
+      ref,
+      seq: Number(row.seq),
+      occurredAt: String(row.occurred_at),
+      recordedAt: String(row.recorded_at),
+      ...(row.native_event_id ? { nativeEventId: String(row.native_event_id) } : {}),
+      payload: JSON.parse(String(row.payload_json)) as ExecutionEventPayload,
+    }))
+    const throughSeq = events.at(-1)?.seq ?? afterSeq
+    return { ref, firstAvailableSeq: firstRow.first_seq, throughSeq, hasMore, events }
+  }
+
+  recordInput(ticketId: string, inputId: string, ticketSeq: number, turnId: string | undefined, evidence: EvidenceLevel, nativeMessageId?: string): void {
+    this.db.prepare(`
+      INSERT INTO execution_input (ticket_id, input_id, ticket_seq, turn_id, evidence, native_message_id, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(ticket_id, input_id) DO UPDATE SET
+        turn_id = COALESCE(excluded.turn_id, execution_input.turn_id),
+        evidence = excluded.evidence,
+        native_message_id = COALESCE(excluded.native_message_id, execution_input.native_message_id),
+        updated_at = excluded.updated_at
+    `).run(ticketId, inputId, ticketSeq, turnId ?? null, evidence, nativeMessageId ?? null, nowIso())
+  }
+
+  getInput(ticketId: string, inputId: string): { evidence: EvidenceLevel; turnId?: string; nativeMessageId?: string } | undefined {
+    const row = this.db.prepare('SELECT evidence, turn_id, native_message_id FROM execution_input WHERE ticket_id = ? AND input_id = ?')
+      .get(ticketId, inputId) as { evidence: EvidenceLevel; turn_id: string | null; native_message_id: string | null } | undefined
+    if (!row) return undefined
+    return {
+      evidence: row.evidence,
+      ...(row.turn_id ? { turnId: row.turn_id } : {}),
+      ...(row.native_message_id ? { nativeMessageId: row.native_message_id } : {}),
+    }
+  }
+
+  /**
+   * Begins or retrieves a durable control call (`begin` is idempotent while `pending`, and returns cached final response when settled).
+   */
+  beginControlCall(request: ControlRequest): { settled?: ControlResponse; revokedReason?: string } {
+    const existing = this.db.prepare('SELECT state, response_json FROM execution_control_call WHERE call_id = ?')
+      .get(request.callId) as { state: string; response_json: string | null } | undefined
+    if (existing) {
+      if (existing.state === 'revoked') return { revokedReason: 'Control call was cancelled or revoked' }
+      if (existing.state !== 'pending' && existing.response_json) {
+        return { settled: JSON.parse(existing.response_json) as ControlResponse }
+      }
+      return {}
+    }
+    this.db.prepare(`
+      INSERT INTO execution_control_call (call_id, attempt_id, fence, deadline, state, updated_at)
+      VALUES (?, ?, ?, ?, 'pending', ?)
+    `).run(request.callId, request.ref.attemptId, request.ref.fence, request.deadline, nowIso())
+    return {}
+  }
+
+  completeControlCall(
+    callId: string,
+    ref: AttemptRef,
+    deadline: string,
+    response: ControlResponse,
+    responseDigest: Digest,
+  ): ControlCompletionReceipt {
+    const row = this.db.prepare('SELECT attempt_id, fence, state, response_digest FROM execution_control_call WHERE call_id = ?')
+      .get(callId) as { attempt_id: string; fence: number; state: string; response_digest: string | null } | undefined
+    if (!row) {
+      return {
+        callId, state: 'rejected', reason: 'conflict',
+        error: executionError('UNKNOWN_CALL', `Unknown control call ${callId}`, 'tool'),
+      }
+    }
+    if (row.state === 'revoked' || !this.isCurrentAttempt(ref) || row.attempt_id !== ref.attemptId || row.fence !== ref.fence) {
+      return {
+        callId, state: 'rejected', reason: 'revoked',
+        error: executionError('CALL_REVOKED', `Control call ${callId} revoked or attempt fence invalidated`, 'tool'),
+      }
+    }
+    if (Date.now() > Date.parse(deadline)) {
+      return {
+        callId, state: 'rejected', reason: 'expired',
+        error: executionError('CALL_EXPIRED', `Control call ${callId} exceeded deadline ${deadline}`, 'tool'),
+      }
+    }
+    if (row.state !== 'pending') {
+      if (row.response_digest === responseDigest) {
+        return { callId, state: 'duplicate', responseDigest }
+      }
+      return {
+        callId, state: 'rejected', reason: 'conflict',
+        error: executionError('CALL_CONFLICT', `Control call ${callId} completed with conflicting result`, 'tool'),
+      }
+    }
+    this.db.prepare(`
+      UPDATE execution_control_call SET state = ?, response_digest = ?, response_json = ?, updated_at = ? WHERE call_id = ?
+    `).run(response.state, responseDigest, JSON.stringify(response), nowIso(), callId)
+    return { callId, state: 'recorded', responseDigest }
+  }
+
+  revokePendingControlCalls(attemptId: string): void {
+    this.db.prepare(`
+      UPDATE execution_control_call SET state = 'revoked', updated_at = ? WHERE attempt_id = ? AND state = 'pending'
+    `).run(nowIso(), attemptId)
+  }
+}

@@ -3,7 +3,7 @@ import { useRef, useState } from 'react'
 import { TICKET_FILTERS, type TicketFilter } from '../app/api.ts'
 import { LIMITS } from '../limits.ts'
 import { usePoll, type SettingsView, type SourceView, type StateView } from './api.ts'
-import { DisclosureRow, Icon, InfoTip, Input, Pill, Switch } from './controls.tsx'
+import { DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
@@ -79,21 +79,36 @@ export function ExecutionSettings() {
   const executor = blocks.executor.value
   const saved = {
     ...executor,
+    driver: executor.driver ?? 'embedded-dsh',
+    codex: {
+      binary: executor.codex?.binary ?? 'codex',
+      model: executor.codex?.model ?? '',
+      sandbox: executor.codex?.sandbox ?? 'workspace-write',
+    },
     maxWorkers: String(executor.maxWorkers),
     worktreeTtlDays: String(executor.worktreeTtlDays),
     watchdogMinutes: String(executor.watchdogMinutes),
     blockedCommands: executor.blockedCommands.join(' '),
   }
   const draft = useBlockDraft('executor', saved, blocks.executor.revision,
-    value => ({
-      ...value,
-      maxWorkers: numberOf(value.maxWorkers),
-      worktreeTtlDays: numberOf(value.worktreeTtlDays),
-      watchdogMinutes: numberOf(value.watchdogMinutes),
-      blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean),
-    }))
+    value => {
+      const base = {
+        model: value.model,
+        maxWorkers: numberOf(value.maxWorkers),
+        directory: value.directory,
+        prepare: value.prepare,
+        blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean),
+        reviewGate: value.reviewGate,
+        watchdogMinutes: numberOf(value.watchdogMinutes),
+        worktreeTtlDays: numberOf(value.worktreeTtlDays),
+      }
+      return value.driver === 'codex'
+        ? { ...base, driver: 'codex' as const, codex: value.codex }
+        : { ...base, ...(executor.driver ? { driver: value.driver } : {}), ...(executor.codex ? { codex: value.codex } : {}) }
+    })
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
+  const editCodex = (next: Partial<typeof value.codex>) => edit({ codex: { ...value.codex, ...next } })
   const prepare = useRef<HTMLTextAreaElement>(null)
   const insert = (key: string) => {
     const field = prepare.current
@@ -106,8 +121,42 @@ export function ExecutionSettings() {
       <Fields disabled={draft.busy}>
         <div className="dt-form dt-block">
           <h2 className="dt-block-title">{t('term.executor')}<InfoTip text={t('executorIntro')} /></h2>
-          <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
-            onChange={model => edit({ model })} /></Section>
+          <Field label={t('executorDriver')} hint={t('executorDriverHint')}>
+            <SegmentedControl
+              label={t('executorDriver')}
+              disabled={draft.busy}
+              value={value.driver}
+              options={[
+                { value: 'embedded-dsh', label: t('driverDsh') },
+                { value: 'codex', label: t('driverCodex') },
+              ]}
+              onChange={driver => edit({ driver })}
+            />
+          </Field>
+          {value.driver === 'codex' ? <>
+            <Field label={t('codexBinary')} hint={t('codexBinaryHint')}>
+              <Input className="dt-mono" value={value.codex.binary} placeholder="codex" spellCheck={false}
+                onChange={event => editCodex({ binary: event.target.value })} />
+            </Field>
+            <Field label={t('codexModel')} hint={t('codexModelHint')}>
+              <Input className="dt-mono" value={value.codex.model} placeholder="o4-mini / gpt-5-codex" spellCheck={false}
+                onChange={event => editCodex({ model: event.target.value })} />
+            </Field>
+            <Field label={t('codexSandbox')} hint={t('codexSandboxHint')}>
+              <SegmentedControl
+                label={t('codexSandbox')}
+                disabled={draft.busy}
+                value={value.codex.sandbox}
+                options={[
+                  { value: 'workspace-write', label: 'workspace-write' },
+                  { value: 'read-only', label: 'read-only' },
+                  { value: 'danger-full-access', label: 'danger-full-access' },
+                ]}
+                onChange={sandbox => editCodex({ sandbox })}
+              />
+            </Field>
+          </> : <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
+            onChange={model => edit({ model })} /></Section>}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

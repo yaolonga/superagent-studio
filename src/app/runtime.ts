@@ -23,8 +23,14 @@ import { environmentOf, ticketEnvironment, type Variable } from './execution-env
 import type { SetupProblem } from '../setup.ts'
 import { WorktreeCleaner } from '../execution/application/cleanup.ts'
 import { ExecutionService } from '../execution/application/execution-service.ts'
+import { HostedAgentDriver } from '../execution/application/hosted-driver.ts'
+import { WorkerSlots } from '../execution/application/slots.ts'
 import { EmbeddedDshDriver } from '../execution/builtin-dsh/driver.ts'
 import { createDshWorkerPolicy } from '../execution/builtin-dsh/worker-sessions.ts'
+import { DefaultAgentRegistry } from '../execution/agent-host/agent-registry.ts'
+import { AgentHost, LocalExecutionGateway } from '../execution/agent-host/host.ts'
+import { ControlToolService } from '../execution/agent-host/tool-service.ts'
+import { CodexAdapter } from '../execution/providers/codex/adapter.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { ticketCard } from './cards.ts'
@@ -146,11 +152,92 @@ export class Runtime extends Service implements SourceHost {
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
-      const dshDriver = new EmbeddedDshDriver({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
-        get deployment() { return setup.configured() ? setup.deployment : undefined },
+      const workerHealth = board.claim('worker')
+      let dshDriver: EmbeddedDshDriver
+      let hostedDriver: HostedAgentDriver
+      const slots = new WorkerSlots(
+        () => [...dshDriver.runningTicketIds(), ...(hostedDriver?.runningTicketIds() ?? [])],
+        () => store.settings().executor.maxWorkers,
+      )
+      const deploymentOf = () => (setup.configured() ? setup.deployment : undefined)
+      dshDriver = new EmbeddedDshDriver({ context: ctx, get engine() { return runtime.engine }, store, effects, health: workerHealth, machine,
+        get deployment() { return deploymentOf() }, slots, ownsTicket: ticketId => store.execution.listRunsForTicket(ticketId).length === 0,
         lifetime: this.lifetime, sessions, prompts, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger), masterId })
-      const executor = this.executor = new ExecutionService(dshDriver)
+
+      const controlToolService = new ControlToolService({
+        store,
+        ledger: store.execution,
+        get executorToolsHost() { return runtime.toolHost },
+        stateDir: machine.stateDir,
+        skillEnvFile: machine.skillEnvFile,
+        subprocess: ctx.subprocess,
+        lifetime: this.lifetime,
+        repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf()),
+      })
+      const agentRegistry = new DefaultAgentRegistry()
+      const codexAdapter = new CodexAdapter({
+        stateDir: machine.stateDir,
+        toolsForTicket: ticketId => {
+          const t = store.tickets.get(ticketId)
+          return t ? controlToolService.toolsFor(t).schemas : []
+        },
+        environmentForTicket: ticketId => {
+          const t = store.tickets.get(ticketId)
+          return t ? Object.fromEntries(environment(t).map(v => [v.key, v.value])) : {}
+        },
+      })
+      agentRegistry.register(codexAdapter)
+      const agentHost = new AgentHost({
+        ledger: store.execution,
+        registry: agentRegistry,
+        toolService: controlToolService,
+        resolveRuntime: (runtimeId, spec) => {
+          const codexCfg = store.settings().executor.codex
+          return {
+            id: runtimeId,
+            nodeId: 'self',
+            providerId: 'codex',
+            connection: 'exec-jsonl',
+            installationRef: codexCfg?.binary ?? 'codex',
+            configRevision: spec.target.configRevision,
+            options: {
+              binary: codexCfg?.binary ?? 'codex',
+              model: codexCfg?.model ?? '',
+              sandbox: codexCfg?.sandbox ?? 'workspace-write',
+            },
+          }
+        },
+        resolveBinding: (_ref, bindingId) => hostedDriver.getBinding(bindingId.replace(/^bind-/, '')),
+      })
+      const gateway = new LocalExecutionGateway(agentHost)
+      hostedDriver = new HostedAgentDriver({
+        context: ctx,
+        get engine() { return runtime.engine },
+        store,
+        effects,
+        health: workerHealth,
+        machine,
+        get deployment() { return deploymentOf() },
+        lifetime: this.lifetime,
+        sessions,
+        prompts,
+        slots,
+        gateway,
+        toolNamesForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => s.name),
+        closing: () => this.closing(),
+        paused: () => this.paused(),
+        environment,
+        sourceLink: link,
+        repliedTo: trigger => repliedTo({ store, sources }, trigger),
+      })
+      const executor = this.executor = new ExecutionService({
+        embedded: dshDriver,
+        hosted: hostedDriver,
+        settings: () => store.settings(),
+        ledger: store.execution,
+        onShutdown: () => agentHost.shutdown(),
+      })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })

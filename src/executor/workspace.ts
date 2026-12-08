@@ -10,7 +10,7 @@ const PREPARE_TIMEOUT_MS = 10 * 60_000
 export class PrepareFailed extends Error {}
 
 /** Creates only absent workspaces; existing and newly prepared directories both undergo the same safety validation. */
-export async function ensureWorkspace(host: ExecutorHost, ticket: Ticket): Promise<void> {
+export async function ensureWorkspace(host: Pick<ExecutorHost, 'context' | 'store' | 'environment' | 'lifetime'>, ticket: Ticket): Promise<void> {
   const directory = ticket.execution?.directory ?? ''
   if (!directory) throw new PrepareFailed('The ticket has no workspace directory')
   const existing = await stat(directory).catch((error: NodeJS.ErrnoException) => {

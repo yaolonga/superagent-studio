@@ -1,0 +1,579 @@
+/**
+ * `HostedAgentDriver`: drives external hosted agents (such as local Codex) via `ExecutionGateway`,
+ * sharing global capacity slots (`WorkerSlots`), workspace locking/preparation, and domain callbacks
+ * without treating `exit 0` or `turn.completed` as Ticket acceptance.
+ */
+import { createHash, randomUUID } from 'node:crypto'
+import { latestAssignment, latestReport, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type TicketInput, type Trigger } from '../../core/index.ts'
+import type { Context } from '@deepseek-ai/cordis'
+import type { Deployment, Machine } from '../../deployment.ts'
+import type { Settings } from '../../policy.ts'
+import type { Store } from '../../app/store.ts'
+import { Later, type Effects } from '../../app/effects.ts'
+import { ticketExecution } from '../../executor/dsh.ts'
+import { type Variable } from '../../app/execution-environment.ts'
+import { Prompts } from '../../app/prompts.ts'
+import { resultRelay } from '../../app/notices.ts'
+import type { Sessions } from '../../app/sessions.ts'
+import type { HealthEntry } from '../../infra/health.ts'
+import { ensureWorkspace } from '../../executor/workspace.ts'
+import { CODEX_CAPABILITIES } from '../providers/codex/adapter.ts'
+import type { AcceptedOutcome } from './execution-service.ts'
+import { withWorkspaceLock } from './cleanup.ts'
+import { ExecutionLedgerStore } from './ledger.ts'
+import { batchOf, inputMessage, triggerMessage } from './messages.ts'
+import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
+import type { WorkerSlots } from './slots.ts'
+import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort, PromptBinding, TranscriptPage } from '../contracts/index.ts'
+import type {
+  AttemptRef,
+  ConversationRef,
+  ExecutionCommand,
+  ExecutionGateway,
+  ExecutionInput,
+  ExecutionRun,
+  ExecutionTarget,
+  ExecutionTurn,
+  StartSpec,
+  ToolBinding,
+} from '../contracts/hosted.ts'
+
+const nowIso = (): string => new Date().toISOString()
+const digestOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
+
+export interface HostedAgentDriverHost {
+  readonly context: Context
+  readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report' | 'assignmentInterrupted'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'atomic' | 'afterCommit' | 'execution' | 'get' | 'set'>
+  readonly effects: Pick<Effects, 'enqueue' | 'handle'>
+  readonly health: HealthEntry
+  readonly machine: Pick<Machine, 'stateDir'>
+  readonly deployment?: Pick<Deployment, 'provider' | 'repository' | 'gitea'>
+  readonly lifetime: AbortSignal
+  readonly sessions: Pick<Sessions, 'relay' | 'promptVersion' | 'mayRead'>
+  readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
+  readonly slots: WorkerSlots
+  readonly gateway: ExecutionGateway
+  readonly toolNamesForTicket: (ticket: Ticket) => string[]
+  closing(): boolean
+  paused(): boolean
+  environment(ticket: Ticket): Variable[]
+  sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
+  repliedTo(trigger: Trigger): Trigger | undefined
+}
+
+export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, AcceptedOutcome> {
+  readonly kind = 'hosted-agent' as const
+  readonly reader: ExecutionReadPort
+  readonly legacyReader: LegacyExecutionResourcePort
+  private readonly watchers = new Map<string, AbortController>()
+  private readonly runningTickets = new Set<string>()
+  private readonly bindingsByAttempt = new Map<string, ToolBinding>()
+
+  constructor(private readonly host: HostedAgentDriverHost) {
+    host.effects.handle('hosted-launch', payload => this.launchQueued(payload), {
+      limit: () => host.paused() ? 0 : host.slots.launches(),
+      retry: [5000, 300_000],
+    })
+    host.effects.handle('hosted-delivery', payload => this.deliverQueued(payload.ticketId), {
+      limit: () => host.paused() ? 0 : 4,
+      quiet: true,
+    })
+
+    this.reader = {
+      inspect: async (_ctx: ExecutionReadContext, ticketId: string): Promise<ExecutionInspection> => {
+        const attempts = host.store.execution.listAttemptsForTicket(ticketId).map(a => a.observation)
+        const latestRun = host.store.execution.listRunsForTicket(ticketId).at(-1)
+        return {
+          execution: { kind: 'agent-host', attempts },
+          displayRef: { kind: 'execution', id: latestRun?.runId ?? ticketId },
+        }
+      },
+      readTranscript: async (_ctx: ExecutionReadContext, ticketId: string, cursor?: string): Promise<TranscriptPage> => {
+        const latestAttempt = host.store.execution.listAttemptsForTicket(ticketId).at(-1)
+        if (!latestAttempt) return { entries: [] }
+        return host.gateway.readTranscript(latestAttempt, cursor)
+      },
+      readPromptBindings: async (_ctx: ExecutionReadContext, ticketId: string): Promise<PromptBinding[]> => {
+        const attempts = host.store.execution.listAttemptsForTicket(ticketId)
+        const seen = new Set<string>()
+        for (const a of attempts) if (a.startSpec?.brief.prompt.revision) seen.add(a.startSpec.brief.prompt.revision)
+        return [...seen].map(revision => ({ revision }))
+      },
+      readPromptVersion: async (context: ExecutionReadContext, revision: 'current' | string) => {
+        if (revision === 'current') {
+          const current = host.prompts.current()
+          return { revision: String(current.revision), body: current }
+        }
+        const num = Number(revision)
+        if (!Number.isInteger(num) || num < 0) throw new Error('Unknown or inaccessible prompt version')
+        const version = num === 0 && host.prompts.current().revision === 0 ? host.prompts.current() : host.prompts.version(num)
+        if (context.kind === 'worker') {
+          const allowed = (await this.reader.readPromptBindings(context, context.ticketId)).some(b => b.revision === String(num))
+          if (!allowed) throw new Error('Unknown or inaccessible prompt version')
+        }
+        return { revision: String(version.revision), body: version }
+      },
+    }
+
+    this.legacyReader = {
+      readTranscriptIndex: async (context, ticketId) => {
+        const page = await this.reader.readTranscript(context, ticketId)
+        return page.entries.slice().reverse().map((entry, idx) => JSON.stringify({
+          type: entry.role,
+          preview: entry.text.replace(/\s+/g, ' ').slice(0, 80),
+          chars: entry.text.length,
+          read: `ticket/${ticketId}/message/${idx}`,
+        })).join('\n')
+      },
+      readMessage: async (context, ticketId, legacyIndex) => {
+        const page = await this.reader.readTranscript(context, ticketId)
+        const entry = page.entries[legacyIndex]
+        if (!entry) throw new Error('Unknown transcript entry')
+        return entry
+      },
+      readModelRetry: () => ({}),
+      workerSessionRef: () => '',
+    }
+  }
+
+  getBinding(attemptId: string): ToolBinding | undefined {
+    return this.bindingsByAttempt.get(attemptId)
+  }
+
+  isTicketRunning(ticketId: string): boolean {
+    return this.runningTickets.has(ticketId)
+  }
+
+  prepare(ticket: Ticket, outcome: AcceptedOutcome): Ticket {
+    const execution = ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir)
+    const repositoryOrigin = executionRepository(this.host.deployment)
+    return { ...ticket, execution: { ...execution, ...(repositoryOrigin ? { repositoryOrigin } : {}) } }
+  }
+
+  start(ticket: Ticket, assignment: Assignment): void {
+    const ledger: ExecutionLedgerStore = this.host.store.execution
+    if (!ledger.getRunByAssignment(assignment.id)) {
+      const target = this.targetFor(this.host.store.settings())
+      const priorRun = ledger.listRunsForTicket(ticket.id).at(-1)
+      ledger.saveRun({
+        runId: `run-${randomUUID().slice(0, 12)}`,
+        scope: { profileId: 'default', ticketId: ticket.id, assignmentId: assignment.id },
+        target,
+        createdAt: nowIso(),
+        configDigest: target.configRevision,
+        ...(priorRun?.conversation ? { conversation: priorRun.conversation } : {}),
+      })
+    }
+    this.host.effects.enqueue('hosted-launch', assignment.id, { ticketId: ticket.id, assignmentId: assignment.id })
+  }
+
+  deliver(ticket: Ticket, _assignment: Assignment): void {
+    this.host.effects.enqueue('hosted-delivery', ticket.id, { ticketId: ticket.id })
+  }
+
+  stop(ticket: Ticket, assignment: Assignment, reason: string): void {
+    this.host.store.afterCommit(() => {
+      const controller = this.watchers.get(ticket.id)
+      controller?.abort()
+      this.watchers.delete(ticket.id)
+      this.runningTickets.delete(ticket.id)
+      this.host.slots.free(ticket.id)
+
+      const run = this.host.store.execution.getRunByAssignment(assignment.id)
+      const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
+        : this.host.store.execution.listAttemptsForTicket(ticket.id).at(-1)
+      if (!attempt) return
+
+      const cmd: ExecutionCommand = {
+        version: 1,
+        commandId: `cancel:${assignment.id}:${randomUUID()}`,
+        ordinal: 9999,
+        ref: attempt,
+        issuedAt: nowIso(),
+        kind: 'cancel',
+        reason,
+        deadline: new Date(Date.now() + 10_000).toISOString(),
+      }
+      void this.host.gateway.dispatch(cmd).catch(() => {})
+    })
+  }
+
+  install(): void {}
+
+  resume(): void {
+    for (const ticket of this.host.store.tickets.open()) {
+      const assignment = runningAssignment(ticket)
+      if (!assignment) {
+        const latest = latestAssignment(ticket)
+        if (latest?.state === 'pending' && this.host.store.execution.getRunByAssignment(latest.id)) {
+          this.start(ticket, latest)
+        }
+        continue
+      }
+      const run = this.host.store.execution.getRunByAssignment(assignment.id)
+      if (!run) continue
+      const attempt = run.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
+        : this.host.store.execution.listAttemptsForTicket(ticket.id).at(-1)
+      if (!attempt) {
+        this.start(ticket, assignment)
+        continue
+      }
+      void this.host.gateway.reconcile(attempt).then(rec => {
+        if (this.host.closing()) return
+        if (rec.disposition === 'still-running') {
+          this.runningTickets.add(ticket.id)
+          this.startWatcher(attempt, assignment.id, 0)
+        } else if (rec.disposition === 'native-resumable' || rec.disposition === 'needs-context-rebuild') {
+          this.host.engine.assignmentInterrupted(ticket.id, assignment.id)
+          this.start(ticket, assignment)
+        }
+      }).catch(() => {})
+    }
+  }
+
+  runningTicketIds(): string[] {
+    return [...this.runningTickets]
+  }
+
+  activeCount(): number {
+    return this.runningTickets.size
+  }
+
+  async shutdown(): Promise<void> {
+    for (const controller of this.watchers.values()) controller.abort()
+    this.watchers.clear()
+    this.runningTickets.clear()
+  }
+
+  dispose(): void {
+    for (const controller of this.watchers.values()) controller.abort()
+    this.watchers.clear()
+    this.runningTickets.clear()
+  }
+
+  private targetFor(settings: Settings): ExecutionTarget {
+    const codex = settings.executor.codex
+    const rev = digestOf(codex ?? { binary: 'codex', model: '', sandbox: 'workspace-write' })
+    return {
+      id: 'local-codex',
+      placement: 'local',
+      nodeId: 'self',
+      providerId: 'codex',
+      runtimeId: 'local-codex',
+      configRevision: rev,
+    }
+  }
+
+  private async formatInputs(ticket: Ticket, inputs: Ticket['inputs'], signal?: AbortSignal): Promise<ExecutionInput[]> {
+    const out: ExecutionInput[] = []
+    for (let i = 0; i < inputs.length; i++) {
+      const item = inputs[i]!
+      let text = item.kind === 'text' ? item.text : item.kind === 'note' ? `Orchestrator note: ${item.text}` : undefined
+      if (item.kind === 'trigger') {
+        const trigger = this.host.store.triggers.get(item.triggerId)
+        const card = trigger ? triggerMessage(trigger, await this.host.sourceLink(trigger, signal), item.note) : undefined
+        text = inputMessage(item, card)
+      } else if (text === undefined) {
+        text = inputMessage(item)
+      }
+      out.push({
+        id: item.id,
+        ticketSeq: i + 1,
+        source: item.kind === 'trigger' ? (item.context ? 'context' : 'followup') : item.kind === 'note' ? 'system-note' : 'request',
+        ...(item.kind === 'trigger' ? { triggerId: item.triggerId } : {}),
+        content: [{ kind: 'text', text: text ?? '' }],
+      })
+    }
+    return out
+  }
+
+  private async launchQueued({ ticketId, assignmentId }: { ticketId: string; assignmentId: string }): Promise<void> {
+    if (this.host.closing()) return
+    const ticket = this.host.store.tickets.get(ticketId)
+    if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== assignmentId) return
+    const origin = this.host.store.triggers.get(ticket.origin.triggerId)
+    if (!executionMatchesDeployment(ticket, origin, this.host.deployment)) {
+      this.host.engine.report(ticketId, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
+      return
+    }
+    const dir = ticket.execution?.directory
+    if (!dir) {
+      this.host.engine.report(ticketId, { state: 'failed', summary: 'Ticket has no execution directory' })
+      return
+    }
+
+    const fromPerson = ticket.inputs.some(i => i.kind === 'text' || (i.kind === 'trigger' && i.human && !i.context))
+    this.host.slots.reserve(ticketId, fromPerson ? 'person' : 'launch')
+    this.runningTickets.add(ticketId)
+
+    try {
+      await withWorkspaceLock(dir, async () => {
+        await ensureWorkspace({
+          context: this.host.context,
+          store: this.host.store,
+          lifetime: this.host.lifetime,
+          environment: t => this.host.environment(t),
+        }, ticket)
+      })
+
+      const latest = this.host.store.tickets.get(ticketId)
+      if (!latest || !liveTicket(latest) || latestAssignment(latest)?.id !== assignmentId) {
+        this.runningTickets.delete(ticketId)
+        this.host.slots.free(ticketId)
+        return
+      }
+
+      const ledger: ExecutionLedgerStore = this.host.store.execution
+      let run: ExecutionRun | undefined = ledger.getRunByAssignment(assignmentId)
+      const settings = this.host.store.settings()
+      const target = this.targetFor(settings)
+      const priorRun = ledger.listRunsForTicket(ticketId).at(-1)
+      if (!run) {
+        run = {
+          runId: `run-${randomUUID().slice(0, 12)}`,
+          scope: { profileId: 'default', ticketId, assignmentId },
+          target,
+          createdAt: nowIso(),
+          configDigest: target.configRevision,
+          ...(priorRun?.conversation ? { conversation: priorRun.conversation } : {}),
+        }
+        ledger.saveRun(run)
+      }
+
+      const { attemptNumber, fence } = ledger.nextAttemptNumbers(ticketId)
+      const ref: AttemptRef = {
+        scope: { profileId: 'default', ticketId, assignmentId },
+        runId: run.runId,
+        attemptId: `att-${randomUUID().slice(0, 12)}`,
+        attemptNumber,
+        fence,
+      }
+
+      const version = this.host.prompts.current()
+      const promptText = this.host.prompts.compose(version.config, 'worker', this.host.environment(latest))
+      const toolNames = this.host.toolNamesForTicket(latest)
+      const binding: ToolBinding = {
+        bindingId: `bind-${ref.attemptId}`,
+        toolNames,
+        schemaRevision: 'v1',
+      }
+      this.bindingsByAttempt.set(ref.attemptId, binding)
+
+      const continuity: StartSpec['continuity'] = run.conversation?.nativeThreadId
+        ? { kind: 'resume', conversation: run.conversation }
+        : { kind: 'new', conversationKey: `conv-${ticketId}` }
+
+      const repoOrigin = executionRepository(this.host.deployment)
+      const spec: StartSpec = {
+        target,
+        effectiveConfigDigest: target.configRevision,
+        workspace: {
+          nodeId: 'self',
+          workspaceId: dir,
+          directory: dir,
+          repository: repoOrigin ? { providerId: repoOrigin.provider, site: repoOrigin.baseUrl ?? 'github.com', repository: repoOrigin.repository } : null,
+          verifiedAt: nowIso(),
+        },
+        brief: {
+          title: latest.title,
+          assignment: latest.execution?.assignment ?? '',
+          acceptanceCriteria: latest.acceptanceCriteria ?? [],
+          mandate: {
+            digest: digestOf(latest.mandate),
+            policyVersion: latest.mandate.policyVersion,
+            strength: latest.mandate.strength,
+            scope: latest.mandate.scope,
+          },
+          prompt: { revision: String(version.revision), digest: digestOf(promptText), content: [{ kind: 'text', text: promptText }] },
+          skills: this.host.prompts.skills(version.config).map(([name, content]) => ({
+            name, revision: String(version.revision), content: [{ kind: 'text', text: content }],
+          })),
+        },
+        requirements: {
+          inputMode: 'next-turn',
+          resume: 'native-session',
+          requireConsumedEvidence: false,
+          requireImages: false,
+          requireOwnedCancellation: true,
+          allowInternalSubagents: false,
+        },
+        negotiated: CODEX_CAPABILITIES,
+        tools: binding,
+        budget: { maxTurnMs: 600_000 },
+        continuity,
+      }
+
+      const pendingInputs = latest.inputs.filter(i => latest.undelivered.includes(i.id))
+      const batchTriggers = batchOf(this.host, latest)
+      const asTriggerInput = (t: Trigger): TicketInput => ({
+        id: t.id,
+        kind: 'trigger',
+        triggerId: t.id,
+        at: t.at,
+        ...(t.human ? { human: true as const } : {}),
+      })
+      const originCards: TicketInput[] = [
+        ...(origin ? [asTriggerInput(origin)] : []),
+        ...batchTriggers.map(asTriggerInput),
+      ]
+      const turnInputs = await this.formatInputs(latest, attemptNumber === 1 && !pendingInputs.length ? originCards : pendingInputs)
+      const initialTurn: ExecutionTurn = {
+        id: `turn-${randomUUID().slice(0, 8)}`,
+        mode: 'next-turn',
+        inputs: turnInputs,
+        providedThroughSeq: turnInputs.at(-1)?.ticketSeq ?? 0,
+      }
+
+      const receipt = await this.host.gateway.dispatch({
+        version: 1,
+        commandId: `start:${ref.attemptId}`,
+        ordinal: 1,
+        ref,
+        issuedAt: nowIso(),
+        kind: 'start',
+        spec,
+        initialTurn,
+      })
+
+      if (receipt.state === 'rejected') {
+        throw new Error(receipt.error.message)
+      }
+
+      if (latest.assignments.find(a => a.id === assignmentId)?.state === 'pending') {
+        this.host.engine.assignmentStarted(ticketId, assignmentId)
+      }
+      if (pendingInputs.length) {
+        this.host.engine.inputsDelivered(ticketId, assignmentId, pendingInputs.map(i => i.id))
+      }
+      this.startWatcher(ref, assignmentId, 0)
+    } catch (error) {
+      this.runningTickets.delete(ticketId)
+      const ticketNow = this.host.store.tickets.get(ticketId)
+      if (ticketNow && liveTicket(ticketNow) && latestAssignment(ticketNow)?.id === assignmentId) {
+        this.host.engine.report(ticketId, { state: 'failed', summary: error instanceof Error ? error.message : String(error) })
+      }
+    } finally {
+      this.host.slots.free(ticketId)
+    }
+  }
+
+  private async deliverQueued(ticketId: string): Promise<void> {
+    if (this.host.closing()) return
+    const ticket = this.host.store.tickets.get(ticketId)
+    const assignment = ticket && runningAssignment(ticket)
+    if (!ticket || !liveTicket(ticket) || !assignment || !ticket.undelivered.length) return
+
+    const run = this.host.store.execution.getRunByAssignment(assignment.id)
+    const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId) : undefined
+    if (!attempt) return
+
+    const obs = await this.host.gateway.inspect(attempt)
+    if (obs.state === 'starting' || obs.state === 'running' || obs.state === 'stopping') {
+      // Wait for current turn to finish before submitting next-turn resume!
+      throw new Later('Hosted Codex turn is still running; queued inputs wait for next-turn')
+    }
+    if (obs.state === 'terminal' || !obs.conversation?.nativeThreadId) {
+      this.start(ticket, assignment)
+      return
+    }
+
+    const pending = ticket.inputs.filter(i => ticket.undelivered.includes(i.id))
+    if (!pending.length) return
+    const fromPerson = pending.some(item => item.kind === 'text' || (item.kind === 'trigger' && item.human && !item.context))
+    this.host.slots.reserve(ticketId, fromPerson ? 'person' : 'wake')
+    this.runningTickets.add(ticketId)
+
+    try {
+      const turnInputs = await this.formatInputs(ticket, pending)
+      const turn: ExecutionTurn = {
+        id: `turn-${randomUUID().slice(0, 8)}`,
+        mode: 'next-turn',
+        inputs: turnInputs,
+        providedThroughSeq: turnInputs.at(-1)?.ticketSeq ?? 0,
+      }
+      const receipt = await this.host.gateway.dispatch({
+        version: 1,
+        commandId: `submit:${attempt.attemptId}:${turn.id}`,
+        ordinal: attempt.observation.lastEventSeq + 1,
+        ref: attempt,
+        issuedAt: nowIso(),
+        kind: 'submit',
+        turn,
+      })
+      if (receipt.state === 'rejected') {
+        this.runningTickets.delete(ticketId)
+        this.host.engine.deliveryFailed(ticketId, assignment.id, receipt.error.message)
+        return
+      }
+      this.host.engine.inputsDelivered(ticketId, assignment.id, pending.map(i => i.id))
+      this.startWatcher(attempt, assignment.id, obs.lastEventSeq)
+    } catch (error) {
+      this.runningTickets.delete(ticketId)
+      throw error
+    } finally {
+      this.host.slots.free(ticketId)
+    }
+  }
+
+  private startWatcher(ref: AttemptRef, assignmentId: string, startAfterSeq: number): void {
+    const ticketId = ref.scope.ticketId
+    this.watchers.get(ticketId)?.abort()
+    const controller = new AbortController()
+    this.watchers.set(ticketId, controller)
+    const signal = AbortSignal.any([this.host.lifetime, controller.signal])
+
+    let afterSeq = startAfterSeq
+    let candidateText = ''
+
+    void (async () => {
+      while (!signal.aborted && !this.host.closing()) {
+        const page = await this.host.gateway.readEvents(ref, afterSeq, 100)
+        afterSeq = page.throughSeq
+        let finished = false
+        let failedMsg: string | undefined
+
+        for (const ev of page.events) {
+          if (ev.payload.kind === 'result.candidate') {
+            candidateText = ev.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
+          } else if (ev.payload.kind === 'turn.ended') {
+            finished = true
+            if (ev.payload.status === 'failed') failedMsg = ev.payload.error?.message || 'Codex turn failed'
+          } else if (ev.payload.kind === 'attempt.terminal') {
+            finished = true
+          }
+        }
+
+        if (finished) {
+          this.runningTickets.delete(ticketId)
+          this.host.slots.free(ticketId)
+          this.host.engine.turnEnded(ticketId, assignmentId)
+
+          const current = this.host.store.tickets.get(ticketId)
+          if (current && liveTicket(current)) {
+            const report = runningAssignment(current)?.report
+            const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
+            if (!handedOff) {
+              const state = failedMsg ? 'failed' as const : 'waiting' as const
+              const summary = failedMsg || candidateText || latestReport(current)?.summary || 'Hosted execution ended without a status report.'
+              this.host.store.atomic(() => {
+                const updated = this.host.engine.report(ticketId, { state, summary })
+                const relay = resultRelay(updated, state, summary)
+                if (relay) this.host.sessions.relay(relay.id, relay.text)
+              })
+            }
+            if (current.undelivered.length) {
+              this.host.effects.enqueue('hosted-delivery', ticketId, { ticketId })
+            }
+          }
+          break
+        }
+        await new Promise(resolve => {
+          const timer = setTimeout(resolve, 150)
+          timer.unref?.()
+        })
+      }
+      if (this.watchers.get(ticketId) === controller) this.watchers.delete(ticketId)
+    })().catch(() => {})
+  }
+}

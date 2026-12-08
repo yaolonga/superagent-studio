@@ -130,6 +130,10 @@ export class EmbeddedDshDriver implements ExecutionDriver<Ticket, Assignment, Ac
     return this.executor.activeCount()
   }
 
+  runningTicketIds(): string[] {
+    return this.executor.runningTicketIds()
+  }
+
   cancelWorkers(): Promise<void> {
     const agents = this.host.store.tickets.list()
       .map(ticket => this.host.context.agents.get(workerSessionId(ticket.id) as SessionId))

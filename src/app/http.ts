@@ -38,7 +38,7 @@ export interface HttpHost {
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery'>
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels'>
   readonly engine: EngineForPeople & Pick<EngineForMainSession, 'reviewTicket'>
-  readonly executor: Pick<ExecutionService, 'activeCount' | 'workerRef'>
+  readonly executor: Pick<ExecutionService, 'activeCount' | 'workerRef' | 'reader' | 'isHostedTicket'>
   readonly health: Record<string, Health>
   readonly machine: Machine
   readonly masterId: string
@@ -201,6 +201,8 @@ function routes(runtime: HttpHost): Routes {
       return ticketList(views(runtime), state, offset, limit)
     },
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
+    'GET tickets/:id/transcript': ({ params, query }) =>
+      runtime.executor.reader.readTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.cursor),
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },
     'POST tickets/:id/review': async ({ params, body }) => {

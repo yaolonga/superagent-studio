@@ -87,6 +87,12 @@ export const EvalConfigSchema = z.object({
 }).strict()
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
+export const CodexOptionsSchema = z.object({
+  binary: z.string().trim().default('codex'),
+  model: z.string().trim().default(''),
+  sandbox: z.enum(['workspace-write', 'read-only', 'danger-full-access']).default('workspace-write'),
+}).strict()
+
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
 export const ExecutorConfigSchema = z.object({
   model: RoleModelSchema.nullable().default(null),
@@ -97,6 +103,8 @@ export const ExecutorConfigSchema = z.object({
   reviewGate: z.boolean().default(false),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
+  driver: z.enum(['embedded-dsh', 'codex']).optional(),
+  codex: CodexOptionsSchema.optional(),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({

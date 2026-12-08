@@ -1,5 +1,6 @@
 /** Type-only management API contract between the web panel and host routes, imported by the panel without bundling host code. */
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
+import type { TranscriptPage } from '../execution/contracts/index.ts'
 import type { PromptConfig, Prompts } from './prompts.ts'
 import type { PromptsView, SkillEnvPageView, StateView, TicketPageView } from './http.ts'
 import type { HistoryView } from './settings-history.ts'
@@ -33,6 +34,7 @@ export interface Api {
   'POST decisions/:id/dismiss': { response: { dismissed: true } }
   'GET tickets': { query?: Paged & { state?: TicketFilter }; response: TicketListView }
   'GET tickets/:id': { response: TicketPageView }
+  'GET tickets/:id/transcript': { query?: { cursor?: string }; response: TranscriptPage }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }
   'POST tickets/:id/review': { body: { decision: 'approve' | 'reject'; note?: string }; response: { reviewed: true } }

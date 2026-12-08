@@ -15,6 +15,10 @@ export interface EffectPayloads {
   launch: { ticketId: string; assignmentId: string }
   /** Hand a ticket's waiting Inputs to its running Assignment; the key is the Ticket ID. */
   delivery: { ticketId: string }
+  /** Launch a hosted external agent Assignment; the key is the Assignment ID. */
+  'hosted-launch': { ticketId: string; assignmentId: string }
+  /** Hand waiting Inputs to a hosted external agent Assignment; the key is the Ticket ID. */
+  'hosted-delivery': { ticketId: string }
   /** Steer a report or a candidate into the main Session; the key is the request ID. */
   relay: { text: string }
   /** Inject a notice into the main Session without waking it; the key names what it reports, such as `prompts`. */

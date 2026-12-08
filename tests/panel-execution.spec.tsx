@@ -259,3 +259,32 @@ it('sends one stop for a double click on Confirm', async () => {
   await act(async () => { confirm.click(); confirm.click() })
   expect(server.requests.filter(request => request.path === 'tickets/t1/stop')).toHaveLength(1)
 })
+
+it('shows hosted execution transcript instead of SessionButton when sessionId is empty, and lets Execution settings pick Codex driver', async () => {
+  server.ticketDetails.t5 = { ...server.ticketDetails.t1!, id: 't5', title: 'Hosted Codex Ticket', sessionId: '' }
+  server.transcripts = {
+    t5: {
+      entries: [
+        { id: 'e1', at: '2026-09-23T00:00:00Z', role: 'system', text: 'Turn started: t1' },
+        { id: 'e2', at: '2026-09-23T00:01:00Z', role: 'assistant', text: 'Patched the failing check' },
+      ],
+    },
+  }
+  at({ page: 'execution', id: 't5' })
+  await mount()
+  expect(text()).toContain(zh.executionTranscript)
+  expect(text()).toContain('Patched the failing check')
+  expect(server.requests.some(r => r.path === 'tickets/t5/transcript')).toBe(true)
+
+  // Switch settings to Codex driver and verify codex fields + save payload
+  await click(zh['tab.settings'])
+  await click(find(zh['settingsGroup.execution'], '.dt-settings-link'))
+  await click(zh.driverCodex)
+  expect(text()).toContain(zh.codexBinary)
+  expect(text()).toContain(zh.codexModel)
+  await type(field<HTMLInputElement>(zh.codexModel), 'gpt-5-codex')
+  await click(zh.save)
+  expect(server.requests.find(r => r.path === 'settings/executor' && r.method === 'PUT')?.body).toMatchObject({
+    value: { driver: 'codex', codex: { model: 'gpt-5-codex', sandbox: 'workspace-write' } },
+  })
+})

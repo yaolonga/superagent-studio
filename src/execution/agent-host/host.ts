@@ -39,6 +39,7 @@ export interface AgentHostConfig {
   resolveBinding(ref: AttemptRef, bindingId: string): ToolBinding | undefined
 }
 
+/** Node-local AgentHost orchestrating command idempotency, attempt sessions, reconciliation, and event persistence. */
 export class AgentHost implements ExecutionGateway {
   private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime }>()
   private readonly incarnation: string
@@ -247,6 +248,7 @@ export class AgentHost implements ExecutionGateway {
   }
 }
 
+/** In-process ExecutionGateway implementation backed by a local AgentHost instance. */
 export class LocalExecutionGateway implements ExecutionGateway {
   constructor(private readonly host: AgentHost) {}
   dispatch(command: ExecutionCommand) { return this.host.dispatch(command) }

@@ -98,6 +98,7 @@ export function readSkillEnvView(file: string): { file: string; revision: string
 const SaveVariableSchema = VariableSchema.extend({ keepSecret: z.boolean().optional(), previousKey: z.string().min(1).optional() })
 const SaveManifestSchema = z.object({ baseRevision: z.string().min(1), skills: z.record(z.string().trim().min(1), z.array(SaveVariableSchema)) }).strict()
 export type SkillEnvSaveItem = z.infer<typeof SaveVariableSchema>
+/** Thrown when saving skill-env manifest conflicts with a newer on-disk revision. */
 export class SkillEnvConflict extends Error {}
 
 /** 原子保存的临时凭据目录；调用端必须与 manifest 一起纳入凭据保护。 */

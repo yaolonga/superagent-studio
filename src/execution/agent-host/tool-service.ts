@@ -48,6 +48,7 @@ export interface ToolSchemaInfo {
   parameters: Record<string, unknown>
 }
 
+/** Host-side ToolService verifying attempt ownership, fences, guard policy, and deduplicated tool completion. */
 export class ControlToolService implements ToolService {
   private readonly activeAborts = new Map<string, Set<AbortController>>()
 

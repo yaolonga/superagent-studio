@@ -14,6 +14,7 @@ export type NormalizedCodexEvent =
   | { kind: 'progress'; text: string; nativeKind?: string }
   | { kind: 'warning'; error: ExecutionError }
 
+/** Stateful streaming JSONL decoder normalizing Codex CLI stdout chunks into typed execution events. */
 export class CodexJsonlDecoder {
   private readonly decoder = new StringDecoder('utf8')
   private buffer = ''

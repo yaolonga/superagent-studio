@@ -313,6 +313,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/ids.ts` | `key`: ids derived from their inputs, equal for equal inputs |
 | `src/core/memory.ts` | `MemoryRepositories`: the Store's repositories in memory, in the Store's order and with its nested rollback, for domain tests |
 | `src/core/index.ts` | The core's exports |
+| `src/core/interaction/answers.ts` | Interaction answer resolution helpers for Source-originated questions |
+| `src/core/interaction/model.ts` | Domain types and models for pending user interaction questions |
+| `src/core/interaction/pending.ts` | Pending question extraction and expiration helpers |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
 | `src/app/setup.ts` | Setup, and `setupChanged`, whether a save changes a field setup reads |
 | `src/app/passes.ts` | Passes, the pass scheduler |
@@ -350,6 +353,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/tools/main.ts` | The main Session's tools |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/tools/devlog.ts` | Tools for reading and appending structured devlog entries |
+| `src/app/tools/skill-env.ts` | Controlled skill environment manifest management (`skill_env`) and command runner (`run_skill_command`) |
+| `src/app/interaction/source-answer.ts` | Routing answers submitted on Source channels back to Engine tickets |
 | `src/app/http.ts` | The `/orchestrator/api` routes: the same-origin check, request limits and one status per kind of failure |
 | `src/app/api.ts` | `Api`, every route with its parameters, query, body and response, and the filters of the lists; it imports only types, so the panel bundles it |
 | `src/app/views/text.ts` | The two forms of a view's text: `preview`, plain text on one line, and `markdown` without HTML; `plain` and `readable` |
@@ -366,6 +371,26 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/executor/cleanup.ts` | Worktree directory locking and stale worktree cleanup |
 | `src/executor/repository-origin.ts` | Verifies that repository tickets only execute under the deployment matching their origin Trigger |
+| `src/execution/contracts/index.ts` | Stage 1 execution driver, read port, and inspection interfaces decoupling control plane from drivers |
+| `src/execution/contracts/hosted.ts` | Stage 2 hosted agent contracts: runs, fenced attempts, commands, events, recovery, and tool control |
+| `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |
+| `src/execution/application/hosted-driver.ts` | `HostedAgentDriver` coordinating hosted runs, shared `WorkerSlots`, workspace locking, and `ExecutionGateway` |
+| `src/execution/application/ledger.ts` | SQLite-backed durable execution ledger storing runs, fenced attempts, commands, events, inputs, and control calls |
+| `src/execution/application/cleanup.ts` | Workspace locking and stale worktree TTL cleanup re-exported cleanly for application layer |
+| `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
+| `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
+| `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
+| `src/execution/builtin-dsh/driver.ts` | `EmbeddedDshDriver` wrapping `DshExecutor` behind `ExecutionDriver` and `ExecutionReadPort` |
+| `src/execution/builtin-dsh/worker-sessions.ts` | DSH worker session policy and prompt composition adapter |
+| `src/execution/agent-host/agent-registry.ts` | `DefaultAgentRegistry` mapping external provider/connection pairs to adapters |
+| `src/execution/agent-host/host.ts` | `AgentHost` and `LocalExecutionGateway` managing command idempotency, attempt sessions, reconciliation, and events |
+| `src/execution/agent-host/mcp-bridge.ts` | Per-attempt loopback HTTP + stdio JSON-RPC 2.0 MCP bridge for external hosted agents |
+| `src/execution/agent-host/process-tree.ts` | Cross-platform process-tree supervision and termination (`kill -pid` on POSIX, `taskkill /T /F` on Windows) |
+| `src/execution/agent-host/tool-service.ts` | `ControlToolService` enforcing host-bound Ticket/Attempt ownership, fences, guard policy, and deduplication |
+| `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
+| `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |
+| `src/execution/providers/codex/jsonl.ts` | `CodexJsonlDecoder` streaming UTF-8/CRLF JSONL decoder and event normalizer |
+| `src/infra/base-branch.ts` | Base branch resolution helpers across repository providers |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
 | `src/infra/paths.ts` | The package's root, where packaged files are |
@@ -413,9 +438,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
 | `src/client/overview.tsx` | The overview |
+| `src/client/env.tsx` | Skill environment variable editor and execution variable display page |
 | `src/client/lab.tsx` | Test feature lab tab for experimental checks |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
+| `src/client/ticket/questions.tsx` | Pending interaction questions panel section on Ticket detail page |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
 | `src/client/settings-kit.tsx` | The building blocks of settings blocks: the settings the stage groups share, `useBlockDraft`, the fields, among them a Source kind's, and the history of saves |
 | `src/client/settings/secret.tsx` | 只写凭据输入控件：空白保留、输入替换、显式勾选删除及仅内存保存提示 |
@@ -487,6 +514,13 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/repository-isolation.spec.ts` | 仓库范围内的事件、Thread、PR 与状态隔离，以及 schema 13 只迁移有证据历史的边界 |
 | `tests/execution-origin-migration.spec.ts` | 旧工单从历史配置和触发冻结执行身份，无法识别的 IM 工作区禁止自动复用 |
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
+| `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
+| `tests/execution-hosted-codex.spec.ts` | Stage 2 Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
+| `tests/base-branch.spec.ts` | Base branch resolution rules across GitHub and Gitea configurations |
+| `tests/panel-env.spec.tsx`, `tests/skill-env.spec.ts` | Skill environment UI editing, secret masking, manifest isolation, and `run_skill_command` execution |
+| `tests/dingtalk/text.spec.ts` | DingTalk message text extraction and formatting |
+| `tests/interaction/core.spec.ts`, `tests/interaction/integration.spec.ts`, `tests/interaction/transport.spec.ts` | Core pending-question lifecycle, transport adapter, and end-to-end interaction flows |
+| `tests/sources/interaction-context.spec.ts` | Interaction context extraction across Sources |
 | `tests/gitea/api.spec.ts` | CI 状态与评论分页、同一 context 最新状态归并，以及跨分页取消 |
 | `tests/gitea/poll.spec.ts` | 通知失败隔离、持久重试、各观察流启用基线与取消后游标不前移 |
 | `tests/gitea/upgrade.spec.ts` | schema 13 为已启用的旧观察流继承停机窗口，保留新增启用类型、站点及子路径边界 |

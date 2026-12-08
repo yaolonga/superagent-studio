@@ -95,6 +95,7 @@ function formatTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, incl
   return parts.join('\n\n')
 }
 
+/** Local AgentAdapter driving OpenAI Codex CLI via `exec --json`, `exec resume <UUID>`, and loopback MCP tools. */
 export class CodexAdapter implements AgentAdapter {
   constructor(private readonly host: CodexAdapterHost) {}
 

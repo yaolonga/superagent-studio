@@ -82,7 +82,9 @@ describe('Stage 1 execution boundary', () => {
       expect(content, rel).not.toMatch(/from\s+['"][^'"]*\/executor\/|DshExecutor|workerSessionId|ticketOfSession/)
     }
 
-    const contracts = readFileSync(join(process.cwd(), 'src/execution/contracts/index.ts'), 'utf8')
-    expect(contracts).not.toMatch(/from\s+['"]/)
+    for (const file of ['src/execution/contracts/index.ts', 'src/execution/contracts/hosted.ts']) {
+      const contracts = readFileSync(join(process.cwd(), file), 'utf8')
+      expect(contracts, file).not.toMatch(/from\s+['"](?!\.\/)/)
+    }
   })
 })

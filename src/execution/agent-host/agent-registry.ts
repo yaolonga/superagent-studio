@@ -1,6 +1,7 @@
 /** Trusted local registry of external `AgentAdapter` providers (such as Codex). */
 import type { AgentAdapter, AgentConnection, AgentProvider, AgentRegistry } from '../contracts/hosted.ts'
 
+/** Trusted in-memory registry mapping external provider/connection pairs to AgentAdapter implementations. */
 export class DefaultAgentRegistry implements AgentRegistry {
   private readonly adapters = new Map<string, AgentAdapter>()
 

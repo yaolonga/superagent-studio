@@ -62,6 +62,7 @@ export interface HostedAgentDriverHost {
   repliedTo(trigger: Trigger): Trigger | undefined
 }
 
+/** ExecutionDriver implementation that schedules and supervises hosted external agents through an ExecutionGateway. */
 export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, AcceptedOutcome> {
   readonly kind = 'hosted-agent' as const
   readonly reader: ExecutionReadPort

@@ -22,6 +22,7 @@ export interface EmbeddedDshDriverHost extends ExecutorHost {
   readonly masterId: string
 }
 
+/** Built-in DSH ExecutionDriver adapter delegating ticket lifecycle and read ports to DshExecutor. */
 export class EmbeddedDshDriver implements ExecutionDriver<Ticket, Assignment, AcceptedOutcome> {
   readonly kind = 'embedded-dsh' as const
   private readonly executor: DshExecutor

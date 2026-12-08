@@ -25,6 +25,7 @@ export interface ExecutionServiceDeps {
   readonly onShutdown?: () => Promise<void>
 }
 
+/** Application-layer Executor port routing per-ticket lifecycle and reads between embedded DSH and hosted drivers. */
 export class ExecutionService implements Executor {
   private readonly embedded: AnyExecutionDriver
   private readonly hosted?: AnyExecutionDriver

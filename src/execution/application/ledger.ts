@@ -35,6 +35,7 @@ function executionError(
   return { code, message, phase, retryable }
 }
 
+/** SQLite-backed durable execution ledger storing runs, fenced attempts, commands, events, inputs, and control calls. */
 export class ExecutionLedgerStore {
   constructor(private readonly db: DatabaseSync) {
     this.db.exec(`

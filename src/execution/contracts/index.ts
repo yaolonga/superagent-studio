@@ -13,8 +13,27 @@ export interface ExecutionInspection {
   displayRef?: { kind: 'dsh-session' | 'execution'; id: string }
 }
 
+export interface TranscriptEntry {
+  id: string
+  at: string
+  role: 'user' | 'assistant' | 'tool' | 'system'
+  text: string
+}
+
+export interface TranscriptPage {
+  entries: TranscriptEntry[]
+  nextCursor?: string
+}
+
+export interface PromptBinding {
+  revision: string
+}
+
 export interface ExecutionReadPort {
   inspect(context: ExecutionReadContext, ticketId: string): Promise<ExecutionInspection>
+  readTranscript(context: ExecutionReadContext, ticketId: string, cursor?: string): Promise<TranscriptPage>
+  readPromptBindings(context: ExecutionReadContext, ticketId: string): Promise<PromptBinding[]>
+  readPromptVersion(context: ExecutionReadContext, revision: 'current' | string): Promise<{ revision: string; body: unknown }>
 }
 
 /** Compatibility read adapter preserving legacy DSH transcript indexing and model retry views without reconstructing them through normalized messages. */

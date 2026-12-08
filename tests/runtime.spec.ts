@@ -41,7 +41,8 @@ const GH_ORIGIN = { provider: 'github' as const, repository: 'acme/widgets' }
 const GH = githubState(GH_ORIGIN)
 const ghThread = (id: number) => `github:${repoThreadId(id, GH_ORIGIN)}`
 let runtime: Runtime
-const viewsOf = (value: Runtime) => ({ store: value.store, sources: value.sources, links: value.links() })
+const viewsOf = (value: Runtime) => ({ store: value.store, sources: value.sources, links: value.links(),
+  workerRef: (id: string) => value.executor.workerRef(id) })
 const overviewOf = (value: Runtime) => overview(viewsOf(value), value.health, policyVersion(value.store.settings()), executorLoad(value.store, value.executor.activeCount()), value.setupProblem ?? value.feishuProblem)
 let directory: string
 let controller: { create: ReturnType<typeof vi.fn>; selectModel: ReturnType<typeof vi.fn>; resolveAgent: ReturnType<typeof vi.fn>; rename: ReturnType<typeof vi.fn>; prompt: ReturnType<typeof vi.fn>; inspect: ReturnType<typeof vi.fn> }

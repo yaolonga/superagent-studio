@@ -21,11 +21,12 @@ import { Commands } from '../infra/commands.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import { environmentOf, ticketEnvironment, type Variable } from './execution-environment.ts'
 import type { SetupProblem } from '../setup.ts'
-import { WorktreeCleaner } from '../executor/cleanup.ts'
+import { WorktreeCleaner } from '../execution/application/cleanup.ts'
 import { ExecutionService } from '../execution/application/execution-service.ts'
 import { EmbeddedDshDriver } from '../execution/builtin-dsh/driver.ts'
-import { sourceTrigger, triggerMessage } from '../executor/messages.ts'
-import { executionMatchesDeployment } from '../executor/repository-origin.ts'
+import { createDshWorkerPolicy } from '../execution/builtin-dsh/worker-sessions.ts'
+import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
+import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
 import { KV } from '../kv.ts'
@@ -60,7 +61,7 @@ declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceH
 const now = (): string => new Date().toISOString()
 
 /**
- * Composition root of dsh-superagent that connects `Store`, `Setup`, `Engine`, `SourceRegistry`, `Effects`, `Outbox`, `Passes`, `Sessions`, `Settings`, `Prompts`, `DshExecutor`, and `MasterAssessor`.
+ * Composition root of dsh-superagent that connects `Store`, `Setup`, `Engine`, `SourceRegistry`, `Effects`, `Outbox`, `Passes`, `Sessions`, `Settings`, `Prompts`, `ExecutionService`, and `MasterAssessor`.
  * Exposes the `SourceHost` service on the Cordis context for source plugins and coordinates startup, setup checks, HTTP route registration, and graceful shutdown.
  * Locks the state directory before opening SQLite so concurrent processes cannot corrupt or double-migrate state.
  */
@@ -140,13 +141,14 @@ export class Runtime extends Service implements SourceHost {
         tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent),
         // A worker's subagents get these tools too, bound to the same Ticket rather than inheriting control tools.
         skillTools: ticket => skillEnvTools({ file: machine.skillEnvFile, stateDir: machine.stateDir, subprocess: ctx.subprocess, lifetime: this.lifetime },
-          ticket ? 'worker' : 'orchestrator', () => ticket ? store.tickets.get(ticket.id)?.execution?.directory : undefined) })
+          ticket ? 'worker' : 'orchestrator', () => ticket ? store.tickets.get(ticket.id)?.execution?.directory : undefined),
+        workerPolicy: createDshWorkerPolicy() })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() } })
       const dshDriver = new EmbeddedDshDriver({ context: ctx, get engine() { return runtime.engine }, store, effects, health: board.claim('worker'), machine,
         get deployment() { return setup.configured() ? setup.deployment : undefined },
-        lifetime: this.lifetime, sessions, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
+        lifetime: this.lifetime, sessions, prompts, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger), masterId })
       const executor = this.executor = new ExecutionService(dshDriver)
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,

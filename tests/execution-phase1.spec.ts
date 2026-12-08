@@ -24,6 +24,9 @@ describe('Stage 1 execution boundary', () => {
           execution: { kind: 'embedded-dsh', sessionId: `worker-${ticketId}` },
           displayRef: { kind: 'dsh-session', id: `worker-${ticketId}` },
         }),
+        readTranscript: async () => ({ entries: [{ id: '0', at: '', role: 'assistant', text: 'ok' }] }),
+        readPromptBindings: async () => [{ revision: '1' }],
+        readPromptVersion: async (_ctx, revision) => ({ revision: String(revision), body: { revision: 1 } }),
       },
       legacyReader: {
         readTranscriptIndex: async (_ctx, ticketId) => `index:${ticketId}`,
@@ -42,6 +45,13 @@ describe('Stage 1 execution boundary', () => {
       execution: { kind: 'embedded-dsh', sessionId: 'worker-t1' },
       displayRef: { kind: 'dsh-session', id: 'worker-t1' },
     })
+    expect(await service.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't1')).toEqual({
+      entries: [{ id: '0', at: '', role: 'assistant', text: 'ok' }],
+    })
+    expect(await service.reader.readPromptBindings({ kind: 'control', subjectKey: 'master' }, 't1')).toEqual([{ revision: '1' }])
+    expect(await service.reader.readPromptVersion({ kind: 'worker', subjectKey: 'worker-t1', ticketId: 't1' }, 'current')).toEqual({
+      revision: 'current', body: { revision: 1 },
+    })
     expect(await service.legacyReader!.readTranscriptIndex({ kind: 'control', subjectKey: 'master' }, 't1')).toBe('index:t1')
     service.install()
     service.resume()
@@ -53,20 +63,26 @@ describe('Stage 1 execution boundary', () => {
     expect(dispose).toHaveBeenCalledTimes(1)
   })
 
-  it('keeps control-plane views, resources, http, and formatting decoupled from DshExecutor', () => {
+  it('keeps control-plane modules decoupled from src/executor and contracts pure', () => {
     const decoupled = [
       'src/app/cards.ts',
       'src/app/links.ts',
       'src/app/notices.ts',
       'src/app/resources.ts',
+      'src/app/sessions.ts',
+      'src/app/runtime.ts',
+      'src/app/interaction/source-answer.ts',
       'src/app/views/records.ts',
       'src/app/views/tickets.ts',
+      'src/app/views/threads.ts',
       'src/app/http.ts',
-      'src/execution/contracts/index.ts',
     ]
     for (const rel of decoupled) {
       const content = readFileSync(join(process.cwd(), rel), 'utf8')
-      expect(content, rel).not.toMatch(/executor\/dsh\.ts|DshExecutor|workerSessionId/)
+      expect(content, rel).not.toMatch(/from\s+['"][^'"]*\/executor\/|DshExecutor|workerSessionId|ticketOfSession/)
     }
+
+    const contracts = readFileSync(join(process.cwd(), 'src/execution/contracts/index.ts'), 'utf8')
+    expect(contracts).not.toMatch(/from\s+['"]/)
   })
 })

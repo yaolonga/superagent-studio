@@ -1,6 +1,6 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
 import { UserError, key, latestReport, reached, threadKey, type Ticket, type Trigger } from '../core/index.ts'
-import { batchOf, inputMessage, triggerMessage } from '../executor/messages.ts'
+import { batchOf, inputMessage, triggerMessage } from '../execution/application/messages.ts'
 import type { LegacyExecutionResourcePort } from '../execution/contracts/index.ts'
 import { readGithub } from '../sources/repo/github/read.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu/read.ts'

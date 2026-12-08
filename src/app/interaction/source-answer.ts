@@ -1,7 +1,7 @@
 /** 当前部署与来源授权检查；卡片选择通过专用领域命令定向投递，不进入普通消息广播。 */
 import type { AnswerAttentionRequest, AnswerAttentionResult, Engine, Ticket, Trigger } from '../../core/index.ts'
 import type { Deployment } from '../../deployment.ts'
-import { executionMatchesDeployment } from '../../executor/repository-origin.ts'
+import { executionMatchesDeployment } from '../../execution/application/repository-origin.ts'
 import { allowedSender, type Settings } from '../../policy.ts'
 import type { SourceRegistry } from '../../sources/registry.ts'
 

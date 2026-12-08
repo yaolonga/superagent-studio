@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os'
 import { join, relative } from 'node:path'
 import { z } from 'zod'
 import { Sessions, type SessionsHost } from '../src/app/sessions.ts'
+import { createDshWorkerPolicy } from '../src/execution/builtin-dsh/worker-sessions.ts'
 import { defaultPrompts, type PromptVersion } from '../src/app/prompts.ts'
 import { skillEnvPendingDir, skillEnvTools, SKILL_ENV_GUIDANCE } from '../src/app/tools/skill-env.ts'
 import type { Ticket } from '../src/core/index.ts'
@@ -92,6 +93,7 @@ describe('Worker subagent skill environment', () => {
           lifetime: new AbortController().signal }, owner ? 'worker' : 'orchestrator',
         () => owner?.id === ticket.id ? ticket.execution?.directory : undefined)
       },
+      workerPolicy: createDshWorkerPolicy(),
     } as unknown as SessionsHost
     const decorate = (sessions: Sessions, agent: Agent) => (sessions as unknown as { decorate(agent: Agent): Promise<void> }).decorate(agent)
     const makeAgent = (id: string, parentSession?: string): Agent => {

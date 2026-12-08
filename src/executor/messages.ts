@@ -1,6 +1,20 @@
 /** Worker message formatting kept independent of session recovery and workspace preparation. */
-import { key, threadKey, type PolicyEffect, type Ticket, type TicketInput, type Trigger } from '../core/index.ts'
+import { key, threadKey, type Mandate, type PolicyEffect, type Ticket, type TicketInput, type Trigger } from '../core/index.ts'
 import type { Store } from '../app/store.ts'
+
+/** Looks up a ticket's origin trigger in Store. */
+export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: Ticket): Trigger | undefined =>
+  host.store.triggers.get(ticket.origin.triggerId)
+
+/**
+ * Returns additional system-prompt mandate instructions for a worker beyond the request: for work accepted proactively under
+ * rules (`strength === 'inferred'`), restricts authorization to small internal changes within the rule scope; returns `''` for explicit requests.
+ */
+export function mandateInstructions(mandate: Pick<Mandate, 'strength'>): string {
+  return mandate.strength === 'inferred' ? 'This ticket has limited proactive authorization. Independently verify that it is a small change '
+    + 'internal to one module within the accepted rule scope. If it requires public-interface or behavior changes, new interaction, product '
+    + 'decisions or clarification, stop and report dropped; do not expand scope.' : ''
+}
 
 /** Character limits for inline assignment and trigger text in worker messages; longer text is read via its resource. */
 export const ASSIGNMENT_CHARS = 1500, TRIGGER_CHARS = 600

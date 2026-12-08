@@ -1,0 +1,41 @@
+/** Stage 1 execution contracts: decouples domain/control plane from concrete DSH or external agent implementations. */
+
+export type ExecutionReadContext =
+  | { kind: 'control'; subjectKey: string }
+  | { kind: 'worker'; subjectKey: string; ticketId: string }
+
+export type WorkerObservation =
+  | { kind: 'embedded-dsh'; sessionId: string }
+
+export interface ExecutionInspection {
+  execution: WorkerObservation
+  modelWait?: Record<string, unknown>
+  displayRef?: { kind: 'dsh-session' | 'execution'; id: string }
+}
+
+export interface ExecutionReadPort {
+  inspect(context: ExecutionReadContext, ticketId: string): Promise<ExecutionInspection>
+}
+
+/** Compatibility read adapter preserving legacy DSH transcript indexing and model retry views without reconstructing them through normalized messages. */
+export interface LegacyExecutionResourcePort {
+  readTranscriptIndex(context: ExecutionReadContext, ticketId: string): Promise<string>
+  readMessage(context: ExecutionReadContext, ticketId: string, legacyIndex: number): Promise<unknown>
+  readModelRetry(context: ExecutionReadContext, ticketId?: string): Record<string, unknown>
+  workerSessionRef(ticketId: string): string
+}
+
+export interface ExecutionDriver<TTicket, TAssignment, TAccepted> {
+  readonly kind: 'embedded-dsh' | 'hosted-agent'
+  readonly reader: ExecutionReadPort
+  readonly legacyReader?: LegacyExecutionResourcePort
+  prepare(ticket: TTicket, accepted: TAccepted): TTicket
+  start(ticket: TTicket, assignment: TAssignment): void
+  deliver(ticket: TTicket, assignment: TAssignment): void
+  stop(ticket: TTicket, assignment: TAssignment, reason: string): void
+  install(): void
+  resume(): void
+  activeCount(): number
+  shutdown(): Promise<void>
+  dispose(): void
+}

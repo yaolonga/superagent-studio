@@ -1,7 +1,7 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
-import type { SessionId } from '@deepseek-ai/dsh-session'
-import { UserError, key, latestReport, reached, runningAssignment, threadKey, type Ticket, type Trigger } from '../core/index.ts'
-import { batchOf, inputMessage, triggerMessage, workerSessionId } from '../executor/dsh.ts'
+import { UserError, key, latestReport, reached, threadKey, type Ticket, type Trigger } from '../core/index.ts'
+import { batchOf, inputMessage, triggerMessage } from '../executor/messages.ts'
+import type { LegacyExecutionResourcePort } from '../execution/contracts/index.ts'
 import { readGithub } from '../sources/repo/github/read.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu/read.ts'
 import { feishuRef } from '../sources/feishu/index.ts'
@@ -72,6 +72,7 @@ export interface ResourceHost {
   feishuPageSize(): number
   dingtalkPageSize?(): number
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
+  readonly execution?: LegacyExecutionResourcePort
 }
 export interface MainResourceHost extends ResourceHost {
   readonly sessions: Pick<Sessions, 'status' | 'modelRetry'>
@@ -118,14 +119,12 @@ async function sourcePage(read: Read, source: string, fetch: () => Promise<unkno
 const THREAD_DECISIONS = 5
 const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trigger.actor.id, human: trigger.human, at: trigger.at,
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
-async function transcript(host: ResourceHost, ticketId: string) {
-  return (await host.context.sessionController.inspect(workerSessionId(ticketId) as SessionId)).events
-}
 
 const ROUTES: readonly Route[] = [
   ['tickets', read => {
     const host = main(read), tickets = host.store.tickets.list()
-    const card = (ticket: Ticket) => ({ ...ticketCard(ticket), ...host.sessions.modelRetry(runningAssignment(ticket) && workerSessionId(ticket.id)) })
+    const card = (ticket: Ticket) => ({ ...ticketCard(ticket),
+      ...host.execution?.readModelRetry({ kind: 'control', subjectKey: host.masterId }, ticket.id) ?? {} })
     return list(read, (offset, count) => tickets.slice(offset, offset + count).map(card))
   }],
   ['triggers', read => {
@@ -258,8 +257,9 @@ const ROUTES: readonly Route[] = [
     const ticket = host.store.tickets.get(id)
     if (!ticket) throw new UserError('unknownTicket')
     if (section === undefined) {
-      const running = runningAssignment(ticket) && workerSessionId(ticket.id)
-      const retry = 'sessions' in host ? (host as MainResourceHost).sessions.modelRetry(running) : {}
+      const retry = 'sessions' in host && host.execution
+        ? host.execution.readModelRetry({ kind: 'control', subjectKey: host.masterId }, id)
+        : {}
       // Merge subscribed threads (including context-only subscriptions) and source-bound threads without duplicates.
       const bound = new Set((ticket.follows ?? []).map(follow => follow.thread))
       const subscribed = host.store.read.subscribedThreads().filter(thread => thread.subscriptions.includes(id))
@@ -287,9 +287,12 @@ const ROUTES: readonly Route[] = [
       if (message === undefined) throw new Error('Unknown ticket input')
       body = message
     } else if (section === 'message' && part && /^\d+$/.test(part)) {
-      const event = (await transcript(host, id))[Number(part)]
-      const entry = event && transcriptEntry(event)
-      if (!entry) throw new Error('Unknown transcript entry')
+      if (!host.execution) throw new Error('Execution transcript reader is unavailable')
+      const entry = await host.execution.readMessage(
+        ticketId ? { kind: 'worker', subjectKey: read.sessionId, ticketId } : { kind: 'control', subjectKey: host.masterId },
+        id,
+        Number(part),
+      )
       body = JSON.stringify(entry)
     } else if (section === 'report' && part) {
       const report = ticket.assignments.find(item => item.id === part)?.report
@@ -299,12 +302,11 @@ const ROUTES: readonly Route[] = [
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
     else if (section === 'result') body = latestReport(ticket)?.summary ?? ''
     else if (section === 'transcript') {
-      body = (await transcript(host, id)).flatMap((event, index) => {
-        const entry = transcriptEntry(event)
-        const said = entry?.message.content.map(block => block.type === 'text' ? block.text : `[${block.type}]`).join(' ') ?? ''
-        return entry ? [{ type: entry.type, preview: preview(said).slice(0, 80), chars: JSON.stringify(entry).length,
-          read: `ticket/${id}/message/${index}` }] : []
-      }).reverse().map(event => JSON.stringify(event)).join('\n')
+      if (!host.execution) throw new Error('Execution transcript reader is unavailable')
+      body = await host.execution.readTranscriptIndex(
+        ticketId ? { kind: 'worker', subjectKey: read.sessionId, ticketId } : { kind: 'control', subjectKey: host.masterId },
+        id,
+      )
     } else throw new Error('Unknown context resource')
     return text(read, body)
   }],
@@ -319,7 +321,7 @@ export async function readResource(host: ResourceHost, resource: string, offset:
   const name = resource.replace(/^event\//, 'trigger/').replace(/^task\//, 'ticket/').replace(/^observation\//, 'decision/')
   const route = ROUTES.find(([route]) => route.endsWith('/') ? name.startsWith(route) : name === route)
   if (!route) throw new Error('Unknown context resource')
-  const sessionId = ticketId ? workerSessionId(ticketId) : host.masterId
+  const sessionId = ticketId ? (host.execution?.workerSessionRef(ticketId) ?? `worker-${ticketId}`) : host.masterId
   const rest = route[0].endsWith('/') ? name.slice(route[0].length) : ''
   return route[1]({ host, resource: name, rest, offset, sessionId, ...limit ? { limit } : {}, ...ticketId ? { ticketId } : {},
     ...signal ? { signal } : {} })

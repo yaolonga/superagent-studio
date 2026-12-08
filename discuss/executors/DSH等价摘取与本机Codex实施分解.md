@@ -154,6 +154,8 @@ RemoteNodePort 的请求/响应类型在草案中定义，Gateway 继续用 disp
 
 约束必须提前写清：版本握手、节点认证与身份绑定、commandId 去重/ordinal/cancel 墓碑、event seq 重放/缺口、node incarnation、lease/fence、工具回调结果去重、节点工作区、对象分块/哈希和终止证据。本轮不实现这些机制的后台进程或网络代码。
 
+- **阶段二实施前置确认**：(1) 持久化账本（`Run`/`Attempt`/`CommandReceipt`/`ExecutionEvent`/`callId` 墓碑）优先复用 `orchestrator.sqlite` 避免双写分裂；(2) `CodexAdapter` 子进程必须注入 `agentVariables` 与 `worker-bin`（保留 `DSH_SUPERAGENT_BASE_BRANCH` 与 Git 隔离），并结合 Codex 沙箱限制防止原生命令直接读取 `stateDir/credentials/` 与 `skillEnvFile`；(3) 面板遇到 `displayRef.kind === 'execution'` 时渲染通用 `readTranscript` 日志，不依赖 `worker-` 会话链接。
+
 远程启用前必须全部满足：节点协议和认证实测、失联租约处置、旧 writer 终止确认、工具回调往返、上下文/产物传输、凭据在节点本地供应、节点启动/重启状态对账。缺任何 required feature 明确不支持，不能调用同名本机目录、借本机凭据或自动切到本机执行。
 
 “后续只需实现接口”的含义是领域与 Agent 适配逻辑有稳定边界，不代表提前保证首版所有 DTO 永不变化。尚未实测的远程细节后续通过 v1 草案评审、版本协商和契约测试收敛，破坏性变化升 major。

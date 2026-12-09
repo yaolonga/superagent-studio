@@ -93,7 +93,8 @@ export class ExecutionService implements Executor {
   }
 
   private configuredDriver(): AnyExecutionDriver {
-    if (this.hosted && this.settings?.().executor.driver === 'codex') return this.hosted
+    const driver = this.settings?.().executor.driver
+    if (this.hosted && driver && driver !== 'embedded-dsh') return this.hosted
     return this.embedded
   }
 

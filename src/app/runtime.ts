@@ -25,6 +25,7 @@ import { WorktreeCleaner } from '../execution/application/cleanup.ts'
 import { ExecutionService } from '../execution/application/execution-service.ts'
 import { HostedAgentDriver } from '../execution/application/hosted-driver.ts'
 import { WorkerSlots } from '../execution/application/slots.ts'
+import { canonicalDigest } from '../execution/application/target-resolver.ts'
 import { EmbeddedDshDriver } from '../execution/builtin-dsh/driver.ts'
 import { createDshWorkerPolicy } from '../execution/builtin-dsh/worker-sessions.ts'
 import { DefaultAgentRegistry } from '../execution/agent-host/agent-registry.ts'
@@ -207,7 +208,8 @@ export class Runtime extends Service implements SourceHost {
         ledger: store.execution,
         registry: agentRegistry,
         toolService: controlToolService,
-        resolveRuntime: (runtimeId, spec) => {
+        verifyConfigRevision: true,
+        resolveRuntime: runtimeId => {
           const codexCfg = store.settings().executor.codex
           const cached = runtime.cachedCodexRuntime
           let binary = cached?.state === 'available' ? cached.binaryPath : undefined
@@ -217,6 +219,11 @@ export class Runtime extends Service implements SourceHost {
           }
           if (!binary) return undefined
           const credentialRef = codexHomeOverride()
+          const publicOptions = {
+            model: codexCfg?.model ?? '',
+            reasoningEffort: codexCfg?.reasoningEffort ?? '',
+            sandbox: codexCfg?.sandbox ?? 'workspace-write',
+          }
           return {
             id: runtimeId,
             nodeId: 'self',
@@ -224,12 +231,10 @@ export class Runtime extends Service implements SourceHost {
             connection: 'exec-jsonl',
             installationRef: binary,
             ...(credentialRef ? { credentialRef } : {}),
-            configRevision: spec.target.configRevision,
+            configRevision: canonicalDigest({ providerId: 'codex', runtimeId, options: publicOptions }),
             options: {
               binary,
-              model: codexCfg?.model ?? '',
-              reasoningEffort: codexCfg?.reasoningEffort ?? '',
-              sandbox: codexCfg?.sandbox ?? 'workspace-write',
+              ...publicOptions,
             },
           }
         },
@@ -249,6 +254,7 @@ export class Runtime extends Service implements SourceHost {
         prompts,
         slots,
         gateway,
+        registry: agentRegistry,
         toolNamesForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => s.name),
         resolveAttachments,
         closing: () => this.closing(),

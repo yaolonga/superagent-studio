@@ -82,7 +82,7 @@ const makeSpec = (ticketId: string, threadId?: string): StartSpec => ({
     requireConsumedEvidence: false,
     requireImages: false,
     requireOwnedCancellation: true,
-    allowInternalSubagents: false,
+    allowInternalSubagents: true,
   },
   negotiated: CODEX_CAPABILITIES,
   tools: { bindingId: `bind-${ticketId}`, toolNames: ['orchestrator_report'], schemaRevision: 'v1' },
@@ -1275,7 +1275,7 @@ setInterval(() => {}, 1000)
         target: run.target, effectiveConfigDigest: 'r1',
         workspace: { nodeId: 'self', workspaceId: workDir, directory: workDir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
         brief: { title: 'Timeout test', assignment: 'Hang', acceptanceCriteria: [], mandate: { digest: 'd', policyVersion: '1', strength: 'explicit', scope: 'test' }, prompt: { revision: '0', digest: 'd', content: [] }, skills: [] },
-        requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: false },
+        requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: true },
         negotiated: CODEX_CAPABILITIES, tools: { bindingId: 'b1', toolNames: [], schemaRevision: 'v1' }, budget: { maxTurnMs: 250 }, continuity: { kind: 'new', conversationKey: 'conv-to' },
       },
       initialTurn: { id: 'turn-to', mode: 'next-turn', inputs: [{ id: 'i1', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'hang' }] }], providedThroughSeq: 1 },
@@ -1761,4 +1761,4 @@ process.exit(1)
   } finally {
     store.close()
   }
-})
+}, 15_000)

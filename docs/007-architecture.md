@@ -381,6 +381,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
 | `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
 | `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
+| `src/execution/application/target-resolver.ts` | Provider-agnostic `TargetResolver`, `negotiateCapabilities()`, and deterministic config revision digests (`R07`, `R10`) |
 | `src/execution/application/transcript-page.ts` | Shared transcript tail-window pagination, tool call/result merging, and argument formatting helpers |
 | `src/execution/builtin-dsh/driver.ts` | `EmbeddedDshDriver` wrapping `DshExecutor` behind `ExecutionDriver` and `ExecutionReadPort` |
 | `src/execution/builtin-dsh/worker-sessions.ts` | DSH worker session policy and prompt composition adapter |
@@ -520,6 +521,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
 | `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
 | `tests/execution-hosted-codex.spec.ts` | Stage 2 Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
+| `tests/execution-phase-b.spec.ts` | Phase B executor verification (`R07`–`R10`): provider-agnostic adapter routing, capability rejection, command recovery, watcher filtering, and config consistency |
 | `tests/base-branch.spec.ts` | Base branch resolution rules across GitHub and Gitea configurations |
 | `tests/panel-env.spec.tsx`, `tests/skill-env.spec.ts` | Skill environment UI editing, secret masking, manifest isolation, and `run_skill_command` execution |
 | `tests/dingtalk/text.spec.ts` | DingTalk message text extraction and formatting |

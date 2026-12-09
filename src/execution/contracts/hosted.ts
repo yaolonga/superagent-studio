@@ -48,6 +48,7 @@ export interface AgentProvider {
   configSchemaVersion: number
   configSchema: JsonValue
   connections: AgentConnection[]
+  capabilities?: ExecutionCapabilities
 }
 
 export interface AgentRuntime {
@@ -191,6 +192,7 @@ export interface ExecutionAttempt extends AttemptRef {
 export interface StartSpec {
   target: ExecutionTarget
   effectiveConfigDigest: Digest
+  runtimeOptions?: JsonValue
   workspace: WorkspaceBinding
   brief: ExecutionBrief
   requirements: CapabilityRequirements
@@ -225,6 +227,22 @@ export type ExecutionCommand = {
   | { kind: 'submit'; turn: ExecutionTurn }
   | { kind: 'cancel'; reason: string; deadline: Timestamp }
 )
+
+export type CommandExecutionStatus = 'accepted' | 'executing' | 'settled' | 'unknown' | 'failed' | 'rejected'
+
+export interface CommandRecord {
+  commandId: string
+  attemptId: string
+  kind: ExecutionCommand['kind']
+  ordinal: number
+  requestDigest: Digest
+  status: CommandExecutionStatus
+  receipt: CommandReceipt
+  command?: ExecutionCommand
+  error?: ExecutionError
+  recordedAt: Timestamp
+  updatedAt: Timestamp
+}
 
 export type CommandReceipt = {
   commandId: string
@@ -318,6 +336,7 @@ export interface ExecutionGateway {
   readEvents(ref: AttemptRef, afterSeq: number, limit: number): Promise<EventPage>
   reconcile(ref: AttemptRef): Promise<RecoveryObservation>
   readTranscript(ref: AttemptRef, cursor?: string): Promise<import('./index.ts').TranscriptPage>
+  getCommand?(commandId: string): Promise<CommandRecord | undefined>
 }
 
 export type WorkerControlCall = {

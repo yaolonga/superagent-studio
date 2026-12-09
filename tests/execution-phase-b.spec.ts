@@ -1,0 +1,659 @@
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
+import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
+import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
+import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { DefaultTargetResolver, canonicalDigest, negotiateCapabilities } from '../src/execution/application/target-resolver.ts'
+import { WorkerSlots } from '../src/execution/application/slots.ts'
+import { CODEX_CAPABILITIES } from '../src/execution/providers/codex/adapter.ts'
+import { SettingsSchema, type Settings } from '../src/policy.ts'
+import { Store } from '../src/app/store.ts'
+import type { Ticket } from '../src/core/index.ts'
+import type {
+  AgentAdapter,
+  AgentOpenSpec,
+  AgentSession,
+  AttemptRef,
+  ExecutionCapabilities,
+  ExecutionCommand,
+  ExecutionTurn,
+  StartSpec,
+} from '../src/execution/contracts/hosted.ts'
+
+let dir: string
+beforeEach(() => {
+  dir = mkdtempSync(join(tmpdir(), 'hosted-phase-b-'))
+})
+afterEach(() => {
+  rmSync(dir, { recursive: true, force: true })
+})
+
+const makeTicket = (id: string, overrides: Partial<Ticket> = {}): Ticket => ({
+  id,
+  title: `Ticket ${id}`,
+  decisionId: 'dec-1',
+  mandate: {
+    strength: 'explicit',
+    policyVersion: 'v1',
+    basis: { via: 'addressed', sender: 'alice', addressed: 'mention' },
+    actor: { source: 'github', id: 'alice' },
+    scope: 'fix bug',
+  },
+  channels: [],
+  assignments: [{ id: `asg-${id}`, state: 'running', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:01Z' }],
+  inputs: [],
+  undelivered: [],
+  createdAt: '2026-01-01T00:00:00Z',
+  updatedAt: '2026-01-01T00:00:00Z',
+  origin: { triggerId: 'trig-1', triggerIds: ['trig-1'] },
+  execution: { name: `work-${id}`, directory: dir, assignment: 'Fix issue' },
+  ...overrides,
+})
+
+const makeRef = (ticketId: string, attemptId: string, fence = 1): AttemptRef => ({
+  scope: { profileId: 'default', ticketId, assignmentId: `asg-${ticketId}` },
+  runId: `run-${ticketId}`,
+  attemptId,
+  attemptNumber: fence,
+  fence,
+})
+
+describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, and config consistency', () => {
+  it('R07: drives a non-Codex custom adapter through HostedAgentDriver without touching HostedAgentDriver/Engine and rejects unsupported capabilities before open()', async () => {
+    const store = new Store(join(dir, 'r07.sqlite'))
+    mkdirSync(join(dir, '.git'), { recursive: true })
+    const customCaps: ExecutionCapabilities = {
+      inputModes: ['next-turn'],
+      inputEvidence: ['host-queued', 'process-started', 'turn-observed', 'consumed'],
+      resume: ['native-session'],
+      reattach: false,
+      cancellation: 'native-with-owned-work',
+      toolBridges: ['native-callback'],
+      images: [],
+      promptUpdate: 'next-turn',
+      background: 'none',
+      subagents: 'bounded',
+      usage: ['tokens'],
+    }
+    const openedSpecs: AgentOpenSpec[] = []
+    const submittedTurns: ExecutionTurn[] = []
+    let cancelledReason: string | undefined
+
+    const mockAdapter: AgentAdapter = {
+      describe: () => ({
+        id: 'mock-acp',
+        title: 'Mock ACP Agent',
+        adapterVersion: '0.1.0',
+        configSchemaVersion: 1,
+        configSchema: {},
+        connections: ['acp'],
+        capabilities: customCaps,
+      }),
+      probe: async rt => ({
+        runtimeId: rt.id,
+        state: 'available',
+        adapterVersion: '0.1.0',
+        configDigest: rt.configRevision,
+        authentication: 'known-valid',
+        capabilities: customCaps,
+        checkedAt: new Date().toISOString(),
+      }),
+      open: async (openSpec, services): Promise<AgentSession> => {
+        openedSpecs.push(openSpec)
+        return {
+          submit: async turn => {
+            submittedTurns.push(turn)
+            await services.emit({
+              localEventId: `turn-start-${turn.id}`,
+              payload: { kind: 'turn.started', turnId: turn.id },
+            })
+            await services.emit({
+              localEventId: `progress-${turn.id}`,
+              payload: { kind: 'progress', text: `Mock handled ${turn.id}`, turnId: turn.id },
+            })
+            await services.emit({
+              localEventId: `consumed-${turn.id}`,
+              payload: { kind: 'input.evidence', receipt: { turnId: turn.id, inputIds: turn.inputs.map(i => i.id), evidence: 'consumed', at: new Date().toISOString() } },
+            })
+            await services.emit({
+              localEventId: `ended-${turn.id}`,
+              payload: { kind: 'turn.ended', turnId: turn.id, status: 'completed' },
+            })
+            await services.emit({
+              localEventId: `idle-${turn.id}`,
+              payload: {
+                kind: 'attempt.status',
+                observation: {
+                  ref: openSpec.ref,
+                  nodeIncarnation: 'self',
+                  state: 'idle',
+                  ownedWork: 'confirmed-stopped',
+                  lastEventSeq: 0,
+                  conversation: { key: `conv-${openSpec.ref.scope.ticketId}`, providerId: 'mock-acp', nodeId: 'self', runtimeId: openSpec.runtime.id, continuity: 'native-session', nativeThreadId: 'mock-thread-1' },
+                },
+              },
+            })
+            return { turnId: turn.id, inputIds: turn.inputs.map(i => i.id), evidence: 'consumed', at: new Date().toISOString() }
+          },
+          cancel: async reason => {
+            cancelledReason = reason
+            return {
+              ref: openSpec.ref,
+              nodeIncarnation: 'self',
+              state: 'terminal',
+              ownedWork: 'confirmed-stopped',
+              lastEventSeq: 0,
+              exit: { kind: 'cancelled', at: new Date().toISOString(), error: { code: 'CANCELLED', message: reason, phase: 'stop', retryable: false } },
+            }
+          },
+          inspect: async () => ({
+            ref: openSpec.ref,
+            nodeIncarnation: 'self',
+            state: 'idle',
+            ownedWork: 'confirmed-stopped',
+            lastEventSeq: 0,
+            conversation: { key: `conv-${openSpec.ref.scope.ticketId}`, providerId: 'mock-acp', nodeId: 'self', runtimeId: openSpec.runtime.id, continuity: 'native-session', nativeThreadId: 'mock-thread-1' },
+          }),
+          close: async () => {},
+        }
+      },
+    }
+
+    const registry = new DefaultAgentRegistry()
+    registry.register(mockAdapter)
+    const reports: Array<{ ticketId: string; state: string; summary: string }> = []
+    const handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+    const toolService = new ControlToolService({
+      store, ledger: store.execution, executorToolsHost: { store, engine: {} } as never,
+      stateDir: dir, skillEnvFile: join(dir, 'missing.json'),
+      subprocess: { spawn: () => { throw new Error('unused') } }, lifetime: new AbortController().signal,
+    })
+    let driver!: HostedAgentDriver
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      verifyConfigRevision: true,
+      resolveRuntime: (id, spec) => ({
+        id, nodeId: 'self', providerId: 'mock-acp', connection: 'acp', installationRef: 'mock-bin',
+        configRevision: spec.target.configRevision, options: {},
+      }),
+      resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
+    })
+
+    const resolver = new DefaultTargetResolver({ registry })
+    store.triggers.save({ id: 'trig-mock', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'c1' }], actor: { source: 'dingtalk', id: 'alice' }, human: true, at: '2026-01-01T00:00:00Z', text: 'Run mock provider', meta: {} })
+    const tk = makeTicket('t-mock', {
+      assignments: [{ id: 'asg-mock', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+      origin: { triggerId: 'trig-mock', triggerIds: ['trig-mock'] },
+      inputs: [{ id: 'in-mock-1', kind: 'trigger', triggerId: 'trig-mock', at: '2026-01-01T00:00:00Z', human: true }],
+      undelivered: ['in-mock-1'],
+    })
+    store.tickets.save(tk)
+
+    driver = new HostedAgentDriver({
+      context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+      engine: {
+        assignmentStarted: (tid, aid) => {
+          const cur = store.tickets.get(tid)!
+          store.tickets.save({ ...cur, assignments: cur.assignments.map(a => a.id === aid ? { ...a, state: 'running', startedAt: new Date().toISOString() } : a) })
+        },
+        inputsDelivered: (tid, _aid, ids) => {
+          const cur = store.tickets.get(tid)!
+          store.tickets.save({ ...cur, undelivered: cur.undelivered.filter(x => !ids.includes(x)) })
+        },
+        inputsRead: () => {},
+        turnEnded: () => {},
+        deliveryFailed: () => {},
+        assignmentInterrupted: () => {},
+        report: (tid, rep) => { reports.push({ ticketId: tid, state: rep.state, summary: rep.summary }); return store.tickets.get(tid)! },
+      },
+      store,
+      effects: { handle: (k, fn) => { handlers.set(k, fn as never) }, enqueue: (k, key, payload) => { void handlers.get(k)?.(payload, key) } },
+      health: { get: () => undefined, set: () => {}, release: () => {} },
+      machine: { stateDir: dir },
+      lifetime: new AbortController().signal,
+      sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+      prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+      slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+      gateway: new LocalExecutionGateway(host),
+      registry,
+      targetResolver: resolver,
+      toolNamesForTicket: () => [],
+      closing: () => false,
+      paused: () => false,
+      environment: () => [],
+      sourceLink: async () => ({}),
+      repliedTo: () => undefined,
+    })
+
+    try {
+      driver.start(tk, tk.assignments[0]!)
+      await vi.waitFor(() => expect(reports.length).toBe(1), { timeout: 4000 })
+      expect(openedSpecs[0]?.spec.target.providerId).toBe('mock-acp')
+      expect(submittedTurns).toHaveLength(1)
+
+      // Deliver a second turn through the same non-Codex driver
+      store.triggers.save({ id: 'trig-mock-2', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'c1' }], actor: { source: 'dingtalk', id: 'alice' }, human: true, at: '2026-01-01T00:01:00Z', text: 'Second turn', meta: {} })
+      const curTk = store.tickets.get('t-mock')!
+      store.tickets.save({
+        ...curTk,
+        inputs: [...curTk.inputs, { id: 'in-mock-2', kind: 'trigger', triggerId: 'trig-mock-2', at: '2026-01-01T00:01:00Z', human: true }],
+        undelivered: ['in-mock-2'],
+      })
+      driver.deliver(store.tickets.get('t-mock')!, store.tickets.get('t-mock')!.assignments[0]!)
+      await vi.waitFor(() => expect(submittedTurns).toHaveLength(2), { timeout: 4000 })
+
+      const page = await driver.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't-mock')
+      expect(page.entries.some(e => e.role === 'user' && e.text.includes('Run mock provider'))).toBe(true)
+
+      // Cancel cleanly via durable hosted-cancel
+      driver.stop(store.tickets.get('t-mock')!, store.tickets.get('t-mock')!.assignments[0]!, 'done')
+      await vi.waitFor(() => expect(cancelledReason).toBe('done'), { timeout: 4000 })
+
+      // Capability negotiation rejections BEFORE open()
+      expect(negotiateCapabilities({
+        inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: true, requireOwnedCancellation: true, allowInternalSubagents: false,
+      }, customCaps)).toMatchObject({ ok: false, error: { code: 'CAPABILITY_UNSUPPORTED' } })
+
+      expect(negotiateCapabilities({
+        inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: false,
+      }, CODEX_CAPABILITIES)).toMatchObject({ ok: false, error: { code: 'CAPABILITY_UNSUPPORTED' } })
+
+      const strictDriver = new HostedAgentDriver({
+        context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+        engine: { assignmentStarted: () => {}, inputsDelivered: () => {}, inputsRead: () => {}, turnEnded: () => {}, deliveryFailed: () => {}, assignmentInterrupted: () => {}, report: (tid, rep) => { reports.push({ ticketId: tid, state: rep.state, summary: rep.summary }); return store.tickets.get(tid)! } },
+        store,
+        effects: { handle: () => {}, enqueue: () => {} },
+        health: { get: () => undefined, set: () => {}, release: () => {} },
+        machine: { stateDir: dir },
+        lifetime: new AbortController().signal,
+        sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+        prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+        slots: new WorkerSlots(() => [], () => 2),
+        gateway: new LocalExecutionGateway(host),
+        targetResolver: new DefaultTargetResolver({ registry, defaultRequirements: { requireImages: true } }),
+        toolNamesForTicket: () => [],
+        closing: () => false,
+        paused: () => false,
+        environment: () => [],
+        sourceLink: async () => ({}),
+        repliedTo: () => undefined,
+      })
+      const badTk = makeTicket('t-bad-cap', { assignments: [{ id: 'asg-bad-cap', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }] })
+      store.tickets.save(badTk)
+      const opensBefore = openedSpecs.length
+      strictDriver.start(badTk, badTk.assignments[0]!)
+      expect(reports.at(-1)).toMatchObject({ ticketId: 't-bad-cap', state: 'failed', summary: expect.stringContaining('image attachments') })
+      expect(openedSpecs).toHaveLength(opensBefore)
+
+      await driver.shutdown()
+      await strictDriver.shutdown()
+      await host.shutdown()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('R08: tracks accepted -> executing -> settled/unknown command states, enforces ordinal ordering, and avoids double execution on recovery', async () => {
+    const store = new Store(join(dir, 'r08.sqlite'))
+    let openCalls = 0
+    const mockAdapter: AgentAdapter = {
+      describe: () => ({ id: 'mock', title: 'Mock', adapterVersion: '1', configSchemaVersion: 1, configSchema: {}, connections: ['acp'] }),
+      probe: async rt => ({ runtimeId: rt.id, state: 'available', adapterVersion: '1', configDigest: rt.configRevision, authentication: 'known-valid', capabilities: CODEX_CAPABILITIES, checkedAt: '' }),
+      open: async openSpec => {
+        openCalls++
+        return {
+          submit: async turn => ({ turnId: turn.id, inputIds: [], evidence: 'consumed', at: '' }),
+          cancel: async () => ({ ref: openSpec.ref, nodeIncarnation: 'self', state: 'terminal', ownedWork: 'confirmed-stopped', lastEventSeq: 0 }),
+          inspect: async () => ({
+            ref: openSpec.ref,
+            nodeIncarnation: 'self',
+            state: 'idle',
+            ownedWork: 'confirmed-stopped',
+            lastEventSeq: 0,
+            conversation: { key: `conv-${openSpec.ref.scope.ticketId}`, providerId: 'mock-acp', nodeId: 'self', runtimeId: openSpec.runtime.id, continuity: 'native-session', nativeThreadId: 'mock-thread-1' },
+          }),
+          close: async () => {},
+        }
+      },
+    }
+    const registry = new DefaultAgentRegistry()
+    registry.register(mockAdapter)
+    const toolService = new ControlToolService({
+      store, ledger: store.execution, executorToolsHost: { store, engine: {} } as never,
+      stateDir: dir, skillEnvFile: join(dir, 'missing.json'),
+      subprocess: { spawn: () => { throw new Error('unused') } }, lifetime: new AbortController().signal,
+    })
+
+    const specFor = (ticketId: string): StartSpec => ({
+      target: { id: 'local-mock', placement: 'local', nodeId: 'self', providerId: 'mock', runtimeId: 'local-mock', configRevision: 'c1' },
+      effectiveConfigDigest: 'c1',
+      workspace: { nodeId: 'self', workspaceId: dir, directory: dir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+      brief: { title: 't', assignment: 'a', acceptanceCriteria: [], mandate: { digest: 'm', policyVersion: '1', strength: 'explicit', scope: 's' }, prompt: { revision: '0', digest: 'd', content: [] }, skills: [] },
+      requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: true },
+      negotiated: CODEX_CAPABILITIES,
+      tools: { bindingId: 'b1', toolNames: [], schemaRevision: 'v1' },
+      budget: { maxTurnMs: 5000 },
+      continuity: { kind: 'new', conversationKey: `conv-${ticketId}` },
+    })
+
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'mock', connection: 'acp', installationRef: 'x', configRevision: 'c1', options: {} }),
+      resolveBinding: () => undefined,
+    })
+
+    try {
+      const ref1 = makeRef('t-cmd-1', 'att-cmd-1', 1)
+      store.execution.saveRun({ runId: ref1.runId, scope: ref1.scope, target: specFor('t-cmd-1').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+      const startCmd: ExecutionCommand = {
+        version: 1, commandId: 'cmd-1', ordinal: 1, ref: ref1, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec: specFor('t-cmd-1'), initialTurn: { id: 'turn-1', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      }
+      await host.dispatch(startCmd)
+      expect(await host.getCommand('cmd-1')).toMatchObject({ status: 'settled' })
+      expect(openCalls).toBe(1)
+
+      // Out-of-order ordinal (<= 1) must be rejected before executing handler
+      const staleOrd = await host.dispatch({
+        version: 1, commandId: 'cmd-ord-conflict', ordinal: 1, ref: ref1, issuedAt: '2026-01-01T00:00:01Z',
+        kind: 'submit', turn: { id: 'turn-x', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      })
+      expect(staleOrd).toMatchObject({ state: 'rejected', error: { code: 'ORDINAL_CONFLICT' } })
+
+      // Crash window A: durably accepted command that never entered handler -> recovered & executed cleanly on fresh host
+      const refAccepted = makeRef('t-cmd-acc', 'att-cmd-acc', 1)
+      store.execution.saveRun({ runId: refAccepted.runId, scope: refAccepted.scope, target: specFor('t-cmd-acc').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+      const acceptedCmd: ExecutionCommand = {
+        version: 1, commandId: 'cmd-crash-accepted', ordinal: 1, ref: refAccepted, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec: specFor('t-cmd-acc'), initialTurn: { id: 'turn-a1', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      }
+      store.execution.recordCommand(acceptedCmd, 'digest-acc')
+      expect(store.execution.getCommandRecord('cmd-crash-accepted')?.status).toBe('accepted')
+
+      // Crash window B: command interrupted mid-executing -> transitions to unknown and NEVER blindly re-spawns
+      const refExec = makeRef('t-cmd-exec', 'att-cmd-exec', 1)
+      store.execution.saveRun({ runId: refExec.runId, scope: refExec.scope, target: specFor('t-cmd-exec').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+      const execCmd: ExecutionCommand = {
+        version: 1, commandId: 'cmd-crash-executing', ordinal: 1, ref: refExec, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec: specFor('t-cmd-exec'), initialTurn: { id: 'turn-e1', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      }
+      store.execution.recordCommand(execCmd, 'digest-exec')
+      expect(store.execution.markCommandExecuting('cmd-crash-executing')).toBe(true)
+
+      const freshHost = new AgentHost({
+        ledger: store.execution,
+        registry,
+        toolService,
+        resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'mock', connection: 'acp', installationRef: 'x', configRevision: 'c1', options: {} }),
+        resolveBinding: () => undefined,
+      })
+      const recovery = await freshHost.recoverCommands()
+      expect(recovery).toContainEqual({ commandId: 'cmd-crash-accepted', outcome: 'recovered' })
+      expect(recovery).toContainEqual({ commandId: 'cmd-crash-executing', outcome: 'unknown' })
+      expect(openCalls).toBe(2) // Only cmd-1 and cmd-crash-accepted opened; cmd-crash-executing did NOT blind-replay!
+      expect(await freshHost.getCommand('cmd-crash-accepted')).toMatchObject({ status: 'settled' })
+      expect(await freshHost.getCommand('cmd-crash-executing')).toMatchObject({ status: 'unknown' })
+      expect(store.execution.getAttempt('att-cmd-exec')?.observation.ownedWork).toBe('unknown')
+
+      await host.shutdown()
+      await freshHost.shutdown()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('R09: filters historical turn.ended events and drops delayed readEvents responses after watcher abort or fence change', async () => {
+    const store = new Store(join(dir, 'r09.sqlite'))
+    let resolveDelayedRead!: (page: any) => void
+    let readCall = 0
+    const ref1 = makeRef('t-r09', 'att-r09-1', 1)
+    store.execution.saveRun({ runId: ref1.runId, scope: ref1.scope, target: { id: 'local-codex', placement: 'local', nodeId: 'self', providerId: 'codex', runtimeId: 'local-codex', configRevision: 'r1' }, createdAt: '2026-01-01T00:00:00Z', configDigest: 'r1' })
+    store.execution.saveAttempt({ ...ref1, nodeIncarnation: 'self', createdAt: '2026-01-01T00:00:00Z', adapterVersion: '1', observation: { ref: ref1, nodeIncarnation: 'self', state: 'running', ownedWork: 'active', lastEventSeq: 0 } })
+    // Seed a historical turn-1 turn.ended followed by active turn-2 turn.started before watcher attaches from seq=0
+    store.execution.appendEvent(ref1, 'ev-1', { kind: 'turn.ended', turnId: 'turn-old', status: 'failed', error: { code: 'ERR', message: 'Historical failure', phase: 'observe', retryable: true } })
+    store.execution.appendEvent(ref1, 'ev-2', { kind: 'turn.started', turnId: 'turn-live' })
+
+    const tk = makeTicket('t-r09', {
+      assignments: [{ id: ref1.scope.assignmentId, state: 'running', createdAt: '2026-01-01T00:00:00Z' }],
+    })
+    store.tickets.save(tk)
+
+    const reportSpy = vi.fn(() => tk)
+    const turnEndedSpy = vi.fn()
+    const gateway = {
+      dispatch: vi.fn(async () => ({ commandId: 'x', ref: ref1, requestDigest: 'd', state: 'durably-accepted' as const, recordedAt: '' })),
+      inspect: vi.fn(async () => ({ ref: ref1, nodeIncarnation: 'self', state: 'running' as const, ownedWork: 'active' as const, lastEventSeq: 2 })),
+      reconcile: vi.fn(),
+      readTranscript: vi.fn(async () => ({ entries: [] })),
+      readEvents: vi.fn(async (_ref: AttemptRef, afterSeq: number) => {
+        readCall++
+        if (readCall === 1) {
+          // Replay historical turn-old ended + turn-live started
+          return store.execution.readEvents(ref1, afterSeq, 100)
+        }
+        return new Promise<any>(resolve => {
+          resolveDelayedRead = resolve
+        })
+      }),
+    }
+
+    const driver: HostedAgentDriver = new HostedAgentDriver({
+      context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+      engine: {
+        assignmentStarted: () => {}, inputsDelivered: () => {}, inputsRead: () => {},
+        turnEnded: turnEndedSpy, deliveryFailed: () => {}, assignmentInterrupted: () => {}, report: reportSpy,
+      },
+      store,
+      effects: { handle: () => {}, enqueue: () => {} },
+      health: { get: () => undefined, set: () => {}, release: () => {} },
+      machine: { stateDir: dir },
+      lifetime: new AbortController().signal,
+      sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+      prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+      slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+      gateway: gateway as never,
+      toolNamesForTicket: () => [],
+      closing: () => false,
+      paused: () => false,
+      environment: () => [],
+      sourceLink: async () => ({}),
+      repliedTo: () => undefined,
+    })
+
+    try {
+      // Attach watcher filtered specifically to turn-live from seq=0
+      ;(driver as any).runningTickets.add('t-r09')
+      ;(driver as any).startWatcher(ref1, ref1.scope.assignmentId, 0, 'turn-live')
+      await vi.waitFor(() => expect(readCall).toBeGreaterThanOrEqual(2), { timeout: 2000 })
+      // Historical turn-old ended must NOT have triggered turnEnded or failed report!
+      expect(turnEndedSpy).not.toHaveBeenCalled()
+      expect(reportSpy).not.toHaveBeenCalled()
+
+      // Supersede fence & abort watcher BEFORE the in-flight delayed readEvents resolves
+      store.execution.markAttemptCancelled(ref1, 'superseded')
+      driver.stop(tk, tk.assignments[0]!, 'superseded')
+      resolveDelayedRead({
+        ref: ref1,
+        firstAvailableSeq: 3,
+        throughSeq: 3,
+        hasMore: false,
+        events: [{
+          version: 1,
+          eventId: 'ev-late',
+          ref: ref1,
+          seq: 3,
+          occurredAt: '2026-01-01T00:00:05Z',
+          recordedAt: '2026-01-01T00:00:05Z',
+          payload: { kind: 'turn.ended', turnId: 'turn-live', status: 'failed', error: { code: 'LATE', message: 'Delayed old event', phase: 'observe', retryable: true } },
+        }],
+      })
+      await new Promise(r => setTimeout(r, 40))
+      expect(turnEndedSpy).not.toHaveBeenCalled()
+      expect(reportSpy).not.toHaveBeenCalled()
+      await driver.shutdown()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('R10: keeps Run, StartSpec, AgentRuntime, and effectiveConfigDigest synchronized when settings change before launch, and rejects drifted revisions on start', async () => {
+    const store = new Store(join(dir, 'r10.sqlite'))
+    mkdirSync(join(dir, '.git'), { recursive: true })
+    let liveSettings: Settings = SettingsSchema.parse({
+      executor: { driver: 'codex', codex: { model: 'o4-mini', reasoningEffort: 'low', sandbox: 'workspace-write' } },
+    })
+    store.settings = () => liveSettings
+
+    const opened: AgentOpenSpec[] = []
+    const mockCodex: AgentAdapter = {
+      describe: () => ({ id: 'codex', title: 'Codex', adapterVersion: '1', configSchemaVersion: 1, configSchema: {}, connections: ['exec-jsonl'], capabilities: CODEX_CAPABILITIES }),
+      probe: async rt => ({ runtimeId: rt.id, state: 'available', adapterVersion: '1', configDigest: rt.configRevision, authentication: 'known-valid', capabilities: CODEX_CAPABILITIES, checkedAt: '' }),
+      open: async (openSpec, services) => {
+        opened.push(openSpec)
+        return {
+          submit: async turn => {
+            await services.emit({ localEventId: `end-${turn.id}`, payload: { kind: 'turn.ended', turnId: turn.id, status: 'completed' } })
+            return { turnId: turn.id, inputIds: [], evidence: 'consumed', at: '' }
+          },
+          cancel: async () => ({ ref: openSpec.ref, nodeIncarnation: 'self', state: 'terminal', ownedWork: 'confirmed-stopped', lastEventSeq: 0 }),
+          inspect: async () => ({
+            ref: openSpec.ref,
+            nodeIncarnation: 'self',
+            state: 'idle',
+            ownedWork: 'confirmed-stopped',
+            lastEventSeq: 0,
+            conversation: { key: `conv-${openSpec.ref.scope.ticketId}`, providerId: 'mock-acp', nodeId: 'self', runtimeId: openSpec.runtime.id, continuity: 'native-session', nativeThreadId: 'mock-thread-1' },
+          }),
+          close: async () => {},
+        }
+      },
+    }
+
+    const registry = new DefaultAgentRegistry()
+    registry.register(mockCodex)
+    const toolService = new ControlToolService({
+      store, ledger: store.execution, executorToolsHost: { store, engine: {} } as never,
+      stateDir: dir, skillEnvFile: join(dir, 'missing.json'),
+      subprocess: { spawn: () => { throw new Error('unused') } }, lifetime: new AbortController().signal,
+    })
+
+    const reports: Array<{ ticketId: string; state: string; summary: string }> = []
+    const handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+    const queuedPayloads: Array<{ kind: string; key: string; payload: any }> = []
+    let autoFlush = false
+    let driver!: HostedAgentDriver
+
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      verifyConfigRevision: true,
+      resolveRuntime: runtimeId => {
+        const codex = liveSettings.executor.codex!
+        const publicOpts = { model: codex.model, reasoningEffort: codex.reasoningEffort, sandbox: codex.sandbox }
+        return {
+          id: runtimeId,
+          nodeId: 'self',
+          providerId: 'codex',
+          connection: 'exec-jsonl',
+          installationRef: 'fake-codex',
+          configRevision: canonicalDigest({ providerId: 'codex', runtimeId, options: publicOpts }),
+          options: { binary: 'fake-codex', ...publicOpts },
+        }
+      },
+      resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
+    })
+
+    driver = new HostedAgentDriver({
+      context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+      engine: {
+        assignmentStarted: (tid, aid) => {
+          const cur = store.tickets.get(tid)!
+          store.tickets.save({ ...cur, assignments: cur.assignments.map(a => a.id === aid ? { ...a, state: 'running', startedAt: new Date().toISOString() } : a) })
+        },
+        inputsDelivered: () => {},
+        inputsRead: () => {},
+        turnEnded: () => {},
+        deliveryFailed: () => {},
+        assignmentInterrupted: () => {},
+        report: (tid, rep) => { reports.push({ ticketId: tid, state: rep.state, summary: rep.summary }); return store.tickets.get(tid)! },
+      },
+      store,
+      effects: {
+        handle: (k, fn) => { handlers.set(k, fn as never) },
+        enqueue: (kind, key, payload) => {
+          if (autoFlush) void handlers.get(kind)?.(payload, key)
+          else queuedPayloads.push({ kind, key, payload })
+        },
+      },
+      health: { get: () => undefined, set: () => {}, release: () => {} },
+      machine: { stateDir: dir },
+      lifetime: new AbortController().signal,
+      sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+      prompts: { current: () => ({ revision: 1, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => 'prompt-v1', skills: () => [] },
+      slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+      gateway: new LocalExecutionGateway(host),
+      registry,
+      toolNamesForTicket: () => [],
+      closing: () => false,
+      paused: () => false,
+      environment: () => [],
+      sourceLink: async () => ({}),
+      repliedTo: () => undefined,
+    })
+
+    try {
+      const tk = makeTicket('t-r10', { assignments: [{ id: 'asg-r10', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }] })
+      store.tickets.save(tk)
+      driver.start(tk, tk.assignments[0]!)
+      const initialRun = store.execution.getRunByAssignment('asg-r10')!
+      expect(initialRun).toBeDefined()
+
+      // Settings change between start/prepare and launchQueued execution
+      liveSettings = SettingsSchema.parse({
+        executor: { driver: 'codex', codex: { model: 'gpt-5', reasoningEffort: 'high', sandbox: 'read-only' } },
+      })
+      autoFlush = true
+      for (const item of queuedPayloads.splice(0)) {
+        await handlers.get(item.kind)?.(item.payload, item.key)
+      }
+
+      await vi.waitFor(() => expect(opened.length).toBe(1), { timeout: 3000 })
+      const updatedRun = store.execution.getRunByAssignment('asg-r10')!
+      expect(updatedRun.configDigest).not.toBe(initialRun.configDigest)
+      expect(opened[0]!.spec.target.configRevision).toBe(updatedRun.target.configRevision)
+      expect(opened[0]!.runtime.configRevision).toBe(opened[0]!.spec.target.configRevision)
+      expect(opened[0]!.runtime.options).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high', sandbox: 'read-only' })
+
+      // Also verify direct gateway dispatch rejects stale target.configRevision vs live runtime.configRevision
+      const refMismatch = makeRef('t-r10-mismatch', 'att-r10-mismatch', 1)
+      store.execution.saveRun({ runId: refMismatch.runId, scope: refMismatch.scope, target: updatedRun.target, createdAt: '2026-01-01T00:00:00Z', configDigest: updatedRun.configDigest })
+      await host.dispatch({
+        version: 1,
+        commandId: 'cmd-mismatch',
+        ordinal: 1,
+        ref: refMismatch,
+        issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start',
+        spec: { ...opened[0]!.spec, target: { ...opened[0]!.spec.target, configRevision: 'outdated-rev' } },
+        initialTurn: { id: 't-m', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      })
+      const misAttempt = store.execution.getAttempt('att-r10-mismatch')!
+      expect(misAttempt.observation.state).toBe('terminal')
+      expect(misAttempt.observation.exit?.error?.code).toBe('CONFIG_MISMATCH')
+      expect(opened).toHaveLength(1)
+
+      await driver.shutdown()
+      await host.shutdown()
+    } finally {
+      store.close()
+    }
+  })
+})

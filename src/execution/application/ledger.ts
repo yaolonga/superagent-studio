@@ -8,7 +8,9 @@ import type { DatabaseSync } from 'node:sqlite'
 import type {
   AttemptObservation,
   AttemptRef,
+  CommandExecutionStatus,
   CommandReceipt,
+  CommandRecord,
   ControlCompletionReceipt,
   ControlRequest,
   ControlResponse,
@@ -109,8 +111,12 @@ export class ExecutionLedgerStore {
         kind TEXT NOT NULL,
         ordinal INTEGER NOT NULL,
         request_digest TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'settled',
         receipt_json TEXT NOT NULL,
-        recorded_at TEXT NOT NULL
+        command_json TEXT,
+        error_json TEXT,
+        recorded_at TEXT NOT NULL,
+        updated_at TEXT
       );
       CREATE INDEX IF NOT EXISTS execution_command_attempt ON execution_command(attempt_id, ordinal);
 
@@ -153,6 +159,11 @@ export class ExecutionLedgerStore {
     if (!cols.includes('request_digest')) {
       this.db.exec('ALTER TABLE execution_control_call ADD COLUMN request_digest TEXT')
     }
+    const cmdCols = (this.db.prepare('PRAGMA table_info(execution_command)').all() as Array<{ name: string }>).map(c => c.name)
+    if (!cmdCols.includes('status')) this.db.exec("ALTER TABLE execution_command ADD COLUMN status TEXT NOT NULL DEFAULT 'settled'")
+    if (!cmdCols.includes('command_json')) this.db.exec('ALTER TABLE execution_command ADD COLUMN command_json TEXT')
+    if (!cmdCols.includes('error_json')) this.db.exec('ALTER TABLE execution_command ADD COLUMN error_json TEXT')
+    if (!cmdCols.includes('updated_at')) this.db.exec('ALTER TABLE execution_command ADD COLUMN updated_at TEXT')
   }
 
   saveRun(run: ExecutionRun): void {
@@ -203,6 +214,14 @@ export class ExecutionLedgerStore {
 
   updateRunConversation(runId: string, conversation: ConversationRef): void {
     this.db.prepare('UPDATE execution_run SET conversation_json = ? WHERE run_id = ?').run(JSON.stringify(conversation), runId)
+  }
+
+  updateRunConfig(runId: string, target: ExecutionRun['target'], configDigest: Digest): void {
+    this.db.prepare('UPDATE execution_run SET target_json = ?, config_digest = ? WHERE run_id = ?').run(
+      JSON.stringify(target),
+      configDigest,
+      runId,
+    )
   }
 
   /** Computes the next strictly monotonic attemptNumber and fence for `ticketId`. */
@@ -298,27 +317,75 @@ export class ExecutionLedgerStore {
 
   /** Validates whether `ref` holds current, non-cancelled ownership for the ticket. */
   isCurrentAttempt(ref: AttemptRef): boolean {
+    if (!this.isCurrentFence(ref)) return false
+    const attempt = this.getAttempt(ref.attemptId)
+    return !attempt || (attempt.fence === ref.fence && attempt.observation.state !== 'terminal')
+  }
+
+  /** Validates whether `ref` still belongs to the latest non-cancelled fence (even after transitioning to `terminal`). */
+  isCurrentFence(ref: AttemptRef): boolean {
     const row = this.db.prepare('SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?').get(ref.scope.ticketId) as { max_fence: number }
     if (ref.fence < row.max_fence) return false
     const attempt = this.getAttempt(ref.attemptId)
     if (attempt?.cancelled) return false
-    return !attempt || (attempt.fence === ref.fence && attempt.observation.state !== 'terminal')
+    return !attempt || attempt.fence === ref.fence
+  }
+
+  /** Computes the next strictly monotonic command ordinal for `attemptId` (excluding sentinel cancel ordinals). */
+  nextCommandOrdinal(attemptId: string): number {
+    const row = this.db.prepare(
+      "SELECT COALESCE(MAX(ordinal), 0) AS max_ord FROM execution_command WHERE attempt_id = ? AND status != 'rejected' AND kind != 'cancel'",
+    ).get(attemptId) as { max_ord: number }
+    return row.max_ord + 1
+  }
+
+  private rowToCommandRecord(row: Record<string, unknown>): CommandRecord {
+    return {
+      commandId: String(row.command_id),
+      attemptId: String(row.attempt_id),
+      kind: String(row.kind) as ExecutionCommand['kind'],
+      ordinal: Number(row.ordinal),
+      requestDigest: String(row.request_digest),
+      status: (row.status ? String(row.status) : 'settled') as CommandExecutionStatus,
+      receipt: JSON.parse(String(row.receipt_json)) as CommandReceipt,
+      ...(row.command_json ? { command: JSON.parse(String(row.command_json)) as ExecutionCommand } : {}),
+      ...(row.error_json ? { error: JSON.parse(String(row.error_json)) as ExecutionError } : {}),
+      recordedAt: String(row.recorded_at),
+      updatedAt: String(row.updated_at ?? row.recorded_at),
+    }
+  }
+
+  getCommandRecord(commandId: string): CommandRecord | undefined {
+    const row = this.db.prepare('SELECT * FROM execution_command WHERE command_id = ?').get(commandId) as Record<string, unknown> | undefined
+    return row ? this.rowToCommandRecord(row) : undefined
+  }
+
+  listRecoverableCommands(): CommandRecord[] {
+    const rows = this.db.prepare(
+      "SELECT * FROM execution_command WHERE status IN ('accepted', 'unknown') ORDER BY recorded_at ASC, ordinal ASC",
+    ).all() as Record<string, unknown>[]
+    return rows.map(row => this.rowToCommandRecord(row))
   }
 
   /**
    * Durably records a command by `commandId`.
-   * Replaying the same `commandId` with the same `requestDigest` returns `{ duplicate: true, receipt }`.
-   * Replaying with a different digest, sending against a stale fence, or starting/submitting after a cancel tombstone returns a rejected receipt.
+   * Replaying the same `commandId` with the same `requestDigest` returns `{ duplicate: true, receipt, status, command }`.
+   * Replaying with a different digest, sending against a stale fence, out-of-order ordinal, or starting/submitting after a cancel tombstone returns a rejected receipt.
    */
-  recordCommand(command: ExecutionCommand, requestDigest: Digest): { duplicate: boolean; receipt: CommandReceipt } {
-    const existing = this.db.prepare('SELECT request_digest, receipt_json FROM execution_command WHERE command_id = ?')
-      .get(command.commandId) as { request_digest: string; receipt_json: string } | undefined
+  recordCommand(command: ExecutionCommand, requestDigest: Digest): {
+    duplicate: boolean
+    status: CommandExecutionStatus
+    receipt: CommandReceipt
+    command?: ExecutionCommand
+  } {
+    const existing = this.getCommandRecord(command.commandId)
     if (existing) {
-      if (existing.request_digest === requestDigest) {
-        return { duplicate: true, receipt: JSON.parse(existing.receipt_json) as CommandReceipt }
+      if (existing.requestDigest === requestDigest) {
+        return { duplicate: true, status: existing.status, receipt: existing.receipt, command: existing.command }
       }
       return {
         duplicate: false,
+        status: 'rejected',
         receipt: {
           commandId: command.commandId,
           ref: command.ref,
@@ -332,6 +399,9 @@ export class ExecutionLedgerStore {
     const attempt = this.getAttempt(command.ref.attemptId)
     const maxRow = this.db.prepare('SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?')
       .get(command.ref.scope.ticketId) as { max_fence: number }
+    const maxOrdRow = this.db.prepare(
+      "SELECT COALESCE(MAX(ordinal), 0) AS max_ord FROM execution_command WHERE attempt_id = ? AND status != 'rejected' AND kind != 'cancel'",
+    ).get(command.ref.attemptId) as { max_ord: number }
 
     let rejected: ExecutionError | undefined
     if (command.ref.fence < maxRow.max_fence) {
@@ -340,22 +410,73 @@ export class ExecutionLedgerStore {
       rejected = executionError('ATTEMPT_CANCELLED', 'Attempt already cancelled by tombstone', command.kind === 'submit' ? 'input' : 'start')
     } else if (command.kind === 'submit' && (!attempt || attempt.observation.state === 'terminal')) {
       rejected = executionError('ATTEMPT_TERMINAL', 'Cannot submit turn to missing or terminal attempt', 'input')
+    } else if (command.kind !== 'cancel' && command.ordinal <= maxOrdRow.max_ord) {
+      rejected = executionError('ORDINAL_CONFLICT', `Command ordinal ${command.ordinal} must exceed prior ${maxOrdRow.max_ord}`, command.kind === 'submit' ? 'input' : 'start')
     }
 
     if (command.kind === 'cancel' && !rejected) {
       this.markAttemptCancelled(command.ref, command.reason)
     }
 
+    const now = nowIso()
     const receipt: CommandReceipt = rejected
       ? { commandId: command.commandId, ref: command.ref, requestDigest, state: 'rejected', error: rejected }
-      : { commandId: command.commandId, ref: command.ref, requestDigest, state: 'durably-accepted', recordedAt: nowIso() }
+      : { commandId: command.commandId, ref: command.ref, requestDigest, state: 'durably-accepted', recordedAt: now }
+    const status: CommandExecutionStatus = rejected ? 'rejected' : 'accepted'
 
     this.db.prepare(`
-      INSERT INTO execution_command (command_id, attempt_id, kind, ordinal, request_digest, receipt_json, recorded_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(command.commandId, command.ref.attemptId, command.kind, command.ordinal, requestDigest, JSON.stringify(receipt), nowIso())
+      INSERT INTO execution_command (command_id, attempt_id, kind, ordinal, request_digest, status, receipt_json, command_json, error_json, recorded_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(
+      command.commandId,
+      command.ref.attemptId,
+      command.kind,
+      command.ordinal,
+      requestDigest,
+      status,
+      JSON.stringify(receipt),
+      JSON.stringify(command),
+      rejected ? JSON.stringify(rejected) : null,
+      now,
+      now,
+    )
 
-    return { duplicate: false, receipt }
+    return { duplicate: false, status, receipt, command }
+  }
+
+  markCommandExecuting(commandId: string): boolean {
+    const res = this.db.prepare(
+      "UPDATE execution_command SET status = 'executing', updated_at = ? WHERE command_id = ? AND status = 'accepted'",
+    ).run(nowIso(), commandId)
+    return res.changes > 0
+  }
+
+  settleCommand(commandId: string): void {
+    this.db.prepare(
+      "UPDATE execution_command SET status = 'settled', error_json = NULL, updated_at = ? WHERE command_id = ?",
+    ).run(nowIso(), commandId)
+  }
+
+  failCommand(commandId: string, error: ExecutionError): void {
+    this.db.prepare(
+      "UPDATE execution_command SET status = 'failed', error_json = ?, updated_at = ? WHERE command_id = ?",
+    ).run(JSON.stringify(error), nowIso(), commandId)
+  }
+
+  markCommandUnknown(commandId: string, error?: ExecutionError): void {
+    this.db.prepare(
+      "UPDATE execution_command SET status = 'unknown', error_json = COALESCE(?, error_json), updated_at = ? WHERE command_id = ?",
+    ).run(error ? JSON.stringify(error) : null, nowIso(), commandId)
+  }
+
+  markExecutingCommandsUnknown(): number {
+    const res = this.db.prepare(
+      "UPDATE execution_command SET status = 'unknown', error_json = COALESCE(error_json, ?), updated_at = ? WHERE status = 'executing'",
+    ).run(
+      JSON.stringify(executionError('COMMAND_INTERRUPTED', 'Host terminated while command was executing', 'recover', true)),
+      nowIso(),
+    )
+    return Number(res.changes ?? 0)
   }
 
   appendEvent(ref: AttemptRef, eventId: string, payload: ExecutionEventPayload, occurredAt = nowIso(), nativeEventId?: string): ExecutionEvent {

@@ -148,6 +148,7 @@ export class CodexAdapter implements AgentAdapter {
         },
       },
       connections: ['exec-jsonl'],
+      capabilities: CODEX_CAPABILITIES,
     }
   }
 

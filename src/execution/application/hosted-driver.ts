@@ -18,15 +18,16 @@ import { resultRelay } from '../../app/notices.ts'
 import type { Sessions } from '../../app/sessions.ts'
 import type { HealthEntry } from '../../infra/health.ts'
 import { ensureWorkspace } from '../../executor/workspace.ts'
-import { CODEX_CAPABILITIES } from '../providers/codex/adapter.ts'
 import type { AcceptedOutcome } from './execution-service.ts'
 import { withWorkspaceLock } from './cleanup.ts'
 import { ExecutionLedgerStore } from './ledger.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchOf, capped, inputMessage, inputResource, triggerMessage } from './messages.ts'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
+import { DefaultTargetResolver, canonicalDigest, type ResolvedTargetPlan, type TargetResolver } from './target-resolver.ts'
 import type { WorkerSlots } from './slots.ts'
 import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort, PromptBinding, TranscriptEntry, TranscriptPage } from '../contracts/index.ts'
 import type {
+  AgentRegistry,
   AttemptRef,
   ConversationRef,
   ExecutionCommand,
@@ -41,7 +42,7 @@ import type {
 } from '../contracts/hosted.ts'
 
 const nowIso = (): string => new Date().toISOString()
-const digestOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
+const digestOf = canonicalDigest
 
 export interface HostedAgentDriverHost {
   readonly context: Context
@@ -58,6 +59,8 @@ export interface HostedAgentDriverHost {
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
   readonly slots: WorkerSlots
   readonly gateway: ExecutionGateway
+  readonly registry?: Pick<AgentRegistry, 'list'>
+  readonly targetResolver?: TargetResolver
   readonly toolNamesForTicket: (ticket: Ticket) => string[]
   readonly transientBackoffMs?: number
   resolveAttachments?(ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal): Promise<Array<{ kind: 'image' | 'file'; path: string; name: string }>>
@@ -83,8 +86,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   private readonly transientTries = new Map<string, number>()
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly modelRetries = new Map<string, { attempt: number; delayMs: number; at: string; error: string }>()
+  private readonly targetResolver: TargetResolver
 
   constructor(private readonly host: HostedAgentDriverHost) {
+    this.targetResolver = host.targetResolver ?? new DefaultTargetResolver({ registry: host.registry })
     host.effects.handle('hosted-launch', payload => this.launchQueued(payload), {
       limit: () => host.paused() ? 0 : host.slots.launches(),
       retry: [5000, 300_000],
@@ -266,14 +271,21 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   start(ticket: Ticket, assignment: Assignment): void {
     const ledger: ExecutionLedgerStore = this.host.store.execution
     if (!ledger.getRunByAssignment(assignment.id)) {
-      const target = this.targetFor(this.host.store.settings())
       const priorRun = ledger.listRunsForTicket(ticket.id).at(-1)
+      const priorTarget = priorRun?.conversation?.nativeThreadId ? priorRun.target : undefined
+      const resolved = this.resolvePlan(ticket, priorTarget)
+      if (!resolved.ok) {
+        if (liveTicket(ticket)) {
+          this.host.engine.report(ticket.id, { state: 'failed', summary: resolved.error.message })
+        }
+        return
+      }
       ledger.saveRun({
         runId: `run-${randomUUID().slice(0, 12)}`,
         scope: { profileId: 'default', ticketId: ticket.id, assignmentId: assignment.id },
-        target,
+        target: resolved.plan.target,
         createdAt: nowIso(),
-        configDigest: target.configRevision,
+        configDigest: resolved.plan.effectiveConfigDigest,
         ...(priorRun?.conversation ? { conversation: priorRun.conversation } : {}),
       })
     }
@@ -377,6 +389,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   resume(): void {
     this.host.store.execution.markPendingControlCallsUnknown()
+    this.host.store.execution.markExecutingCommandsUnknown()
     for (const ticket of this.host.store.tickets.open()) {
       for (const att of this.host.store.execution.listAttemptsForTicket(ticket.id)) {
         const events = this.host.store.execution.readEvents(att, 0, 500).events
@@ -523,17 +536,31 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     this.retryTimers.delete(assignmentId)
   }
 
-  private targetFor(settings: Settings): ExecutionTarget {
-    const codex = settings.executor.codex
-    const rev = digestOf(codex ?? { model: '', sandbox: 'workspace-write' })
-    return {
-      id: 'local-codex',
-      placement: 'local',
-      nodeId: 'self',
-      providerId: 'codex',
-      runtimeId: 'local-codex',
-      configRevision: rev,
-    }
+  private resolvePlan(ticket: Ticket, priorTarget?: ExecutionTarget): (
+    | { ok: true; plan: ResolvedTargetPlan; promptRevision: string; promptText: string; promptDigest: string; skills: Array<{ name: string; revision: string; content: Array<{ kind: 'text'; text: string }> }> }
+    | { ok: false; error: { code: string; message: string } }
+  ) {
+    const settings = this.host.store.settings()
+    const version = this.host.prompts.current()
+    const promptRevision = String(version.revision)
+    const promptText = this.host.prompts.compose(version.config, 'worker', this.host.environment(ticket))
+    const skills = this.host.prompts.skills(version.config).map(([name, content]) => ({
+      name,
+      revision: promptRevision,
+      content: [{ kind: 'text' as const, text: content }],
+    }))
+    const promptDigest = digestOf(promptText)
+    const skillsDigest = digestOf(skills)
+    const resolved = this.targetResolver.resolve({
+      settings,
+      ticket,
+      promptRevision,
+      promptDigest,
+      skillsDigest,
+      ...(priorTarget ? { priorTarget } : {}),
+    })
+    if (!resolved.ok) return { ok: false, error: resolved.error }
+    return { ok: true, plan: resolved.plan, promptRevision, promptText, promptDigest, skills }
   }
 
   private async formatInputs(ticket: Ticket, inputs: Ticket['inputs'], signal?: AbortSignal): Promise<ExecutionInput[]> {
@@ -638,19 +665,29 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
       const ledger: ExecutionLedgerStore = this.host.store.execution
       let run: ExecutionRun | undefined = ledger.getRunByAssignment(assignmentId)
-      const settings = this.host.store.settings()
-      const target = this.targetFor(settings)
       const priorRun = ledger.listRunsForTicket(ticketId).at(-1)
+      const existingConversation = run?.conversation ?? priorRun?.conversation
+      const pinnedTarget = existingConversation?.nativeThreadId ? (run?.target ?? priorRun?.target) : undefined
+      const resolved = this.resolvePlan(latest, pinnedTarget)
+      if (!resolved.ok) {
+        this.runningTickets.delete(ticketId)
+        this.host.engine.report(ticketId, { state: 'failed', summary: resolved.error.message })
+        return
+      }
+      const { plan, promptRevision, promptText, promptDigest, skills } = resolved
       if (!run) {
         run = {
           runId: `run-${randomUUID().slice(0, 12)}`,
           scope: { profileId: 'default', ticketId, assignmentId },
-          target,
+          target: plan.target,
           createdAt: nowIso(),
-          configDigest: target.configRevision,
+          configDigest: plan.effectiveConfigDigest,
           ...(priorRun?.conversation ? { conversation: priorRun.conversation } : {}),
         }
         ledger.saveRun(run)
+      } else if (run.configDigest !== plan.effectiveConfigDigest || JSON.stringify(run.target) !== JSON.stringify(plan.target)) {
+        ledger.updateRunConfig(run.runId, plan.target, plan.effectiveConfigDigest)
+        run = { ...run, target: plan.target, configDigest: plan.effectiveConfigDigest }
       }
 
       const { attemptNumber, fence } = ledger.nextAttemptNumbers(ticketId)
@@ -662,8 +699,6 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         fence,
       }
 
-      const version = this.host.prompts.current()
-      const promptText = this.host.prompts.compose(version.config, 'worker', this.host.environment(latest))
       const toolNames = this.host.toolNamesForTicket(latest)
       const binding: ToolBinding = {
         bindingId: `bind-${ref.attemptId}`,
@@ -671,7 +706,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         schemaRevision: 'v1',
       }
       this.bindingsByAttempt.set(ref.attemptId, binding)
-      this.promptRevisions.set(ref.attemptId, String(version.revision))
+      this.promptRevisions.set(ref.attemptId, promptRevision)
 
       const continuity: StartSpec['continuity'] = run.conversation?.nativeThreadId
         ? { kind: 'resume', conversation: run.conversation }
@@ -679,8 +714,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
       const repoOrigin = executionRepository(this.host.deployment)
       const spec: StartSpec = {
-        target,
-        effectiveConfigDigest: target.configRevision,
+        target: plan.target,
+        effectiveConfigDigest: plan.effectiveConfigDigest,
+        runtimeOptions: plan.runtimeOptions,
         workspace: {
           nodeId: 'self',
           workspaceId: dir,
@@ -698,22 +734,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
             strength: latest.mandate.strength,
             scope: latest.mandate.scope,
           },
-          prompt: { revision: String(version.revision), digest: digestOf(promptText), content: [{ kind: 'text', text: promptText }] },
-          skills: this.host.prompts.skills(version.config).map(([name, content]) => ({
-            name, revision: String(version.revision), content: [{ kind: 'text', text: content }],
-          })),
+          prompt: { revision: promptRevision, digest: promptDigest, content: [{ kind: 'text', text: promptText }] },
+          skills,
         },
-        requirements: {
-          inputMode: 'next-turn',
-          resume: 'native-session',
-          requireConsumedEvidence: false,
-          requireImages: false,
-          requireOwnedCancellation: true,
-          allowInternalSubagents: false,
-        },
-        negotiated: CODEX_CAPABILITIES,
+        requirements: plan.requirements,
+        negotiated: plan.negotiated,
         tools: binding,
-        budget: { maxTurnMs: 600_000 },
+        budget: plan.budget,
         continuity,
       }
 
@@ -786,7 +813,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const receipt = await this.host.gateway.dispatch({
         version: 1,
         commandId: `start:${ref.attemptId}`,
-        ordinal: 1,
+        ordinal: ledger.nextCommandOrdinal(ref.attemptId),
         ref,
         issuedAt: nowIso(),
         kind: 'start',
@@ -804,7 +831,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       if (pendingInputs.length) {
         this.host.engine.inputsDelivered(ticketId, assignmentId, pendingInputs.map(i => i.id))
       }
-      this.startWatcher(ref, assignmentId, 0)
+      this.startWatcher(ref, assignmentId, 0, initialTurn.id)
     } catch (error) {
       this.runningTickets.delete(ticketId)
       if (error instanceof Later) throw error
@@ -873,7 +900,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const receipt = await this.host.gateway.dispatch({
         version: 1,
         commandId: `submit:${attempt.attemptId}:${turn.id}`,
-        ordinal: attempt.observation.lastEventSeq + 1,
+        ordinal: this.host.store.execution.nextCommandOrdinal(attempt.attemptId),
         ref: attempt,
         issuedAt: nowIso(),
         kind: 'submit',
@@ -886,7 +913,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       }
       if (contextUpdate) this.promptRevisions.set(attempt.attemptId, String(currentPrompt.revision))
       this.host.engine.inputsDelivered(ticketId, assignment.id, pending.map(i => i.id))
-      this.startWatcher(attempt, assignment.id, obs.lastEventSeq)
+      this.startWatcher(attempt, assignment.id, obs.lastEventSeq, turn.id)
     } catch (error) {
       this.runningTickets.delete(ticketId)
       throw error
@@ -915,7 +942,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     }
   }
 
-  private startWatcher(ref: AttemptRef, assignmentId: string, startAfterSeq: number): void {
+  private startWatcher(ref: AttemptRef, assignmentId: string, startAfterSeq: number, expectedTurnId?: string): void {
     const ticketId = ref.scope.ticketId
     this.watchers.get(ticketId)?.abort()
     const controller = new AbortController()
@@ -925,9 +952,19 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     let afterSeq = startAfterSeq
     let candidateText = ''
 
+    const stillOwnsWatch = (): boolean => {
+      if (signal.aborted || this.host.closing()) return false
+      if (this.watchers.get(ticketId) !== controller) return false
+      if (!this.host.store.execution.isCurrentFence(ref)) return false
+      const current = this.host.store.tickets.get(ticketId)
+      const latestAsg = current ? latestAssignment(current) : undefined
+      return Boolean(current && liveTicket(current) && latestAsg?.id === assignmentId && latestAsg.state !== 'ended')
+    }
+
     void (async () => {
-      while (!signal.aborted && !this.host.closing()) {
+      while (stillOwnsWatch()) {
         const page = await this.host.gateway.readEvents(ref, afterSeq, 100)
+        if (!stillOwnsWatch()) break
         afterSeq = page.throughSeq
         let finished = false
         let failedMsg: string | undefined
@@ -935,11 +972,19 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         this.syncObservedInputsRead(ticketId, page.events)
 
         for (const ev of page.events) {
-          if (ev.payload.kind === 'result.candidate') {
-            candidateText = ev.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
+          if (ev.payload.kind === 'turn.started' && !expectedTurnId) {
+            finished = false
+            failedMsg = undefined
+            candidateText = ''
+          } else if (ev.payload.kind === 'result.candidate') {
+            if (!expectedTurnId || ev.payload.turnId === expectedTurnId) {
+              candidateText = ev.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
+            }
           } else if (ev.payload.kind === 'turn.ended') {
-            finished = true
-            if (ev.payload.status === 'failed') failedMsg = ev.payload.error?.message || 'Codex turn failed'
+            if (!expectedTurnId || ev.payload.turnId === expectedTurnId) {
+              finished = true
+              if (ev.payload.status === 'failed') failedMsg = ev.payload.error?.message || 'Hosted execution turn failed'
+            }
           } else if (ev.payload.kind === 'attempt.terminal') {
             finished = true
             const exit = ev.payload.observation.exit
@@ -950,22 +995,26 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         }
 
         if (finished) {
+          if (!stillOwnsWatch()) break
           this.runningTickets.delete(ticketId)
           this.host.slots.free(ticketId)
 
           const current = this.host.store.tickets.get(ticketId)
-          if (current && liveTicket(current)) {
-            const report = runningAssignment(current)?.report
+          const latestAsg = current ? latestAssignment(current) : undefined
+          if (current && liveTicket(current) && latestAsg?.id === assignmentId && latestAsg.state !== 'ended') {
+            const report = latestAsg.report
             const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
             if (!handedOff && failedMsg && transient(failedMsg)) {
               const tries = (this.transientTries.get(assignmentId) ?? 0) + 1
               const obs = await this.host.gateway.inspect(ref)
+              if (!stillOwnsWatch()) break
               if (tries <= TRANSIENT_TRIES && obs.conversation?.nativeThreadId && obs.state === 'idle' && !this.host.closing()) {
                 this.transientTries.set(assignmentId, tries)
                 this.scheduleTransientRetry(ref, assignmentId, page.throughSeq, failedMsg, tries)
                 break
               }
             }
+            if (!stillOwnsWatch()) break
             this.transientTries.delete(assignmentId)
             this.modelRetries.delete(ticketId)
             this.host.engine.turnEnded(ticketId, assignmentId)
@@ -1042,7 +1091,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         void this.host.gateway.dispatch({
           version: 1,
           commandId: `retry:${ref.attemptId}:${tries}`,
-          ordinal: afterSeq + tries,
+          ordinal: this.host.store.execution.nextCommandOrdinal(ref.attemptId),
           ref,
           issuedAt: nowIso(),
           kind: 'submit',
@@ -1055,7 +1104,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
             this.failTransient(ticketId, assignmentId, receipt.error.message)
             return
           }
-          this.startWatcher(ref, assignmentId, afterSeq)
+          this.startWatcher(ref, assignmentId, afterSeq, turn.id)
         }).catch(err => {
           this.runningTickets.delete(ticketId)
           this.host.slots.free(ticketId)

@@ -194,8 +194,8 @@ export class Engine {
    * which its model reads them: a report or the end of a turn after that counts them as read at the ticket's end.
    * @throws UserError when the ticket is unknown.
    */
-  inputsRead(ticketId: string, inputIds: string[]): void {
-    this.repo.atomic(() => { this.assignments.read(ticketId, inputIds) })
+  inputsRead(ticketId: string, inputIds: string[], at?: string): void {
+    this.repo.atomic(() => { this.assignments.read(ticketId, inputIds, at) })
   }
   /** The Executor's fact that a turn of the worker of the Assignment that runs the ticket ended, after a report too. */
   turnEnded(ticketId: string, assignmentId: string): void {

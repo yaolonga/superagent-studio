@@ -62,6 +62,10 @@ export class AgentHost implements ExecutionGateway {
             observation = { ...payload.observation, lastEventSeq: event.seq }
           } else if (payload.kind === 'attempt.terminal') {
             observation = { ...payload.observation, lastEventSeq: event.seq, state: 'terminal' }
+          } else if (payload.kind === 'input.evidence') {
+            for (const inputId of payload.receipt.inputIds) {
+              ledger.recordInput(ref.scope.ticketId, inputId, 0, payload.receipt.turnId, payload.receipt.evidence, payload.receipt.nativeMessageIds?.[0])
+            }
           }
           ledger.updateAttemptObservation(ref.attemptId, observation)
         }

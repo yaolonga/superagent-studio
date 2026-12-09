@@ -1,6 +1,6 @@
 /** What the Executor and its workers report about the Assignments that run tickets. */
 import { UserError } from './errors.ts'
-import { latestAssignment, liveTicket, runningAssignment } from './model.ts'
+import { latestAssignment, latestReport, liveTicket, runningAssignment } from './model.ts'
 import type { ReportState, Ticket } from './model.ts'
 import { EnginePart, type EngineOptions } from './part.ts'
 import type { Replies } from './replies.ts'
@@ -62,11 +62,22 @@ export class Assignments extends EnginePart {
     this.repo.tickets.save(ticket)
   }
   /** Records when the worker's Session of an open ticket took `inputIds` into a step, from which its model reads them. */
-  read(ticketId: string, inputIds: string[]): void {
+  read(ticketId: string, inputIds: string[], at = this.now()): void {
     const ticket = this.require(ticketId)
     if (!liveTicket(ticket)) return
-    for (const input of ticket.inputs) if (input.kind === 'trigger' && inputIds.includes(input.id)) input.readAt ||= this.now()
+    let changed = false
+    for (const input of ticket.inputs) {
+      if (input.kind === 'trigger' && inputIds.includes(input.id) && !input.readAt) {
+        input.readAt = at
+        changed = true
+      }
+    }
+    if (!changed) return
     this.repo.tickets.save(ticket)
+    const done = this.tickets.followsDone(ticket)
+    if (done && latestReport(ticket)?.state === 'ready' && ticket.review?.state !== 'pending' && !this.tickets.unfinished(ticket, done.at)) {
+      this.tickets.end(ticketId, 'executor', done.outcome, done.at)
+    }
   }
   turnEnded(ticketId: string, assignmentId: string): void {
     const ticket = this.running(ticketId, assignmentId)

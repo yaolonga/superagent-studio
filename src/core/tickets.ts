@@ -371,7 +371,7 @@ export class Tickets extends EnginePart {
    * after the close, whose Assignment started after it, has no ready report or Input arrived after that report; a Policy
    * change asks for no work.
    */
-  private unfinished(ticket: Ticket, at: string): boolean {
+  unfinished(ticket: Ticket, at: string): boolean {
     const until = readUntil(ticket, false)
     const taken = this.triggersOf(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !readBefore(input, until) ? [input.id] : []))
       .some(trigger => this.owners(trigger).includes(ticket.id) && this.takenUp(ticket, trigger))

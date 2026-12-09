@@ -30,6 +30,7 @@ import type {
   AttemptRef,
   ConversationRef,
   ExecutionCommand,
+  ExecutionEvent,
   ExecutionGateway,
   ExecutionInput,
   ExecutionRun,
@@ -228,30 +229,35 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   resume(): void {
     for (const ticket of this.host.store.tickets.open()) {
-      const assignment = runningAssignment(ticket)
+      for (const att of this.host.store.execution.listAttemptsForTicket(ticket.id)) {
+        this.syncObservedInputsRead(ticket.id, this.host.store.execution.readEvents(att, 0, 500).events)
+      }
+      const currentTicket = this.host.store.tickets.get(ticket.id)
+      if (!currentTicket || !liveTicket(currentTicket)) continue
+      const assignment = runningAssignment(currentTicket)
       if (!assignment) {
-        const latest = latestAssignment(ticket)
+        const latest = latestAssignment(currentTicket)
         if (latest?.state === 'pending' && this.host.store.execution.getRunByAssignment(latest.id)) {
-          this.start(ticket, latest)
+          this.start(currentTicket, latest)
         }
         continue
       }
       const run = this.host.store.execution.getRunByAssignment(assignment.id)
       if (!run) continue
       const attempt = run.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
-        : this.host.store.execution.listAttemptsForTicket(ticket.id).at(-1)
+        : this.host.store.execution.listAttemptsForTicket(currentTicket.id).at(-1)
       if (!attempt) {
-        this.start(ticket, assignment)
+        this.start(currentTicket, assignment)
         continue
       }
       void this.host.gateway.reconcile(attempt).then(rec => {
         if (this.host.closing()) return
         if (rec.disposition === 'still-running') {
-          this.runningTickets.add(ticket.id)
+          this.runningTickets.add(currentTicket.id)
           this.startWatcher(attempt, assignment.id, 0)
         } else if (rec.disposition === 'native-resumable' || rec.disposition === 'needs-context-rebuild') {
-          this.host.engine.assignmentInterrupted(ticket.id, assignment.id)
-          this.start(ticket, assignment)
+          this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
+          this.start(currentTicket, assignment)
         }
       }).catch(() => {})
     }
@@ -680,6 +686,22 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     }
   }
 
+  private syncObservedInputsRead(ticketId: string, events: readonly ExecutionEvent[]): void {
+    const ticket = this.host.store.tickets.get(ticketId)
+    if (!ticket || !liveTicket(ticket)) return
+    const unread = new Set(ticket.inputs.filter(i => i.kind === 'trigger' && !i.readAt).map(i => i.id))
+    if (!unread.size) return
+    for (const ev of events) {
+      if (ev.payload.kind !== 'input.evidence') continue
+      const { evidence, inputIds, at } = ev.payload.receipt
+      if (evidence !== 'turn-observed' && evidence !== 'consumed') continue
+      const matched = inputIds.filter(id => unread.has(id))
+      if (!matched.length) continue
+      for (const id of matched) unread.delete(id)
+      this.host.engine.inputsRead(ticketId, matched, at)
+    }
+  }
+
   private startWatcher(ref: AttemptRef, assignmentId: string, startAfterSeq: number): void {
     const ticketId = ref.scope.ticketId
     this.watchers.get(ticketId)?.abort()
@@ -696,6 +718,8 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         afterSeq = page.throughSeq
         let finished = false
         let failedMsg: string | undefined
+
+        this.syncObservedInputsRead(ticketId, page.events)
 
         for (const ev of page.events) {
           if (ev.payload.kind === 'result.candidate') {

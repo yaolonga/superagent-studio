@@ -1310,3 +1310,112 @@ setInterval(() => {}, 1000)
     store.close()
   }
 })
+
+it('HostedAgentDriver records inputsRead on turn-observed evidence and heals already-merged ready tickets on resume', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const workDir = join(dir, 'work-read-sync')
+  mkdirSync(workDir, { recursive: true })
+  const logFile = join(dir, 'read-sync-codex.jsonl')
+  const binFile = writeFakeCodex(logFile, { threadId: 'ffffffff-1111-4222-8333-666666666666' })
+
+  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.triggers.save({
+    id: 'trig-init', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'cid1' }], actor: { source: 'dingtalk', id: 'u1' },
+    human: true, at: '2026-01-01T00:00:00Z', text: 'Initial request', meta: {},
+  })
+  store.triggers.save({
+    id: 'trig-followup', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'cid1' }], actor: { source: 'dingtalk', id: 'u1' },
+    human: true, at: '2026-01-01T00:01:00Z', text: 'Fix image 404 in PR description', meta: {},
+  })
+  store.triggers.saveDisposition('trig-followup', { fanout: ['t-sync'], acked: ['t-sync'], at: '2026-01-01T00:01:00Z' })
+
+  const followTicket = makeTicket('t-sync', {
+    origin: { triggerId: 'trig-init', triggerIds: ['trig-init'] },
+    assignments: [{ id: 'asg-sync', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    execution: { name: 'work-read-sync', directory: workDir, assignment: 'Initial work' },
+    inputs: [{ id: 'in-follow-1', kind: 'trigger', triggerId: 'trig-followup', at: '2026-01-01T00:01:00Z', human: true }],
+    undelivered: ['in-follow-1'],
+    follows: [{ thread: 'github:gitea:https://git.example.com:a/b:18', own: true }],
+  })
+  store.tickets.save(followTicket)
+
+  const readCalls: Array<{ ticketId: string; inputIds: string[]; at?: string }> = []
+  const handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+  const engine = {
+    assignmentStarted: (tid: string, aid: string) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({ ...t, assignments: t.assignments.map(a => a.id === aid ? { ...a, state: 'running', startedAt: new Date().toISOString() } : a) })
+    },
+    inputsDelivered: (tid: string, aid: string, ids: string[]) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({
+        ...t,
+        undelivered: t.undelivered.filter(id => !ids.includes(id)),
+        assignments: t.assignments.map(a => a.id === aid ? { ...a, deliveredAt: new Date().toISOString() } : a),
+        inputs: t.inputs.map(i => i.kind === 'trigger' && ids.includes(i.id) ? { ...i, readAt: i.readAt ?? null, deliveredTo: aid } : i),
+      })
+    },
+    inputsRead: (tid: string, ids: string[], at?: string) => {
+      readCalls.push({ ticketId: tid, inputIds: ids, ...(at ? { at } : {}) })
+      const t = store.tickets.get(tid)!
+      store.tickets.save({
+        ...t,
+        inputs: t.inputs.map(i => i.kind === 'trigger' && ids.includes(i.id) ? { ...i, readAt: i.readAt || at || new Date().toISOString() } : i),
+      })
+    },
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string) => store.tickets.get(tid)!,
+  }
+
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  let driver!: HostedAgentDriver
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
+  })
+  driver = new HostedAgentDriver({
+    context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+    engine, store,
+    effects: { handle: (kind, fn) => { handlers.set(kind, fn as never) }, enqueue: (kind, key, payload) => { void handlers.get(kind)?.(payload, key) } },
+    health: { get: () => undefined, set: () => {}, release: () => {} },
+    machine: { stateDir: dir }, lifetime: new AbortController().signal,
+    sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+    slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+    gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => [],
+    closing: () => false, paused: () => false, environment: () => [], sourceLink: async () => ({}), repliedTo: () => undefined,
+  })
+
+  try {
+    driver.start(followTicket, followTicket.assignments[0]!)
+    await vi.waitFor(() => expect(readCalls.some(c => c.inputIds.includes('in-follow-1'))).toBe(true), { timeout: 4000 })
+    const updated = store.tickets.get('t-sync')!
+    expect(updated.inputs[0]!.kind === 'trigger' && typeof updated.inputs[0]!.readAt === 'string').toBe(true)
+    expect(store.execution.getInput('t-sync', 'in-follow-1')?.evidence).toBe('turn-observed')
+
+    // Simulate legacy stuck ticket on restart: readAt is null, PR already merged, execution_event has turn-observed.
+    store.tickets.save({
+      ...updated,
+      inputs: updated.inputs.map(i => i.kind === 'trigger' ? { ...i, readAt: null } : i),
+      follows: [{ thread: 'github:gitea:https://git.example.com:a/b:18', own: true, closed: { at: '2026-01-01T00:05:00Z', outcome: 'merged' } }],
+    })
+    readCalls.length = 0
+    driver.resume()
+    expect(readCalls.some(c => c.ticketId === 't-sync' && c.inputIds.includes('in-follow-1'))).toBe(true)
+    const healed = store.tickets.get('t-sync')!
+    expect(healed.inputs[0]!.kind === 'trigger' && typeof healed.inputs[0]!.readAt === 'string').toBe(true)
+  } finally {
+    await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
+})

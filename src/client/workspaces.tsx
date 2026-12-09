@@ -88,7 +88,7 @@ function TranscriptViewer({
   return <div className="dt-ws-detail">
     <div className="dt-ws-detail-head">
       <div className="dt-row-title">
-        <button type="button" className="dt-open" onClick={() => navigate({ page: 'execution', id: workspace.ticketId })}>
+        <button type="button" className="dt-textlink" onClick={() => navigate({ page: 'execution', id: workspace.ticketId })}>
           {workspace.ticketTitle}
         </button>
       </div>
@@ -154,8 +154,8 @@ export function WorkspacesPage({
   const category = driverFilter || 'all'
 
   useEffect(() => {
-    if (ticketId) setSelectedTicket(ticketId)
-    if (attemptId) setSelectedSession(attemptId)
+    setSelectedTicket(ticketId)
+    setSelectedSession(attemptId)
   }, [ticketId, attemptId])
 
   const allItems = data?.items ?? []
@@ -163,9 +163,8 @@ export function WorkspacesPage({
     ? allItems
     : allItems.filter(item => `${item.executor.kind}:${item.executor.placement}:${item.executor.providerId}` === category)
 
-  const activeWorkspace = (selectedTicket ? allItems.find(item => item.ticketId === selectedTicket) : undefined)
+  const activeWorkspace = (selectedTicket ? filtered.find(item => item.ticketId === selectedTicket) : undefined)
     ?? filtered[0]
-    ?? allItems[0]
 
   const activeSession = activeWorkspace
     ? (selectedSession ? activeWorkspace.sessions.find(s => s.id === selectedSession) : undefined) ?? activeWorkspace.sessions[0]
@@ -176,11 +175,19 @@ export function WorkspacesPage({
     <LoadState error={error} loading={!data} />
     {data && <>
       <div className="dt-filters">
-        <Pill active={category === 'all'} onClick={() => navigate({ page: 'workspaces', ...(selectedTicket ? { id: selectedTicket } : {}) }, true)}>
+        <Pill active={category === 'all'} onClick={() => {
+          setSelectedTicket(undefined)
+          setSelectedSession(undefined)
+          navigate({ page: 'workspaces' }, true)
+        }}>
           {t('workspaceAll')} ({allItems.length})
         </Pill>
         {data.categories.map(cat => <Pill key={cat.key} active={category === cat.key}
-          onClick={() => navigate({ page: 'workspaces', query: { driver: cat.key } }, true)}>
+          onClick={() => {
+            setSelectedTicket(undefined)
+            setSelectedSession(undefined)
+            navigate({ page: 'workspaces', query: { driver: cat.key } }, true)
+          }}>
           {executorLabel(t, cat)} ({cat.count})
         </Pill>)}
       </div>

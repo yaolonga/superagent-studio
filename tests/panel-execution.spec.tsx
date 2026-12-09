@@ -306,6 +306,11 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
     ],
   }
   server.transcripts = {
+    t1: {
+      entries: [
+        { id: 'd1', at: '2026-09-23T00:00:00Z', role: 'assistant', text: 'DSH worker inspected regression' },
+      ],
+    },
     t5: {
       entries: [
         { id: 'e1', at: '2026-09-23T00:00:00Z', role: 'system', text: 'Turn started: t1' },
@@ -327,10 +332,23 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   expect(text()).toContain(zh.openWorkspace)
   await click(zh.openWorkspace)
   expect(tab(zh['tab.workspaces']).getAttribute('aria-selected')).toBe('true')
+  expect(document.querySelector('.dt-ws-detail .dt-open')).toBeNull()
   expect(text()).toContain(zh.driverCodex)
   expect(text()).toContain('Patched the failing check')
   expect(server.requests.some(r => r.path === 'workspaces')).toBe(true)
   expect(server.requests.some(r => r.path === 'tickets/t5/transcript?attemptId=att-5')).toBe(true)
+
+  // Clicking another workspace card selects it inside Workspaces instead of navigating away.
+  await click(all('.dt-ws-card-btn').find(el => el.textContent?.includes('修复回归'))!)
+  expect(tab(zh['tab.workspaces']).getAttribute('aria-selected')).toBe('true')
+  expect(text()).toContain('DSH worker inspected regression')
+  expect(server.requests.some(r => r.path === 'tickets/t1/transcript')).toBe(true)
+
+  // Switching executor category filters out non-matching workspaces and updates the active detail view.
+  await click(find(`${zh.driverCodex} (1)`, '.dt-filters button'))
+  expect(all('.dt-ws-card')).toHaveLength(1)
+  expect(text()).toContain('Patched the failing check')
+  expect(text()).not.toContain('DSH worker inspected regression')
 
   // Switch settings to Codex driver and verify runtime status, model, reasoningEffort, and sandbox fields.
   await click(zh['tab.settings'])

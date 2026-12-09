@@ -51,6 +51,7 @@ export interface ToolSchemaInfo {
 /** Host-side ToolService verifying attempt ownership, fences, guard policy, and deduplicated tool completion. */
 export class ControlToolService implements ToolService {
   private readonly activeAborts = new Map<string, Set<AbortController>>()
+  private readonly inFlight = new Map<string, Promise<ControlResponse>>()
 
   constructor(private readonly host: ControlToolHost) {}
 
@@ -110,10 +111,49 @@ export class ControlToolService implements ToolService {
     }
 
     const begun = this.host.ledger.beginControlCall(request)
-    if (begun.revokedReason) {
-      return { callId: call.callId, state: 'cancelled', error: toolError('CALL_REVOKED', begun.revokedReason) }
+    if (begun.status === 'revoked') {
+      return { callId: call.callId, state: 'cancelled', error: toolError('CALL_REVOKED', begun.reason) }
     }
-    if (begun.settled) return begun.settled
+    if (begun.status === 'conflict') {
+      return { callId: call.callId, state: 'error', error: toolError('CALL_CONFLICT', begun.reason) }
+    }
+    if (begun.status === 'unknown') {
+      return { callId: call.callId, state: 'unknown', error: toolError('CALL_UNRESOLVED', begun.reason) }
+    }
+    if (begun.status === 'settled') return begun.response
+    if (begun.status === 'in-flight') {
+      const active = this.inFlight.get(call.callId)
+      if (!active) {
+        return { callId: call.callId, state: 'unknown', error: toolError('CALL_IN_FLIGHT', `Control call ${call.callId} is pending without an active handler`) }
+      }
+      if (signal.aborted) {
+        return { callId: call.callId, state: 'cancelled', error: toolError('CALL_ABORTED', 'Control call wait aborted') }
+      }
+      return await new Promise<ControlResponse>(resolve => {
+        const onAbort = () => resolve({ callId: call.callId, state: 'cancelled', error: toolError('CALL_ABORTED', 'Control call wait aborted') })
+        signal.addEventListener('abort', onAbort, { once: true })
+        void active.then(
+          res => { signal.removeEventListener('abort', onAbort); resolve(res) },
+          err => { signal.removeEventListener('abort', onAbort); resolve({ callId: call.callId, state: 'error', error: toolError('TOOL_ERROR', String(err)) }) },
+        )
+      })
+    }
+
+    const execPromise = this.executeAcquired(ref, deadline, call, signal)
+    this.inFlight.set(call.callId, execPromise)
+    try {
+      return await execPromise
+    } finally {
+      if (this.inFlight.get(call.callId) === execPromise) this.inFlight.delete(call.callId)
+    }
+  }
+
+  private async executeAcquired(
+    ref: AttemptRef,
+    deadline: string,
+    call: Extract<WorkerControlCall, { kind: 'tool' }>,
+    signal: AbortSignal,
+  ): Promise<ControlResponse> {
 
     const ticket = this.host.store.tickets.get(ref.scope.ticketId)!
     const { tools } = this.toolsFor(ticket)

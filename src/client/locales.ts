@@ -47,6 +47,7 @@ const TEXT = {
   'health.delivery': ['输入送达', 'Input delivery to Assignments'],
   'health.hosted-launch': ['托管派工启动', 'Hosted assignment launches'],
   'health.hosted-delivery': ['托管输入送达', 'Hosted input delivery to Assignments'],
+  'health.hosted-cancel': ['托管派工停止', 'Hosted assignment cancellations'],
   'health.relay': ['转达给主 Session 的消息', 'Relays to the main Session'],
   'health.notice': ['给主 Session 的通知', 'Notices to the main Session'],
   'health.reply': ['发往渠道的消息', 'Messages to Channels'],

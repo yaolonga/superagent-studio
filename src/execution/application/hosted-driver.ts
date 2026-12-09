@@ -77,6 +77,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   readonly legacyReader: LegacyExecutionResourcePort
   private readonly watchers = new Map<string, AbortController>()
   private readonly runningTickets = new Set<string>()
+  private readonly cancellingTickets = new Set<string>()
   private readonly bindingsByAttempt = new Map<string, ToolBinding>()
   private readonly promptRevisions = new Map<string, string>()
   private readonly transientTries = new Map<string, number>()
@@ -91,6 +92,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     host.effects.handle('hosted-delivery', payload => this.deliverQueued(payload.ticketId), {
       limit: () => host.paused() ? 0 : 4,
       quiet: true,
+    })
+    host.effects.handle('hosted-cancel', payload => this.cancelQueued(payload), {
+      limit: () => 4,
+      retry: [2000, 60_000],
     })
 
     this.reader = {
@@ -279,42 +284,104 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     this.host.effects.enqueue('hosted-delivery', ticket.id, { ticketId: ticket.id })
   }
 
+  private unconfirmedWorkspaceAttempt(ticketId: string) {
+    return this.host.store.execution.listAttemptsForTicket(ticketId)
+      .find(a => a.observation.ownedWork === 'unknown')
+  }
+
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
     this.clearRetryTimer(assignment.id)
     this.transientTries.delete(assignment.id)
     this.modelRetries.delete(ticket.id)
+
+    const run = this.host.store.execution.getRunByAssignment(assignment.id)
+    const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
+      : this.host.store.execution.listAttemptsForTicket(ticket.id).at(-1)
+
+    if (attempt && attempt.observation.state !== 'terminal') {
+      this.cancellingTickets.add(ticket.id)
+      this.host.effects.enqueue('hosted-cancel', attempt.attemptId, {
+        ticketId: ticket.id,
+        assignmentId: assignment.id,
+        attemptId: attempt.attemptId,
+        reason,
+        commandId: `cancel:${attempt.attemptId}`,
+      })
+      this.host.store.afterCommit(() => {
+        const controller = this.watchers.get(ticket.id)
+        controller?.abort()
+        this.watchers.delete(ticket.id)
+      })
+      return
+    }
+
     this.host.store.afterCommit(() => {
       const controller = this.watchers.get(ticket.id)
       controller?.abort()
       this.watchers.delete(ticket.id)
       this.runningTickets.delete(ticket.id)
       this.host.slots.free(ticket.id)
-
-      const run = this.host.store.execution.getRunByAssignment(assignment.id)
-      const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
-        : this.host.store.execution.listAttemptsForTicket(ticket.id).at(-1)
-      if (!attempt) return
-
-      const cmd: ExecutionCommand = {
-        version: 1,
-        commandId: `cancel:${assignment.id}:${randomUUID()}`,
-        ordinal: 9999,
-        ref: attempt,
-        issuedAt: nowIso(),
-        kind: 'cancel',
-        reason,
-        deadline: new Date(Date.now() + 10_000).toISOString(),
-      }
-      void this.host.gateway.dispatch(cmd).catch(() => {})
     })
+  }
+
+  private async cancelQueued(payload: {
+    ticketId: string
+    assignmentId: string
+    attemptId: string
+    reason: string
+    commandId: string
+  }): Promise<void> {
+    const attempt = this.host.store.execution.getAttempt(payload.attemptId)
+    if (!attempt) {
+      this.cancellingTickets.delete(payload.ticketId)
+      this.runningTickets.delete(payload.ticketId)
+      this.host.slots.free(payload.ticketId)
+      return
+    }
+    try {
+      if (attempt.observation.state !== 'terminal') {
+        const receipt = await this.host.gateway.dispatch({
+          version: 1,
+          commandId: payload.commandId,
+          ordinal: 9999,
+          ref: attempt,
+          issuedAt: nowIso(),
+          kind: 'cancel',
+          reason: payload.reason,
+          deadline: new Date(Date.now() + 10_000).toISOString(),
+        })
+        if (receipt.state === 'rejected' && receipt.error.code !== 'ATTEMPT_CANCELLED' && receipt.error.code !== 'STALE_FENCE') {
+          throw new Error(receipt.error.message)
+        }
+      }
+      const obs = await this.host.gateway.inspect(attempt)
+      if (obs.ownedWork === 'unknown') {
+        const current = this.host.store.tickets.get(payload.ticketId)
+        if (current && liveTicket(current)) {
+          this.host.engine.report(payload.ticketId, {
+            state: 'failed',
+            summary: `Cancellation could not confirm worker processes stopped for ${attempt.attemptId} (ownedWork: unknown): ${payload.reason}.`,
+          })
+        }
+      }
+    } finally {
+      this.watchers.get(payload.ticketId)?.abort()
+      this.watchers.delete(payload.ticketId)
+      this.cancellingTickets.delete(payload.ticketId)
+      this.runningTickets.delete(payload.ticketId)
+      this.host.slots.free(payload.ticketId)
+    }
   }
 
   install(): void {}
 
   resume(): void {
+    this.host.store.execution.markPendingControlCallsUnknown()
     for (const ticket of this.host.store.tickets.open()) {
       for (const att of this.host.store.execution.listAttemptsForTicket(ticket.id)) {
-        this.syncObservedInputsRead(ticket.id, this.host.store.execution.readEvents(att, 0, 500).events)
+        const events = this.host.store.execution.readEvents(att, 0, 500).events
+        const allowCompletedFallback = events.some(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed')
+        this.syncObservedInputsRead(ticket.id, events, allowCompletedFallback)
       }
       const currentTicket = this.host.store.tickets.get(ticket.id)
       if (!currentTicket || !liveTicket(currentTicket)) continue
@@ -322,7 +389,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       if (!assignment) {
         const latest = latestAssignment(currentTicket)
         if (latest?.state === 'pending' && this.host.store.execution.getRunByAssignment(latest.id)) {
-          this.start(currentTicket, latest)
+          if (!this.unconfirmedWorkspaceAttempt(currentTicket.id)) this.start(currentTicket, latest)
         }
         continue
       }
@@ -339,7 +406,36 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         if (rec.disposition === 'still-running') {
           this.runningTickets.add(currentTicket.id)
           this.startWatcher(attempt, assignment.id, 0)
-        } else if (rec.disposition === 'native-resumable' || rec.disposition === 'needs-context-rebuild') {
+          return
+        }
+        if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
+          this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
+          if (attempt.observation.state !== 'terminal') {
+            this.cancellingTickets.add(currentTicket.id)
+            this.host.effects.enqueue('hosted-cancel', attempt.attemptId, {
+              ticketId: currentTicket.id,
+              assignmentId: assignment.id,
+              attemptId: attempt.attemptId,
+              reason: 'Hosted worker process was orphaned across host restart',
+              commandId: `cancel:${attempt.attemptId}`,
+            })
+          } else {
+            const latestNow = this.host.store.tickets.get(currentTicket.id)
+            if (latestNow && liveTicket(latestNow)) {
+              this.host.engine.report(currentTicket.id, {
+                state: 'failed',
+                summary: 'Hosted worker process was orphaned across host restart (ownedWork: unknown); workspace is locked against concurrent writers.',
+              })
+            }
+          }
+          return
+        }
+        if (rec.disposition === 'native-resumable' || rec.disposition === 'needs-context-rebuild') {
+          const origin = this.host.store.triggers.get(currentTicket.origin.triggerId)
+          if (!executionMatchesDeployment(currentTicket, origin, this.host.deployment)) {
+            this.host.engine.report(currentTicket.id, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
+            return
+          }
           this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
           this.start(currentTicket, assignment)
         }
@@ -357,33 +453,47 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   /** Actively cancels all running hosted workers and pending retry timers without waiting for host shutdown. */
   async cancelWorkers(): Promise<void> {
-    const ticketIds = [...new Set([...this.runningTickets, ...this.watchers.keys(), ...this.modelRetries.keys()])]
+    const ticketIds = [...new Set([...this.runningTickets, ...this.cancellingTickets, ...this.watchers.keys(), ...this.modelRetries.keys()])]
     for (const controller of this.watchers.values()) controller.abort()
     this.watchers.clear()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
     this.modelRetries.clear()
 
-    const dispatches: Promise<unknown>[] = []
+    const dispatches: Array<Promise<{ ticketId: string; ownedWork: string }>> = []
     for (const ticketId of ticketIds) {
-      this.runningTickets.delete(ticketId)
-      this.host.slots.free(ticketId)
       const ticket = this.host.store.tickets.get(ticketId)
       const assignment = ticket && runningAssignment(ticket)
       const run = assignment ? this.host.store.execution.getRunByAssignment(assignment.id) : undefined
       const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
         : this.host.store.execution.listAttemptsForTicket(ticketId).at(-1)
-      if (!attempt || attempt.observation.state === 'terminal') continue
-      dispatches.push(this.host.gateway.dispatch({
-        version: 1,
-        commandId: `cancel-all:${attempt.attemptId}:${randomUUID()}`,
-        ordinal: 9999,
-        ref: attempt,
-        issuedAt: nowIso(),
-        kind: 'cancel',
-        reason: 'Cancelled all active workers',
-        deadline: new Date(Date.now() + 10_000).toISOString(),
-      }))
+      if (!attempt || attempt.observation.state === 'terminal') {
+        this.cancellingTickets.delete(ticketId)
+        this.runningTickets.delete(ticketId)
+        this.host.slots.free(ticketId)
+        continue
+      }
+      this.cancellingTickets.add(ticketId)
+      dispatches.push((async () => {
+        try {
+          await this.host.gateway.dispatch({
+            version: 1,
+            commandId: `cancel:${attempt.attemptId}`,
+            ordinal: 9999,
+            ref: attempt,
+            issuedAt: nowIso(),
+            kind: 'cancel',
+            reason: 'Cancelled all active workers',
+            deadline: new Date(Date.now() + 10_000).toISOString(),
+          })
+          const obs = await this.host.gateway.inspect(attempt)
+          return { ticketId, ownedWork: obs.ownedWork }
+        } finally {
+          this.cancellingTickets.delete(ticketId)
+          this.runningTickets.delete(ticketId)
+          this.host.slots.free(ticketId)
+        }
+      })())
     }
     await Promise.allSettled(dispatches)
   }
@@ -490,6 +600,17 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const dir = ticket.execution?.directory
     if (!dir) {
       this.host.engine.report(ticketId, { state: 'failed', summary: 'Ticket has no execution directory' })
+      return
+    }
+    if (this.cancellingTickets.has(ticketId)) {
+      throw new Later('Previous cancellation is still settling')
+    }
+    const unconfirmed = this.unconfirmedWorkspaceAttempt(ticketId)
+    if (unconfirmed) {
+      this.host.engine.report(ticketId, {
+        state: 'failed',
+        summary: `Previous attempt ${unconfirmed.attemptId} has unconfirmed background work (ownedWork: unknown); refusing concurrent workspace launch.`,
+      })
       return
     }
 
@@ -711,6 +832,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       // Wait for current turn to finish before submitting next-turn resume!
       throw new Later('Hosted Codex turn is still running; queued inputs wait for next-turn')
     }
+    if (obs.ownedWork === 'unknown') {
+      this.host.engine.deliveryFailed(ticketId, assignment.id, `Attempt ${attempt.attemptId} has unconfirmed workspace work (ownedWork: unknown)`)
+      return
+    }
     if (obs.state === 'terminal' || !obs.conversation?.nativeThreadId) {
       this.start(ticket, assignment)
       return
@@ -770,15 +895,19 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     }
   }
 
-  private syncObservedInputsRead(ticketId: string, events: readonly ExecutionEvent[]): void {
+  private syncObservedInputsRead(ticketId: string, events: readonly ExecutionEvent[], includeCompletedTurnObserved = false): void {
     const ticket = this.host.store.tickets.get(ticketId)
     if (!ticket || !liveTicket(ticket)) return
     const unread = new Set(ticket.inputs.filter(i => i.kind === 'trigger' && !i.readAt).map(i => i.id))
     if (!unread.size) return
+    const completedTurnIds = includeCompletedTurnObserved
+      ? new Set(events.filter(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed').map(e => (e.payload as { turnId: string }).turnId))
+      : undefined
     for (const ev of events) {
       if (ev.payload.kind !== 'input.evidence') continue
-      const { evidence, inputIds, at } = ev.payload.receipt
-      if (evidence !== 'turn-observed' && evidence !== 'consumed') continue
+      const { evidence, inputIds, at, turnId } = ev.payload.receipt
+      const consumed = evidence === 'consumed' || (evidence === 'turn-observed' && Boolean(completedTurnIds?.has(turnId)))
+      if (!consumed) continue
       const matched = inputIds.filter(id => unread.has(id))
       if (!matched.length) continue
       for (const id of matched) unread.delete(id)
@@ -813,6 +942,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
             if (ev.payload.status === 'failed') failedMsg = ev.payload.error?.message || 'Codex turn failed'
           } else if (ev.payload.kind === 'attempt.terminal') {
             finished = true
+            const exit = ev.payload.observation.exit
+            if (exit?.kind === 'failure') {
+              failedMsg = exit.error?.message || `Hosted attempt failed (${exit.error?.code ?? 'UNKNOWN'})`
+            }
           }
         }
 

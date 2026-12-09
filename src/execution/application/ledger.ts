@@ -3,6 +3,7 @@
  * Tracks HostedAgent runs, monotonic Attempt ownership/fencing, command idempotency and cancel tombstones,
  * ordered event streams, input delivery evidence, and control-call completion deduplication.
  */
+import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import type {
   AttemptObservation,
@@ -25,6 +26,39 @@ import type {
 } from '../contracts/hosted.ts'
 
 const nowIso = (): string => new Date().toISOString()
+
+function canonicalize(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(canonicalize)
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+      out[key] = canonicalize((value as Record<string, unknown>)[key])
+    }
+    return out
+  }
+  return value
+}
+
+function requestDigestOf(request: ControlRequest): Digest {
+  return createHash('sha256').update(JSON.stringify(canonicalize({
+    ticketId: request.ref.scope.ticketId,
+    attemptId: request.ref.attemptId,
+    fence: request.ref.fence,
+    kind: request.kind,
+    name: request.kind === 'tool' ? request.name : request.category,
+    payload: request.kind === 'tool'
+      ? request.arguments
+      : { description: request.description, details: request.details },
+  }))).digest('hex')
+}
+
+export type BeginControlCallResult =
+  | { status: 'acquired' }
+  | { status: 'in-flight' }
+  | { status: 'settled'; response: ControlResponse }
+  | { status: 'revoked'; reason: string }
+  | { status: 'conflict'; reason: string }
+  | { status: 'unknown'; reason: string }
 
 function executionError(
   code: string,
@@ -108,12 +142,17 @@ export class ExecutionLedgerStore {
         fence INTEGER NOT NULL,
         deadline TEXT NOT NULL,
         state TEXT NOT NULL,
+        request_digest TEXT,
         response_digest TEXT,
         response_json TEXT,
         updated_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS execution_control_attempt ON execution_control_call(attempt_id);
     `)
+    const cols = (this.db.prepare('PRAGMA table_info(execution_control_call)').all() as Array<{ name: string }>).map(c => c.name)
+    if (!cols.includes('request_digest')) {
+      this.db.exec('ALTER TABLE execution_control_call ADD COLUMN request_digest TEXT')
+    }
   }
 
   saveRun(run: ExecutionRun): void {
@@ -378,23 +417,50 @@ export class ExecutionLedgerStore {
   }
 
   /**
-   * Begins or retrieves a durable control call (`begin` is idempotent while `pending`, and returns cached final response when settled).
+   * Begins or retrieves a durable control call: enforces strict `acquired`/`in-flight`/`settled`/`conflict`/`unknown`
+   * transitions and binds host attempt identity plus canonical request digest before executing handlers.
    */
-  beginControlCall(request: ControlRequest): { settled?: ControlResponse; revokedReason?: string } {
-    const existing = this.db.prepare('SELECT state, response_json FROM execution_control_call WHERE call_id = ?')
-      .get(request.callId) as { state: string; response_json: string | null } | undefined
+  beginControlCall(request: ControlRequest): BeginControlCallResult {
+    const reqDigest = requestDigestOf(request)
+    const existing = this.db.prepare(
+      'SELECT attempt_id, fence, state, request_digest, response_json FROM execution_control_call WHERE call_id = ?',
+    ).get(request.callId) as {
+      attempt_id: string
+      fence: number
+      state: string
+      request_digest: string | null
+      response_json: string | null
+    } | undefined
+
     if (existing) {
-      if (existing.state === 'revoked') return { revokedReason: 'Control call was cancelled or revoked' }
-      if (existing.state !== 'pending' && existing.response_json) {
-        return { settled: JSON.parse(existing.response_json) as ControlResponse }
+      if (existing.attempt_id !== request.ref.attemptId || existing.fence !== request.ref.fence) {
+        return { status: 'conflict', reason: `Control call ${request.callId} belongs to a different attempt or fence` }
       }
-      return {}
+      if (existing.request_digest && existing.request_digest !== reqDigest) {
+        return { status: 'conflict', reason: `Control call ${request.callId} reused with different tool or arguments` }
+      }
+      if (existing.state === 'revoked') return { status: 'revoked', reason: 'Control call was cancelled or revoked' }
+      if (existing.state === 'pending') return { status: 'in-flight' }
+      if (existing.state === 'unknown') return { status: 'unknown', reason: 'Control call outcome is unknown after interruption' }
+      if (existing.response_json) {
+        return { status: 'settled', response: JSON.parse(existing.response_json) as ControlResponse }
+      }
+      return { status: 'unknown', reason: `Control call ${request.callId} is in state ${existing.state} without response` }
     }
     this.db.prepare(`
-      INSERT INTO execution_control_call (call_id, attempt_id, fence, deadline, state, updated_at)
-      VALUES (?, ?, ?, ?, 'pending', ?)
-    `).run(request.callId, request.ref.attemptId, request.ref.fence, request.deadline, nowIso())
-    return {}
+      INSERT INTO execution_control_call (call_id, attempt_id, fence, deadline, state, request_digest, updated_at)
+      VALUES (?, ?, ?, ?, 'pending', ?, ?)
+    `).run(request.callId, request.ref.attemptId, request.ref.fence, request.deadline, reqDigest, nowIso())
+    return { status: 'acquired' }
+  }
+
+  /** Marks crash-orphaned `pending` control calls as `unknown` so restarted hosts never blindly re-run them. */
+  markPendingControlCallsUnknown(attemptId?: string): number {
+    const sql = attemptId
+      ? "UPDATE execution_control_call SET state = 'unknown', updated_at = ? WHERE state = 'pending' AND attempt_id = ?"
+      : "UPDATE execution_control_call SET state = 'unknown', updated_at = ? WHERE state = 'pending'"
+    const result = attemptId ? this.db.prepare(sql).run(nowIso(), attemptId) : this.db.prepare(sql).run(nowIso())
+    return Number(result.changes ?? 0)
   }
 
   completeControlCall(

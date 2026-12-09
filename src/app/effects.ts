@@ -19,6 +19,8 @@ export interface EffectPayloads {
   'hosted-launch': { ticketId: string; assignmentId: string }
   /** Hand waiting Inputs to a hosted external agent Assignment; the key is the Ticket ID. */
   'hosted-delivery': { ticketId: string }
+  /** Cancel a hosted external agent Attempt durably across restarts; the key is the Attempt ID. */
+  'hosted-cancel': { ticketId: string; assignmentId: string; attemptId: string; reason: string; commandId: string }
   /** Steer a report or a candidate into the main Session; the key is the request ID. */
   relay: { text: string }
   /** Inject a notice into the main Session without waking it; the key names what it reports, such as `prompts`. */

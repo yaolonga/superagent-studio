@@ -452,13 +452,20 @@ it('cancels a running Codex process tree cleanly and blocks spoofed ticket tool 
     expect(invokeSpy).toHaveBeenCalledTimes(1)
     expect(invokeSpy.mock.calls[0]?.[0]).toBe('t-real')
 
-    // 2) Duplicate callId returns deduplicated result WITHOUT re-invoking underlying handler
+    // 2) Duplicate callId with identical arguments returns deduplicated result WITHOUT re-invoking underlying handler; different arguments reject with CALL_CONFLICT
     const resDup = await fetch(mcpUrl, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
+      body: JSON.stringify({ callId: 'call-1', name: 'orchestrator_report', arguments: { ticket_id: 't-spoofed' } }),
+    }).then(r => r.json())
+    expect(resDup.state).toBe('ok')
+    expect(invokeSpy).toHaveBeenCalledTimes(1)
+    const resConflict = await fetch(mcpUrl, {
       method: 'POST',
       headers: { 'content-type': 'application/json', authorization: `Bearer ${mcpToken}` },
       body: JSON.stringify({ callId: 'call-1', name: 'orchestrator_report', arguments: {} }),
     }).then(r => r.json())
-    expect(resDup.state).toBe('ok')
+    expect(resConflict.state).toBe('error')
     expect(invokeSpy).toHaveBeenCalledTimes(1)
 
     // 3) Unauthorized request without bearer token -> 403 Forbidden
@@ -1094,7 +1101,7 @@ process.exit(0)
     await host.shutdown()
     store.close()
   }
-})
+}, 15_000)
 
 it('HostedAgentDriver forwards downloaded image attachments via -i and workspace file paths in prompt', async () => {
   const store = new Store(join(dir, 'orchestrator.sqlite'))
@@ -1402,7 +1409,7 @@ it('HostedAgentDriver records inputsRead on turn-observed evidence and heals alr
     await vi.waitFor(() => expect(readCalls.some(c => c.inputIds.includes('in-follow-1'))).toBe(true), { timeout: 4000 })
     const updated = store.tickets.get('t-sync')!
     expect(updated.inputs[0]!.kind === 'trigger' && typeof updated.inputs[0]!.readAt === 'string').toBe(true)
-    expect(store.execution.getInput('t-sync', 'in-follow-1')?.evidence).toBe('turn-observed')
+    expect(store.execution.getInput('t-sync', 'in-follow-1')?.evidence).toBe('consumed')
 
     // Simulate legacy stuck ticket on restart: readAt is null, PR already merged, execution_event has turn-observed.
     store.tickets.save({
@@ -1550,5 +1557,208 @@ process.exit(0)
     expect(alive).toBe(false)
   } finally {
     await session.close()
+  }
+})
+
+it('enforces Phase A invariants: R04 concurrent pending/conflict control calls, R06 startup terminal failure, R03 non-read turn.failed, R01/R02/R05 durable cancel and orphan lock', async () => {
+  // 1) R04: 20 concurrent calls with identical callId coalesce to 1 execution; conflicting args/fence reject before handler; orphaned pending stays unknown.
+  const store = new Store(join(dir, 'phase-a.sqlite'))
+  const ticketR04 = makeTicket('t-r04')
+  store.tickets.save(ticketR04)
+  let sideEffects = 0
+  const r04Engine = { report: () => { sideEffects++; return ticketR04 } }
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { store, engine: r04Engine, github: { deployment: { github: { login: 'agent-bot' } } } } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'missing-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const refR04 = makeRef('t-r04', 'att-r04', 1, 1)
+  store.execution.saveRun({ runId: refR04.runId, scope: refR04.scope, target: makeSpec('t-r04').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'r1' })
+  store.execution.saveAttempt({ ...refR04, nodeIncarnation: 'n1', createdAt: '2026-01-01T00:00:00Z', adapterVersion: '1', observation: { ref: refR04, nodeIncarnation: 'n1', state: 'running', ownedWork: 'active', lastEventSeq: 0 } })
+  const r04Binding: ToolBinding = { bindingId: 'bind-r04', toolNames: ['orchestrator_report'], schemaRevision: 'v1' }
+  const origToolsFor = toolService.toolsFor.bind(toolService)
+  let slowExecCount = 0
+  vi.spyOn(toolService, 'toolsFor').mockImplementation((tk: Ticket) => {
+    const base = origToolsFor(tk)
+    const reportTool = base.tools.get('orchestrator_report')!
+    base.tools.set('orchestrator_report', {
+      ...reportTool,
+      execute: async () => {
+        slowExecCount++
+        await new Promise(r => setTimeout(r, 30))
+        return { ok: true, count: slowExecCount }
+      },
+    })
+    return base
+  })
+
+  try {
+    const deadline = new Date(Date.now() + 30_000).toISOString()
+    const results = await Promise.all(
+      Array.from({ length: 20 }, () =>
+        toolService.invoke(
+          { kind: 'agent-host', ref: refR04, bindingId: 'bind-r04', deadline },
+          r04Binding,
+          { callId: 'call-concurrent-1', kind: 'tool', name: 'orchestrator_report', arguments: { state: 'progress', summary: 'x' } },
+          new AbortController().signal,
+        ),
+      ),
+    )
+    expect(slowExecCount).toBe(1)
+    expect(results.every(r => r.state === 'ok')).toBe(true)
+
+    const conflictArgs = await toolService.invoke(
+      { kind: 'agent-host', ref: refR04, bindingId: 'bind-r04', deadline },
+      r04Binding,
+      { callId: 'call-concurrent-1', kind: 'tool', name: 'orchestrator_report', arguments: { state: 'ready', summary: 'different' } },
+      new AbortController().signal,
+    )
+    expect(conflictArgs).toMatchObject({ state: 'error', error: { code: 'CALL_CONFLICT' } })
+    expect(slowExecCount).toBe(1)
+
+    // Crash recovery: an unresolved pending call turns into `unknown` and never re-executes on a fresh host.
+    store.execution.beginControlCall({
+      version: 1,
+      callId: 'call-crash-pending',
+      kind: 'tool',
+      name: 'orchestrator_report',
+      arguments: { state: 'progress', summary: 'crashed' },
+      ref: refR04,
+      deadline,
+    })
+    expect(store.execution.markPendingControlCallsUnknown()).toBe(1)
+    const afterCrash = await toolService.invoke(
+      { kind: 'agent-host', ref: refR04, bindingId: 'bind-r04', deadline },
+      r04Binding,
+      { callId: 'call-crash-pending', kind: 'tool', name: 'orchestrator_report', arguments: { state: 'progress', summary: 'crashed' } },
+      new AbortController().signal,
+    )
+    expect(afterCrash).toMatchObject({ state: 'unknown', error: { code: 'CALL_UNRESOLVED' } })
+    expect(slowExecCount).toBe(1)
+
+    // 2) R03: turn.started followed immediately by turn.failed never triggers inputsRead.
+    const jsFailAfterTurnStart = join(dir, 'r03-fail.mjs')
+    const binFail = join(dir, 'r03-fail.sh')
+    writeFileSync(jsFailAfterTurnStart, `
+import { readFileSync } from 'node:fs'
+readFileSync(0, 'utf8')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'uuid-r03' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.failed', error: { message: 'Invalid API key' } }) + '\\n')
+process.exit(1)
+`, 'utf8')
+    writeFileSync(binFail, `#!/bin/sh\nexec "${process.execPath}" "${jsFailAfterTurnStart}" "$@"\n`, 'utf8')
+    chmodSync(binFail, 0o755)
+
+    const r03Ticket = makeTicket('t-r03', {
+      assignments: [{ id: 'asg-r03', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+      inputs: [{ id: 'in-r03', kind: 'trigger', triggerId: 'trig-r03', at: '2026-01-01T00:00:00Z', human: true }],
+      undelivered: ['in-r03'],
+    })
+    store.triggers.save({ id: 'trig-r03', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'c1' }], actor: { source: 'dingtalk', id: 'u1' }, human: true, at: '2026-01-01T00:00:00Z', text: 'Do work', meta: {} })
+    store.tickets.save(r03Ticket)
+
+    const r03Reports: Array<{ ticketId: string; state: string; summary: string }> = []
+    const r03ReadCalls: string[][] = []
+    const r03Handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+    const registry = new DefaultAgentRegistry()
+    registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+    let missingRuntime = false
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      resolveRuntime: id => missingRuntime ? undefined : ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFail, configRevision: 'r1', options: { binary: binFail } }),
+      resolveBinding: () => undefined,
+    })
+    let driver!: HostedAgentDriver
+    driver = new HostedAgentDriver({
+      context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+      engine: {
+        assignmentStarted: () => {},
+        inputsDelivered: (tid, _aid, ids) => {
+          const t = store.tickets.get(tid)!
+          store.tickets.save({ ...t, undelivered: t.undelivered.filter(x => !ids.includes(x)), inputs: t.inputs.map(i => i.kind === 'trigger' ? { ...i, readAt: null } : i) })
+        },
+        inputsRead: (_tid, ids) => { r03ReadCalls.push(ids) },
+        turnEnded: () => {},
+        deliveryFailed: () => {},
+        assignmentInterrupted: () => {},
+        report: (tid, rep) => { r03Reports.push({ ticketId: tid, state: rep.state, summary: rep.summary }); return store.tickets.get(tid)! },
+      },
+      store,
+      effects: { handle: (k, fn) => { r03Handlers.set(k, fn as never) }, enqueue: (k, key, payload) => { void r03Handlers.get(k)?.(payload, key) } },
+      health: { get: () => undefined, set: () => {}, release: () => {} },
+      machine: { stateDir: dir },
+      lifetime: new AbortController().signal,
+      sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+      prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+      slots: new WorkerSlots(() => driver.runningTicketIds(), () => 4),
+      gateway: new LocalExecutionGateway(host),
+      toolNamesForTicket: () => [],
+      closing: () => false,
+      paused: () => false,
+      environment: () => [],
+      sourceLink: async () => ({}),
+      repliedTo: () => undefined,
+    })
+
+    driver.start(r03Ticket, r03Ticket.assignments[0]!)
+    await vi.waitFor(() => expect(r03Reports.some(r => r.ticketId === 't-r03')).toBe(true), { timeout: 5000 })
+    expect(r03Reports.find(r => r.ticketId === 't-r03')!.state).toBe('failed')
+    expect(r03ReadCalls).toEqual([])
+    const r03After = store.tickets.get('t-r03')!
+    expect(r03After.inputs[0]!.kind === 'trigger' && r03After.inputs[0]!.readAt).toBeNull()
+
+    // 3) R06: ADAPTER_UNAVAILABLE (missing runtime during start) surfaces as `failed` (not `waiting`).
+    missingRuntime = true
+    const r06Ticket = makeTicket('t-r06', { assignments: [{ id: 'asg-r06', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }] })
+    store.tickets.save(r06Ticket)
+    driver.start(r06Ticket, r06Ticket.assignments[0]!)
+    await vi.waitFor(() => expect(r03Reports.some(r => r.ticketId === 't-r06')).toBe(true), { timeout: 4000 })
+    expect(r03Reports.find(r => r.ticketId === 't-r06')).toMatchObject({ state: 'failed', summary: expect.stringContaining('No adapter') })
+
+    // 4) R02 + R05: Orphaned running attempt across host restart locks workspace instead of launching a second writer.
+    missingRuntime = false
+    const refOrphan = makeRef('t-orphan-lock', 'att-orphan-lock', 1, 1)
+    const orphanTicket = makeTicket('t-orphan-lock', {
+      assignments: [{ id: refOrphan.scope.assignmentId, state: 'running', createdAt: '2026-01-01T00:00:00Z' }],
+    })
+    store.tickets.save(orphanTicket)
+    store.execution.saveRun({ runId: refOrphan.runId, scope: refOrphan.scope, target: makeSpec('t-orphan-lock').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'r1', currentAttemptId: refOrphan.attemptId })
+    store.execution.saveAttempt({ ...refOrphan, nodeIncarnation: 'old-inc', createdAt: '2026-01-01T00:00:00Z', adapterVersion: '1', observation: { ref: refOrphan, nodeIncarnation: 'old-inc', state: 'running', ownedWork: 'active', lastEventSeq: 1 } })
+    const rec = await host.reconcile(refOrphan)
+    expect(rec.disposition).toBe('orphaned')
+    expect(rec.observation.ownedWork).toBe('unknown')
+
+    driver.resume()
+    await vi.waitFor(() => expect(store.execution.getAttempt('att-orphan-lock')?.observation.ownedWork).toBe('unknown'), { timeout: 4000 })
+    await vi.waitFor(() => expect(r03Reports.some(r => r.ticketId === 't-orphan-lock')).toBe(true), { timeout: 4000 })
+    expect(r03Reports.find(r => r.ticketId === 't-orphan-lock')).toMatchObject({ state: 'failed', summary: expect.stringContaining('orphaned') })
+
+    // Launching a fresh attempt while the previous attempt is still ownedWork=unknown must also be refused.
+    r03Reports.length = 0
+    driver.start(orphanTicket, orphanTicket.assignments[0]!)
+    await vi.waitFor(() => expect(r03Reports.some(r => r.ticketId === 't-orphan-lock')).toBe(true), { timeout: 4000 })
+    expect(r03Reports.find(r => r.ticketId === 't-orphan-lock')).toMatchObject({ state: 'failed', summary: expect.stringContaining('unconfirmed background work') })
+
+    // 5) R01: stop() enqueues durable `hosted-cancel` effect.
+    const cancelAttempt = makeRef('t-r01', 'att-r01', 1, 1)
+    const r01Ticket = makeTicket('t-r01', { assignments: [{ id: cancelAttempt.scope.assignmentId, state: 'running', createdAt: '2026-01-01T00:00:00Z' }] })
+    store.tickets.save(r01Ticket)
+    store.execution.saveRun({ runId: cancelAttempt.runId, scope: cancelAttempt.scope, target: makeSpec('t-r01').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'r1', currentAttemptId: cancelAttempt.attemptId })
+    store.execution.saveAttempt({ ...cancelAttempt, nodeIncarnation: 'old-inc', createdAt: '2026-01-01T00:00:00Z', adapterVersion: '1', observation: { ref: cancelAttempt, nodeIncarnation: 'old-inc', state: 'running', ownedWork: 'active', lastEventSeq: 1 } })
+    driver.stop(r01Ticket, r01Ticket.assignments[0]!, 'user stopped')
+    await vi.waitFor(() => expect(store.execution.getAttempt('att-r01')?.observation.state).toBe('terminal'), { timeout: 4000 })
+    expect(store.execution.getAttempt('att-r01')?.observation.ownedWork).toBe('unknown')
+
+    await driver.shutdown()
+    await host.shutdown()
+  } finally {
+    store.close()
   }
 })

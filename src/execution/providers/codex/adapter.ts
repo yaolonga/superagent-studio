@@ -34,7 +34,7 @@ const nowIso = (): string => new Date().toISOString()
 
 export const CODEX_CAPABILITIES: ExecutionCapabilities = {
   inputModes: ['next-turn'],
-  inputEvidence: ['host-queued', 'process-started', 'turn-observed'],
+  inputEvidence: ['host-queued', 'process-started', 'turn-observed', 'consumed'],
   resume: ['native-session', 'host-context'],
   reattach: false,
   cancellation: 'process-tree',
@@ -205,6 +205,7 @@ export class CodexAdapter implements AgentAdapter {
     let ownedWork: AttemptObservation['ownedWork'] = 'confirmed-stopped'
     let activeProcess: ManagedProcess | undefined
     let lastProcess: ManagedProcess | undefined
+    let activeExitPromise: Promise<void> | undefined
     let cancelling = false
     let closed = false
     let firstTurn = openSpec.spec.continuity.kind !== 'resume'
@@ -267,8 +268,18 @@ export class CodexAdapter implements AgentAdapter {
         let latestCandidateText = ''
         let turnFailedMessage: string | undefined
         let timedOut = false
+        let consumedEmitted = false
         let stderrText = ''
         let eventChain = Promise.resolve()
+
+        const emitConsumed = async () => {
+          if (consumedEmitted) return
+          consumedEmitted = true
+          await services.emit({
+            localEventId: randomUUID(),
+            payload: { kind: 'input.evidence', receipt: { turnId: turn.id, inputIds: turn.inputs.map(i => i.id), evidence: 'consumed', at: nowIso() } },
+          })
+        }
 
         const enqueue = (ev: ReturnType<CodexJsonlDecoder['push']>[number]) => {
           eventChain = eventChain.then(() => handleNormalized(ev)).catch(() => {})
@@ -292,6 +303,7 @@ export class CodexAdapter implements AgentAdapter {
         lastProcess = proc
 
         const handleNormalized = async (ev: ReturnType<CodexJsonlDecoder['push']>[number]) => {
+          if (closed) return
           if (ev.kind === 'thread') {
             conversation = {
               key: conversation?.key ?? (openSpec.spec.continuity.kind === 'new' ? openSpec.spec.continuity.conversationKey : openSpec.ref.runId),
@@ -311,6 +323,7 @@ export class CodexAdapter implements AgentAdapter {
             })
           } else if (ev.kind === 'assistant.text') {
             latestCandidateText = ev.text
+            await emitConsumed()
             await services.emit({
               localEventId: randomUUID(),
               payload: { kind: 'progress', text: ev.text, turnId: turn.id, ...(ev.nativeKind ? { nativeKind: ev.nativeKind } : {}) },
@@ -327,8 +340,11 @@ export class CodexAdapter implements AgentAdapter {
                 ...(ev.tool ? { tool: ev.tool } : {}),
               },
             })
-          } else if (ev.kind === 'turn.completed' && ev.usage !== undefined) {
-            await services.emit({ localEventId: randomUUID(), payload: { kind: 'usage', metricId: randomUUID(), basis: 'delta', tokens: ev.usage } })
+          } else if (ev.kind === 'turn.completed') {
+            await emitConsumed()
+            if (ev.usage !== undefined) {
+              await services.emit({ localEventId: randomUUID(), payload: { kind: 'usage', metricId: randomUUID(), basis: 'delta', tokens: ev.usage } })
+            }
           } else if (ev.kind === 'turn.failed') {
             turnFailedMessage = ev.message
           } else if (ev.kind === 'warning') {
@@ -358,15 +374,18 @@ export class CodexAdapter implements AgentAdapter {
         }
         turnSignal.addEventListener('abort', onAbort, { once: true })
 
-        void proc.exited.then(async ({ exitCode }) => {
+        const exitPromise = proc.exited.then(async ({ exitCode }) => {
           if (turnTimer) clearTimeout(turnTimer)
           turnSignal.removeEventListener('abort', onAbort)
+          if (closed) return
           for (const ev of decoder.flush()) enqueue(ev)
           await eventChain
-          await proc.terminate(500)
+          const cleanupState = await proc.terminate(500)
           if (activeProcess === proc) activeProcess = undefined
-          ownedWork = 'confirmed-stopped'
-          state = cancelling ? 'terminal' : 'idle'
+          ownedWork = cleanupState
+          const unconfirmedOwned = cleanupState === 'unknown'
+          state = (cancelling || unconfirmedOwned) ? 'terminal' : 'idle'
+          if (closed) return
 
           if (latestCandidateText) {
             await services.emit({
@@ -374,18 +393,35 @@ export class CodexAdapter implements AgentAdapter {
               payload: { kind: 'result.candidate', turnId: turn.id, content: [{ kind: 'text', text: latestCandidateText }] },
             })
           }
-          const failed = !cancelling && (turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
+          if (closed) return
+          const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
+          const failureError = unconfirmedOwned
+            ? { code: 'OWNED_WORK_UNKNOWN', message: 'Codex exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
+            : { code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode), phase: 'observe' as const, retryable: true }
           await services.emit({
             localEventId: randomUUID(),
             payload: {
               kind: 'turn.ended',
               turnId: turn.id,
               status: cancelling ? 'interrupted' : failed ? 'failed' : 'completed',
-              ...(failed ? { error: { code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode), phase: 'observe', retryable: true } } : {}),
+              ...(failed ? { error: failureError } : {}),
             },
           })
-          await services.emit({ localEventId: randomUUID(), payload: { kind: 'attempt.status', observation: observation() } })
+          if (closed) return
+          await services.emit({
+            localEventId: randomUUID(),
+            payload: {
+              kind: 'attempt.status',
+              observation: {
+                ...observation(),
+                ...(unconfirmedOwned ? { exit: { kind: 'failure', at: nowIso(), error: failureError } } : {}),
+              },
+            },
+          })
+        }).finally(() => {
+          if (activeExitPromise === exitPromise) activeExitPromise = undefined
         })
+        activeExitPromise = exitPromise
 
         return { turnId: turn.id, inputIds: turn.inputs.map(i => i.id), evidence: 'process-started', at: nowIso() }
       },
@@ -423,6 +459,7 @@ export class CodexAdapter implements AgentAdapter {
           activeProcess = undefined
           lastProcess = undefined
         }
+        await activeExitPromise?.catch(() => {})
         await bridge.close()
       },
     }

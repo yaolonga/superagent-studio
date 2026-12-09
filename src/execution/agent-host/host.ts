@@ -136,6 +136,7 @@ export interface AgentHostConfig {
 export class AgentHost implements ExecutionGateway {
   private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime }>()
   private readonly incarnation: string
+  private closed = false
 
   constructor(private readonly config: AgentHostConfig) {
     this.incarnation = config.nodeIncarnation ?? `self-${randomUUID().slice(0, 8)}`
@@ -145,6 +146,7 @@ export class AgentHost implements ExecutionGateway {
     const { ledger, toolService } = this.config
     return {
       emit: async ({ localEventId, payload, nativeEventId, occurredAt }) => {
+        if (this.closed) return
         const event = ledger.appendEvent(ref, localEventId, payload, occurredAt ?? nowIso(), nativeEventId)
         const existing = ledger.getAttempt(ref.attemptId)
         if (existing) {
@@ -269,7 +271,20 @@ export class AgentHost implements ExecutionGateway {
   private async handleCancel(ref: AttemptRef, reason: string, deadline: string): Promise<void> {
     this.config.toolService.revokeAttempt(ref.attemptId)
     const active = this.sessions.get(ref.attemptId)
-    if (!active) return
+    if (!active) {
+      const stored = this.config.ledger.getAttempt(ref.attemptId)
+      if (!stored || stored.observation.state === 'terminal') return
+      const cleanIdle = stored.observation.state === 'idle' && stored.observation.ownedWork === 'confirmed-stopped'
+      const terminalObs: AttemptObservation = {
+        ...stored.observation,
+        state: 'terminal',
+        ownedWork: cleanIdle ? 'confirmed-stopped' : 'unknown',
+        exit: stored.observation.exit ?? { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: reason, phase: 'stop', retryable: false } },
+      }
+      this.config.ledger.updateAttemptObservation(ref.attemptId, terminalObs)
+      this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: terminalObs })
+      return
+    }
     const obs = await active.session.cancel(reason, deadline)
     await active.session.close()
     this.sessions.delete(ref.attemptId)
@@ -312,10 +327,18 @@ export class AgentHost implements ExecutionGateway {
         evidence: ['no-ledger-record'],
       }
     }
-    if (stored.observation.state === 'starting' || stored.observation.state === 'running' || stored.observation.state === 'idle') {
-      // Persisted as active, but no live handle in this process -> interrupted / orphaned across host restart.
+    if (stored.observation.state === 'starting' || stored.observation.state === 'running' || stored.observation.state === 'stopping' || stored.observation.ownedWork === 'unknown') {
+      // Persisted as active or unconfirmed without a live handle in this process -> cannot confirm old writer stopped.
+      return {
+        ref,
+        disposition: 'orphaned',
+        observation: { ...stored.observation, ownedWork: 'unknown' },
+        evidence: ['no-live-process-in-current-incarnation'],
+      }
+    }
+    if (stored.observation.state === 'idle' && stored.observation.ownedWork === 'confirmed-stopped') {
       const disposition = stored.observation.conversation?.nativeThreadId ? 'native-resumable' : 'needs-context-rebuild'
-      return { ref, disposition, observation: { ...stored.observation, ownedWork: 'unknown' }, evidence: ['no-live-process-in-current-incarnation'] }
+      return { ref, disposition, observation: stored.observation, evidence: ['idle-ledger-observation'] }
     }
     return {
       ref,
@@ -455,6 +478,7 @@ export class AgentHost implements ExecutionGateway {
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true
     const entries = [...this.sessions.entries()]
     await Promise.allSettled(entries.map(async ([attemptId, entry]) => {
       this.config.toolService.revokeAttempt(attemptId)

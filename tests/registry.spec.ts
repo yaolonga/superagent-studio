@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { SettingsSchema } from '../src/policy.ts'
@@ -158,5 +161,46 @@ describe('Source registry', () => {
     const reply: OutboundMessage = { id: 'reply-1', channel, text: 'Done', kind: 'reply' }
     expect(await sources.send(reply, commands)).toBe('sent')
     expect(run.mock.calls[0]![1]).toEqual(expect.arrayContaining(['+messages-reply', '--message-id', 'om_dm']))
+  })
+  it('uploads existing local Markdown images and files via lark-cli relative paths with bounded idempotency keys', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feishu-media-'))
+    const imgFile = join(dir, 'shot.png')
+    const mdFile = join(dir, 'changelog.md')
+    writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+    writeFileSync(mdFile, '# v0.5.2\n', 'utf8')
+    try {
+      const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+      sources.register(feishuKind)
+      const channel = feishuTrigger({ message_id: 'om_dm2', chat_id: 'oc_dm', chat_type: 'p2p', sender_id: 'ou_alice', sender_type: 'user',
+        content: 'send report', create_time: '1757376000000' }, 'ou_bot', 'cli_bot')!.channel!
+      const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
+      const run = vi.spyOn(commands, 'run').mockImplementation(async (_cli, args) => {
+        if (args.includes('--image')) throw new Error('simulated transient image failure')
+        return '{"ok":true,"data":{}}'
+      })
+      const reply: OutboundMessage = {
+        id: 'reply-with-media-that-exceeds-fifty-characters-long-id-check',
+        channel,
+        kind: 'reply',
+        text: `完成。\n\n![截图](${imgFile})\n[下载 changelog.md](${mdFile})\n[缺失](${join(dir, 'missing.md')})\n[在线](https://example.com/a.md)`,
+      }
+      expect(await sources.send(reply, commands)).toBe('sent')
+      expect(run).toHaveBeenCalledTimes(3)
+      const textArgs = run.mock.calls[0]![1]
+      expect(textArgs).toContain('完成。\n\n[截图]\n[下载 changelog.md]\n[缺失](' + join(dir, 'missing.md') + ')\n[在线](https://example.com/a.md)')
+      expect(textArgs[textArgs.indexOf('--idempotency-key') + 1]!.length).toBeLessThanOrEqual(50)
+
+      const imgArgs = run.mock.calls[1]![1]
+      expect(imgArgs).toEqual(expect.arrayContaining(['--image', 'shot.png']))
+      expect(run.mock.calls[1]![2]).toBe(dir)
+      expect(imgArgs[imgArgs.indexOf('--idempotency-key') + 1]!.length).toBeLessThanOrEqual(50)
+
+      const fileArgs = run.mock.calls[2]![1]
+      expect(fileArgs).toEqual(expect.arrayContaining(['--file', 'changelog.md']))
+      expect(run.mock.calls[2]![2]).toBe(dir)
+      expect(fileArgs[fileArgs.indexOf('--idempotency-key') + 1]!.length).toBeLessThanOrEqual(50)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

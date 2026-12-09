@@ -1093,3 +1093,109 @@ process.exit(0)
     store.close()
   }
 })
+
+it('HostedAgentDriver forwards downloaded image attachments via -i and workspace file paths in prompt', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const workDir = join(dir, 'work-attach')
+  mkdirSync(workDir, { recursive: true })
+  const imgFile = join(workDir, '.dsh-attachments', 'screen.png')
+  const mdFile = join(workDir, '.dsh-attachments', 'spec.md')
+  mkdirSync(join(workDir, '.dsh-attachments'), { recursive: true })
+  writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+  writeFileSync(mdFile, '# Spec\n')
+  const logFile = join(dir, 'attach-codex.jsonl')
+  const jsFile = join(dir, 'attach-codex.mjs')
+  const binFile = join(dir, 'attach-codex.sh')
+  writeFileSync(jsFile, `
+import { appendFileSync, readFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+const stdin = readFileSync(0, 'utf8')
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, stdin }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'dddddddd-1111-4222-8333-444444444444' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Reviewed image and spec' } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+
+  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
+  store.triggers.save({
+    id: 'trig-att', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'cid1' }], actor: { source: 'dingtalk', id: 'u1' },
+    human: true, at: '2026-01-01T00:00:00Z', text: 'Review screenshot and spec [dingtalk-image:c1] [dingtalk-file:spec.md|c2]', meta: {},
+  })
+  const ticket = makeTicket('t-att', {
+    origin: { triggerId: 'trig-att', triggerIds: ['trig-att'] },
+    assignments: [{ id: 'asg-att', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    execution: { name: 'work-attach', directory: workDir, assignment: 'Inspect attachments' },
+  })
+  store.tickets.save(ticket)
+
+  const reports: Array<{ state: string; summary: string }> = []
+  const handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+  const engine = {
+    assignmentStarted: (tid: string, aid: string) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({ ...t, assignments: t.assignments.map(a => a.id === aid ? { ...a, state: 'running', startedAt: new Date().toISOString() } : a) })
+    },
+    inputsDelivered: () => {},
+    inputsRead: () => {},
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string, r: { state: any; summary: string }) => {
+      reports.push({ state: r.state, summary: r.summary })
+      return store.tickets.get(tid)!
+    },
+  }
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  let driver!: HostedAgentDriver
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
+  })
+  driver = new HostedAgentDriver({
+    context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+    engine, store,
+    effects: { handle: (kind, fn) => { handlers.set(kind, fn as never) }, enqueue: (kind, key, payload) => { void handlers.get(kind)?.(payload, key) } },
+    health: { get: () => undefined, set: () => {}, release: () => {} },
+    machine: { stateDir: dir }, lifetime: new AbortController().signal,
+    sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: {
+      current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }),
+      version: r => ({ revision: r, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }),
+      compose: () => 'Worker prompt',
+      skills: () => [],
+    },
+    slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+    gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => ['orchestrator_report'],
+    resolveAttachments: async () => [
+      { kind: 'image', path: imgFile, name: 'screen.png' },
+      { kind: 'file', path: mdFile, name: 'spec.md' },
+    ],
+    closing: () => false, paused: () => false, environment: () => [],
+    sourceLink: async () => ({}), repliedTo: () => undefined,
+  })
+
+  try {
+    driver.start(ticket, ticket.assignments[0]!)
+    await vi.waitFor(() => expect(reports).toHaveLength(1), { timeout: 5000 })
+    const call = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))[0]!
+    expect(call.args).toContain('-i')
+    expect(call.args[call.args.indexOf('-i') + 1]).toBe(imgFile)
+    expect(call.stdin).toContain('## Downloaded Attachments (readable in workspace)')
+    expect(call.stdin).toContain(mdFile)
+  } finally {
+    await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
+})

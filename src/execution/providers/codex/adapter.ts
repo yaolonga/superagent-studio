@@ -88,7 +88,7 @@ function formatTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, incl
   if (turn.inputs.length) {
     parts.push('## Inputs')
     for (const input of turn.inputs) {
-      const text = input.content.map(c => c.kind === 'text' ? c.text : `[resource:${c.uri}]`).join('\n')
+      const text = input.content.map(c => c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`).join('\n')
       parts.push(`[${input.source} #${input.ticketSeq} (${input.id})]\n${text}`)
     }
   }
@@ -102,17 +102,19 @@ function buildCodexExecArgs(options: {
   sandbox: NonNullable<CodexRuntimeOptions['sandbox']>
   model: string
   mcpOverrides: string[]
+  images?: readonly string[]
   resumeUuid?: string
 }): string[] {
-  const { directory, sandbox, model, mcpOverrides, resumeUuid } = options
+  const { directory, sandbox, model, mcpOverrides, images = [], resumeUuid } = options
   // Non-interactive `codex exec` rejects interactive approval requests (including MCP tool calls) unless `approval_policy="never"`.
   const nonInteractivePolicy = ['-c', `approval_policy=${tomlString('never')}`]
   const modelFlag = model ? ['-m', model] : []
+  const imageFlags = images.slice(0, 5).flatMap(file => ['-i', file])
   if (resumeUuid) {
     // `codex exec resume` has no `-s` flag, so enforce sandbox via `-c sandbox_mode=...`.
-    return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...mcpOverrides, resumeUuid, '-']
+    return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...imageFlags, ...mcpOverrides, resumeUuid, '-']
   }
-  return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...mcpOverrides, '-']
+  return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...imageFlags, ...mcpOverrides, '-']
 }
 
 function formatCodexExitFailure(turnFailedMessage: string | undefined, stderrText: string, exitCode: number | null): string {
@@ -229,12 +231,14 @@ export class CodexAdapter implements AgentAdapter {
 
         const promptText = formatTurnPrompt(openSpec.spec, turn, firstTurn)
         firstTurn = false
+        const images = [...new Set(turn.inputs.flatMap(i => i.content.flatMap(c => c.kind === 'image' && c.path ? [c.path] : [])))]
 
         const args = buildCodexExecArgs({
           directory: openSpec.workspace.directory,
           sandbox,
           model,
           mcpOverrides: mcpOverrides(),
+          images,
           resumeUuid: conversation?.nativeThreadId,
         })
 

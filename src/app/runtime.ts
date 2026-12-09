@@ -34,6 +34,8 @@ import { CodexAdapter } from '../execution/providers/codex/adapter.ts'
 import { codexHomeOverride, discoverCodexRuntime, resolveCodexCandidates, type CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
+import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
+import { activeCredentials as activeDingTalkCredentials } from '../sources/dingtalk/read.ts'
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
 import { KV } from '../kv.ts'
@@ -163,10 +165,19 @@ export class Runtime extends Service implements SourceHost {
         () => store.settings().executor.maxWorkers,
       )
       const deploymentOf = () => (setup.configured() ? setup.deployment : undefined)
+      const resolveAttachments = async (_ticket: unknown, trigger: Parameters<typeof downloadTriggerAttachments>[0]['trigger'],
+        text: string, workDir: string, signal?: AbortSignal) => downloadTriggerAttachments({
+        trigger,
+        text,
+        workDir,
+        dingtalk: activeDingTalkCredentials(),
+        commands,
+        signal,
+      })
       dshDriver = new EmbeddedDshDriver({ context: ctx, get engine() { return runtime.engine }, store, effects, health: workerHealth, machine,
         get deployment() { return deploymentOf() }, slots, ownsTicket: ticketId => store.execution.listRunsForTicket(ticketId).length === 0,
         lifetime: this.lifetime, sessions, prompts, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
-        repliedTo: trigger => repliedTo({ store, sources }, trigger), masterId })
+        repliedTo: trigger => repliedTo({ store, sources }, trigger), resolveAttachments, masterId })
 
       const controlToolService = new ControlToolService({
         store,
@@ -238,6 +249,7 @@ export class Runtime extends Service implements SourceHost {
         slots,
         gateway,
         toolNamesForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => s.name),
+        resolveAttachments,
         closing: () => this.closing(),
         paused: () => this.paused(),
         environment,

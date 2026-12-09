@@ -90,6 +90,11 @@ export function formatDingTalkImageTag(downloadCode: string): string {
   return `[dingtalk-image:${downloadCode}]`
 }
 
+export function formatDingTalkFileTag(fileName: string, downloadCode: string): string {
+  const safeName = fileName.replace(/[|\]]+/g, '_').trim() || 'file'
+  return `[dingtalk-file:${safeName}|${downloadCode}]`
+}
+
 function extractContentText(msgtype: string | undefined, textField: { content?: string } | undefined, content: DingTalkMessageContent | string | undefined): string {
   if (typeof content === 'string') return content.trim()
   if (textField?.content?.trim()) return textField.content.trim()
@@ -110,6 +115,8 @@ function extractContentText(msgtype: string | undefined, textField: { content?: 
   }
 
   if (content.text?.trim()) return content.text.trim()
+  if (content.fileName && content.downloadCode) return formatDingTalkFileTag(content.fileName, content.downloadCode)
+  if (content.downloadCode && msgtype === 'file') return formatDingTalkFileTag('file', content.downloadCode)
   if (content.fileName) return `[file:${content.fileName}]`
   return ''
 }

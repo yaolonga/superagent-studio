@@ -37,6 +37,7 @@ export const healthText = (t: T, health: Pick<Health, 'detail' | 'code' | 'value
 /** Replaces Feishu and GitHub content placeholders (images, cards, media, forwards, unresolved mentions) with localized labels. */
 export function readableMarkers(t: T, text: string): string {
   return text.replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]|\[image\]|\[dingtalk-image:[^\]]+\]/g, t('imageMarker'))
+    .replace(/\[dingtalk-file:([^\]|]+)\|[^\]]+\]/g, '[$1]')
     .replace(/\[Chat card: [^\]]*\]/g, t('cardMarker'))
     .replace(/\[Media: [^\]]*\]/g, t('mediaMarker')).replace(/\[Merged forward\]/g, t('forwardMarker'))
     .replace(/@_user_\d+/g, t('unknownMention'))

@@ -131,6 +131,7 @@ export interface WorkspaceBinding extends WorkspaceRef {
 export type ContentBlock =
   | { kind: 'text'; text: string }
   | { kind: 'resource'; uri: string }
+  | { kind: 'image'; path: string }
 
 export interface ExecutionInput {
   id: string

@@ -64,8 +64,8 @@
 | **面板流式「执行记录」** | 不仅展示模型自然语言与推理思考（`reasoning`），还展示命令行执行、MCP 工具调用与文件改动摘要 | 已支持（Session 事件流） | 已补齐（`CodexJsonlDecoder` 解码 `command_execution`、`mcp_tool_call`、`file_change`、`web_search` 并映射为 `tool` 角色） |
 | **Token / 用量与重试诊断** | 采集每回合用量（`usage`）供后续统计；`readModelRetry` 返回重试诊断 | 已支持 | 部分支持（`usage` 已持久化到 `execution_event`，`readModelRetry` 仍返回 `{}`） |
 | **运行时发现与热重探** | 独立于管理器，自动发现环境变量 / `PATH` / 默认路径 / `nvm`；若启动时缓存在 `missing`，补装后派单可自动重探 | 不适用（内置） | 已补齐（`runtime.ts` 在 `binary` 缺失时实时回退 `resolveCodexCandidates` 并触发刷新） |
-| **入站图片传递** | 将飞书/钉钉下载的用户图片通过 `-i <FILE>` 或多模态块送入执行器模型 | 已支持 | 待补（`CODEX_CAPABILITIES.images` 声明为 `local-file`，但 `ContentBlock` 与 CLI `-i` 暂未接线） |
-| **出站本地文件/图片上传** | 回复中包含 `![alt](/abs/path.png)` 或 `[file](/abs/path.md)` 时，钉钉与飞书渠道自动上传真实图片与文件消息 | 已支持（渠道层通用） | 已支持（渠道层通用） |
+| **入站图片与文件传递** | 将飞书/钉钉下载的用户图片与文件写入工作区 `.dsh-attachments/`，图片通过 `-i <FILE>` 与 `image` 内容块送入执行器模型，文件附路径；工作区跳过 git 跟踪 | 已支持（`Trigger` 卡片附 `.dsh-attachments/` 下载路径） | 已补齐（`downloadTriggerAttachments` 落盘，图片走 `ContentBlock::image` + `codex -i`，文件附路径且写入 `.git/info/exclude`） |
+| **出站本地文件/图片上传** | 回复中包含本地路径的 Markdown 图片或文件链接（例如图片语法或 `.md` 文件链接语法，目标为绝对路径）时，钉钉与飞书渠道自动上传真实图片与文件消息 | 已支持（渠道层通用） | 已支持（渠道层通用） |
 
 ---
 

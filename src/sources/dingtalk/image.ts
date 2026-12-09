@@ -22,7 +22,7 @@ export interface DingTalkAdmissionImage {
   image: ImageAttachmentRef
 }
 
-function detectImageMediaType(data: Buffer, contentType?: string): ImageMediaType | undefined {
+export function detectImageMediaType(data: Buffer, contentType?: string): ImageMediaType | undefined {
   if (data.length >= 8 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47) return 'image/png'
   if (data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff) return 'image/jpeg'
   if (data.length >= 6 && data.subarray(0, 6).toString('ascii') === 'GIF87a') return 'image/gif'
@@ -36,7 +36,7 @@ function detectImageMediaType(data: Buffer, contentType?: string): ImageMediaTyp
   return undefined
 }
 
-const EXT_FOR_MIME: Record<ImageMediaType, string> = {
+export const EXT_FOR_MIME: Record<ImageMediaType, string> = {
   'image/png': '.png',
   'image/jpeg': '.jpg',
   'image/webp': '.webp',

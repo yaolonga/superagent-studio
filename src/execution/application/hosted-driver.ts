@@ -59,6 +59,7 @@ export interface HostedAgentDriverHost {
   readonly gateway: ExecutionGateway
   readonly toolNamesForTicket: (ticket: Ticket) => string[]
   readonly transientBackoffMs?: number
+  resolveAttachments?(ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal): Promise<Array<{ kind: 'image' | 'file'; path: string; name: string }>>
   closing(): boolean
   paused(): boolean
   environment(ticket: Ticket): Variable[]
@@ -290,27 +291,50 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   private async formatInputs(ticket: Ticket, inputs: Ticket['inputs'], signal?: AbortSignal): Promise<ExecutionInput[]> {
     const out: ExecutionInput[] = []
+    const workDir = ticket.execution?.directory ?? ''
     for (let i = 0; i < inputs.length; i++) {
       const item = inputs[i]!
       let text = item.kind === 'text' ? item.text : item.kind === 'note' ? `Orchestrator note: ${item.text}` : undefined
+      const images: string[] = []
+      const attachmentLines: string[] = []
       if (item.kind === 'trigger') {
         const trigger = this.host.store.triggers.get(item.triggerId)
         const parent = trigger ? this.host.repliedTo(trigger) : undefined
         const seen = parent && (parent.id === ticket.origin.triggerId || ticket.inputs.some(entry => entry.kind === 'trigger' && entry.triggerId === parent.id))
         const card = trigger ? triggerMessage(trigger, await this.host.sourceLink(trigger, signal), item.note, seen ? undefined : parent) : undefined
         text = inputMessage(item, card)
+        if (trigger && workDir && this.host.resolveAttachments) {
+          const targets = [trigger, ...(parent && !seen ? [parent] : [])]
+          for (const entry of targets) {
+            try {
+              const attached = await this.host.resolveAttachments(ticket, entry, entry.text, workDir, signal)
+              for (const att of attached) {
+                if (att.kind === 'image') images.push(att.path)
+                attachmentLines.push(`- [${att.kind}] ${att.name}: ${att.path}`)
+              }
+            } catch {
+              // Ignore failed attachment downloads cleanly.
+            }
+          }
+        }
       } else if (text === undefined) {
         text = inputMessage(item)
       }
       const bounded = text && text.length > ASSIGNMENT_CHARS
         ? JSON.stringify(capped(text, ASSIGNMENT_CHARS, inputResource(ticket.id, item.id)))
         : (text ?? '')
+      const fullText = attachmentLines.length
+        ? `${bounded}\n\n## Downloaded Attachments (readable in workspace)\n${attachmentLines.join('\n')}`
+        : bounded
       out.push({
         id: item.id,
         ticketSeq: i + 1,
         source: item.kind === 'trigger' ? (item.context ? 'context' : 'followup') : item.kind === 'note' ? 'system-note' : 'request',
         ...(item.kind === 'trigger' ? { triggerId: item.triggerId } : {}),
-        content: [{ kind: 'text', text: bounded }],
+        content: [
+          { kind: 'text', text: fullText },
+          ...images.map(path => ({ kind: 'image' as const, path })),
+        ],
       })
     }
     return out

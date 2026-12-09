@@ -1,4 +1,6 @@
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { execFile } from 'node:child_process'
+import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it } from 'vitest'
@@ -32,6 +34,8 @@ import {
   readDingTalkAdmissionImage,
   recordDingTalkTrigger,
 } from '../src/sources/dingtalk/index.ts'
+import { dingtalkFileTags, downloadTriggerAttachments, feishuFileKeys } from '../src/sources/inbound-media.ts'
+import { readableMarkers } from '../src/client/text.ts'
 
 describe('DingTalk source', () => {
   beforeEach(() => {
@@ -444,5 +448,85 @@ describe('DingTalk source', () => {
 
     state.set(dingtalkReplyThreadKey('legacy_msg'), 'dingtalk:c:legacy')
     expect(lookupDingTalkReplyThread(state, 'legacy_msg', afterTtl + 2000)).toBe('dingtalk:c:legacy')
+  })
+
+  it('normalizes dingtalk file tags and downloads DingTalk & Feishu attachments into .dsh-attachments with git exclude', async () => {
+    const fileTrig = dingtalkTrigger({
+      msgId: 'm_file_1',
+      conversationId: 'cid1',
+      conversationType: '2',
+      senderStaffId: 'staff_alice',
+      msgtype: 'file',
+      content: { fileName: 'report.md', downloadCode: 'dl_file_1' },
+    })!
+    expect(fileTrig.text).toBe('[dingtalk-file:report.md|dl_file_1]')
+    expect(readableMarkers(((k: string) => k) as never, fileTrig.text)).toBe('[report.md]')
+    expect(dingtalkFileTags(fileTrig.text)).toEqual([{ name: 'report.md', downloadCode: 'dl_file_1' }])
+    expect(feishuFileKeys(JSON.stringify({ file_key: 'file_v3_1', file_name: 'notes.pdf' }))).toEqual([
+      { fileKey: 'file_v3_1', fileName: 'notes.pdf' },
+    ])
+
+    const workDir = await mkdtemp(join(tmpdir(), 'dsh-att-'))
+    const execAsync = promisify(execFile)
+    try {
+      await execAsync('git', ['init', workDir])
+      const pngHeader = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00])
+      const fakeFetch: typeof fetch = async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/oauth2/accessToken')) return new Response(JSON.stringify({ accessToken: 'tok1', expireIn: 7200 }), { status: 200 })
+        if (url.endsWith('/robot/messageFiles/download')) {
+          const body = JSON.parse(String(init?.body ?? '{}')) as { downloadCode?: string }
+          return new Response(JSON.stringify({ downloadUrl: `https://files.example/${body.downloadCode}` }), { status: 200 })
+        }
+        if (url === 'https://files.example/dl_img_1') return new Response(pngHeader, { status: 200 })
+        if (url === 'https://files.example/dl_file_1') return new Response('# Hello Report\n', { status: 200 })
+        return new Response('err', { status: 404 })
+      }
+      const dtResults = await downloadTriggerAttachments({
+        trigger: {
+          id: 't-dt', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'cid1' }],
+          actor: { source: 'dingtalk', id: 'u1' }, human: true, at: '2026-01-01T00:00:00Z',
+          text: '[dingtalk-image:dl_img_1] [dingtalk-file:report.md|dl_file_1]', meta: {},
+        },
+        text: '[dingtalk-image:dl_img_1] [dingtalk-file:report.md|dl_file_1]',
+        workDir,
+        dingtalk: { clientId: 'app1', clientSecret: 'sec1' },
+        fetchImpl: fakeFetch,
+      })
+      expect(dtResults.map(r => r.kind)).toEqual(['image', 'file'])
+      expect(await readFile(dtResults[1]!.path, 'utf8')).toBe('# Hello Report\n')
+      const excludeText = await readFile(join(workDir, '.git/info/exclude'), 'utf8')
+      expect(excludeText).toContain('.dsh-attachments/')
+
+      const larkCalls: string[][] = []
+      const fakeCommands = {
+        withSignal: () => fakeCommands,
+        lark: async (args: string[], cwd: string) => {
+          larkCalls.push(args)
+          const outArg = args[args.indexOf('--output') + 1]!
+          const dest = join(cwd, outArg)
+          await writeFile(dest, args.includes('image') ? pngHeader : Buffer.from('pdf-data'))
+          return { saved_path: dest }
+        },
+      } as never
+      const fsResults = await downloadTriggerAttachments({
+        trigger: {
+          id: 't-fs', source: 'feishu', threads: [{ source: 'feishu', id: 'oc_1' }],
+          actor: { source: 'feishu', id: 'ou_1' }, human: true, at: '2026-01-01T00:00:01Z',
+          text: '{"image_key":"img_v3_1","file_key":"file_v3_2","file_name":"spec.pdf"}',
+          meta: { messageId: 'om_msg123' },
+        },
+        text: '{"image_key":"img_v3_1","file_key":"file_v3_2","file_name":"spec.pdf"}',
+        workDir,
+        commands: fakeCommands,
+      })
+      expect(larkCalls).toHaveLength(2)
+      expect(fsResults.map(r => [r.kind, r.name])).toEqual([
+        ['image', 'img_v3_1.png'],
+        ['file', 'spec.pdf'],
+      ])
+    } finally {
+      await rm(workDir, { recursive: true, force: true })
+    }
   })
 })

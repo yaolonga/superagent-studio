@@ -77,6 +77,8 @@ Ticket-specific values come from its directory and originating Trigger. Other va
 
 Workers reach GitHub through the agent account's `gh` and Feishu through the bot's `lark-cli`. Blocked commands fail when invoked by name.
 
+Inbound image and file attachments on DingTalk and Feishu triggers are downloaded into `.dsh-attachments/` inside the Ticket's workspace (ignored via `.git/info/exclude`); hosted executors receive local images via `-i` / image content blocks, and both drivers receive downloaded file paths alongside the trigger.
+
 These wrappers and directories establish defaults, not a security boundary. A worker can still execute a program by absolute path.
 
 ## Merging
@@ -130,6 +132,8 @@ Its tools stay available, so a person can continue in the Session directly.
 A launch that failed is not tried again on its own.
 
 A person's message, a later Report that is neither `blocked` nor `failed`, or a retry ends the hold.
+
+When a Ticket settles into `person / failed` or `person / blocked` without a pending Attention, the main Session may queue a single `blocker` reply per failing report to notify the requester.
 
 It is worked out from the stored Reports and Inputs, so a restart keeps it.
 ### Retry

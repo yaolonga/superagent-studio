@@ -22,6 +22,7 @@ import { executionMatchesDeployment, executionRepository } from './repository-or
 import { ensureWorkspace, PrepareFailed } from './workspace.ts'
 import { WorkerSlots } from './slots.ts'
 export { WorkerSlots } from './slots.ts'
+import type { InboundAttachment } from '../sources/inbound-media.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchLine, batchOf, capped, inputMessage, inputResource, triggerMessage } from './messages.ts'
 export { batchLine, batchOf, inputMessage, inputResource, triggerMessage } from './messages.ts'
 
@@ -84,6 +85,8 @@ export interface ExecutorHost {
   readonly slots?: WorkerSlots
   /** Optional ownership predicate when multiple execution drivers coexist. */
   readonly ownsTicket?: (ticketId: string) => boolean
+  /** Optional inbound attachment resolver downloading message files/images into the workspace. */
+  readonly resolveAttachments?: (ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal) => Promise<readonly InboundAttachment[]>
 }
 /** Looks up a ticket's origin trigger in Store. */
 export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: Ticket): Trigger | undefined =>
@@ -248,7 +251,14 @@ export class DshExecutor implements Executor {
     if (!trigger) return undefined
     const parent = this.host.repliedTo(trigger)
     const seen = parent && (parent.id === ticket.origin.triggerId || ticket.inputs.some(item => item.kind === 'trigger' && item.triggerId === parent.id))
-    return triggerMessage(trigger, await this.host.sourceLink(trigger), note, seen ? undefined : parent)
+    const card = triggerMessage(trigger, await this.host.sourceLink(trigger), note, seen ? undefined : parent)
+    const workDir = ticket.execution?.directory
+    if (!workDir || !this.host.resolveAttachments) return card
+    const attachments: InboundAttachment[] = []
+    for (const entry of [trigger, ...(parent && !seen ? [parent] : [])]) {
+      try { attachments.push(...await this.host.resolveAttachments(ticket, entry, entry.text, workDir, this.host.lifetime)) } catch {}
+    }
+    return attachments.length ? { ...card, attachments } : card
   }
   /**
    * After the ending transaction commits (so a rollback leaves the worker working, and a launch the same transaction queued

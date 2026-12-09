@@ -89,6 +89,7 @@ const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => n
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
 export const CodexOptionsSchema = z.object({
   model: z.string().trim().default(''),
+  reasoningEffort: z.string().trim().default(''),
   sandbox: z.enum(['workspace-write', 'read-only', 'danger-full-access']).default('workspace-write'),
 }).strict()
 

@@ -6,7 +6,7 @@ import { decisionMark, reportDot, ticketMark } from './marks.ts'
 import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
-import { actorName, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
+import { actorName, localized, readableMarkers, reasonLabel, threadSource, valueLabel, when } from './text.ts'
 import { TicketQuestions } from './ticket/questions.tsx'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
   StageMark, When } from './widgets.tsx'
@@ -66,24 +66,6 @@ function Assignments({ ticket }: { ticket: TicketPageView }) {
       sessionId={item.ref} /></div>}
   </li>)}</ul>
 }
-function ExecutionTranscript({ id }: { id: string }) {
-  const { t, call } = usePanel()
-  const { data, error } = usePoll(() => call('GET tickets/:id/transcript', { id }), [id])
-  return <Details icon="session" title={t('executionTranscript')} open>
-    {error && <LoadState error={error} loading={false} />}
-    {data && (data.entries.length === 0 ? <Hint>{t('executionTranscriptEmpty')}</Hint> : <ul className="dt-list">
-      {data.entries.map(entry => <li key={entry.id} className="dt-row">
-        <div className="dt-row-main">
-          <div className="dt-row-meta">
-            <Tag tone={entry.role === 'assistant' ? 'info' : entry.role === 'tool' ? 'neutral' : 'outline'}>{entry.role}</Tag>
-            {entry.at && <When at={entry.at} />}
-          </div>
-          <div className="dt-row-quote"><MarkdownLite text={entry.text} /></div>
-        </div>
-      </li>)}
-    </ul>)}
-  </Details>
-}
 function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: string }) {
   const { t, navigate } = usePanel()
   const { mandate, decision } = ticket
@@ -125,7 +107,7 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
 }
 
 export function TicketPage({ id }: { id: string }) {
-  const { t, call } = usePanel()
+  const { t, call, navigate } = usePanel()
   const { data, error, reload } = usePoll(() => call('GET tickets/:id', { id }), [id])
   const [rejectNote, setRejectNote] = useState('')
   const after = async (request: Promise<unknown>) => { await request; await reload() }
@@ -146,14 +128,22 @@ export function TicketPage({ id }: { id: string }) {
   })()
   return <>
     <PageHead title={data.title}>
-      {opening?.url && <ActionLink href={opening.url}>{t('openThread', { source: valueLabel(t, 'source', opening.source) })}</ActionLink>}
+      {opening?.url && <ActionLink href={opening.url}>{t('openThread', { source: valueLabel(t, 'source', threadSource(opening.source, opening.key)) })}</ActionLink>}
       {data.actions.retry && <ConfirmButton variant="outline" icon="refresh" label={t('retry')} title={t('retryTitle')}
         message={t('retryConfirm', { title: data.title })}
         onConfirm={() => after(call('POST tickets/:id/retry', { id }))} />}
       {data.actions.review && <ConfirmButton variant="outline" icon="review" label={t('reviewApprove')} title={t('reviewApproveTitle')}
         message={t('reviewApproveConfirm', { title: data.title })}
         onConfirm={() => after(call('POST tickets/:id/review', { id, body: { decision: 'approve' } }))} />}
-      {data.sessionId && <SessionButton variant="outline" sessionId={data.sessionId} />}
+      {data.executor.kind !== 'hosted-agent' && data.sessionId && (
+        <SessionButton variant="outline" sessionId={data.sessionId} label={t('openBuiltinSession')} />
+      )}
+      {data.directory && (
+        <Button variant="outline" size="sm" icon={<Icon name={data.executor.kind === 'hosted-agent' ? 'session' : 'queue'} size={14} />}
+          onClick={() => navigate({ page: 'workspaces', id: data.id })}>
+          {t(data.executor.kind === 'hosted-agent' ? 'openWorkspace' : 'openWorkspaceSession')}
+        </Button>
+      )}
     </PageHead>
     {error && <LoadState error={error} loading={false} />}
     <div className="dt-row-meta dt-status-line">
@@ -202,7 +192,6 @@ export function TicketPage({ id }: { id: string }) {
       {/* A single Assignment adds nothing beyond the status line; list Assignments only once work has been resumed or handed over. */}
       {data.assignments.length > 1 && <Details icon="queue" title={`${t('term.assignment')} · ${data.assignments.length}`} open><Assignments
         ticket={data} /></Details>}
-      {!data.sessionId && data.assignments.some(item => item.startedAt) && <ExecutionTranscript id={data.id} />}
       {data.environment.length > 0 && <Details icon="settings" title={t('term.environment')}>
         <table className="dt-table"><tbody>{data.environment.map(variable => <tr key={variable.key} title={localized(t,
           variable.description)}>

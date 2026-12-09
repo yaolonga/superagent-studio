@@ -10,10 +10,10 @@ import { pullGiteaChecks } from '../src/sources/repo/gitea/read.ts'
 import { readGiteaPull } from '../src/sources/repo/gitea/pull.ts'
 import { readRepositoryPath } from '../src/sources/repo/github/read.ts'
 import { issueTrigger, mentions } from '../src/sources/repo/github/trigger.ts'
-import { agentPull, pullEndNotices } from '../src/sources/repo/github/pull.ts'
+import { agentPull, observePull, pullEndNotices } from '../src/sources/repo/github/pull.ts'
 import { repositoryKind, RepositoryConfigSchema } from '../src/sources/repo/index.ts'
 import { GithubAccountsSchema, resolveDeployment } from '../src/deployment.ts'
-import { sendGithub } from '../src/sources/repo/github/channel.ts'
+import { githubLink, sendGithub } from '../src/sources/repo/github/channel.ts'
 
 describe('ForgeProvider strategy & Gitea support', () => {
   afterEach(() => {
@@ -235,5 +235,27 @@ describe('ForgeProvider strategy & Gitea support', () => {
       config: cfg,
     })
     expect(withBase.DSH_SUPERAGENT_BASE_BRANCH).toBe('dev')
+
+    // 6. Gitea PR naming & channel link platform label (never hardcoded GitHub)
+    const described: Array<{ key: string; meta: Record<string, unknown> }> = []
+    const patched: Array<{ key: string; patch: Record<string, unknown> }> = []
+    await observePull({
+      deployment: { provider: 'gitea', repository: 'agilefast/tle', github: { cli: '', login: 'bot', noreply: '' }, gitea: { baseUrl: 'http://www.cqrfid.cn:8052', token: 'tok', login: 'bot', noreply: '' } },
+      tickets: { open: () => [] },
+      threads: {
+        describe: (key: string, meta: Record<string, unknown>) => described.push({ key, meta }),
+        patch: (key: string, patch: Record<string, unknown>) => patched.push({ key, patch }),
+      },
+    } as never, {
+      number: 18,
+      title: '识别截图并在右下角加版本号',
+      state: 'open',
+      html_url: 'http://www.cqrfid.cn:8052/agilefast/tle/pulls/18',
+      user: { login: 'bot' },
+      head: { sha: 's1', ref: 'feat-x', repo: { full_name: 'agilefast/tle' } },
+    })
+    expect(described.some(d => d.key === 'github:gitea:http://www.cqrfid.cn:8052:agilefast/tle:18' && d.meta.label === '#18 识别截图并在右下角加版本号')).toBe(true)
+    expect(patched.some(p => p.key === 'github:gitea:http://www.cqrfid.cn:8052:agilefast/tle:18' && p.patch.title === '识别截图并在右下角加版本号')).toBe(true)
+    expect(githubLink({ provider: 'gitea', number: '18', url: 'http://www.cqrfid.cn:8052/agilefast/tle/pulls/18' }, { repository: 'agilefast/tle' }).label.zh).toBe('Gitea #18')
   })
 })

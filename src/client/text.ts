@@ -34,9 +34,12 @@ function label(t: T, reason: Reason): string {
 export const setupText = (t: T, problem: Pick<SetupProblem, 'code' | 'values'>): string => t(`setup.${problem.code}`, problem.values)
 export const healthText = (t: T, health: Pick<Health, 'detail' | 'code' | 'values'>): string =>
   health.code ? t(`healthCode.${health.code}` as const, health.values) : health.detail
+export const threadSource = (source: string, key?: string): string =>
+  source === 'github' && key?.startsWith('github:gitea:') ? 'gitea' : source
+
 /** Replaces Feishu and GitHub content placeholders (images, cards, media, forwards, unresolved mentions) with localized labels. */
 export function readableMarkers(t: T, text: string): string {
-  return text.replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]|\[image\]|\[dingtalk-image:[^\]]+\]/g, t('imageMarker'))
+  return text.replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]|\[image\]|\[dingtalk-image:[^\]]+\]|\[dingtalk-image:[^\]]*$/g, t('imageMarker'))
     .replace(/\[dingtalk-file:([^\]|]+)\|[^\]]+\]/g, '[$1]')
     .replace(/\[Chat card: [^\]]*\]/g, t('cardMarker'))
     .replace(/\[Media: [^\]]*\]/g, t('mediaMarker')).replace(/\[Merged forward\]/g, t('forwardMarker'))

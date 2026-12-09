@@ -96,6 +96,7 @@ export interface PanelServer {
   skillEnv?: ApiResponse<'GET skill-env'>
   tickets: { open: TicketRow[]; ended: TicketRow[] }; ticketDetails: Record<string, TicketPageView>
   transcripts?: Record<string, ApiResponse<'GET tickets/:id/transcript'>>
+  workspaces?: ApiResponse<'GET workspaces'>
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
@@ -214,6 +215,7 @@ export const acceptDecision = (): NonNullable<TicketPageView['decision']> => ({ 
   triggerIds: ['e1'], thread: 'feishu:oc_1:om_root', rules: [], preview: '@bot 修一下', ticketTitle: undefined })
 const ticketDetail = (): TicketPageView => ({
   ...ticketSummary(), paused: false, decision: acceptDecision(), threads: [threadSummary()],
+  executor: { kind: 'embedded-dsh', providerId: 'dsh', placement: 'local' },
   mandate: { strength: 'explicit', policyVersion: 'abcdef1234567890', basis: { via: 'addressed', sender: 'Alice', addressed: 'mention' },
     actor: actor('feishu', MEMBER), scope: '修复登录页回归' },
   basis: { facts: [{ name: 'sender', value: 'Alice' }, { name: 'addressed', value: 'mention' }], legacy: false },
@@ -335,10 +337,11 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => page(server.tickets[query.state === 'ended' ? 'ended'
     : 'open']) },
   'GET tickets/:id': { answer: ({ params }) => server.ticketDetails[params.id] ?? refuse(404, 'Ticket not found') },
-  'GET tickets/:id/transcript': { query: ['cursor'], answer: ({ params }) => {
+  'GET tickets/:id/transcript': { query: ['cursor', 'attemptId'], answer: ({ params }) => {
     if (!ticketOf(params.id)) return refuse(404, 'Ticket not found')
     return server.transcripts?.[params.id] ?? { entries: [] }
   } },
+  'GET workspaces': { answer: () => server.workspaces ?? { items: [], categories: [] } },
   'GET execution/codex-runtime': { query: ['refresh'], answer: () => server.codexRuntime ?? {
     state: 'available',
     source: 'default-install',

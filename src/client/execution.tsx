@@ -72,14 +72,16 @@ function EnvironmentVariables({ groups, sources,
     </div>
   </DisclosureRow>
 }
+type CodexFormConfig = { model: string; reasoningEffort: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }
+const FALLBACK_CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
 function CodexSettingsSection({
   codex,
   disabled,
   onChange,
 }: {
-  codex: { model: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }
+  codex: CodexFormConfig
   disabled: boolean
-  onChange: (next: Partial<{ model: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }>) => void
+  onChange: (next: Partial<CodexFormConfig>) => void
 }) {
   const { t, call } = usePanel()
   const [refreshTick, setRefreshTick] = useState(0)
@@ -90,6 +92,11 @@ function CodexSettingsSection({
   }
   const tone = data?.state === 'available' ? 'success' : data?.state === 'misconfigured' ? 'danger' : 'warning'
   const models = data?.models ?? []
+  const activeModel = codex.model.trim() || data?.defaultModel || ''
+  const selectedModel = models.find(item => item.slug === activeModel)
+  const effortOptions = selectedModel?.supportedReasoningLevels?.length
+    ? selectedModel.supportedReasoningLevels
+    : FALLBACK_CODEX_EFFORTS
   return <>
     <Section title={t('codexRuntime')} hint={t('codexRuntimeHint')}>
       <LoadState error={error} loading={!data} />
@@ -107,15 +114,26 @@ function CodexSettingsSection({
         {data.detail && <Hint>{data.detail}</Hint>}
       </div>}
     </Section>
-    <Field label={t('codexModel')} hint={t('codexModelHint')} note={data?.defaultModel ? t('codexDefaultModel', { model: data.defaultModel }) : undefined}>
-      <Input className="dt-mono" list="dt-codex-models" value={codex.model}
-        placeholder={data?.defaultModel || 'o4-mini / gpt-5-codex'} spellCheck={false}
-        onChange={event => onChange({ model: event.target.value })} />
-    </Field>
+    <div className="dt-grid2">
+      <Field label={t('codexModel')} hint={t('codexModelHint')} note={data?.defaultModel ? t('codexDefaultModel', { model: data.defaultModel }) : undefined}>
+        <Input className="dt-mono" list="dt-codex-models" value={codex.model}
+          placeholder={data?.defaultModel || 'o4-mini / gpt-5-codex'} spellCheck={false}
+          onChange={event => onChange({ model: event.target.value })} />
+      </Field>
+      <Field label={t('codexReasoningEffort')} hint={t('codexReasoningEffortHint')}
+        note={selectedModel?.defaultReasoningLevel ? t('codexDefaultEffort', { effort: selectedModel.defaultReasoningLevel }) : undefined}>
+        <Input className="dt-mono" list="dt-codex-efforts" value={codex.reasoningEffort}
+          placeholder={selectedModel?.defaultReasoningLevel || t('modelEffortDefault')} spellCheck={false}
+          onChange={event => onChange({ reasoningEffort: event.target.value })} />
+      </Field>
+    </div>
     <datalist id="dt-codex-models">
       {models.map(item => <option key={item.slug} value={item.slug}>
         {item.displayName && item.displayName !== item.slug ? `${item.displayName} (${item.slug})` : item.slug}
       </option>)}
+    </datalist>
+    <datalist id="dt-codex-efforts">
+      {effortOptions.map(effort => <option key={effort} value={effort}>{effort}</option>)}
     </datalist>
     <Field label={t('codexSandbox')} hint={t('codexSandboxHint')}>
       <SegmentedControl
@@ -143,6 +161,7 @@ export function ExecutionSettings() {
     driver: executor.driver ?? 'embedded-dsh',
     codex: {
       model: executor.codex?.model ?? '',
+      reasoningEffort: executor.codex?.reasoningEffort ?? '',
       sandbox: executor.codex?.sandbox ?? 'workspace-write',
     },
     maxWorkers: String(executor.maxWorkers),

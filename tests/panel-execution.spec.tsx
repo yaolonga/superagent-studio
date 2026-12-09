@@ -260,8 +260,51 @@ it('sends one stop for a double click on Confirm', async () => {
   expect(server.requests.filter(request => request.path === 'tickets/t1/stop')).toHaveLength(1)
 })
 
-it('shows hosted execution transcript instead of SessionButton when sessionId is empty, and lets Execution settings pick Codex driver', async () => {
-  server.ticketDetails.t5 = { ...server.ticketDetails.t1!, id: 't5', title: 'Hosted Codex Ticket', sessionId: '' }
+it('links built-in DSH tickets to both native session & workspace, hosted Codex tickets to Workspaces tab, and supports Codex reasoningEffort', async () => {
+  server.ticketDetails.t5 = {
+    ...server.ticketDetails.t1!,
+    id: 't5',
+    title: 'Hosted Codex Ticket',
+    sessionId: '',
+    directory: '/w/t5',
+    executor: { kind: 'hosted-agent', providerId: 'codex', placement: 'local' },
+  }
+  server.workspaces = {
+    categories: [
+      { key: 'embedded-dsh:local:dsh', kind: 'embedded-dsh', providerId: 'dsh', placement: 'local', count: 1 },
+      { key: 'hosted-agent:local:codex', kind: 'hosted-agent', providerId: 'codex', placement: 'local', count: 1 },
+    ],
+    items: [
+      {
+        ticketId: 't1',
+        ticketTitle: '修复回归',
+        directory: '/w/t1',
+        worktreeName: 'fix-regression',
+        state: 'open',
+        stage: 'working',
+        updatedAt: '2026-09-23T00:00:00Z',
+        executor: { kind: 'embedded-dsh', providerId: 'dsh', placement: 'local' },
+        sessions: [{
+          id: 'worker-t1', kind: 'dsh-session', attemptNumber: 1, assignmentId: 'a1', state: 'running',
+          nativeThreadId: 'worker-t1', createdAt: '2026-09-23T00:00:00Z',
+        }],
+      },
+      {
+        ticketId: 't5',
+        ticketTitle: 'Hosted Codex Ticket',
+        directory: '/w/t5',
+        worktreeName: 'hosted-codex',
+        state: 'open',
+        stage: 'working',
+        updatedAt: '2026-09-23T00:01:00Z',
+        executor: { kind: 'hosted-agent', providerId: 'codex', placement: 'local' },
+        sessions: [{
+          id: 'att-5', kind: 'hosted-attempt', attemptNumber: 1, assignmentId: 'a5', state: 'idle',
+          nativeThreadId: 'uuid-codex-5', createdAt: '2026-09-23T00:01:00Z',
+        }],
+      },
+    ],
+  }
   server.transcripts = {
     t5: {
       entries: [
@@ -270,13 +313,26 @@ it('shows hosted execution transcript instead of SessionButton when sessionId is
       ],
     },
   }
-  at({ page: 'execution', id: 't5' })
-  await mount()
-  expect(text()).toContain(zh.executionTranscript)
-  expect(text()).toContain('Patched the failing check')
-  expect(server.requests.some(r => r.path === 'tickets/t5/transcript')).toBe(true)
 
-  // Switch settings to Codex driver and verify read-only runtime status + model/sandbox fields (no arbitrary binary input)
+  // Built-in DSH ticket exposes both Open DSH Session and Workspace session buttons.
+  at({ page: 'execution', id: 't1' })
+  await mount()
+  expect(text()).toContain(zh.openBuiltinSession)
+  expect(text()).toContain(zh.openWorkspaceSession)
+
+  // Hosted Codex ticket exposes Open workspace and navigates directly to Workspaces tab.
+  at({ page: 'execution', id: 't5' })
+  await remount(zh)
+  expect(text()).not.toContain(zh.openBuiltinSession)
+  expect(text()).toContain(zh.openWorkspace)
+  await click(zh.openWorkspace)
+  expect(tab(zh['tab.workspaces']).getAttribute('aria-selected')).toBe('true')
+  expect(text()).toContain(zh.driverCodex)
+  expect(text()).toContain('Patched the failing check')
+  expect(server.requests.some(r => r.path === 'workspaces')).toBe(true)
+  expect(server.requests.some(r => r.path === 'tickets/t5/transcript?attemptId=att-5')).toBe(true)
+
+  // Switch settings to Codex driver and verify runtime status, model, reasoningEffort, and sandbox fields.
   await click(zh['tab.settings'])
   await click(find(zh['settingsGroup.execution'], '.dt-settings-link'))
   await click(zh.driverCodex)
@@ -284,11 +340,12 @@ it('shows hosted execution transcript instead of SessionButton when sessionId is
   expect(text()).toContain('codex-cli 0.174.0')
   expect(text()).not.toContain('Codex 可执行文件')
   expect(text()).toContain(zh.codexModel)
-  expect(text()).toContain('gpt-5-codex')
+  expect(text()).toContain(zh.codexReasoningEffort)
   expect(all('#dt-codex-models option').map(opt => opt.getAttribute('value'))).toEqual(['gpt-5-codex', 'o4-mini'])
   await type(field<HTMLInputElement>(zh.codexModel), 'gpt-5-codex')
+  await type(field<HTMLInputElement>(zh.codexReasoningEffort), 'high')
   await click(zh.save)
   expect(server.requests.find(r => r.path === 'settings/executor' && r.method === 'PUT')?.body).toMatchObject({
-    value: { driver: 'codex', codex: { model: 'gpt-5-codex', sandbox: 'workspace-write' } },
+    value: { driver: 'codex', codex: { model: 'gpt-5-codex', reasoningEffort: 'high', sandbox: 'workspace-write' } },
   })
 })

@@ -4,14 +4,16 @@ const ENTITIES: Record<string, string> = { amp: '&', lt: '<', gt: '>', quot: '"'
 const withoutHtml = (text: string) => text.replace(/<!--[\s\S]*?-->/g, '').replace(/<\/?[a-zA-Z][^>]*>/g, '')
   .replace(/&(amp|lt|gt|quot|#39|nbsp);/g, (_match, name: string) => ENTITIES[name]!)
   .replace(/<!--[\s\S]*?-->/g, '').replace(/<\/?[a-zA-Z][^>]*>/g, '')
+const normalizeMediaMarkers = (text: string): string => text
+  .replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]|\[dingtalk-image:[^\]]+\]/g, '[image]')
+  .replace(/\[dingtalk-file:([^\]|]+)\|[^\]]+\]/g, '[$1]')
 export function plain(text: string, lines = false): string {
-  const result = withoutHtml(text)
-    .replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]/g, '[image]')
+  const result = normalizeMediaMarkers(withoutHtml(text))
     .replace(/\[([^\]]+)\]\((?:[^)]*)\)/g, '$1')
     .replace(/^#{1,6}\s+/gm, '').replace(/^\s*[-*]\s+/gm, lines ? '• ' : '').replace(/(\*\*|__|`)/g, '')
   return lines ? result.replace(/[ \t]+/g, ' ').replace(/\n{3,}/g, '\n\n').trim() : result.replace(/\s+/g, ' ').trim()
 }
-export const markdown = (text: string): string => withoutHtml(text).replace(/!\[[^\]]*\]\([^)]*\)|\[Image: [^\]]*\]/g, '[image]').trim()
+export const markdown = (text: string): string => normalizeMediaMarkers(withoutHtml(text)).trim()
 const scalar = (value: unknown): value is string | number | boolean | null => value === null || typeof value !== 'object'
 function inline(value: unknown): string {
   if (scalar(value)) return value === null ? '' : String(value)

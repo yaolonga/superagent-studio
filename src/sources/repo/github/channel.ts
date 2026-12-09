@@ -53,8 +53,9 @@ export async function sendGithub(host: Pick<SourceContext, 'commands'>, message:
 }
 export function githubLink(address: Record<string, string>, links: ChannelLinks): ChannelLink {
   const number = address.number ?? ''
+  const platform = address.provider === 'gitea' ? 'Gitea' : 'GitHub'
   const review = !!links.repository && !!githubAddress(address.url ?? '', links.repository)?.discussion
   return { url: address.url ?? (links.repository ? githubPage(links.repository, Number(number)) : ''),
-    label: review ? { zh: `GitHub #${number} 的 review 讨论`, en: `Review discussion on GitHub #${number}` }
-      : { zh: `GitHub #${number}`, en: `GitHub #${number}` } }
+    label: review ? { zh: `${platform} #${number} 的 review 讨论`, en: `Review discussion on ${platform} #${number}` }
+      : { zh: `${platform} #${number}`, en: `${platform} #${number}` } }
 }

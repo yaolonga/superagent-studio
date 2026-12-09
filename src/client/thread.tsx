@@ -5,7 +5,7 @@ import { Button, DisclosureRow, Icon, Tag } from './controls.tsx'
 import { decisionMark } from './marks.ts'
 import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine, Earlier, TicketLine, automatedRuns } from './rows.tsx'
-import { actorName, errorText, readableMarkers, reasonLabel, valueLabel, when, type T } from './text.ts'
+import { actorName, errorText, readableMarkers, reasonLabel, threadSource, valueLabel, when, type T } from './text.ts'
 import { ActionLink, ClampText, ConfirmButton, Hint, LoadState, PageHead, Section, When } from './widgets.tsx'
 
 /** Disposition tags for a Trigger; omits `ignore` (the common case) and suppresses fanout tags when every target Ticket is already listed in `subscribed`. */
@@ -129,7 +129,7 @@ export function ThreadPage({ id, target }: { id: string; target?: string }) {
     <PageHead title={readableMarkers(t, data.title)}>{data.url && <ActionLink href={data.url}>{t('openOriginal')}</ActionLink>}</PageHead>
     {error && <LoadState error={error} loading={false} />}
     <div className="dt-row-meta dt-status-line">
-      <span>{valueLabel(t, 'source', data.source)}</span><span>{t('threadLatest',
+      <span>{valueLabel(t, 'source', threadSource(data.source, data.key))}</span><span>{t('threadLatest',
         { time: when(data.lastAt, t('lang')) })}</span><span>{t('threadCreated', { time: when(data.createdAt, t('lang')) })}</span>
     </div>
     {data.evaluating && <p className="dt-banner">

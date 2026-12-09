@@ -12,7 +12,7 @@ import { basisFacts, ticketDetail, ticketList } from '../src/app/views/tickets.t
 import { threadDetail } from '../src/app/views/threads.ts'
 import { droppedReplies, sourcesStatus } from '../src/app/views/sources.ts'
 import { overview } from '../src/app/views/overview.ts'
-import { markdown, plain } from '../src/app/views/text.ts'
+import { markdown, plain, preview } from '../src/app/views/text.ts'
 import { policyHistory } from '../src/app/settings-history.ts'
 import { KV } from '../src/kv.ts'
 import { feishuLink } from '../src/sources/feishu/channel.ts'
@@ -242,6 +242,8 @@ it('sends text without HTML, entity-encoded tags included, and with images named
   expect(plain(text)).toBe('Hello there alert(1) [image] [image]')
   expect(markdown(`**Fix** ${text}\n\n- one`)).toBe('**Fix** Hello there alert(1)  [image] [image]\n\n- one')
   expect(plain('[the docs](https://example.com) and `code` &amp; more')).toBe('the docs and code & more')
+  const dtText = `识别截图 [dingtalk-image:${'x'.repeat(120)}] 与 [dingtalk-file:report.md|code123]`
+  expect(preview(dtText, 80)).toBe('识别截图 [image] 与 [report.md]')
 })
 
 it('words each settings save by what it changed from the one before, and nothing after a gap in the history', () => {

@@ -56,6 +56,7 @@ export interface CodexAdapterHost {
 interface CodexRuntimeOptions {
   binary?: string
   model?: string
+  reasoningEffort?: string
   sandbox?: 'workspace-write' | 'read-only' | 'danger-full-access'
 }
 
@@ -101,20 +102,22 @@ function buildCodexExecArgs(options: {
   directory: string
   sandbox: NonNullable<CodexRuntimeOptions['sandbox']>
   model: string
+  reasoningEffort: string
   mcpOverrides: string[]
   images?: readonly string[]
   resumeUuid?: string
 }): string[] {
-  const { directory, sandbox, model, mcpOverrides, images = [], resumeUuid } = options
+  const { directory, sandbox, model, reasoningEffort, mcpOverrides, images = [], resumeUuid } = options
   // Non-interactive `codex exec` rejects interactive approval requests (including MCP tool calls) unless `approval_policy="never"`.
   const nonInteractivePolicy = ['-c', `approval_policy=${tomlString('never')}`]
+  const effortFlag = reasoningEffort ? ['-c', `model_reasoning_effort=${tomlString(reasoningEffort)}`] : []
   const modelFlag = model ? ['-m', model] : []
   const imageFlags = images.slice(0, 5).flatMap(file => ['-i', file])
   if (resumeUuid) {
     // `codex exec resume` has no `-s` flag, so enforce sandbox via `-c sandbox_mode=...`.
-    return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...imageFlags, ...mcpOverrides, resumeUuid, '-']
+    return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, resumeUuid, '-']
   }
-  return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...imageFlags, ...mcpOverrides, '-']
+  return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, '-']
 }
 
 function formatCodexExitFailure(turnFailedMessage: string | undefined, stderrText: string, exitCode: number | null): string {
@@ -140,6 +143,7 @@ export class CodexAdapter implements AgentAdapter {
         type: 'object',
         properties: {
           model: { type: 'string' },
+          reasoningEffort: { type: 'string' },
           sandbox: { type: 'string', enum: ['workspace-write', 'read-only', 'danger-full-access'] },
         },
       },
@@ -183,6 +187,7 @@ export class CodexAdapter implements AgentAdapter {
     const binary = opts.binary?.trim() || openSpec.runtime.installationRef || 'codex'
     const sandbox = opts.sandbox ?? 'workspace-write'
     const model = opts.model?.trim() || ''
+    const reasoningEffort = opts.reasoningEffort?.trim() || ''
 
     const ticketId = openSpec.ref.scope.ticketId
     const schemas = this.host.toolsForTicket(ticketId)
@@ -237,6 +242,7 @@ export class CodexAdapter implements AgentAdapter {
           directory: openSpec.workspace.directory,
           sandbox,
           model,
+          reasoningEffort,
           mcpOverrides: mcpOverrides(),
           images,
           resumeUuid: conversation?.nativeThreadId,

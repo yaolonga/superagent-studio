@@ -165,4 +165,13 @@ export class ExecutionService implements Executor {
   workerRef(ticketId: string): string {
     return this.driverForTicket(ticketId).legacyReader?.workerSessionRef(ticketId) ?? ''
   }
+
+  /** Reads a specific hosted attempt's transcript when supported by the ticket's driver, falling back to the ticket transcript. */
+  async readAttemptTranscript(context: ExecutionReadContext, ticketId: string, attemptId: string | undefined, cursor?: string) {
+    const driver = this.driverForTicket(ticketId) as AnyExecutionDriver & {
+      readAttemptTranscript?: (ticketId: string, attemptId: string, cursor?: string) => ReturnType<ExecutionReadPort['readTranscript']>
+    }
+    if (attemptId && driver.readAttemptTranscript) return driver.readAttemptTranscript(ticketId, attemptId, cursor)
+    return driver.reader.readTranscript(context, ticketId, cursor)
+  }
 }

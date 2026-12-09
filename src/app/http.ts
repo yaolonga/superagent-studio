@@ -29,6 +29,7 @@ import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
+import { ticketExecutorMeta, workspacesView } from './views/workspaces.ts'
 
 export interface HttpHost {
   readonly store: Store
@@ -39,7 +40,7 @@ export interface HttpHost {
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery'>
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels'>
   readonly engine: EngineForPeople & Pick<EngineForMainSession, 'reviewTicket'>
-  readonly executor: Pick<ExecutionService, 'activeCount' | 'workerRef' | 'reader' | 'isHostedTicket'>
+  readonly executor: Pick<ExecutionService, 'activeCount' | 'workerRef' | 'reader' | 'isHostedTicket' | 'readAttemptTranscript'>
   readonly health: Record<string, Health>
   readonly machine: Machine
   readonly masterId: string
@@ -120,7 +121,8 @@ export type StateView = ReturnType<typeof stateView>
 function ticketPage(runtime: HttpHost, id: string) {
   const detail = ticketDetail(views(runtime), id), ticket = runtime.store.tickets.get(id)
   if (!detail || !ticket) throw new RouteError(404, 'Ticket not found')
-  return { ...detail, environment: runtime.configured() ? runtime.ticketEnvironment(ticket) : [] }
+  return { ...detail, executor: ticketExecutorMeta(runtime.store, id),
+    environment: runtime.configured() ? runtime.ticketEnvironment(ticket) : [] }
 }
 export type TicketPageView = ReturnType<typeof ticketPage>
 function promptsView(runtime: HttpHost, revision: number | undefined, offset: number) {
@@ -204,7 +206,8 @@ function routes(runtime: HttpHost): Routes {
     },
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
     'GET tickets/:id/transcript': ({ params, query }) =>
-      runtime.executor.reader.readTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.cursor),
+      runtime.executor.readAttemptTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.attemptId || undefined, query.cursor),
+    'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
     'GET execution/codex-runtime': ({ query }) => runtime.codexRuntime(query.refresh === '1' || query.refresh === 'true'),
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },

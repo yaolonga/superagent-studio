@@ -1026,7 +1026,7 @@ process.exit(0)
   let driver!: HostedAgentDriver
   const host = new AgentHost({
     ledger: store.execution, registry, toolService,
-    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile, reasoningEffort: 'high' } }),
     resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
   })
   const slots = new WorkerSlots(() => driver.runningTicketIds(), () => 2)
@@ -1159,7 +1159,7 @@ process.exit(0)
   let driver!: HostedAgentDriver
   const host = new AgentHost({
     ledger: store.execution, registry, toolService,
-    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile, reasoningEffort: 'high' } }),
     resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
   })
   driver = new HostedAgentDriver({
@@ -1191,6 +1191,7 @@ process.exit(0)
     const call = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))[0]!
     expect(call.args).toContain('-i')
     expect(call.args[call.args.indexOf('-i') + 1]).toBe(imgFile)
+    expect(call.args).toContain('model_reasoning_effort="high"')
     expect(call.stdin).toContain('## Downloaded Attachments (readable in workspace)')
     expect(call.stdin).toContain(mdFile)
   } finally {

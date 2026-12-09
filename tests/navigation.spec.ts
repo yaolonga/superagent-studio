@@ -59,6 +59,9 @@ it('reads each page a tab remembered with the parameters it takes, and leaves ou
   expect(parseRoute({ page: 'settings', query: { group: 'policy', source: 'feishu' } }))
     .toEqual({ page: 'settings', query: { group: 'source', source: 'feishu' } })
   expect([parseRoute('overview'), parseRoute(null)]).toEqual([undefined, undefined])
+  expect(parseRoute({ page: 'lab' })).toEqual({ page: 'workspaces' })
+  expect(parseRoute({ page: 'workspaces', id: 't5', query: { driver: 'hosted-agent:local:codex', attempt: 'att-1' } }))
+    .toEqual({ page: 'workspaces', id: 't5', query: { driver: 'hosted-agent:local:codex', attempt: 'att-1' } })
 })
 it('opens the settings that fix each setup problem: the Deployment group, or the card of the Source it names', () => {
   expect(setupPage('deployment')).toEqual({ page: 'settings', query: { group: 'deployment' } })

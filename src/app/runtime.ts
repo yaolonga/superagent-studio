@@ -228,6 +228,7 @@ export class Runtime extends Service implements SourceHost {
             options: {
               binary,
               model: codexCfg?.model ?? '',
+              reasoningEffort: codexCfg?.reasoningEffort ?? '',
               sandbox: codexCfg?.sandbox ?? 'workspace-write',
             },
           }

@@ -4,7 +4,7 @@ import { sameName } from '../../../infra/text.ts'
 import { getGiteaIssue, GiteaApiError, listGiteaIssueComments, listGiteaNotifications } from './client.ts'
 import { pullGiteaChecks } from './read.ts'
 import { observePull, pullsOf, readPull } from '../github/pull.ts'
-import { reconcilePullCi } from '../common.ts'
+import { reconcilePullCi, nameRepoThread } from '../common.ts'
 import { repoThreadNumber, SOURCE, type ForgeOrigin } from '../github/trigger.ts'
 import type { RepositoryConfig } from '../index.ts'
 import type { SourceContext } from '../../host.ts'
@@ -78,6 +78,7 @@ export async function pollGiteaRound(ctx: SourceContext, signal?: AbortSignal): 
       await receiveGiteaComments(round, comments, since, { number, isPr: !!issue.pull_request })
       ensureGiteaActive(round)
       ctx.threads.patch(thread.key, { number, isPr: !!issue.pull_request, ...(issue.html_url ? { url: issue.html_url } : {}) })
+      if (issue.title) nameRepoThread(ctx, number, issue.title, round.origin)
       ctx.state.set(key, cursorAt(round.started))
     })
     ctx.threads.patch(thread.key, { pollError: ok ? undefined : failures.at(-1) })

@@ -7,6 +7,7 @@ import { readGiteaPull } from '../gitea/pull.ts'
 import type { SourceContext } from '../../host.ts'
 import { githubPage, repoThreadId, repoThreadNumber, SOURCE, UserSchema, type ForgeOrigin } from './trigger.ts'
 import { normalizeForgeBaseUrl } from '../provider.ts'
+import { nameRepoThread } from '../common.ts'
 import { repoOriginOf, sameRepoOrigin, triggerOriginOf } from '../identity.ts'
 
 const PullSchema = z.looseObject({
@@ -101,13 +102,16 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
     if (ticket && (reopened || pullsOf(ticket, true, originOf(ctx.deployment)).every(number => number === pr.number))) claimPull(ctx, ticket.id, pr)
   }
   ctx.threads.describe(pullThreadKey(ctx, pr.number), { facts: { autoMerge: !ended && pr.auto_merge != null ? AUTO_MERGE_ON : null } })
+  if (pr.title) nameRepoThread(ctx, pr.number, pr.title, originOf(ctx.deployment))
   return ended
 }
 function bind(ctx: SourceContext, ticketId: string, pr: Pull, own: boolean): void {
   const id = pullThreadId(ctx, pr.number)
+  const origin = originOf(ctx.deployment)
   ctx.atomic(() => {
     ctx.tickets.bindThread(ticketId, { source: SOURCE, id }, own)
     ctx.threads.patch(`${SOURCE}:${id}`, { number: pr.number, isPr: true, url: pr.html_url, prAuthor: pr.user.login })
+    if (pr.title) nameRepoThread(ctx, pr.number, pr.title, origin)
   })
 }
 /**

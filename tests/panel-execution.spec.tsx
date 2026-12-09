@@ -418,8 +418,8 @@ it('renders Workspaces header without raw host stop noise, groups multi-step too
           tool: { category: 'command', name: 'Shell', summary: 'ls src', status: 'done', exitCode: 0 },
         },
         {
-          id: 't1-c3', at: '2026-09-23T00:01:07Z', role: 'tool', kind: 'tool', text: 'MCP dsh_worker.orchestrator_read completed', turnId: 't1',
-          tool: { category: 'mcp', name: 'dsh_worker.orchestrator_read', summary: 'dsh_worker.orchestrator_read', status: 'done' },
+          id: 't1-c3', at: '2026-09-23T00:01:07Z', role: 'tool', kind: 'tool', text: 'Calling MCP dsh_worker.orchestrator_read', turnId: 't1',
+          tool: { category: 'mcp', name: 'dsh_worker.orchestrator_read', summary: 'dsh_worker.orchestrator_read', status: 'running' },
         },
         { id: 't1-m', at: '2026-09-23T00:01:20Z', role: 'assistant', kind: 'message', text: 'Updated login watermark component.', turnId: 't1' },
       ],
@@ -430,6 +430,7 @@ it('renders Workspaces header without raw host stop noise, groups multi-step too
   await mount()
 
   expect(document.querySelector('.dt-status-title')?.textContent).toBe(zh['tab.workspaces'])
+  expect(document.querySelector('.dt-ws-transcript-box .dt-spinner')).toBeNull()
   expect(text()).not.toContain('dsh-superagent stopped')
   expect(text()).toContain(zh['workspaceSessionState.terminal'])
   expect(document.querySelector(`button[aria-label="${zh.workspaceCopyPath}"]`)).not.toBeNull()

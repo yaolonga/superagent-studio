@@ -11,7 +11,7 @@ import type { Prompts } from '../../app/prompts.ts'
 import type { Store } from '../../app/store.ts'
 import { KV } from '../../kv.ts'
 import type { AcceptedOutcome } from '../application/execution-service.ts'
-import { compactToolArgs, mergeToolTranscriptEntry, sliceTranscriptPage } from '../application/transcript-page.ts'
+import { compactToolArgs, mergeToolTranscriptEntry, settleRunningToolEntries, sliceTranscriptPage } from '../application/transcript-page.ts'
 import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort,
   PromptBinding, TranscriptEntry, TranscriptPage, TranscriptToolMeta } from '../contracts/index.ts'
 
@@ -116,6 +116,8 @@ export class EmbeddedDshDriver implements ExecutionDriver<Ticket, Assignment, Ac
             const reason = typeof rawReason === 'string'
               ? rawReason
               : (rawReason && typeof rawReason === 'object' && typeof rawReason.kind === 'string' ? rawReason.kind : 'ended')
+            const failed = reason === 'error' || reason === 'failed' || reason === 'aborted'
+            settleRunningToolEntries(all, failed ? 'error' : 'done', currentTurnId)
             all.push({ id: `turn-end-${index}`, at: '', role: 'system', kind: 'turn-end', text: `Turn ${reason}`, ...(currentTurnId ? { turnId: currentTurnId } : {}) })
             return
           }

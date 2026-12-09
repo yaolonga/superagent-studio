@@ -77,3 +77,20 @@ export function compactToolArgs(raw: string | undefined, max = 120): string {
   const compact = raw.replace(/\s+/g, ' ').trim()
   return compact.length > max ? `${compact.slice(0, max - 1)}…` : compact
 }
+
+/** Finalizes any still-`running` tool entries (scoped to `turnId` if supplied) once a turn or attempt is no longer active. */
+export function settleRunningToolEntries(
+  entries: TranscriptEntry[],
+  status: 'done' | 'error',
+  turnId?: string,
+): void {
+  for (let i = 0; i < entries.length; i++) {
+    const entry = entries[i]!
+    if (entry.kind !== 'tool' || !entry.tool || entry.tool.status !== 'running') continue
+    if (turnId && entry.turnId && entry.turnId !== turnId) continue
+    entries[i] = {
+      ...entry,
+      tool: { ...entry.tool, status },
+    }
+  }
+}

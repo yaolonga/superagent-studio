@@ -93,11 +93,24 @@ interface TranscriptTurn {
   segments: TurnSegment[]
 }
 
-function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
+function settleTurnTools(turn: TranscriptTurn, fallbackStatus: 'done' | 'error'): void {
+  for (const seg of turn.segments) {
+    if (seg.type !== 'tools') continue
+    seg.items = seg.items.map(item => item.tool?.status === 'running'
+      ? { ...item, tool: { ...item.tool, status: fallbackStatus } }
+      : item)
+  }
+}
+
+function groupTranscriptTurns(entries: TranscriptEntry[], sessionActive: boolean): TranscriptTurn[] {
   const turns: TranscriptTurn[] = []
   let current: TranscriptTurn | undefined
 
   const openTurn = (key: string, turnId?: string, at?: string): TranscriptTurn => {
+    if (current && current.status === 'running') {
+      current.status = 'done'
+      settleTurnTools(current, 'done')
+    }
     const turn: TranscriptTurn = {
       key,
       number: turns.length + 1,
@@ -132,7 +145,9 @@ function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
       if (!current) continue
       const target = current
       const failed = entry.text.startsWith('Turn failed') || entry.text.includes('error') || entry.text.includes('timeout')
-      target.status = failed ? 'error' : 'done'
+      const settledStatus = failed ? 'error' : 'done'
+      target.status = settledStatus
+      settleTurnTools(target, settledStatus)
       if (failed) target.errorText = entry.text
       continue
     }
@@ -161,6 +176,13 @@ function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
     } else {
       target.messageCount++
       target.segments.push({ type: 'message', entry })
+    }
+  }
+
+  if (!sessionActive) {
+    for (const turn of turns) {
+      if (turn.status === 'running') turn.status = 'done'
+      settleTurnTools(turn, turn.status === 'error' ? 'error' : 'done')
     }
   }
 
@@ -367,7 +389,8 @@ function TranscriptViewer({
   const baseEntries = data?.entries ?? []
   const seenBase = new Set(baseEntries.map(e => e.id))
   const entries = [...earlierEntries.filter(e => !seenBase.has(e.id)), ...baseEntries]
-  const turns = groupTranscriptTurns(entries)
+  const sessionActive = session?.state === 'running' || session?.state === 'starting'
+  const turns = groupTranscriptTurns(entries, sessionActive)
   const hasData = Boolean(data)
   const lastEntryId = entries.at(-1)?.id
 

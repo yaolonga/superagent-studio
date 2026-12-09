@@ -5,7 +5,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
-import { mergeToolTranscriptEntry, sliceTranscriptPage } from '../application/transcript-page.ts'
+import { mergeToolTranscriptEntry, settleRunningToolEntries, sliceTranscriptPage } from '../application/transcript-page.ts'
 import type { TranscriptEntry, TranscriptPage, TranscriptToolMeta } from '../contracts/index.ts'
 import type { ControlToolService } from './tool-service.ts'
 import type {
@@ -327,6 +327,7 @@ export class AgentHost implements ExecutionGateway {
 
   async readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
     const events = readAllAttemptEvents(this.config.ledger, ref)
+    const obs = this.config.ledger.getAttempt(ref.attemptId)?.observation
     const entries: TranscriptEntry[] = []
     const pendingUsers = new Map<string, TranscriptEntry[]>()
     let currentTurnId: string | undefined
@@ -417,6 +418,13 @@ export class AgentHost implements ExecutionGateway {
           entries.push({ id: event.eventId, at: event.occurredAt, role: 'assistant', kind: 'message', text, turnId: payload.turnId })
         }
       } else if (payload.kind === 'turn.ended') {
+        const exitMsg = obs?.exit?.error?.message
+        const settledStatus: 'done' | 'error' = payload.status === 'failed'
+          ? 'error'
+          : payload.status === 'interrupted' && exitMsg !== 'completed' && exitMsg !== 'merged'
+            ? 'error'
+            : 'done'
+        settleRunningToolEntries(entries, settledStatus, payload.turnId)
         entries.push({
           id: event.eventId,
           at: event.occurredAt,
@@ -435,6 +443,13 @@ export class AgentHost implements ExecutionGateway {
           ...(currentTurnId ? { turnId: currentTurnId } : {}),
         })
       }
+    }
+    if (obs && obs.state !== 'running' && obs.state !== 'starting') {
+      const exitMsg = obs.exit?.error?.message
+      const settledStatus: 'done' | 'error' = obs.exit?.kind === 'failure' || (obs.exit?.kind === 'cancelled' && exitMsg !== 'completed' && exitMsg !== 'merged')
+        ? 'error'
+        : 'done'
+      settleRunningToolEntries(entries, settledStatus)
     }
     return sliceTranscriptPage(entries, cursor)
   }

@@ -1463,7 +1463,8 @@ it('AgentHost.readTranscript merges paired tool start/complete events, separates
     emit(7, { kind: 'progress', text: 'MCP dsh_worker.orchestrator_read completed', nativeKind: 'mcp_tool_call' })
     emit(8, { kind: 'progress', text: 'Inspected files and read ticket details.', nativeKind: 'agent_message' })
     emit(9, { kind: 'result.candidate', turnId: 'turn-1', content: [{ kind: 'text', text: 'Inspected files and read ticket details.' }] })
-    emit(10, { kind: 'turn.ended', turnId: 'turn-1', status: 'completed' })
+    emit(10, { kind: 'progress', text: 'Calling MCP dsh_worker.orchestrator_report', nativeKind: 'mcp_tool_call' })
+    emit(11, { kind: 'turn.ended', turnId: 'turn-1', status: 'completed' })
 
     const page = await host.readTranscript(ref)
     expect(page.entries.map(e => ({ role: e.role, kind: e.kind }))).toEqual([
@@ -1473,11 +1474,14 @@ it('AgentHost.readTranscript merges paired tool start/complete events, separates
       { role: 'tool', kind: 'tool' },
       { role: 'tool', kind: 'tool' },
       { role: 'assistant', kind: 'message' },
+      { role: 'tool', kind: 'tool' },
       { role: 'system', kind: 'turn-end' },
     ])
     expect(page.entries[1]!.text).toBe('Please inspect package files')
     expect(page.entries[3]!.tool).toMatchObject({ category: 'command', summary: 'ls -la', status: 'done', exitCode: 0 })
     expect(page.entries[4]!.tool).toMatchObject({ category: 'mcp', name: 'dsh_worker.orchestrator_read', status: 'done' })
+    // Unfinished tool call in an ended turn settles instead of remaining `running`.
+    expect(page.entries[6]!.tool).toMatchObject({ category: 'mcp', name: 'dsh_worker.orchestrator_report', status: 'done' })
 
     // Tail pagination: sliceTranscriptPage returns newest N entries and `before:<N>` cursor for earlier items
     const many = Array.from({ length: 65 }, (_, idx) => ({ id: `m-${idx}`, at: '', role: 'assistant' as const, kind: 'message' as const, text: `msg-${idx}` }))

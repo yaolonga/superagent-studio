@@ -464,4 +464,16 @@ it('renders Workspaces header without raw host stop noise, groups multi-step too
   expect(text()).not.toContain('Earlier turn inspection result')
   await click(all('.dt-ws-turn-head').find(el => el.textContent?.includes(zh.workspaceTurnTitle.replace('{number}', '1')))!)
   expect(text()).toContain('Earlier turn inspection result')
+
+  // Transcript container is scrollable; scrolling up exposes Jump to latest which resets scrollTop to bottom.
+  const box = document.querySelector<HTMLDivElement>('.dt-ws-transcript-box')!
+  expect(box).not.toBeNull()
+  Object.defineProperty(box, 'scrollHeight', { value: 1000, configurable: true })
+  Object.defineProperty(box, 'clientHeight', { value: 400, configurable: true })
+  box.scrollTop = 100
+  await act(async () => { box.dispatchEvent(new Event('scroll')) })
+  const jumpBtn = find(zh.workspaceScrollBottom, '.dt-ws-scroll-bottom')
+  await click(jumpBtn)
+  expect(box.scrollTop).toBe(1000)
+  expect(document.querySelector('.dt-ws-scroll-bottom')).toBeNull()
 })

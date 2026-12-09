@@ -141,6 +141,7 @@ const TEXT = {
   workspaceOpenTicket: ['查看工单', 'View ticket'],
   workspaceSessionsToggle: ['执行轮次 · {count}', 'Sessions · {count}'],
   workspaceLoadEarlier: ['加载更早记录', 'Load earlier'],
+  workspaceScrollBottom: ['回到底部', 'Jump to latest'],
   workspaceHostStopped: ['宿主重启或停止时中止', 'Stopped when host restarted'],
   'workspaceSessionState.running': ['执行中', 'Running'],
   'workspaceSessionState.starting': ['启动中', 'Starting'],

@@ -379,13 +379,17 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-ws-copy-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .dt-ws-copy-btn { flex: none; display: inline-flex; align-items: center; color: var(--dsw-alias-label-tertiary); }
 .dt-ws-copy-btn:hover { color: var(--dsw-alias-label-primary); }
+.dt-ws-transcript-wrap { position: relative; display: flex; flex-direction: column; min-width: 0; }
+.dt-ws-transcript-box { max-height: clamp(360px, 58vh, 640px); min-height: 220px; overflow-y: auto; display: flex; flex-direction: column; gap: 12px; padding: 12px; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, transparent); }
+.dt-ws-load-earlier { align-self: center; }
+.dt-ws-scroll-bottom { position: absolute; right: 14px; bottom: 12px; z-index: 2; border-radius: 999px; box-shadow: var(--dsw-elevation-soft); background: var(--dsw-alias-bg-layer-2); }
 .dt-ws-chat { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .dt-ws-turn { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .dt-ws-turn-head { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; border-radius: 8px; padding: 6px 8px; background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; cursor: pointer; text-align: left; }
 .dt-ws-turn-head:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dt-ws-turn-meta { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: var(--dsw-alias-label-caption); }
 .dt-ws-user { align-self: flex-end; max-width: 88%; padding: 8px 12px; border-radius: 12px; background: var(--dsw-alias-bg-module-platform); display: flex; flex-direction: column; gap: 4px; }
-.dt-ws-msg { font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
+.dt-ws-msg { align-self: flex-start; max-width: 96%; padding: 8px 12px; border-radius: 12px; border: 0.5px solid var(--dsw-alias-border-l2); background: var(--dsw-alias-bg-layer-2, transparent); font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-primary); overflow-wrap: anywhere; }
 .dt-ws-msg-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; font-size: 11px; color: var(--dsw-alias-label-caption); }
 .dt-ws-thought { display: flex; flex-direction: column; gap: 4px; padding-left: 10px; border-left: 2px solid var(--dsw-alias-border-l3); }
 .dt-ws-thought-toggle { align-self: flex-start; display: inline-flex; align-items: center; gap: 4px; border: 0; padding: 0; background: none; font: inherit; font-size: 12px; color: var(--dsw-alias-label-tertiary); cursor: pointer; }

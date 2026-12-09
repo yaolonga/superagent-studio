@@ -1,5 +1,5 @@
 /** Workspaces tab: browse execution workspaces categorized by driver, inspect worker sessions, and view conversational transcripts. */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { usePoll, type TranscriptEntry, type WorkspaceItem, type WorkspaceSessionItem } from './api.ts'
 import { Button, Icon, Pill, StateDot, Tag } from './controls.tsx'
 import { usePanel } from './provider.tsx'
@@ -308,6 +308,12 @@ function TranscriptViewer({
   const [earlierCursor, setEarlierCursor] = useState<string | undefined>(undefined)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [moreError, setMoreError] = useState<string>()
+  const [showJumpBottom, setShowJumpBottom] = useState(false)
+
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const stickToBottomRef = useRef(true)
+  const pendingScrollRef = useRef<'bottom' | 'preserve' | 'auto'>('bottom')
+  const prevHeightRef = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined)
 
   const attemptId = session?.kind === 'hosted-attempt' ? session.id : undefined
   const { data, error } = usePoll(
@@ -322,6 +328,10 @@ function TranscriptViewer({
     setEarlierEntries([])
     setEarlierCursor(undefined)
     setMoreError(undefined)
+    setShowJumpBottom(false)
+    stickToBottomRef.current = true
+    pendingScrollRef.current = 'bottom'
+    prevHeightRef.current = undefined
   }, [workspace.ticketId, attemptId])
 
   useEffect(() => {
@@ -337,12 +347,17 @@ function TranscriptViewer({
         id: workspace.ticketId,
         query: { ...(attemptId ? { attemptId } : {}), cursor: earlierCursor },
       })
+      const el = scrollRef.current
+      if (el) prevHeightRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
+      pendingScrollRef.current = 'preserve'
       setEarlierEntries(prev => {
         const seen = new Set(prev.map(e => e.id))
         return [...page.entries.filter(e => !seen.has(e.id)), ...prev]
       })
       setEarlierCursor(page.nextCursor)
     } catch (failure) {
+      pendingScrollRef.current = 'auto'
+      prevHeightRef.current = undefined
       setMoreError(errorText(failure))
     } finally {
       setLoadingEarlier(false)
@@ -353,6 +368,43 @@ function TranscriptViewer({
   const seenBase = new Set(baseEntries.map(e => e.id))
   const entries = [...earlierEntries.filter(e => !seenBase.has(e.id)), ...baseEntries]
   const turns = groupTranscriptTurns(entries)
+  const hasData = Boolean(data)
+  const lastEntryId = entries.at(-1)?.id
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const mode = pendingScrollRef.current
+    if (mode === 'preserve' && prevHeightRef.current) {
+      const delta = el.scrollHeight - prevHeightRef.current.scrollHeight
+      el.scrollTop = prevHeightRef.current.scrollTop + delta
+      prevHeightRef.current = undefined
+      pendingScrollRef.current = 'auto'
+      return
+    }
+    if (mode === 'bottom' || stickToBottomRef.current) {
+      el.scrollTop = el.scrollHeight
+      if (hasData) pendingScrollRef.current = 'auto'
+      setShowJumpBottom(false)
+    }
+  }, [workspace.ticketId, attemptId, entries.length, lastEntryId, hasData])
+
+  const onTranscriptScroll = () => {
+    const el = scrollRef.current
+    if (!el) return
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+    const nearBottom = distance <= 48
+    stickToBottomRef.current = nearBottom
+    setShowJumpBottom(!nearBottom && el.scrollHeight > el.clientHeight + 60)
+  }
+
+  const jumpToBottom = () => {
+    const el = scrollRef.current
+    if (!el) return
+    stickToBottomRef.current = true
+    el.scrollTop = el.scrollHeight
+    setShowJumpBottom(false)
+  }
   const status = ticketMark(t, { ...workspace, ended: workspace.ended })
   const exitNote = formatSessionExitReason(t, session?.exitReason, workspace)
 
@@ -393,23 +445,33 @@ function TranscriptViewer({
     <Section title={t('executionTranscript')} count={data?.total ?? entries.length}>
       <LoadState error={error} loading={!data} />
       {moreError && <p className="dt-error">{moreError}</p>}
-      {earlierCursor && <div>
-        <Button variant="outline" size="sm" icon={<Icon name="history" size={14} />} disabled={loadingEarlier}
-          onClick={() => { void loadEarlier() }}>
-          {t('workspaceLoadEarlier')}
-        </Button>
-      </div>}
       {data && (turns.length === 0
         ? <Hint>{t('executionTranscriptEmpty')}</Hint>
-        : <div className="dt-ws-chat">
-            {turns.map((turn, index) => (
-              <TurnBlock
-                key={turn.key}
-                turn={turn}
-                defaultOpen={index === turns.length - 1}
-                showHeader={turns.length > 1 || turn.status === 'error'}
-              />
-            ))}
+        : <div className="dt-ws-transcript-wrap">
+            <div ref={scrollRef} className="dt-ws-transcript-box" onScroll={onTranscriptScroll}>
+              {earlierCursor && <div className="dt-ws-load-earlier">
+                <Button variant="outline" size="sm" icon={<Icon name="history" size={14} />} disabled={loadingEarlier}
+                  onClick={() => { void loadEarlier() }}>
+                  {t('workspaceLoadEarlier')}
+                </Button>
+              </div>}
+              <div className="dt-ws-chat">
+                {turns.map((turn, index) => (
+                  <TurnBlock
+                    key={turn.key}
+                    turn={turn}
+                    defaultOpen={index === turns.length - 1}
+                    showHeader={turns.length > 1 || turn.status === 'error'}
+                  />
+                ))}
+              </div>
+            </div>
+            {showJumpBottom && (
+              <Button variant="outline" size="sm" className="dt-ws-scroll-bottom" icon={<Icon name="chevron-down" size={13} />}
+                onClick={jumpToBottom}>
+                {t('workspaceScrollBottom')}
+              </Button>
+            )}
           </div>)}
     </Section>
   </div>

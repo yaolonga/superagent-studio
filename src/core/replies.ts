@@ -1,7 +1,7 @@
 /** The Engine's messages to Channels, each by the rule that allows it. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { latestAssignment, liveTicket, ticketOutcome } from './model.ts'
+import { latestAssignment, liveTicket, ticketOutcome, waitsForPerson } from './model.ts'
 import type { ChannelRef, Ticket, Trigger } from './model.ts'
 import type { ReplyStatus } from './ports.ts'
 import { EnginePart } from './part.ts'
@@ -11,11 +11,12 @@ import type { OutboundInteraction } from './interaction/model.ts'
 /**
  * A message for a Channel, by purpose: an Executor's acknowledgement of a person's request it works on, the answer to a
  * person's question once the worker reported it, the result of a ticket that is `ready`, `completed`, `merged`, or `dropped`,
- * or the ticket's current `question` for a person (`attention`). When `ticketId` is omitted, the ticket that `triggerId` reached is used.
+ * the ticket's current `question` for a person (`attention`), or a concise `blocker` when an open ticket stalls on a `blocked`
+ * or `failed` report (or failed delivery) without a pending attention question. When `ticketId` is omitted, the ticket that `triggerId` reached is used.
  */
 export type ReplyRequest =
   | { purpose: 'acknowledgement'; ticketId: string; triggerId: string; text: string }
-  | { purpose: 'answer' | 'result' | 'attention'; ticketId?: string; triggerId?: string; question?: string; attentionId?: string; text: string }
+  | { purpose: 'answer' | 'result' | 'attention' | 'blocker'; ticketId?: string; triggerId?: string; question?: string; attentionId?: string; text: string }
 /** A queued message: its id, whether it went out, and whether an earlier request had queued it already. */
 export interface Reply { id: string; status: ReplyStatus; reused: boolean }
 
@@ -76,6 +77,15 @@ export class Replies extends EnginePart {
       if (!ticket || !ready) throw new UserError('notReady')
     }
     const pending = ticket ? pendingAttentions(ticket) : []
+    let blockerId: string | undefined
+    if (request.purpose === 'blocker') {
+      const blocked = !!ticket && liveTicket(ticket) && !pending.length && ticket.review?.state !== 'pending'
+        && (waitsForPerson(ticket) || !!ticket.delivery)
+      if (!blocked) throw new UserError('notBlocked')
+      const assignment = latestAssignment(ticket)
+      const reportAt = assignment?.report?.at ?? ticket.delivery?.at ?? ticket.updatedAt
+      blockerId = key('blocker-reply', ticket.id, assignment?.id ?? '', reportAt)
+    }
     const attention = request.purpose === 'attention'
       ? request.attentionId ? pending.find(item => item.id === request.attentionId)
         : pending.find(item => item.question === request.question) : undefined
@@ -83,7 +93,7 @@ export class Replies extends EnginePart {
     if (request.purpose === 'attention' && (!attention || attention.question !== request.question
       || (!request.attentionId && pending.filter(item => item.question === request.question).length > 1))) throw new UserError('notAttention')
     if (request.purpose === 'answer' && !trigger?.human) throw new UserError('notQuestion')
-    const id = attention ? key('attention-reply', attention.id) : key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
+    const id = attention ? key('attention-reply', attention.id) : blockerId ?? key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
     const existing = this.options.outbox.status(id)
     const ready = !ticket || !trigger || ticket.answers?.includes(trigger.id)
     if (request.purpose === 'answer' && !ready && !existing) throw new UserError('noAnswer')
@@ -93,8 +103,11 @@ export class Replies extends EnginePart {
     const interaction: OutboundInteraction | undefined = ticket && attention?.options?.length && attention.assignmentId && attention.policyVersion
       ? { ticketId: ticket.id, attentionId: attention.id, assignmentId: attention.assignmentId, policyVersion: attention.policyVersion,
         question: attention.question, options: attention.options.map(option => ({ ...option })) } : undefined
-    this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
-      ...(interaction ? { interaction } : {}) })
+    // Preserve the first queued blocker message per (ticket, assignment, reportAt) so repeated wakes cannot spam the thread.
+    if (!blockerId || !existing) {
+      this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
+        ...(interaction ? { interaction } : {}) })
+    }
     if (request.purpose === 'answer' && ticket && trigger && ticket.answers?.includes(trigger.id)) {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       this.repo.tickets.save(ticket)

@@ -92,7 +92,36 @@ function formatTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, incl
       parts.push(`[${input.source} #${input.ticketSeq} (${input.id})]\n${text}`)
     }
   }
-  return parts.join('\n\n')
+  const text = parts.join('\n\n').trim()
+  // `codex exec` / `codex exec resume ... -` rejects empty stdin ("No prompt provided via stdin.").
+  return text || `Continue working on ticket "${spec.brief.title}" from the current workspace, git history, and thread state. Report progress or completion with \`orchestrator_report\`.`
+}
+
+function buildCodexExecArgs(options: {
+  directory: string
+  sandbox: NonNullable<CodexRuntimeOptions['sandbox']>
+  model: string
+  mcpOverrides: string[]
+  resumeUuid?: string
+}): string[] {
+  const { directory, sandbox, model, mcpOverrides, resumeUuid } = options
+  // Non-interactive `codex exec` rejects interactive approval requests (including MCP tool calls) unless `approval_policy="never"`.
+  const nonInteractivePolicy = ['-c', `approval_policy=${tomlString('never')}`]
+  const modelFlag = model ? ['-m', model] : []
+  if (resumeUuid) {
+    // `codex exec resume` has no `-s` flag, so enforce sandbox via `-c sandbox_mode=...`.
+    return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...mcpOverrides, resumeUuid, '-']
+  }
+  return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...mcpOverrides, '-']
+}
+
+function formatCodexExitFailure(turnFailedMessage: string | undefined, stderrText: string, exitCode: number | null): string {
+  if (turnFailedMessage) return turnFailedMessage
+  const lines = stderrText.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
+  const nonNoise = lines.filter(l => !/^WARNING:\s+failed to clean up stale arg0 temp dirs:/i.test(l))
+  const detail = (nonNoise.length ? nonNoise : lines).join('\n').slice(-1500)
+  const exitLabel = `codex exited with ${exitCode ?? 'signal'}`
+  return detail ? `${exitLabel}: ${detail}` : exitLabel
 }
 
 /** Local AgentAdapter driving OpenAI Codex CLI via `exec --json`, `exec resume <UUID>`, and loopback MCP tools. */
@@ -201,10 +230,13 @@ export class CodexAdapter implements AgentAdapter {
         const promptText = formatTurnPrompt(openSpec.spec, turn, firstTurn)
         firstTurn = false
 
-        const resumeUuid = conversation?.nativeThreadId
-        const args: string[] = resumeUuid
-          ? ['exec', 'resume', '--json', '--skip-git-repo-check', ...(model ? ['-m', model] : []), ...mcpOverrides(), resumeUuid, '-']
-          : ['exec', '--json', '--skip-git-repo-check', '-C', openSpec.workspace.directory, '-s', sandbox, ...(model ? ['-m', model] : []), ...mcpOverrides(), '-']
+        const args = buildCodexExecArgs({
+          directory: openSpec.workspace.directory,
+          sandbox,
+          model,
+          mcpOverrides: mcpOverrides(),
+          resumeUuid: conversation?.nativeThreadId,
+        })
 
         // `agentVariables(stateDir)` isolates git config, GH_TOKEN, and prepends `workerBin(stateDir)` so gh/gitea-api shims enforce DSH_SUPERAGENT_BASE_BRANCH.
         const stateDirBin = workerBin(stateDir)
@@ -240,7 +272,8 @@ export class CodexAdapter implements AgentAdapter {
             for (const ev of decoder.push(chunk)) enqueue(ev)
           },
           onStderrChunk: chunk => {
-            if (stderrText.length < 16_384) stderrText += chunk.toString('utf8')
+            const next = stderrText + chunk.toString('utf8')
+            stderrText = next.length > 16_384 ? next.slice(-16_384) : next
           },
         })
         activeProcess = proc
@@ -301,7 +334,7 @@ export class CodexAdapter implements AgentAdapter {
               kind: 'turn.ended',
               turnId: turn.id,
               status: cancelling ? 'interrupted' : failed ? 'failed' : 'completed',
-              ...(failed ? { error: { code: 'CODEX_TURN_FAILED', message: turnFailedMessage || stderrText.trim() || `codex exited with ${exitCode}`, phase: 'observe', retryable: true } } : {}),
+              ...(failed ? { error: { code: 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode), phase: 'observe', retryable: true } } : {}),
             },
           })
           await services.emit({ localEventId: randomUUID(), payload: { kind: 'attempt.status', observation: observation() } })

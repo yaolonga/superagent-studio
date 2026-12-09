@@ -1,4 +1,4 @@
-The reply tool enforces a purpose: result requires ticket readiness; attention requires the ticket's current structured request (ticket_id plus its exact question in human_action), even while running; answer must reference an original human question.
+The reply tool enforces a purpose: result requires ticket readiness; attention requires the ticket's current structured request (ticket_id plus its exact question in human_action), even while running; answer must reference an original human question; blocker requires an open ticket stopped on a blocked or failed report (or failed input delivery) with no pending attention question.
 When a ready report arrives with review_pending, inspect the ticket and call orchestrator_ticket_review to approve or reject it before sending a result reply.
 For a structured request, pass ticket_id and copy the current ticket.attention.question into human_action.
 多个待回答问题从 ticket.attentions 中逐项读取，并传入对应 attention_id，分别发送。已保存的有限选项会自动附为文字选项，用户通过普通消息回答。回答应对应明确的问题，不表示验收 ready 报告通过，也不批准其他操作。

@@ -30,6 +30,7 @@ export const USER_ERRORS = {
   ackNoChannel: ['refused', 'Acknowledgement requires an assigned human source message'],
   ackNotPerson: ['refused', 'Use the original human trigger, not a bot, CI or worker report'],
   notReady: ['refused', 'Ticket is not ready for delivery. Keep progress internal and wait for a verified ready report; do not relabel progress as an answer or send it through another channel.'],
+  notBlocked: ['refused', 'Ticket is not waiting on a blocked or failed report without a pending attention question. Keep routine progress internal.'],
   notReadyForReview: ['refused', 'Ticket has no ready report waiting for review'],
   reviewNoteRequired: ['refused', 'Rejecting a ready report requires a non-empty review note'],
   reviewPending: ['refused', 'Ticket is waiting for orchestrator review; call orchestrator_ticket_review before sending the result'],

@@ -320,8 +320,16 @@ it('accepts silently under a rule that says so, gives the worker the rule proced
   expect(sections.get(`worker-${ticket.id}`)!.text({})).toContain(mandateInstructions({ strength: 'inferred' }))
   expect(await runTool(`worker-${ticket.id}`, 'orchestrator_read', { resource: `ticket/${ticket.id}/assignment` })).toMatchObject({ text: expect.stringContaining('沉默地复现和修复 (silent-bugfix): Reproduce minimally first; accept silently.') })
   await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text: 'x' })).rejects.toThrow('not ready')
+  await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'blocker', text: 'x' })).rejects.toThrow('blocked or failed report')
   await runTool(`worker-${ticket.id}`, 'orchestrator_report', { state: 'blocked', summary: 'needs a decision' })
   await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text: 'x' })).rejects.toThrow('not ready')
+  expect(await runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'blocker', text: '需要你确认处理方式。' })).toEqual({ status: 'sent' })
+  const deliveredBeforeDup = deliveries.mock.calls.length
+  expect(await runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'blocker', text: '重复文案不应再发。' })).toEqual({ status: 'sent' })
+  expect(deliveries.mock.calls.length).toBe(deliveredBeforeDup)
+  // Pending attention must go through purpose=attention, never purpose=blocker.
+  await runTool(`worker-${ticket.id}`, 'orchestrator_report', { state: 'blocked', summary: 'blocked with question', human_action: 'Which palette?' })
+  await expect(runTool(runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'blocker', text: 'x' })).rejects.toThrow('blocked or failed report')
   // Nothing left for a human: the ticket closes instead of waiting, and the rule's closing sentence can still be delivered.
   await runTool(`worker-${ticket.id}`, 'orchestrator_report', { state: 'dropped', summary: 'too complex; recorded in #123' })
   expect(runtime.store.tickets.get(ticket.id)).toMatchObject({ ended: expect.objectContaining({ by: 'executor', outcome: 'dropped' }) })

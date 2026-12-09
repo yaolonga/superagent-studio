@@ -797,6 +797,7 @@ const TEXT = {
   'userError.ackNoChannel': ['确认需要一条已派给这个执行器、由人发出的原始消息。', USER_ERRORS.ackNoChannel[1]],
   'userError.ackNotPerson': ['请使用最初那条人发的触发，而不是机器人、CI 或执行器的报告。', USER_ERRORS.ackNotPerson[1]],
   'userError.notReady': ['工单还不能交付。进展只在内部保留，等待经过验证的就绪报告；不要把进展当作回答，也不要通过其他渠道发送。', USER_ERRORS.notReady[1]],
+  'userError.notBlocked': ['工单当前未处于需要人工介入、且无待回答问题的失败或阻塞状态。日常进展请保留在内部。', USER_ERRORS.notBlocked[1]],
   'userError.notReadyForReview': ['工单目前没有等待验收的就绪报告。', USER_ERRORS.notReadyForReview[1]],
   'userError.reviewNoteRequired': ['打回就绪报告时必须填写非空的验收说明。', USER_ERRORS.reviewNoteRequired[1]],
   'userError.reviewPending': ['工单正在等待总管验收；请先调用 orchestrator_ticket_review 验收通过后再发送结果。', USER_ERRORS.reviewPending[1]],

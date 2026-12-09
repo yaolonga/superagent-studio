@@ -98,7 +98,7 @@ const makeRef = (ticketId: string, attemptId: string, fence: number, attemptNumb
   fence,
 })
 
-function writeFakeCodex(logFile: string, options: { hangForever?: boolean; threadId?: string; exitAfterTurn?: boolean } = {}): string {
+function writeFakeCodex(logFile: string, options: { hangForever?: boolean; threadId?: string; exitAfterTurn?: boolean; failExitCode?: number; failStderr?: string } = {}): string {
   const jsFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.mjs`)
   const binFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.sh`)
   writeFileSync(jsFile, `
@@ -117,6 +117,9 @@ if (${options.hangForever ? 'true' : 'false'}) {
   const { spawn } = await import('node:child_process')
   spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
   setInterval(() => {}, 1000)
+} else if (${options.failExitCode !== undefined ? 'true' : 'false'}) {
+  process.stderr.write(${JSON.stringify(options.failStderr ?? '')})
+  process.exit(${options.failExitCode ?? 1})
 } else {
   const threadId = ${JSON.stringify(options.threadId ?? '11111111-2222-4333-8444-555555555555')}
   process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: threadId }) + '\\r\\n')
@@ -270,10 +273,44 @@ it('enforces durable ledger idempotency, stale fence rejection, cancel tombstone
     expect(invocations[0].dshVar).toBe('t1')
     expect(invocations[0].args).toContain('exec')
     expect(invocations[0].args).toContain('--json')
+    expect(invocations[0].args).toContain('approval_policy="never"')
     expect(invocations[0].args).not.toContain('--last')
     expect(invocations[1].args).toContain('resume')
+    expect(invocations[1].args).toContain('approval_policy="never"')
+    expect(invocations[1].args).toContain('sandbox_mode="workspace-write"')
     expect(invocations[1].args).toContain('11111111-2222-4333-8444-555555555555')
     expect(invocations[1].args).not.toContain('--last')
+    expect(invocations[1].stdin.trim().length).toBeGreaterThan(0)
+
+    // Direct resume with empty turn.inputs still passes a non-empty stdin prompt so codex exec resume never fails with "No prompt provided via stdin."
+    const numsEmptyResume = store.execution.nextAttemptNumbers('t-empty-resume')
+    const refEmptyResume = makeRef('t-empty-resume', 'att-empty-resume', numsEmptyResume.fence, numsEmptyResume.attemptNumber)
+    store.execution.saveRun({
+      runId: refEmptyResume.runId,
+      scope: refEmptyResume.scope,
+      target: makeSpec('t-empty-resume').target,
+      createdAt: '2026-01-01T00:00:00Z',
+      configDigest: 'rev-1',
+    })
+    const emptyResumeReceipt = await gateway.dispatch({
+      version: 1,
+      commandId: 'cmd-empty-resume',
+      ordinal: 1,
+      ref: refEmptyResume,
+      issuedAt: '2026-01-01T00:01:30Z',
+      kind: 'start',
+      spec: makeSpec('t-empty-resume', '22222222-3333-4444-8555-666666666666'),
+      initialTurn: { id: 'turn-empty', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+    })
+    expect(emptyResumeReceipt.state).toBe('durably-accepted')
+    await vi.waitFor(() => {
+      const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      expect(lines).toHaveLength(3)
+    })
+    const afterEmptyResume = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    expect(afterEmptyResume[2].args).toContain('resume')
+    expect(afterEmptyResume[2].args).toContain('approval_policy="never"')
+    expect(afterEmptyResume[2].stdin.trim()).toContain('Continue working on ticket')
 
     // Crash/restart recovery simulation: fresh AgentHost reading existing SQLite ledger
     const nums2 = store.execution.nextAttemptNumbers('t1')
@@ -683,6 +720,27 @@ it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting 
   const transcript = await driver.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't-e2e')
   expect(transcript.entries.some(e => e.role === 'assistant' && e.text.includes('Done coding without report'))).toBe(true)
 
+  // Retry assignment with no pending undelivered inputs must still resume nativeThreadId with RETRIED context & approval_policy="never"
+  const storedAfterTurn1 = store.tickets.get('t-e2e')!
+  const retryAssignment = { id: 'asg-e2e-retry', state: 'pending' as const, createdAt: '2026-01-01T00:02:00Z' }
+  const retriedTicket: Ticket = {
+    ...storedAfterTurn1,
+    assignments: [
+      { ...storedAfterTurn1.assignments[0]!, state: 'ended', endedAt: '2026-01-01T00:01:59Z', endedReason: 'retried' },
+      retryAssignment,
+    ],
+  }
+  store.tickets.save(retriedTicket)
+  driver.start(retriedTicket, retryAssignment)
+  await vi.waitFor(() => expect(reports.length).toBe(2), { timeout: 5000 })
+  const e2eInvocations = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+  expect(e2eInvocations).toHaveLength(2)
+  expect(e2eInvocations[1].args).toContain('resume')
+  expect(e2eInvocations[1].args).toContain('aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')
+  expect(e2eInvocations[1].args).toContain('approval_policy="never"')
+  expect(e2eInvocations[1].args).toContain('sandbox_mode="workspace-write"')
+  expect(e2eInvocations[1].stdin).toContain('A person retried this ticket.')
+
   await driver.shutdown()
   await host.shutdown()
   store.close()
@@ -804,4 +862,59 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
   mkdirSync(cacheHome, { recursive: true })
   writeFileSync(join(cacheHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'cached-model', display_name: 'Cached Model' }] }), 'utf8')
   expect(discoverCodexCatalog(cacheHome).models.map(m => m.slug)).toEqual(['cached-model'])
+})
+
+it('preserves real exitCode and strips benign arg0 temp dir warning in non-zero Codex exit diagnostics', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const logFile = join(dir, 'fail-codex.jsonl')
+  const failBin = writeFakeCodex(logFile, {
+    failExitCode: 7,
+    failStderr: 'WARNING: failed to clean up stale arg0 temp dirs: Permission denied (os error 13)\nfatal: upstream gateway timeout\n',
+  })
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: {} as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'missing-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const binding: ToolBinding = { bindingId: 'bind-fail', toolNames: [], schemaRevision: 'v1' }
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: failBin, configRevision: 'r1', options: { binary: failBin } }),
+    resolveBinding: () => binding,
+  })
+  try {
+    const ref = makeRef('t-fail-diag', 'att-fail-diag', 1, 1)
+    store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target: makeSpec('t-fail-diag').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'r1' })
+    await host.dispatch({
+      version: 1,
+      commandId: 'start-fail-diag',
+      ordinal: 1,
+      ref,
+      issuedAt: '2026-01-01T00:00:00Z',
+      kind: 'start',
+      spec: makeSpec('t-fail-diag'),
+      initialTurn: { id: 't-f', mode: 'next-turn', inputs: [{ id: 'i-f', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'hi' }] }], providedThroughSeq: 1 },
+    })
+    await vi.waitFor(async () => expect((await host.inspect(ref)).state).toBe('idle'))
+    const page = store.execution.readEvents(ref, 0, 20)
+    const ended = page.events.find(e => e.payload.kind === 'turn.ended')
+    expect(ended?.payload.kind).toBe('turn.ended')
+    if (ended?.payload.kind === 'turn.ended') {
+      expect(ended.payload.status).toBe('failed')
+      expect(ended.payload.error?.message).toContain('codex exited with 7')
+      expect(ended.payload.error?.message).toContain('upstream gateway timeout')
+      expect(ended.payload.error?.message).not.toContain('stale arg0 temp dirs')
+    }
+  } finally {
+    await host.shutdown()
+    store.close()
+  }
 })

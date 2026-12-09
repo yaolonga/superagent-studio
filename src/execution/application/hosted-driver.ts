@@ -21,7 +21,7 @@ import { CODEX_CAPABILITIES } from '../providers/codex/adapter.ts'
 import type { AcceptedOutcome } from './execution-service.ts'
 import { withWorkspaceLock } from './cleanup.ts'
 import { ExecutionLedgerStore } from './ledger.ts'
-import { batchOf, inputMessage, triggerMessage } from './messages.ts'
+import { RETRIED, batchOf, inputMessage, triggerMessage } from './messages.ts'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
 import type { WorkerSlots } from './slots.ts'
 import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort, PromptBinding, TranscriptPage } from '../contracts/index.ts'
@@ -418,7 +418,26 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         ...(origin ? [asTriggerInput(origin)] : []),
         ...batchTriggers.map(asTriggerInput),
       ]
-      const turnInputs = await this.formatInputs(latest, attemptNumber === 1 && !pendingInputs.length ? originCards : pendingInputs)
+      const initialTicketInputs = pendingInputs.length
+        ? pendingInputs
+        : continuity.kind === 'new'
+          ? originCards
+          : []
+      const turnInputs = await this.formatInputs(latest, initialTicketInputs)
+      if (!turnInputs.length && continuity.kind === 'resume') {
+        const retried = latest.assignments.at(-2)?.endedReason === 'retried'
+        turnInputs.push({
+          id: `resume-${ref.attemptId}`,
+          ticketSeq: latest.inputs.length + 1,
+          source: 'system-note',
+          content: [{
+            kind: 'text',
+            text: retried
+              ? RETRIED
+              : 'The previous turn was interrupted. Continue the assignment from the current worktree, git history, and thread state.',
+          }],
+        })
+      }
       const initialTurn: ExecutionTurn = {
         id: `turn-${randomUUID().slice(0, 8)}`,
         mode: 'next-turn',

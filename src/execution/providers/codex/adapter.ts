@@ -79,7 +79,7 @@ function formatTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, incl
     if (spec.brief.acceptanceCriteria.length) {
       parts.push(`## Acceptance Criteria\n${spec.brief.acceptanceCriteria.map(c => `- ${c}`).join('\n')}`)
     }
-    parts.push('## Sandbox & Tools Note\nUse `dsh_worker` MCP tools (`orchestrator_read`, `orchestrator_ack`, `orchestrator_report`, `skill_env`, `run_skill_command`, etc.) for ticket coordination and skill credentials. Never inspect host state/credential directories directly.')
+    parts.push('## Sandbox & Tools Note\nUse `dsh_worker` MCP tools (`orchestrator_read`, `orchestrator_ack`, `orchestrator_report`, `skill_env`, `run_skill_command`, etc.) for ticket coordination and skill credentials. Never inspect host state/credential directories directly. Do not leave background servers or processes running (such as `vite`, `mvn spring-boot:run`, `node`, or `java`): always stop any temporary test or screenshot servers before finishing.')
   } else if (turn.contextUpdate) {
     parts.push(`[Prompt update revision ${turn.contextUpdate.prompt.revision}]`)
     for (const block of turn.contextUpdate.prompt.content) {
@@ -204,6 +204,7 @@ export class CodexAdapter implements AgentAdapter {
     let state: AttemptObservation['state'] = 'idle'
     let ownedWork: AttemptObservation['ownedWork'] = 'confirmed-stopped'
     let activeProcess: ManagedProcess | undefined
+    let lastProcess: ManagedProcess | undefined
     let cancelling = false
     let closed = false
     let firstTurn = openSpec.spec.continuity.kind !== 'resume'
@@ -288,6 +289,7 @@ export class CodexAdapter implements AgentAdapter {
           },
         })
         activeProcess = proc
+        lastProcess = proc
 
         const handleNormalized = async (ev: ReturnType<CodexJsonlDecoder['push']>[number]) => {
           if (ev.kind === 'thread') {
@@ -361,6 +363,7 @@ export class CodexAdapter implements AgentAdapter {
           turnSignal.removeEventListener('abort', onAbort)
           for (const ev of decoder.flush()) enqueue(ev)
           await eventChain
+          await proc.terminate(500)
           if (activeProcess === proc) activeProcess = undefined
           ownedWork = 'confirmed-stopped'
           state = cancelling ? 'terminal' : 'idle'
@@ -390,9 +393,11 @@ export class CodexAdapter implements AgentAdapter {
       async cancel(reason: string, _deadline: string): Promise<AttemptObservation> {
         cancelling = true
         state = 'stopping'
-        if (activeProcess?.isRunning()) {
-          ownedWork = await activeProcess.terminate(1500)
+        const target = activeProcess ?? lastProcess
+        if (target) {
+          ownedWork = await target.terminate(1500)
           activeProcess = undefined
+          lastProcess = undefined
         } else {
           ownedWork = 'confirmed-stopped'
         }
@@ -412,6 +417,12 @@ export class CodexAdapter implements AgentAdapter {
 
       async close(): Promise<void> {
         closed = true
+        const target = activeProcess ?? lastProcess
+        if (target) {
+          await target.terminate(500)
+          activeProcess = undefined
+          lastProcess = undefined
+        }
         await bridge.close()
       },
     }

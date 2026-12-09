@@ -1495,3 +1495,56 @@ it('AgentHost.readTranscript merges paired tool start/complete events, separates
     store.close()
   }
 })
+
+it('CodexAdapter cleans up background grandchild processes left behind after codex exits 0', async () => {
+  const orphanPidFile = join(dir, 'orphan.pid')
+  const promptLog = join(dir, 'orphan-prompt.txt')
+  const jsFile = join(dir, 'orphan-codex.mjs')
+  const binFile = join(dir, 'orphan-codex.sh')
+  writeFileSync(jsFile, `
+import { readFileSync, writeFileSync } from 'node:fs'
+import { spawn } from 'node:child_process'
+writeFileSync(${JSON.stringify(promptLog)}, readFileSync(0, 'utf8'), 'utf8')
+const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore' })
+writeFileSync(${JSON.stringify(orphanPidFile)}, String(child.pid), 'utf8')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'uuid-orphan' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-1', type: 'agent_message', text: 'Started bg server and exited' } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+
+  const adapter = new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) })
+  const emitted: ExecutionEventPayload[] = []
+  const session = await adapter.open({
+    ref: makeRef('t-orphan', 'att-orphan', 1),
+    runtime: { id: 'local-codex', nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } },
+    workspace: { nodeId: 'self', workspaceId: dir, directory: dir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+    spec: makeSpec('t-orphan'),
+  }, {
+    emit: async ({ payload }) => { emitted.push(payload) },
+    controlCall: async () => { throw new Error('unused') },
+  }, new AbortController().signal)
+
+  try {
+    await session.submit({
+      id: 'turn-orphan',
+      mode: 'next-turn',
+      inputs: [{ id: 'in-1', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'Run test server' }] }],
+      providedThroughSeq: 1,
+    }, new AbortController().signal)
+
+    await vi.waitFor(() => expect(emitted.some(e => e.kind === 'turn.ended')).toBe(true), { timeout: 5000 })
+    const orphanPid = Number(readFileSync(orphanPidFile, 'utf8').trim())
+    expect(orphanPid).toBeGreaterThan(0)
+    expect(readFileSync(promptLog, 'utf8')).toContain('Do not leave background servers')
+    // On POSIX, the detached turn process group must already be reaped when turn.ended emits.
+    let alive = false
+    try { process.kill(orphanPid, 0); alive = true } catch { alive = false }
+    expect(alive).toBe(false)
+  } finally {
+    await session.close()
+  }
+})

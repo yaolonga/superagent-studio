@@ -1,6 +1,6 @@
 /**
  * Cross-platform process-tree supervision: owns a detached process group on POSIX
- * and uses `taskkill /T /F` on Windows so grandchild processes never survive cancellation.
+ * and uses `taskkill /T /F` on Windows so grandchild processes never survive turn completion or cancellation.
  */
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { promisify } from 'node:util'
@@ -21,8 +21,31 @@ export interface SpawnTreeOptions {
   cwd: string
   env: Record<string, string | undefined>
   stdinText?: string
+  closeGraceMs?: number
   onStdoutChunk?: (chunk: Buffer) => void
   onStderrChunk?: (chunk: Buffer) => void
+}
+
+function isGroupAlive(pid: number): boolean {
+  if (pid <= 1 || pid === process.pid) return false
+  try {
+    process.kill(-pid, 0)
+    return true
+  } catch (err) {
+    return (err as NodeJS.ErrnoException)?.code === 'EPERM'
+  }
+}
+
+async function waitForGroupExit(pid: number, timeoutMs: number): Promise<boolean> {
+  const deadline = Date.now() + Math.max(50, timeoutMs)
+  while (isGroupAlive(pid)) {
+    if (Date.now() >= deadline) return false
+    await new Promise<void>(resolve => {
+      const t = setTimeout(resolve, 40)
+      t.unref?.()
+    })
+  }
+  return true
 }
 
 export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
@@ -37,17 +60,36 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
   })
 
   let closed = false
+  let settled = false
+  let closeTimer: ReturnType<typeof setTimeout> | undefined
   child.stdout?.on('data', chunk => { options.onStdoutChunk?.(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
   child.stderr?.on('data', chunk => { options.onStderrChunk?.(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
 
   const exited = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>(resolve => {
-    child.once('error', () => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null) => {
+      if (closeTimer) {
+        clearTimeout(closeTimer)
+        closeTimer = undefined
+      }
       closed = true
-      resolve({ exitCode: null, signal: null })
-    })
-    child.once('close', (code, signal) => {
-      closed = true
+      if (settled) return
+      settled = true
       resolve({ exitCode: code, signal })
+    }
+    child.once('error', () => finish(null, null))
+    child.once('close', (code, signal) => finish(code, signal))
+    // If a grandchild inherited stdout/stderr and keeps the pipe open after the direct child exits,
+    // unblock `exited` after a brief drain window so turn completion can reap the process group.
+    child.once('exit', (code, signal) => {
+      if (settled) return
+      const waitMs = options.closeGraceMs ?? 400
+      closeTimer = setTimeout(() => {
+        if (settled) return
+        child.stdout?.destroy()
+        child.stderr?.destroy()
+        finish(code, signal)
+      }, Math.max(50, waitMs))
+      closeTimer.unref?.()
     })
   })
 
@@ -58,9 +100,16 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
   }
 
   const terminate = async (graceMs = 1500): Promise<'confirmed-stopped' | 'unknown'> => {
-    if (closed) return 'confirmed-stopped'
     const pid = child.pid
-    if (!pid) return closed ? 'confirmed-stopped' : 'unknown'
+    if (!pid || pid <= 1 || pid === process.pid) return closed ? 'confirmed-stopped' : 'unknown'
+
+    if (closed) {
+      if (isWin || !isGroupAlive(pid)) return 'confirmed-stopped'
+      try { process.kill(-pid, 'SIGTERM') } catch { /* Group may have already exited. */ }
+      if (await waitForGroupExit(pid, graceMs)) return 'confirmed-stopped'
+      try { process.kill(-pid, 'SIGKILL') } catch { /* Already stopped. */ }
+      return (await waitForGroupExit(pid, 1000)) ? 'confirmed-stopped' : 'unknown'
+    }
 
     try {
       if (isWin) {
@@ -70,14 +119,14 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
       }
     } catch { /* Process may have exited between check and signal. */ }
 
-    const settled = await Promise.race([
+    const graceDone = await Promise.race([
       exited.then(() => true),
       new Promise<false>(resolve => {
         const t = setTimeout(() => resolve(false), Math.max(50, graceMs))
         t.unref?.()
       }),
     ])
-    if (settled || closed) return 'confirmed-stopped'
+    if ((graceDone || closed) && (isWin || !isGroupAlive(pid))) return 'confirmed-stopped'
 
     try {
       if (isWin) {
@@ -94,7 +143,8 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
         t.unref?.()
       }),
     ])
-    return forced || closed ? 'confirmed-stopped' : 'unknown'
+    if (isWin) return forced || closed ? 'confirmed-stopped' : 'unknown'
+    return (await waitForGroupExit(pid, 1000)) && (forced || closed) ? 'confirmed-stopped' : 'unknown'
   }
 
   return {

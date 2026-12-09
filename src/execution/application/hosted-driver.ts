@@ -81,7 +81,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   constructor(private readonly host: HostedAgentDriverHost) {
     this.targetResolver = host.targetResolver ?? new DefaultTargetResolver({ registry: host.registry })
     this.watcher = new HostedAttemptWatcher({
-      engine: host.engine,
+      get engine() { return host.engine },
       store: host.store,
       effects: host.effects,
       lifetime: host.lifetime,
@@ -92,6 +92,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       runningTickets: this.runningTickets,
       closing: () => host.closing(),
       paused: () => host.paused(),
+      onError: error => host.context.logger?.warn('hosted-watcher error: %s', String(error)),
     })
 
     host.effects.handle('hosted-launch', payload => this.launchQueued(payload), {

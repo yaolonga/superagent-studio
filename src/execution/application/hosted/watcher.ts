@@ -26,6 +26,7 @@ export interface HostedWatcherDeps {
   readonly runningTickets: Set<string>
   closing(): boolean
   paused(): boolean
+  onError?(error: unknown): void
 }
 
 export interface RetryDiagnostic {
@@ -212,7 +213,9 @@ export class HostedAttemptWatcher {
         })
       }
       if (this.watchers.get(ticketId) === controller) this.watchers.delete(ticketId)
-    })().catch(() => {})
+    })().catch(error => {
+      if (!signal.aborted && !this.deps.closing()) this.deps.onError?.(error)
+    })
   }
 
   private scheduleTransientRetry(

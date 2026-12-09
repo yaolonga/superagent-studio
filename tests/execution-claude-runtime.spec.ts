@@ -12,10 +12,15 @@ import {
   resolveClaudeCandidates,
 } from '../src/execution/providers/claude/discovery.ts'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
+import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
 import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
+import { Engine } from '../src/core/engine.ts'
+import { Effects } from '../src/app/effects.ts'
 import { Store } from '../src/app/store.ts'
+import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { AttemptRef, ExecutionCommand, StartSpec, ToolBinding } from '../src/execution/contracts/hosted.ts'
@@ -675,4 +680,148 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
     effort: 'max',
     permissionMode: 'acceptEdits',
   })
+})
+
+it('preserves lazy get engine() getter in HostedAgentDriver so HostedAttemptWatcher settles failed Claude turns and consumed PR follow-ups', async () => {
+  const store = new Store(join(dir, 'lazy-engine.sqlite'))
+  const board = new HealthBoard()
+  const effects = new Effects(store, board)
+  const failBin = writeFakeClaude(join(dir, 'bad-model.jsonl'), {
+    failExitCode: undefined,
+    sessionId: 'sess-bad-model',
+  })
+  // Overwrite fake binary to emit the exact non-transient bad-model assistant+result failure.
+  const badModelJs = join(dir, 'bad-model.mjs')
+  const badModelSh = join(dir, 'bad-model.sh')
+  writeFileSync(badModelJs, `
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-bad-model', uuid: 'u1' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'assistant', session_id: 'sess-bad-model', message: { content: [{ type: 'text', text: "There's an issue with the selected model (group/xingchi-gpt). It may not exist or you may not have access to it." }] } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, session_id: 'sess-bad-model', result: "There's an issue with the selected model (group/xingchi-gpt). It may not exist or you may not have access to it." }) + '\\n')
+process.exit(1)
+`, 'utf8')
+  writeFileSync(badModelSh, `#!/bin/sh\nexec "${process.execPath}" "${badModelJs}" "$@"\n`, 'utf8')
+  chmodSync(badModelSh, 0o755)
+  void failBin
+
+  store.saveSettings(SettingsSchema.parse({
+    executor: {
+      driver: 'claude-code',
+      claude: { model: 'group/xingchi-gpt', permissionMode: 'bypassPermissions' },
+    },
+  }))
+
+  const registry = new DefaultAgentRegistry()
+  registry.register(new ClaudeAdapter({
+    stateDir: dir,
+    toolsForTicket: () => [],
+    environmentForTicket: () => ({}),
+  }))
+
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { github: { deployment: { github: { login: 'bot' } } } } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'nonexistent-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+
+  const ac = new AbortController()
+  const relayed: Array<{ id: string; text: string }> = []
+  let driver!: HostedAgentDriver
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({
+      id,
+      nodeId: 'self',
+      providerId: 'claude-code',
+      connection: 'exec-jsonl',
+      installationRef: badModelSh,
+      configRevision: 'rev-bad',
+      options: { binary: badModelSh, model: 'group/xingchi-gpt', permissionMode: 'bypassPermissions' },
+    }),
+    resolveBinding: (_ref, bindingId) => driver.getBinding(bindingId.replace(/^bind-/, '')),
+  })
+  const gateway = new LocalExecutionGateway(host)
+
+  // Mirror src/app/runtime.ts: HostedAgentDriver is constructed BEFORE lateEngine is initialized.
+  let lateEngine!: Engine
+  const slots = new WorkerSlots(() => driver.runningTicketIds(), () => 2)
+  driver = new HostedAgentDriver({
+    context: {
+      subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) },
+      logger: { warn: () => {} },
+    } as never,
+    get engine() { return lateEngine },
+    store,
+    effects,
+    health: board.claim('worker'),
+    machine: { stateDir: dir },
+    lifetime: ac.signal,
+    sessions: { relay: (id, text) => { relayed.push({ id, text }) }, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: {
+      current: () => ({ revision: 1, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }),
+      version: () => ({} as never),
+      compose: () => 'System prompt',
+      skills: () => [],
+    },
+    slots,
+    gateway,
+    registry,
+    toolNamesForTicket: () => [],
+    closing: () => false,
+    paused: () => false,
+    environment: () => [],
+    sourceLink: async () => ({}),
+    repliedTo: () => undefined,
+  })
+  lateEngine = new Engine({
+    repo: store,
+    scope: { list: () => [], instance: () => undefined, channel: () => undefined, policy: () => undefined } as never,
+    policy: () => ({ paused: false, revalidate: () => true, decide: () => ({ kind: 'ignore' }), version: '1' }) as never,
+    assessor: { enqueue: () => {}, cancel: () => {} } as never,
+    executor: driver,
+    outbox: { send: () => {}, withdrawAttention: () => {}, status: () => undefined } as never,
+    emit: () => {},
+  })
+
+  try {
+    store.triggers.save({
+      id: 'trig-bad-model',
+      source: 'dingtalk',
+      threads: [{ source: 'dingtalk', id: 'c1' }],
+      actor: { source: 'dingtalk', id: 'u1' },
+      human: true,
+      at: '2026-01-01T00:00:00Z',
+      text: 'Adjust page width',
+      meta: {},
+    })
+    const ticket = makeTicket('t-bad-model', {
+      origin: { triggerId: 'trig-bad-model', triggerIds: ['trig-bad-model'] },
+      assignments: [{ id: 'asg-bad-1', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    })
+    store.tickets.save(ticket)
+    effects.start()
+    driver.start(ticket, ticket.assignments[0]!)
+
+    await vi.waitFor(() => {
+      const updated = store.tickets.get('t-bad-model')
+      expect(updated?.assignments[0]?.report?.state).toBe('failed')
+    }, { timeout: 10_000 })
+
+    const updated = store.tickets.get('t-bad-model')!
+    expect(updated.assignments[0]?.idleAt).toBeDefined()
+    expect(updated.assignments[0]?.report?.summary).toContain('selected model')
+    expect(relayed.some(r => r.text.includes('selected model'))).toBe(true)
+    expect(driver.isTicketRunning('t-bad-model')).toBe(false)
+  } finally {
+    ac.abort()
+    await effects.drain()
+    await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
 })

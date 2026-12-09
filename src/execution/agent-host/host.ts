@@ -217,7 +217,11 @@ export class AgentHost implements ExecutionGateway {
     for (const event of page.events) {
       const { payload } = event
       if (payload.kind === 'progress') {
-        entries.push({ id: event.eventId, at: event.occurredAt, role: 'assistant', text: payload.text })
+        const isTool = payload.nativeKind === 'command_execution'
+          || payload.nativeKind === 'mcp_tool_call'
+          || payload.nativeKind === 'file_change'
+          || payload.nativeKind === 'web_search'
+        entries.push({ id: event.eventId, at: event.occurredAt, role: isTool ? 'tool' : 'assistant', text: payload.text })
       } else if (payload.kind === 'result.candidate') {
         const text = payload.content.map(c => c.kind === 'text' ? c.text : `[resource:${c.uri}]`).join('\n')
         entries.push({ id: event.eventId, at: event.occurredAt, role: 'assistant', text, turnId: payload.turnId })

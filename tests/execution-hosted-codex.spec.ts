@@ -14,6 +14,7 @@ import { ExecutionService, type AnyExecutionDriver } from '../src/execution/appl
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
 import { Store } from '../src/app/store.ts'
+import { Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type {
@@ -153,6 +154,25 @@ it('decodes split UTF-8, CRLF, malformed JSON noise, oversized lines, and normal
   expect(events.some(e => e.kind === 'warning' && e.error.code === 'OVERSIZED_JSONL_LINE')).toBe(true)
   expect(events.some(e => e.kind === 'assistant.text' && e.text.includes('你好世界'))).toBe(true)
   expect(events.some(e => e.kind === 'turn.completed')).toBe(true)
+
+  const toolDecoder = new CodexJsonlDecoder()
+  const toolEvents = [
+    ...toolDecoder.push(Buffer.from([
+      JSON.stringify({ type: 'item.started', item: { type: 'command_execution', command: 'git status' } }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'command_execution', command: 'git status', status: 'completed', exit_code: 0 } }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'mcp_tool_call', server: 'dsh_worker', tool: 'orchestrator_ack', status: 'completed' } }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'file_change', changes: [{ kind: 'update', path: 'CHANGELOG.md' }] } }),
+      JSON.stringify({ type: 'item.completed', item: { type: 'web_search', query: 'codex exec json' } }),
+    ].join('\n') + '\n', 'utf8')),
+    ...toolDecoder.flush(),
+  ]
+  expect(toolEvents.map(e => e.kind === 'progress' ? `${e.nativeKind}:${e.text}` : '')).toEqual([
+    'command_execution:Running command: git status',
+    'command_execution:Command completed (exit 0): git status',
+    'mcp_tool_call:MCP dsh_worker.orchestrator_ack completed',
+    'file_change:Files changed: update CHANGELOG.md',
+    'web_search:Web search: codex exec json',
+  ])
 })
 
 it('enforces durable ledger idempotency, stale fence rejection, cancel tombstones, and read-only reconcile 100x', async () => {
@@ -914,6 +934,161 @@ it('preserves real exitCode and strips benign arg0 temp dir warning in non-zero 
       expect(ended.payload.error?.message).not.toContain('stale arg0 temp dirs')
     }
   } finally {
+    await host.shutdown()
+    store.close()
+  }
+})
+
+it('HostedAgentDriver retries transient turn failures with backoff, attaches repliedTo & devlog_priors, propagates promptUpdate, and yields Later when paused', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const workDir = join(dir, 'work-parity')
+  mkdirSync(workDir, { recursive: true })
+  const logFile = join(dir, 'parity-codex.jsonl')
+  const countFile = join(dir, 'parity-count.txt')
+  const jsFile = join(dir, 'parity-codex.mjs')
+  const binFile = join(dir, 'parity-codex.sh')
+  writeFileSync(jsFile, `
+import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
+const args = process.argv.slice(2)
+const stdin = readFileSync(0, 'utf8')
+const n = existsSync(${JSON.stringify(countFile)}) ? Number(readFileSync(${JSON.stringify(countFile)}, 'utf8')) + 1 : 1
+writeFileSync(${JSON.stringify(countFile)}, String(n), 'utf8')
+appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ n, args, stdin }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'cccccccc-dddd-4eee-8fff-111111111111' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+if (n === 1) {
+  process.stdout.write(JSON.stringify({ type: 'turn.failed', error: { message: '429 rate limit exceeded' } }) + '\\n')
+  process.exit(1)
+}
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'c1', type: 'command_execution', command: 'echo ok', status: 'completed', exit_code: 0 } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', type: 'agent_message', text: 'Recovered after transient backoff' } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+
+  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
+  store.triggers.save({
+    id: 'trig-parent', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'bob' },
+    human: true, at: '2026-01-01T00:00:00Z', text: 'Parent context message', meta: {},
+  })
+  const parentTrig = store.triggers.get('trig-parent')!
+  store.triggers.save({
+    id: 'trig-main', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'alice' },
+    human: true, at: '2026-01-01T00:00:05Z', text: 'Fix regression please', meta: {},
+  })
+  store.devlog.add({
+    slug: 'prior-fix', hook: 'Check token expiry before retry', summary: 'Earlier regression summary',
+    files: ['src/auth.ts'], tags: ['regression'],
+  }, workDir)
+
+  const ticket = makeTicket('t-parity', {
+    origin: { triggerId: 'trig-main', triggerIds: ['trig-main'] },
+    assignments: [{ id: 'asg-parity', state: 'pending', createdAt: '2026-01-01T00:00:05Z' }],
+    execution: { name: 'work-parity', directory: workDir, assignment: 'Fix regression' },
+  })
+  store.tickets.save(ticket)
+
+  let isPaused = true
+  let promptRev = 0
+  const reports: Array<{ state: string; summary: string }> = []
+  const handlers = new Map<string, (payload: any, key: string) => Promise<void>>()
+  const engine = {
+    assignmentStarted: (tid: string, aid: string) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({ ...t, assignments: t.assignments.map(a => a.id === aid ? { ...a, state: 'running', startedAt: new Date().toISOString() } : a) })
+    },
+    inputsDelivered: (tid: string, _aid: string, ids: string[]) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({ ...t, undelivered: t.undelivered.filter(id => !ids.includes(id)) })
+    },
+    inputsRead: () => {},
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string, r: { state: any; summary: string }) => {
+      reports.push({ state: r.state, summary: r.summary })
+      const t = store.tickets.get(tid)!
+      const updated = { ...t, assignments: t.assignments.map(a => a.state === 'running' ? { ...a, report: { state: r.state, summary: r.summary, at: new Date().toISOString() } } : a) }
+      store.tickets.save(updated)
+      return updated
+    },
+  }
+
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  let driver!: HostedAgentDriver
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveBinding: (_ref, bid) => driver.getBinding(bid.replace(/^bind-/, '')),
+  })
+  const slots = new WorkerSlots(() => driver.runningTicketIds(), () => 2)
+  driver = new HostedAgentDriver({
+    context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+    engine, store,
+    effects: { handle: (kind, fn) => { handlers.set(kind, fn as never) }, enqueue: (kind, key, payload) => { void handlers.get(kind)?.(payload, key) } },
+    health: { get: () => undefined, set: () => {}, release: () => {} },
+    machine: { stateDir: dir }, lifetime: new AbortController().signal,
+    sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: {
+      current: () => ({ revision: promptRev, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: `Rev ${promptRev}`, delivery: '', skills: {} } }),
+      version: r => ({ revision: r, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: `Rev ${r}`, delivery: '', skills: {} } }),
+      compose: cfg => `Worker prompt: ${cfg.scope}`,
+      skills: () => [],
+    },
+    slots, gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => ['orchestrator_report'],
+    transientBackoffMs: 20,
+    closing: () => false, paused: () => isPaused, environment: () => [],
+    sourceLink: async () => ({}), repliedTo: trig => trig.id === 'trig-main' ? parentTrig : undefined,
+  })
+
+  try {
+    // When paused(), launch handler throws Later cleanly without marking ticket failed.
+    await expect(handlers.get('hosted-launch')!({ ticketId: 't-parity', assignmentId: 'asg-parity' }, 'asg-parity')).rejects.toThrow(Later)
+    expect(reports).toEqual([])
+
+    isPaused = false
+    driver.start(ticket, ticket.assignments[0]!)
+    await vi.waitFor(() => expect(reports).toHaveLength(1), { timeout: 5000 })
+    // First attempt failed transiently (429), automatically retried with backoff -> only final waiting report emitted!
+    expect(reports[0]!.state).toBe('waiting')
+    expect(reports[0]!.summary).toContain('Recovered after transient backoff')
+
+    const invocations = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+    expect(invocations).toHaveLength(2)
+    expect(invocations[0].stdin).toContain('Parent context message')
+    expect(invocations[0].stdin).toContain('prior-fix')
+    expect(invocations[1].stdin).toContain('429 rate limit exceeded')
+
+    // Command execution decoded into tool role in transcript
+    const transcript = await driver.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't-parity')
+    expect(transcript.entries.some(e => e.role === 'tool' && e.text.includes('echo ok'))).toBe(true)
+
+    // Next-turn follow-up after prompt revision bump propagates turn.contextUpdate
+    promptRev = 1
+    const withFollowup: Ticket = {
+      ...store.tickets.get('t-parity')!,
+      inputs: [{ id: 'in-follow', kind: 'text', text: 'Use new prompt', at: '2026-01-01T00:01:00Z' }],
+      undelivered: ['in-follow'],
+    }
+    store.tickets.save(withFollowup)
+    await handlers.get('hosted-delivery')!({ ticketId: 't-parity' }, 't-parity')
+    await vi.waitFor(() => {
+      const lines = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
+      expect(lines).toHaveLength(3)
+    })
+    const third = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))[2]!
+    expect(third.stdin).toContain('[Prompt update revision 1]')
+    expect(third.stdin).toContain('Worker prompt: Rev 1')
+  } finally {
+    await driver.shutdown()
     await host.shutdown()
     store.close()
   }

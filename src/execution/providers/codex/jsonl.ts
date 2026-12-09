@@ -113,17 +113,48 @@ export class CodexJsonlDecoder {
       const msg = typeof errObj.message === 'string' ? errObj.message : typeof obj.message === 'string' ? obj.message : 'Codex turn failed'
       return [{ kind: 'turn.failed', message: msg, ...(typeof errObj.code === 'string' ? { code: errObj.code } : {}) }]
     }
-    if (type === 'item.completed' && obj.item && typeof obj.item === 'object') {
+    if ((type === 'item.started' || type === 'item.completed') && obj.item && typeof obj.item === 'object') {
       const item = obj.item as Record<string, unknown>
       const itemType = typeof item.type === 'string' ? item.type : ''
-      if (itemType === 'agent_message' || itemType === 'message') {
+      const completed = type === 'item.completed'
+      if (completed && (itemType === 'agent_message' || itemType === 'message')) {
         const text = typeof item.text === 'string' ? item.text
           : Array.isArray(item.content) ? item.content.map(c => (c && typeof c === 'object' && typeof (c as Record<string, unknown>).text === 'string') ? (c as Record<string, unknown>).text as string : '').join('\n')
           : ''
         if (text.trim()) return [{ kind: 'assistant.text', text: text.trim(), nativeKind: itemType }]
       }
-      if (itemType === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
+      if (completed && itemType === 'reasoning' && typeof item.text === 'string' && item.text.trim()) {
         return [{ kind: 'progress', text: item.text.trim(), nativeKind: 'reasoning' }]
+      }
+      if (itemType === 'command_execution') {
+        const rawCmd = Array.isArray(item.command) ? item.command.map(String).join(' ') : typeof item.command === 'string' ? item.command : ''
+        const cmd = rawCmd.replace(/\s+/g, ' ').trim().slice(0, 240)
+        if (!cmd) return []
+        if (!completed) return [{ kind: 'progress', text: `Running command: ${cmd}`, nativeKind: 'command_execution' }]
+        const status = typeof item.status === 'string' ? item.status : 'completed'
+        const exitCode = typeof item.exit_code === 'number' ? ` (exit ${item.exit_code})` : ''
+        return [{ kind: 'progress', text: `Command ${status}${exitCode}: ${cmd}`, nativeKind: 'command_execution' }]
+      }
+      if (itemType === 'mcp_tool_call') {
+        const server = typeof item.server === 'string' ? item.server : 'mcp'
+        const tool = typeof item.tool === 'string' ? item.tool : 'tool'
+        if (!completed) return [{ kind: 'progress', text: `Calling MCP ${server}.${tool}`, nativeKind: 'mcp_tool_call' }]
+        const status = typeof item.status === 'string' ? item.status : 'completed'
+        const errMsg = item.error && typeof item.error === 'object' && typeof (item.error as Record<string, unknown>).message === 'string'
+          ? `: ${(item.error as Record<string, unknown>).message as string}`
+          : ''
+        return [{ kind: 'progress', text: `MCP ${server}.${tool} ${status}${errMsg}`, nativeKind: 'mcp_tool_call' }]
+      }
+      if (completed && itemType === 'file_change' && Array.isArray(item.changes)) {
+        const files = item.changes
+          .flatMap(c => c && typeof c === 'object' && typeof (c as Record<string, unknown>).path === 'string'
+            ? [`${typeof (c as Record<string, unknown>).kind === 'string' ? (c as Record<string, unknown>).kind as string : 'edit'} ${(c as Record<string, unknown>).path as string}`]
+            : [])
+          .slice(0, 8)
+        if (files.length) return [{ kind: 'progress', text: `Files changed: ${files.join(', ')}`, nativeKind: 'file_change' }]
+      }
+      if (completed && itemType === 'web_search' && typeof item.query === 'string' && item.query.trim()) {
+        return [{ kind: 'progress', text: `Web search: ${item.query.trim().slice(0, 200)}`, nativeKind: 'web_search' }]
       }
     }
     return []

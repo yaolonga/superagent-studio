@@ -199,9 +199,11 @@ export class Runtime extends Service implements SourceHost {
         resolveRuntime: (runtimeId, spec) => {
           const codexCfg = store.settings().executor.codex
           const cached = runtime.cachedCodexRuntime
-          const binary = cached
-            ? (cached.state === 'available' ? cached.binaryPath : undefined)
-            : resolveCodexCandidates({ stateDir: machine.stateDir })[0]?.path
+          let binary = cached?.state === 'available' ? cached.binaryPath : undefined
+          if (!binary) {
+            binary = resolveCodexCandidates({ stateDir: machine.stateDir })[0]?.path
+            if (binary && cached && cached.state !== 'available') void runtime.codexRuntime(true).catch(() => {})
+          }
           if (!binary) return undefined
           const credentialRef = codexHomeOverride()
           return {

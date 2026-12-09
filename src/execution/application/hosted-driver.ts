@@ -10,7 +10,8 @@ import type { Deployment, Machine } from '../../deployment.ts'
 import type { Settings } from '../../policy.ts'
 import type { Store } from '../../app/store.ts'
 import { Later, type Effects } from '../../app/effects.ts'
-import { ticketExecution } from '../../executor/dsh.ts'
+import { ticketExecution, transient } from '../../executor/dsh.ts'
+import type { DevlogStore } from '../../app/devlog.ts'
 import { type Variable } from '../../app/execution-environment.ts'
 import { Prompts } from '../../app/prompts.ts'
 import { resultRelay } from '../../app/notices.ts'
@@ -21,7 +22,7 @@ import { CODEX_CAPABILITIES } from '../providers/codex/adapter.ts'
 import type { AcceptedOutcome } from './execution-service.ts'
 import { withWorkspaceLock } from './cleanup.ts'
 import { ExecutionLedgerStore } from './ledger.ts'
-import { RETRIED, batchOf, inputMessage, triggerMessage } from './messages.ts'
+import { ASSIGNMENT_CHARS, RETRIED, batchOf, capped, inputMessage, inputResource, triggerMessage } from './messages.ts'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
 import type { WorkerSlots } from './slots.ts'
 import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort, PromptBinding, TranscriptPage } from '../contracts/index.ts'
@@ -44,7 +45,9 @@ const digestOf = (value: unknown): string => createHash('sha256').update(JSON.st
 export interface HostedAgentDriverHost {
   readonly context: Context
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report' | 'assignmentInterrupted'>
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'atomic' | 'afterCommit' | 'execution' | 'get' | 'set'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'atomic' | 'afterCommit' | 'execution' | 'get' | 'set'> & {
+    readonly devlog?: Pick<DevlogStore, 'recall' | 'activeDecisions'>
+  }
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   readonly health: HealthEntry
   readonly machine: Pick<Machine, 'stateDir'>
@@ -55,12 +58,15 @@ export interface HostedAgentDriverHost {
   readonly slots: WorkerSlots
   readonly gateway: ExecutionGateway
   readonly toolNamesForTicket: (ticket: Ticket) => string[]
+  readonly transientBackoffMs?: number
   closing(): boolean
   paused(): boolean
   environment(ticket: Ticket): Variable[]
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
   repliedTo(trigger: Trigger): Trigger | undefined
 }
+
+const TRANSIENT_TRIES = 3, DEFAULT_TRANSIENT_BACKOFF_MS = 15_000, SLOT_WAIT_MS = 5000
 
 /** ExecutionDriver implementation that schedules and supervises hosted external agents through an ExecutionGateway. */
 export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, AcceptedOutcome> {
@@ -70,6 +76,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   private readonly watchers = new Map<string, AbortController>()
   private readonly runningTickets = new Set<string>()
   private readonly bindingsByAttempt = new Map<string, ToolBinding>()
+  private readonly promptRevisions = new Map<string, string>()
+  private readonly transientTries = new Map<string, number>()
+  private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
 
   constructor(private readonly host: HostedAgentDriverHost) {
     host.effects.handle('hosted-launch', payload => this.launchQueued(payload), {
@@ -174,6 +183,8 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   }
 
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
+    this.clearRetryTimer(assignment.id)
+    this.transientTries.delete(assignment.id)
     this.host.store.afterCommit(() => {
       const controller = this.watchers.get(ticket.id)
       controller?.abort()
@@ -244,13 +255,24 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   async shutdown(): Promise<void> {
     for (const controller of this.watchers.values()) controller.abort()
     this.watchers.clear()
+    for (const timer of this.retryTimers.values()) clearTimeout(timer)
+    this.retryTimers.clear()
     this.runningTickets.clear()
   }
 
   dispose(): void {
     for (const controller of this.watchers.values()) controller.abort()
     this.watchers.clear()
+    for (const timer of this.retryTimers.values()) clearTimeout(timer)
+    this.retryTimers.clear()
     this.runningTickets.clear()
+  }
+
+  private clearRetryTimer(assignmentId: string): void {
+    const existing = this.retryTimers.get(assignmentId)
+    if (!existing) return
+    clearTimeout(existing)
+    this.retryTimers.delete(assignmentId)
   }
 
   private targetFor(settings: Settings): ExecutionTarget {
@@ -273,17 +295,22 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       let text = item.kind === 'text' ? item.text : item.kind === 'note' ? `Orchestrator note: ${item.text}` : undefined
       if (item.kind === 'trigger') {
         const trigger = this.host.store.triggers.get(item.triggerId)
-        const card = trigger ? triggerMessage(trigger, await this.host.sourceLink(trigger, signal), item.note) : undefined
+        const parent = trigger ? this.host.repliedTo(trigger) : undefined
+        const seen = parent && (parent.id === ticket.origin.triggerId || ticket.inputs.some(entry => entry.kind === 'trigger' && entry.triggerId === parent.id))
+        const card = trigger ? triggerMessage(trigger, await this.host.sourceLink(trigger, signal), item.note, seen ? undefined : parent) : undefined
         text = inputMessage(item, card)
       } else if (text === undefined) {
         text = inputMessage(item)
       }
+      const bounded = text && text.length > ASSIGNMENT_CHARS
+        ? JSON.stringify(capped(text, ASSIGNMENT_CHARS, inputResource(ticket.id, item.id)))
+        : (text ?? '')
       out.push({
         id: item.id,
         ticketSeq: i + 1,
         source: item.kind === 'trigger' ? (item.context ? 'context' : 'followup') : item.kind === 'note' ? 'system-note' : 'request',
         ...(item.kind === 'trigger' ? { triggerId: item.triggerId } : {}),
-        content: [{ kind: 'text', text: text ?? '' }],
+        content: [{ kind: 'text', text: bounded }],
       })
     }
     return out
@@ -291,6 +318,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   private async launchQueued({ ticketId, assignmentId }: { ticketId: string; assignmentId: string }): Promise<void> {
     if (this.host.closing()) return
+    if (this.host.paused()) throw new Later('Processing is paused')
     const ticket = this.host.store.tickets.get(ticketId)
     if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== assignmentId) return
     const origin = this.host.store.triggers.get(ticket.origin.triggerId)
@@ -324,6 +352,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         this.host.slots.free(ticketId)
         return
       }
+      if (this.host.paused()) throw new Later('Processing is paused')
 
       const ledger: ExecutionLedgerStore = this.host.store.execution
       let run: ExecutionRun | undefined = ledger.getRunByAssignment(assignmentId)
@@ -360,6 +389,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         schemaRevision: 'v1',
       }
       this.bindingsByAttempt.set(ref.attemptId, binding)
+      this.promptRevisions.set(ref.attemptId, String(version.revision))
 
       const continuity: StartSpec['continuity'] = run.conversation?.nativeThreadId
         ? { kind: 'resume', conversation: run.conversation }
@@ -438,6 +468,32 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
           }],
         })
       }
+      if (continuity.kind === 'new' && this.host.store.devlog) {
+        const priors = this.host.store.devlog.recall({ term: `${latest.title} ${latest.execution?.assignment ?? ''}`, limit: 3 }, dir)
+        const activeDecisions = this.host.store.devlog.activeDecisions(5)
+        if (activeDecisions.length || priors.length) {
+          turnInputs.push({
+            id: `context-${ref.attemptId}`,
+            ticketSeq: (turnInputs.at(-1)?.ticketSeq ?? latest.inputs.length) + 1,
+            source: 'system-note',
+            content: [{
+              kind: 'text',
+              text: JSON.stringify({
+                ...(activeDecisions.length ? {
+                  active_decisions: activeDecisions.map(d => ({
+                    seq: d.seq, decision: d.decision, reasoning: d.reasoning, context_slug: d.contextSlug,
+                  })),
+                } : {}),
+                ...(priors.length ? {
+                  devlog_priors: priors.map(p => ({
+                    slug: p.slug, hook: p.hook, summary: p.summary, ...(p.lesson ? { lesson: p.lesson } : {}),
+                  })),
+                } : {}),
+              }),
+            }],
+          })
+        }
+      }
       const initialTurn: ExecutionTurn = {
         id: `turn-${randomUUID().slice(0, 8)}`,
         mode: 'next-turn',
@@ -469,6 +525,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       this.startWatcher(ref, assignmentId, 0)
     } catch (error) {
       this.runningTickets.delete(ticketId)
+      if (error instanceof Later) throw error
       const ticketNow = this.host.store.tickets.get(ticketId)
       if (ticketNow && liveTicket(ticketNow) && latestAssignment(ticketNow)?.id === assignmentId) {
         this.host.engine.report(ticketId, { state: 'failed', summary: error instanceof Error ? error.message : String(error) })
@@ -506,11 +563,26 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
     try {
       const turnInputs = await this.formatInputs(ticket, pending)
+      const currentPrompt = this.host.prompts.current()
+      const knownRevision = this.promptRevisions.get(attempt.attemptId) ?? attempt.startSpec?.brief.prompt.revision
+      const promptChanged = knownRevision !== undefined && knownRevision !== String(currentPrompt.revision)
+      const contextUpdate = promptChanged
+        ? (() => {
+            const promptBody = this.host.prompts.compose(currentPrompt.config, 'worker', this.host.environment(ticket))
+            return {
+              prompt: { revision: String(currentPrompt.revision), digest: digestOf(promptBody), content: [{ kind: 'text' as const, text: promptBody }] },
+              skills: this.host.prompts.skills(currentPrompt.config).map(([name, content]) => ({
+                name, revision: String(currentPrompt.revision), content: [{ kind: 'text' as const, text: content }],
+              })),
+            }
+          })()
+        : undefined
       const turn: ExecutionTurn = {
         id: `turn-${randomUUID().slice(0, 8)}`,
         mode: 'next-turn',
         inputs: turnInputs,
         providedThroughSeq: turnInputs.at(-1)?.ticketSeq ?? 0,
+        ...(contextUpdate ? { contextUpdate } : {}),
       }
       const receipt = await this.host.gateway.dispatch({
         version: 1,
@@ -526,6 +598,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         this.host.engine.deliveryFailed(ticketId, assignment.id, receipt.error.message)
         return
       }
+      if (contextUpdate) this.promptRevisions.set(attempt.attemptId, String(currentPrompt.revision))
       this.host.engine.inputsDelivered(ticketId, assignment.id, pending.map(i => i.id))
       this.startWatcher(attempt, assignment.id, obs.lastEventSeq)
     } catch (error) {
@@ -567,12 +640,23 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         if (finished) {
           this.runningTickets.delete(ticketId)
           this.host.slots.free(ticketId)
-          this.host.engine.turnEnded(ticketId, assignmentId)
 
           const current = this.host.store.tickets.get(ticketId)
           if (current && liveTicket(current)) {
             const report = runningAssignment(current)?.report
             const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
+            if (!handedOff && failedMsg && transient(failedMsg)) {
+              const tries = (this.transientTries.get(assignmentId) ?? 0) + 1
+              const obs = await this.host.gateway.inspect(ref)
+              if (tries <= TRANSIENT_TRIES && obs.conversation?.nativeThreadId && obs.state === 'idle' && !this.host.closing()) {
+                this.transientTries.set(assignmentId, tries)
+                this.scheduleTransientRetry(ref, assignmentId, page.throughSeq, failedMsg, tries)
+                break
+              }
+            }
+            this.transientTries.delete(assignmentId)
+            this.host.engine.turnEnded(ticketId, assignmentId)
+
             if (!handedOff) {
               const state = failedMsg ? 'failed' as const : 'waiting' as const
               const summary = failedMsg || candidateText || latestReport(current)?.summary || 'Hosted execution ended without a status report.'
@@ -585,6 +669,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
             if (current.undelivered.length) {
               this.host.effects.enqueue('hosted-delivery', ticketId, { ticketId })
             }
+          } else {
+            this.transientTries.delete(assignmentId)
+            this.host.engine.turnEnded(ticketId, assignmentId)
           }
           break
         }
@@ -595,5 +682,81 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       }
       if (this.watchers.get(ticketId) === controller) this.watchers.delete(ticketId)
     })().catch(() => {})
+  }
+
+  private scheduleTransientRetry(
+    ref: AttemptRef,
+    assignmentId: string,
+    afterSeq: number,
+    failedMsg: string,
+    tries: number,
+  ): void {
+    const ticketId = ref.scope.ticketId
+    this.clearRetryTimer(assignmentId)
+    const baseMs = this.host.transientBackoffMs ?? DEFAULT_TRANSIENT_BACKOFF_MS
+    const schedule = (delayMs: number) => {
+      const timer = setTimeout(() => {
+        this.retryTimers.delete(assignmentId)
+        if (this.host.closing()) return
+        const ticket = this.host.store.tickets.get(ticketId)
+        if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId) return
+        if (this.host.paused()) { schedule(SLOT_WAIT_MS); return }
+        try { this.host.slots.reserve(ticketId, 'wake') } catch (failure) {
+          if (failure instanceof Later) { schedule(SLOT_WAIT_MS); return }
+          this.transientTries.delete(assignmentId)
+          this.failTransient(ticketId, assignmentId, String(failure))
+          return
+        }
+        this.runningTickets.add(ticketId)
+        const turn: ExecutionTurn = {
+          id: `retry-${tries}-${randomUUID().slice(0, 6)}`,
+          mode: 'next-turn',
+          inputs: [{
+            id: `retry:${assignmentId}:${tries}`,
+            ticketSeq: ticket.inputs.length + tries,
+            source: 'system-note',
+            content: [{ kind: 'text', text: `Your last turn failed for a passing reason (${failedMsg.slice(0, 200)}). Continue the assignment where it stopped.` }],
+          }],
+          providedThroughSeq: ticket.inputs.length + tries,
+        }
+        void this.host.gateway.dispatch({
+          version: 1,
+          commandId: `retry:${ref.attemptId}:${tries}`,
+          ordinal: afterSeq + tries,
+          ref,
+          issuedAt: nowIso(),
+          kind: 'submit',
+          turn,
+        }).then(receipt => {
+          if (receipt.state === 'rejected') {
+            this.runningTickets.delete(ticketId)
+            this.host.slots.free(ticketId)
+            this.transientTries.delete(assignmentId)
+            this.failTransient(ticketId, assignmentId, receipt.error.message)
+            return
+          }
+          this.startWatcher(ref, assignmentId, afterSeq)
+        }).catch(err => {
+          this.runningTickets.delete(ticketId)
+          this.host.slots.free(ticketId)
+          this.transientTries.delete(assignmentId)
+          this.failTransient(ticketId, assignmentId, err instanceof Error ? err.message : String(err))
+        })
+      }, delayMs)
+      timer.unref?.()
+      this.retryTimers.set(assignmentId, timer)
+    }
+    schedule(baseMs * 2 ** (tries - 1))
+  }
+
+  private failTransient(ticketId: string, assignmentId: string, summary: string): void {
+    this.host.engine.turnEnded(ticketId, assignmentId)
+    const current = this.host.store.tickets.get(ticketId)
+    if (!current || !liveTicket(current) || runningAssignment(current)?.id !== assignmentId) return
+    this.host.store.atomic(() => {
+      const updated = this.host.engine.report(ticketId, { state: 'failed', summary })
+      const relay = resultRelay(updated, 'failed', summary)
+      if (relay) this.host.sessions.relay(relay.id, relay.text)
+    })
   }
 }

@@ -695,3 +695,8 @@ Point `DSH_HOME` at a temporary directory and create a new profile there. Copy t
 
 - Trust: which Trigger fields are trusted, such as the Source's actor and Thread membership, and which are not, such as the body and quotes.
 - Deployment isolation: the agent's profile on its own pinned DeepSeek Harness installation, so upgrading DeepSeek Harness elsewhere does not break it.
+
+## Related references
+
+- [003 Execution](003-execution.md)
+- [010 执行器功能与细节核对清单（Executor Parity Checklist）](010-executor-parity-checklist.md)

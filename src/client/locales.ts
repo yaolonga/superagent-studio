@@ -139,6 +139,7 @@ const TEXT = {
   workspaceSessionEmpty: ['尚未创建会话', 'No sessions yet'],
   workspaceSelectHint: ['请选择左侧工作区或会话查看详情。', 'Select a workspace or session on the left to inspect its transcript.'],
   workspaceOpenTicket: ['查看工单', 'View ticket'],
+  workspaceSessionsToggle: ['执行轮次 · {count}', 'Sessions · {count}'],
   workspaceLoadEarlier: ['加载更早记录', 'Load earlier'],
   workspaceHostStopped: ['宿主重启或停止时中止', 'Stopped when host restarted'],
   'workspaceSessionState.running': ['执行中', 'Running'],

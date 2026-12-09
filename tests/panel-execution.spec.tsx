@@ -435,6 +435,11 @@ it('renders Workspaces header without raw host stop noise, groups multi-step too
   expect(document.querySelector(`button[aria-label="${zh.workspaceCopyPath}"]`)).not.toBeNull()
   expect(document.querySelector(`button[aria-label="${zh.workspaceCopyThread}"]`)).not.toBeNull()
 
+  // Left session list starts collapsed by default and expands on toggle click.
+  expect(all('.dt-ws-session')).toHaveLength(0)
+  await click(document.querySelector<HTMLElement>('.dt-ws-sessions-toggle')!)
+  expect(all('.dt-ws-session')).toHaveLength(1)
+
   // Reasoning is collapsed by default; expands on click.
   expect(text()).not.toContain('Checking repo layout silently')
   await click(zh.workspaceThinking)

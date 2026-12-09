@@ -112,7 +112,10 @@ export class EmbeddedDshDriver implements ExecutionDriver<Ticket, Assignment, Ac
             return
           }
           if (event.type === 'turn/end') {
-            const reason = typeof event.data.reason === 'string' ? event.data.reason : 'ended'
+            const rawReason = event.data.reason as string | { kind?: string } | undefined
+            const reason = typeof rawReason === 'string'
+              ? rawReason
+              : (rawReason && typeof rawReason === 'object' && typeof rawReason.kind === 'string' ? rawReason.kind : 'ended')
             all.push({ id: `turn-end-${index}`, at: '', role: 'system', kind: 'turn-end', text: `Turn ${reason}`, ...(currentTurnId ? { turnId: currentTurnId } : {}) })
             return
           }

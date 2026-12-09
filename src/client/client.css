@@ -365,6 +365,9 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-ws-card-active { border-color: var(--dsw-alias-brand-primary); background: var(--dsw-alias-bg-module-platform); }
 .dt-ws-card-btn { border: 0; background: none; padding: 0; text-align: left; font: inherit; color: inherit; cursor: pointer; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .dt-ws-sessions { display: flex; flex-direction: column; gap: 4px; border-top: 0.5px solid var(--dsw-alias-border-l3); padding-top: 6px; }
+.dt-ws-sessions-toggle { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; border: 0; border-radius: 8px; background: none; padding: 4px 6px; font: inherit; font-size: 12px; color: var(--dsw-alias-label-secondary); cursor: pointer; text-align: left; }
+.dt-ws-sessions-toggle:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+.dt-ws-sessions-lead { display: inline-flex; align-items: center; gap: 4px; min-width: 0; }
 .dt-ws-session { display: flex; align-items: center; justify-content: space-between; gap: 8px; border: 0; border-radius: 8px; background: none; padding: 5px 8px; font: inherit; font-size: 12px; color: var(--dsw-alias-label-secondary); cursor: pointer; text-align: left; }
 .dt-ws-session:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
 .dt-ws-session-active { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); font-weight: 500; }

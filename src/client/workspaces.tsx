@@ -114,7 +114,13 @@ function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
   }
 
   for (const entry of entries) {
-    const kind = entry.kind ?? (entry.role === 'tool' ? 'tool' : entry.role === 'system' ? 'turn-start' : 'message')
+    const kind = entry.kind
+      ?? (entry.role === 'tool' ? 'tool'
+        : entry.role === 'system'
+          ? (entry.text.startsWith('Turn started:') ? 'turn-start'
+            : entry.text.startsWith('Turn ') ? 'turn-end'
+            : 'warning')
+          : 'message')
 
     if (kind === 'turn-start') {
       if (entry.turnId && current?.turnId === entry.turnId) continue
@@ -123,8 +129,8 @@ function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
     }
 
     if (kind === 'turn-end') {
-      if (!current) openTurn(`turn-${turns.length + 1}`, entry.turnId, entry.at || undefined)
-      const target = current!
+      if (!current) continue
+      const target = current
       const failed = entry.text.startsWith('Turn failed') || entry.text.includes('error') || entry.text.includes('timeout')
       target.status = failed ? 'error' : 'done'
       if (failed) target.errorText = entry.text
@@ -159,6 +165,8 @@ function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
   }
 
   return turns
+    .filter(turn => turn.segments.length > 0 || Boolean(turn.errorText))
+    .map((turn, idx) => ({ ...turn, number: idx + 1 }))
 }
 
 function ThinkingBlock({ text }: { text: string }) {
@@ -420,6 +428,7 @@ export function WorkspacesPage({
   const { data, error } = usePoll(() => call('GET workspaces'), [])
   const [selectedTicket, setSelectedTicket] = useState<string | undefined>(ticketId)
   const [selectedSession, setSelectedSession] = useState<string | undefined>(attemptId)
+  const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({})
   const category = driverFilter || 'all'
 
   useEffect(() => {
@@ -481,18 +490,38 @@ export function WorkspacesPage({
                   <div className="dt-hint dt-mono dt-ellipsis" title={ws.directory}>{ws.directory}</div>
                 </button>
                 <div className="dt-ws-sessions">
-                  {ws.sessions.length === 0 ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : ws.sessions.map(sess => {
-                    const isSelectedSess = isSelectedWs && activeSession?.id === sess.id
-                    return <button key={sess.id} type="button"
-                      className={`dt-ws-session${isSelectedSess ? ' dt-ws-session-active' : ''}`}
-                      onClick={() => {
-                        setSelectedTicket(ws.ticketId)
-                        setSelectedSession(sess.id)
-                      }}>
-                      <span>{sessionDisplayName(t, sess)}</span>
-                      <span className="dt-hint">{sessionStateLabel(t, sess.state)}</span>
-                    </button>
-                  })}
+                  {ws.sessions.length === 0 ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : (() => {
+                    const sessionsOpen = Boolean(expandedSessions[ws.ticketId])
+                    const summarySession = (isSelectedWs && activeSession) ? activeSession : ws.sessions[0]!
+                    const summaryLabel = ws.sessions.length === 1
+                      ? sessionDisplayName(t, summarySession)
+                      : t('workspaceSessionsToggle', { count: ws.sessions.length })
+                    const summaryState = ws.sessions.length === 1
+                      ? sessionStateLabel(t, summarySession.state)
+                      : `${sessionDisplayName(t, summarySession)} · ${sessionStateLabel(t, summarySession.state)}`
+                    return <>
+                      <button type="button" className="dt-ws-sessions-toggle" aria-expanded={sessionsOpen}
+                        onClick={() => setExpandedSessions(prev => ({ ...prev, [ws.ticketId]: !prev[ws.ticketId] }))}>
+                        <span className="dt-ws-sessions-lead">
+                          <Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} size={12} />
+                          <span>{summaryLabel}</span>
+                        </span>
+                        <span className="dt-hint">{summaryState}</span>
+                      </button>
+                      {sessionsOpen && ws.sessions.map(sess => {
+                        const isSelectedSess = isSelectedWs && activeSession?.id === sess.id
+                        return <button key={sess.id} type="button"
+                          className={`dt-ws-session${isSelectedSess ? ' dt-ws-session-active' : ''}`}
+                          onClick={() => {
+                            setSelectedTicket(ws.ticketId)
+                            setSelectedSession(sess.id)
+                          }}>
+                          <span>{sessionDisplayName(t, sess)}</span>
+                          <span className="dt-hint">{sessionStateLabel(t, sess.state)}</span>
+                        </button>
+                      })}
+                    </>
+                  })()}
                 </div>
               </div>
             })}

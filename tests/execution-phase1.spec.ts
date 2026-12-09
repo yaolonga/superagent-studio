@@ -117,7 +117,7 @@ describe('Stage 1 execution boundary', () => {
           message: { role: 'tool', toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: '42 tests passed' }] },
         },
       },
-      { type: 'turn/end', data: { turn: 1, reason: 'stop' } },
+      { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
     ]
     const driver = new EmbeddedDshDriver({
       context: { sessionController: { inspect: vi.fn(async () => ({ events })) } } as never,

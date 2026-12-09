@@ -15,7 +15,9 @@ flowchart TB
   engine -->|Policy| policy[Policy]
   engine -->|SourceScope| registry[SourceRegistry]
   engine -->|Assessor| assessor[MasterAssessor]
-  engine -->|Executor| executor[DshExecutor]
+  engine -->|Executor| executor[ExecutionService]
+  executor -->|embedded| dsh[EmbeddedDshDriver / DshExecutor]
+  executor -->|hosted| hosted[HostedAgentDriver / AgentHost]
   assessor -->|decide| engine
   engine -->|Outbox| outbox[Outbox]
   executor -->|assignmentStarted, inputsDelivered, report| engine
@@ -375,8 +377,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/contracts/index.ts` | Stage 1 execution driver, read port, and inspection interfaces decoupling control plane from drivers |
 | `src/execution/contracts/hosted.ts` | Stage 2 hosted agent contracts: runs, fenced attempts, commands, events, recovery, and tool control |
 | `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |
-| `src/execution/application/hosted-driver.ts` | `HostedAgentDriver` coordinating hosted runs, shared `WorkerSlots`, workspace locking, and `ExecutionGateway` |
-| `src/execution/application/ledger.ts` | SQLite-backed durable execution ledger storing runs, fenced attempts, commands, events, inputs, and control calls |
+| `src/execution/application/hosted-driver.ts` | Thin `HostedAgentDriver` coordinating hosted runs, `WorkerSlots`, workspace locking, and `ExecutionGateway` |
+| `src/execution/application/hosted/inputs.ts` | Hosted turn input formatting, attachment staging, devlog recall, and prompt hot-update builders |
+| `src/execution/application/hosted/transcript-reader.ts` | Hosted `ExecutionReadPort` / `LegacyExecutionResourcePort` projections and synthetic user-entry enrichment |
+| `src/execution/application/hosted/watcher.ts` | `HostedAttemptWatcher` with fence/turn ownership checks, `consumed` input-read sync, and transient retry scheduling |
+| `src/execution/application/ledger.ts` | SQLite-backed durable execution ledger storing runs, fenced attempts, commands, full-page events, inputs, and control calls |
 | `src/execution/application/cleanup.ts` | Workspace locking and stale worktree TTL cleanup re-exported cleanly for application layer |
 | `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
 | `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
@@ -520,8 +525,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-origin-migration.spec.ts` | 旧工单从历史配置和触发冻结执行身份，无法识别的 IM 工作区禁止自动复用 |
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
 | `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
-| `tests/execution-hosted-codex.spec.ts` | Stage 2 Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
+| `tests/execution-codex-runtime.spec.ts` | Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
+| `tests/execution-phase-a.spec.ts` | Phase A invariants (`R01`–`R06`), >500-event stream recovery, and `ControlToolService` guard boundaries |
 | `tests/execution-phase-b.spec.ts` | Phase B executor verification (`R07`–`R10`): provider-agnostic adapter routing, capability rejection, command recovery, watcher filtering, and config consistency |
+| `tests/execution-hosted-codex.spec.ts` | End-to-end hosted turn lifecycle: waiting semantics, transient retries, attachments, hard timeout, input read sync, transcript pagination, and child cleanup |
 | `tests/base-branch.spec.ts` | Base branch resolution rules across GitHub and Gitea configurations |
 | `tests/panel-env.spec.tsx`, `tests/skill-env.spec.ts` | Skill environment UI editing, secret masking, manifest isolation, and `run_skill_command` execution |
 | `tests/dingtalk/text.spec.ts` | DingTalk message text extraction and formatting |

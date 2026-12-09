@@ -514,6 +514,19 @@ export class ExecutionLedgerStore {
     return { ref, firstAvailableSeq: firstRow.first_seq, throughSeq, hasMore, events }
   }
 
+  /** Reads the full ordered event log for `ref` across all 500-event pages without truncating large streams. */
+  readAllEvents(ref: AttemptRef): ExecutionEvent[] {
+    const all: ExecutionEvent[] = []
+    let afterSeq = 0
+    while (true) {
+      const page = this.readEvents(ref, afterSeq, 500)
+      all.push(...page.events)
+      if (!page.hasMore || page.events.length === 0 || page.throughSeq <= afterSeq) break
+      afterSeq = page.throughSeq
+    }
+    return all
+  }
+
   recordInput(ticketId: string, inputId: string, ticketSeq: number, turnId: string | undefined, evidence: EvidenceLevel, nativeMessageId?: string): void {
     this.db.prepare(`
       INSERT INTO execution_input (ticket_id, input_id, ticket_seq, turn_id, evidence, native_message_id, updated_at)

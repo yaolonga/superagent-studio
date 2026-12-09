@@ -112,18 +112,6 @@ function extractTurnInputText(inputs: ExecutionTurn['inputs'], fallbackAssignmen
   return fallbackAssignment?.trim() ?? ''
 }
 
-function readAllAttemptEvents(ledger: ExecutionLedgerStore, ref: AttemptRef): ExecutionEvent[] {
-  const all: ExecutionEvent[] = []
-  let afterSeq = 0
-  while (true) {
-    const page = ledger.readEvents(ref, afterSeq, 500)
-    all.push(...page.events)
-    if (!page.hasMore || page.events.length === 0 || page.throughSeq <= afterSeq) break
-    afterSeq = page.throughSeq
-  }
-  return all
-}
-
 export interface AgentHostConfig {
   readonly nodeId?: string
   readonly nodeIncarnation?: string
@@ -459,7 +447,7 @@ export class AgentHost implements ExecutionGateway {
   }
 
   async readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
-    const events = readAllAttemptEvents(this.config.ledger, ref)
+    const events = this.config.ledger.readAllEvents(ref)
     const obs = this.config.ledger.getAttempt(ref.attemptId)?.observation
     const entries: TranscriptEntry[] = []
     const pendingUsers = new Map<string, TranscriptEntry[]>()

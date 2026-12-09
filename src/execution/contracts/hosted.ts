@@ -258,6 +258,7 @@ export type ExecutionEventPayload =
   | { kind: 'attempt.terminal'; observation: AttemptObservation }
   | { kind: 'input.evidence'; receipt: InputReceipt }
   | { kind: 'turn.started'; turnId: string; nativeTurnId?: string }
+  | { kind: 'user.input'; turnId: string; text: string; inputIds?: string[] }
   | { kind: 'turn.ended'; turnId: string; status: 'completed' | 'failed' | 'interrupted'; error?: ExecutionError }
   | {
       kind: 'progress'

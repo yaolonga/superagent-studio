@@ -117,6 +117,7 @@ function groupTranscriptTurns(entries: TranscriptEntry[]): TranscriptTurn[] {
     const kind = entry.kind ?? (entry.role === 'tool' ? 'tool' : entry.role === 'system' ? 'turn-start' : 'message')
 
     if (kind === 'turn-start') {
+      if (entry.turnId && current?.turnId === entry.turnId) continue
       openTurn(entry.id, entry.turnId, entry.at || undefined)
       continue
     }

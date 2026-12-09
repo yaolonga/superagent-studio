@@ -25,7 +25,7 @@ import { ExecutionLedgerStore } from './ledger.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchOf, capped, inputMessage, inputResource, triggerMessage } from './messages.ts'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
 import type { WorkerSlots } from './slots.ts'
-import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort, PromptBinding, TranscriptPage } from '../contracts/index.ts'
+import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort, PromptBinding, TranscriptEntry, TranscriptPage } from '../contracts/index.ts'
 import type {
   AttemptRef,
   ConversationRef,
@@ -105,7 +105,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       readTranscript: async (_ctx: ExecutionReadContext, ticketId: string, cursor?: string): Promise<TranscriptPage> => {
         const latestAttempt = host.store.execution.listAttemptsForTicket(ticketId).at(-1)
         if (!latestAttempt) return { entries: [] }
-        return host.gateway.readTranscript(latestAttempt, cursor)
+        return this.readAttemptTranscriptPage(ticketId, latestAttempt, cursor)
       },
       readPromptBindings: async (_ctx: ExecutionReadContext, ticketId: string): Promise<PromptBinding[]> => {
         const attempts = host.store.execution.listAttemptsForTicket(ticketId)
@@ -161,7 +161,91 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   async readAttemptTranscript(ticketId: string, attemptId: string, cursor?: string): Promise<TranscriptPage> {
     const attempt = this.host.store.execution.listAttemptsForTicket(ticketId).find(a => a.attemptId === attemptId)
     if (!attempt) return { entries: [] }
-    return this.host.gateway.readTranscript(attempt, cursor)
+    return this.readAttemptTranscriptPage(ticketId, attempt, cursor)
+  }
+
+  private async readAttemptTranscriptPage(
+    ticketId: string,
+    attempt: ReturnType<ExecutionLedgerStore['listAttemptsForTicket']>[number],
+    cursor?: string,
+  ): Promise<TranscriptPage> {
+    const page = await this.host.gateway.readTranscript(attempt, cursor)
+    if (!page.entries.length) return page
+
+    const turnsWithUser = new Set(
+      page.entries.filter(e => e.role === 'user' && e.turnId).map(e => e.turnId!),
+    )
+    const ticket = this.host.store.tickets.get(ticketId)
+    const inputsById = new Map((ticket?.inputs ?? []).map(item => [item.id, item]))
+    const turnInputs = new Map<string, { at: string; texts: string[] }>()
+    const firstTurnId = page.entries.find(e => e.turnId)?.turnId
+
+    const resolveInputText = (id: string): string | undefined => {
+      if (id.startsWith('context-')) return undefined
+      if (id.startsWith('resume-')) return attempt.startSpec?.brief.assignment || undefined
+      const item = inputsById.get(id)
+      if (item) {
+        if (item.kind === 'text' || item.kind === 'note') return item.text.trim() || undefined
+        if (item.kind === 'trigger') {
+          const trigger = this.host.store.triggers.get(item.triggerId)
+          const base = trigger?.text.trim()
+          if (base) return item.note ? `${base}\n${item.note}` : base
+          return item.note?.trim() || undefined
+        }
+        return undefined
+      }
+      return this.host.store.triggers.get(id)?.text.trim() || undefined
+    }
+
+    const events = this.host.store.execution.readEvents(attempt, 0, 500).events
+    for (const ev of events) {
+      if (ev.payload.kind !== 'input.evidence') continue
+      const { turnId, inputIds, at } = ev.payload.receipt
+      if (!turnId || turnsWithUser.has(turnId)) continue
+      const slot = turnInputs.get(turnId) ?? { at, texts: [] }
+      for (const id of inputIds) {
+        const text = resolveInputText(id)
+        if (text && !slot.texts.includes(text)) slot.texts.push(text)
+      }
+      if (!slot.at && at) slot.at = at
+      turnInputs.set(turnId, slot)
+    }
+
+    if (firstTurnId && !turnsWithUser.has(firstTurnId)) {
+      const existing = turnInputs.get(firstTurnId)
+      if (!existing || !existing.texts.length) {
+        const brief = attempt.startSpec?.brief.assignment?.trim() || attempt.startSpec?.brief.title?.trim()
+        if (brief) turnInputs.set(firstTurnId, { at: existing?.at || attempt.createdAt, texts: [brief] })
+      }
+    }
+
+    if (!turnInputs.size) return page
+    const inserted = new Set<string>()
+    const enriched: TranscriptEntry[] = []
+    const maybePushUser = (turnId: string | undefined, fallbackAt: string) => {
+      if (!turnId || turnsWithUser.has(turnId) || inserted.has(turnId)) return
+      const info = turnInputs.get(turnId)
+      if (!info?.texts.length) return
+      inserted.add(turnId)
+      enriched.push({
+        id: `user-${attempt.attemptId}-${turnId}`,
+        at: info.at || fallbackAt,
+        role: 'user',
+        kind: 'message',
+        text: info.texts.join('\n\n'),
+        turnId,
+      })
+    }
+    for (const entry of page.entries) {
+      if (entry.kind === 'turn-start') {
+        enriched.push(entry)
+        maybePushUser(entry.turnId, entry.at)
+        continue
+      }
+      maybePushUser(entry.turnId, entry.at)
+      enriched.push(entry)
+    }
+    return { ...page, entries: enriched }
   }
 
   isTicketRunning(ticketId: string): boolean {

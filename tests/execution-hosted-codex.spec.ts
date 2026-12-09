@@ -739,6 +739,7 @@ it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting 
   expect(relays.length).toBe(1)
 
   const transcript = await driver.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't-e2e')
+  expect(transcript.entries.some(e => e.role === 'user')).toBe(true)
   expect(transcript.entries.some(e => e.role === 'assistant' && e.text.includes('Done coding without report'))).toBe(true)
 
   // Retry assignment with no pending undelivered inputs must still resume nativeThreadId with RETRIED context & approval_policy="never"
@@ -1453,27 +1454,30 @@ it('AgentHost.readTranscript merges paired tool start/complete events, separates
       observation: { ref, nodeIncarnation: 'inc-1', state: 'idle', lastEventSeq: 0, ownedWork: 'confirmed-stopped' },
     })
 
-    emit(1, { kind: 'turn.started', turnId: 'turn-1' })
-    emit(2, { kind: 'progress', text: 'Let me inspect package files first.', nativeKind: 'reasoning' })
-    emit(3, { kind: 'progress', text: 'Running command: ls -la', nativeKind: 'command_execution' })
-    emit(4, { kind: 'progress', text: 'Command completed (exit 0): ls -la', nativeKind: 'command_execution' })
-    emit(5, { kind: 'progress', text: 'Calling MCP dsh_worker.orchestrator_read', nativeKind: 'mcp_tool_call' })
-    emit(6, { kind: 'progress', text: 'MCP dsh_worker.orchestrator_read completed', nativeKind: 'mcp_tool_call' })
-    emit(7, { kind: 'progress', text: 'Inspected files and read ticket details.', nativeKind: 'agent_message' })
-    emit(8, { kind: 'result.candidate', turnId: 'turn-1', content: [{ kind: 'text', text: 'Inspected files and read ticket details.' }] })
-    emit(9, { kind: 'turn.ended', turnId: 'turn-1', status: 'completed' })
+    emit(1, { kind: 'user.input', turnId: 'turn-1', text: 'Please inspect package files', inputIds: ['in-1'] })
+    emit(2, { kind: 'turn.started', turnId: 'turn-1' })
+    emit(3, { kind: 'progress', text: 'Let me inspect package files first.', nativeKind: 'reasoning' })
+    emit(4, { kind: 'progress', text: 'Running command: ls -la', nativeKind: 'command_execution' })
+    emit(5, { kind: 'progress', text: 'Command completed (exit 0): ls -la', nativeKind: 'command_execution' })
+    emit(6, { kind: 'progress', text: 'Calling MCP dsh_worker.orchestrator_read', nativeKind: 'mcp_tool_call' })
+    emit(7, { kind: 'progress', text: 'MCP dsh_worker.orchestrator_read completed', nativeKind: 'mcp_tool_call' })
+    emit(8, { kind: 'progress', text: 'Inspected files and read ticket details.', nativeKind: 'agent_message' })
+    emit(9, { kind: 'result.candidate', turnId: 'turn-1', content: [{ kind: 'text', text: 'Inspected files and read ticket details.' }] })
+    emit(10, { kind: 'turn.ended', turnId: 'turn-1', status: 'completed' })
 
     const page = await host.readTranscript(ref)
     expect(page.entries.map(e => ({ role: e.role, kind: e.kind }))).toEqual([
       { role: 'system', kind: 'turn-start' },
+      { role: 'user', kind: 'message' },
       { role: 'assistant', kind: 'reasoning' },
       { role: 'tool', kind: 'tool' },
       { role: 'tool', kind: 'tool' },
       { role: 'assistant', kind: 'message' },
       { role: 'system', kind: 'turn-end' },
     ])
-    expect(page.entries[2]!.tool).toMatchObject({ category: 'command', summary: 'ls -la', status: 'done', exitCode: 0 })
-    expect(page.entries[3]!.tool).toMatchObject({ category: 'mcp', name: 'dsh_worker.orchestrator_read', status: 'done' })
+    expect(page.entries[1]!.text).toBe('Please inspect package files')
+    expect(page.entries[3]!.tool).toMatchObject({ category: 'command', summary: 'ls -la', status: 'done', exitCode: 0 })
+    expect(page.entries[4]!.tool).toMatchObject({ category: 'mcp', name: 'dsh_worker.orchestrator_read', status: 'done' })
 
     // Tail pagination: sliceTranscriptPage returns newest N entries and `before:<N>` cursor for earlier items
     const many = Array.from({ length: 65 }, (_, idx) => ({ id: `m-${idx}`, at: '', role: 'assistant' as const, kind: 'message' as const, text: `msg-${idx}` }))

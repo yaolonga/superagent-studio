@@ -22,7 +22,9 @@ import type {
   ExecutionAttempt,
   ExecutionCommand,
   ExecutionError,
+  ExecutionEvent,
   ExecutionGateway,
+  ExecutionTurn,
   RecoveryObservation,
   StartSpec,
   ToolBinding,
@@ -79,6 +81,45 @@ function parseLegacyToolProgress(nativeKind: string | undefined, text: string): 
     return { category: 'search', name: 'Web Search', summary, detail: summary, status: 'done' }
   }
   return undefined
+}
+
+function extractTurnInputText(inputs: ExecutionTurn['inputs'], fallbackAssignment?: string): string {
+  const parts: string[] = []
+  for (const input of inputs) {
+    if (input.id.startsWith('context-')) continue
+    for (const block of input.content) {
+      if (block.kind !== 'text') continue
+      const raw = block.text.trim()
+      if (!raw) continue
+      if (raw.startsWith('{')) {
+        try {
+          const parsed = JSON.parse(raw) as Record<string, unknown>
+          if (typeof parsed.text === 'string' && parsed.text.trim()) {
+            parts.push(parsed.text.trim())
+            continue
+          }
+        } catch {
+          // Plain text that starts with `{` falls through verbatim.
+        }
+      }
+      parts.push(raw)
+    }
+  }
+  const combined = parts.join('\n\n').trim()
+  if (combined) return combined
+  return fallbackAssignment?.trim() ?? ''
+}
+
+function readAllAttemptEvents(ledger: ExecutionLedgerStore, ref: AttemptRef): ExecutionEvent[] {
+  const all: ExecutionEvent[] = []
+  let afterSeq = 0
+  while (true) {
+    const page = ledger.readEvents(ref, afterSeq, 500)
+    all.push(...page.events)
+    if (!page.hasMore || page.events.length === 0 || page.throughSeq <= afterSeq) break
+    afterSeq = page.throughSeq
+  }
+  return all
 }
 
 export interface AgentHostConfig {
@@ -184,6 +225,15 @@ export class AgentHost implements ExecutionGateway {
       for (const input of initialTurn.inputs) {
         this.config.ledger.recordInput(ref.scope.ticketId, input.id, input.ticketSeq, initialTurn.id, inputReceipt.evidence, inputReceipt.nativeMessageIds?.[0])
       }
+      const userText = extractTurnInputText(initialTurn.inputs, spec.brief.assignment)
+      if (userText) {
+        this.config.ledger.appendEvent(ref, randomUUID(), {
+          kind: 'user.input',
+          turnId: initialTurn.id,
+          text: userText,
+          inputIds: initialTurn.inputs.map(i => i.id),
+        })
+      }
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'input.evidence', receipt: inputReceipt })
     } catch (error) {
       const err: ExecutionError = { code: 'START_FAILED', message: error instanceof Error ? error.message : String(error), phase: 'start', retryable: true }
@@ -203,6 +253,15 @@ export class AgentHost implements ExecutionGateway {
     const receipt = await active.session.submit(turn, AbortSignal.timeout(active.spec.budget.maxTurnMs))
     for (const input of turn.inputs) {
       this.config.ledger.recordInput(ref.scope.ticketId, input.id, input.ticketSeq, turn.id, receipt.evidence, receipt.nativeMessageIds?.[0])
+    }
+    const userText = extractTurnInputText(turn.inputs)
+    if (userText) {
+      this.config.ledger.appendEvent(ref, randomUUID(), {
+        kind: 'user.input',
+        turnId: turn.id,
+        text: userText,
+        inputIds: turn.inputs.map(i => i.id),
+      })
     }
     this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'input.evidence', receipt })
   }
@@ -267,13 +326,33 @@ export class AgentHost implements ExecutionGateway {
   }
 
   async readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
-    const page = this.config.ledger.readEvents(ref, 0, 2000)
+    const events = readAllAttemptEvents(this.config.ledger, ref)
     const entries: TranscriptEntry[] = []
+    const pendingUsers = new Map<string, TranscriptEntry[]>()
     let currentTurnId: string | undefined
 
-    for (const event of page.events) {
+    const flushUsers = (turnId: string | undefined) => {
+      if (!turnId) return
+      const list = pendingUsers.get(turnId)
+      if (!list?.length) return
+      entries.push(...list)
+      pendingUsers.delete(turnId)
+    }
+
+    for (const event of events) {
       const { payload } = event
-      if (payload.kind === 'turn.started') {
+      if (payload.kind === 'user.input') {
+        const entry: TranscriptEntry = {
+          id: event.eventId,
+          at: event.occurredAt,
+          role: 'user',
+          kind: 'message',
+          text: payload.text,
+          turnId: payload.turnId,
+        }
+        if (currentTurnId === payload.turnId) entries.push(entry)
+        else pendingUsers.set(payload.turnId, [...(pendingUsers.get(payload.turnId) ?? []), entry])
+      } else if (payload.kind === 'turn.started') {
         currentTurnId = payload.turnId
         entries.push({
           id: event.eventId,
@@ -283,8 +362,10 @@ export class AgentHost implements ExecutionGateway {
           text: `Turn started: ${payload.turnId}`,
           turnId: payload.turnId,
         })
+        flushUsers(payload.turnId)
       } else if (payload.kind === 'progress') {
         const turnId = payload.turnId ?? currentTurnId
+        flushUsers(turnId)
         if (payload.tool) {
           mergeToolTranscriptEntry(entries, {
             id: event.eventId,

@@ -72,7 +72,15 @@ function EnvironmentVariables({ groups, sources,
     </div>
   </DisclosureRow>
 }
-function CodexRuntimeCard() {
+function CodexSettingsSection({
+  codex,
+  disabled,
+  onChange,
+}: {
+  codex: { model: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }
+  disabled: boolean
+  onChange: (next: Partial<{ model: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }>) => void
+}) {
   const { t, call } = usePanel()
   const [refreshTick, setRefreshTick] = useState(0)
   const { data, error, reload } = usePoll(() => call('GET execution/codex-runtime', refreshTick > 0 ? { query: { refresh: '1' } } : undefined), [refreshTick])
@@ -81,22 +89,48 @@ function CodexRuntimeCard() {
     await reload()
   }
   const tone = data?.state === 'available' ? 'success' : data?.state === 'misconfigured' ? 'danger' : 'warning'
-  return <Section title={t('codexRuntime')} hint={t('codexRuntimeHint')}>
-    <LoadState error={error} loading={!data} />
-    {data && <div className="dt-kv-stack">
-      <div className="dt-row-meta">
-        <Tag tone={tone}>{t(`codexState.${data.state}`)}</Tag>
-        <Button size="sm" variant="outline" onClick={() => { void recheck() }}>{t('codexRecheck')}</Button>
-      </div>
-      <KeyValues rows={[
-        [t('codexSourceLabel'), t(`codexSource.${data.source}`)],
-        ...data.binaryPath ? [[t('codexPathLabel'), <span className="dt-mono">{data.binaryPath}</span>] as [string, ReactNode]] : [],
-        ...data.binaryVersion ? [[t('codexVersionLabel'), <span className="dt-mono">{data.binaryVersion}</span>] as [string, ReactNode]] : [],
-        [t('codexAuthLabel'), t(`codexAuth.${data.authentication}`)],
-      ]} />
-      {data.detail && <Hint>{data.detail}</Hint>}
-    </div>}
-  </Section>
+  const models = data?.models ?? []
+  return <>
+    <Section title={t('codexRuntime')} hint={t('codexRuntimeHint')}>
+      <LoadState error={error} loading={!data} />
+      {data && <div className="dt-kv-stack">
+        <div className="dt-row-meta">
+          <Tag tone={tone}>{t(`codexState.${data.state}`)}</Tag>
+          <Button size="sm" variant="outline" onClick={() => { void recheck() }}>{t('codexRecheck')}</Button>
+        </div>
+        <KeyValues rows={[
+          [t('codexSourceLabel'), t(`codexSource.${data.source}`)],
+          ...data.binaryPath ? [[t('codexPathLabel'), <span className="dt-mono">{data.binaryPath}</span>] as [string, ReactNode]] : [],
+          ...data.binaryVersion ? [[t('codexVersionLabel'), <span className="dt-mono">{data.binaryVersion}</span>] as [string, ReactNode]] : [],
+          [t('codexAuthLabel'), t(`codexAuth.${data.authentication}`)],
+        ]} />
+        {data.detail && <Hint>{data.detail}</Hint>}
+      </div>}
+    </Section>
+    <Field label={t('codexModel')} hint={t('codexModelHint')} note={data?.defaultModel ? t('codexDefaultModel', { model: data.defaultModel }) : undefined}>
+      <Input className="dt-mono" list="dt-codex-models" value={codex.model}
+        placeholder={data?.defaultModel || 'o4-mini / gpt-5-codex'} spellCheck={false}
+        onChange={event => onChange({ model: event.target.value })} />
+    </Field>
+    <datalist id="dt-codex-models">
+      {models.map(item => <option key={item.slug} value={item.slug}>
+        {item.displayName && item.displayName !== item.slug ? `${item.displayName} (${item.slug})` : item.slug}
+      </option>)}
+    </datalist>
+    <Field label={t('codexSandbox')} hint={t('codexSandboxHint')}>
+      <SegmentedControl
+        label={t('codexSandbox')}
+        disabled={disabled}
+        value={codex.sandbox}
+        options={[
+          { value: 'workspace-write', label: 'workspace-write' },
+          { value: 'read-only', label: 'read-only' },
+          { value: 'danger-full-access', label: 'danger-full-access' },
+        ]}
+        onChange={sandbox => onChange({ sandbox })}
+      />
+    </Field>
+  </>
 }
 
 export function ExecutionSettings() {
@@ -159,27 +193,10 @@ export function ExecutionSettings() {
               onChange={driver => edit({ driver })}
             />
           </Field>
-          {value.driver === 'codex' ? <>
-            <CodexRuntimeCard />
-            <Field label={t('codexModel')} hint={t('codexModelHint')}>
-              <Input className="dt-mono" value={value.codex.model} placeholder="o4-mini / gpt-5-codex" spellCheck={false}
-                onChange={event => editCodex({ model: event.target.value })} />
-            </Field>
-            <Field label={t('codexSandbox')} hint={t('codexSandboxHint')}>
-              <SegmentedControl
-                label={t('codexSandbox')}
-                disabled={draft.busy}
-                value={value.codex.sandbox}
-                options={[
-                  { value: 'workspace-write', label: 'workspace-write' },
-                  { value: 'read-only', label: 'read-only' },
-                  { value: 'danger-full-access', label: 'danger-full-access' },
-                ]}
-                onChange={sandbox => editCodex({ sandbox })}
-              />
-            </Field>
-          </> : <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
-            onChange={model => edit({ model })} /></Section>}
+          {value.driver === 'codex'
+            ? <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />
+            : <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
+                onChange={model => edit({ model })} /></Section>}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

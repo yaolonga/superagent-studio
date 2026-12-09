@@ -345,6 +345,11 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     binaryPath: '/usr/local/bin/codex',
     binaryVersion: 'codex-cli 0.174.0',
     authentication: 'known-valid',
+    defaultModel: 'gpt-5-codex',
+    models: [
+      { slug: 'gpt-5-codex', displayName: 'GPT-5 Codex' },
+      { slug: 'o4-mini', displayName: 'o4-mini' },
+    ],
     checkedAt: '2026-12-08T00:00:00Z',
   } },
   'POST tickets/:id/retry': { answer: ({ params }) => {

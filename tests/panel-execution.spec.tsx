@@ -284,6 +284,8 @@ it('shows hosted execution transcript instead of SessionButton when sessionId is
   expect(text()).toContain('codex-cli 0.174.0')
   expect(text()).not.toContain('Codex 可执行文件')
   expect(text()).toContain(zh.codexModel)
+  expect(text()).toContain('gpt-5-codex')
+  expect(all('#dt-codex-models option').map(opt => opt.getAttribute('value'))).toEqual(['gpt-5-codex', 'o4-mini'])
   await type(field<HTMLInputElement>(zh.codexModel), 'gpt-5-codex')
   await click(zh.save)
   expect(server.requests.find(r => r.path === 'settings/executor' && r.method === 'PUT')?.body).toMatchObject({

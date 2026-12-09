@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CodexJsonlDecoder } from '../src/execution/providers/codex/jsonl.ts'
 import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
-import { codexHomeOverride, discoverCodexRuntime, resolveCodexCandidates } from '../src/execution/providers/codex/discovery.ts'
+import { codexHomeOverride, discoverCodexCatalog, discoverCodexRuntime, resolveCodexCandidates } from '../src/execution/providers/codex/discovery.ts'
 import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
 import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
@@ -771,4 +771,37 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
   expect(defaultStatus.source).toBe('default-install')
   expect(defaultStatus.binaryPath).toBe(defaultCodex)
   expect(defaultStatus.authentication).toBe('required')
+
+  // 4) Discovers ~/.nvm/versions/node/<ver>/bin/codex and parses config.toml + model_catalog_json + models_cache.json
+  const nvmBin = join(fakeHome, '.nvm', 'versions', 'node', 'v22.20.0', 'bin')
+  mkdirSync(nvmBin, { recursive: true })
+  const nvmCodex = join(nvmBin, 'codex')
+  makeStub(nvmCodex, 'codex-cli 0.210.0-nvm')
+  const customCatalogPath = join(dir, 'external-catalog.json')
+  writeFileSync(customCatalogPath, JSON.stringify({
+    models: [
+      { slug: 'gpt-6-codex', display_name: 'GPT-6 Codex', visibility: 'list', default_reasoning_level: 'high', supported_reasoning_levels: [{ effort: 'low' }, { effort: 'high' }] },
+      { slug: 'hidden-internal', visibility: 'hide' },
+      { slug: 'o4-mini', display_name: 'o4-mini', visibility: 'list' },
+    ],
+  }), 'utf8')
+  writeFileSync(join(codexHome, 'config.toml'), `model = "gpt-6-codex"\nmodel_catalog_json = "${customCatalogPath.replace(/\\/g, '\\\\')}"\n[profiles.other]\nmodel = "ignored-section-model"\n`, 'utf8')
+
+  const nvmStatus = await discoverCodexRuntime({
+    stateDir,
+    homeDir: fakeHome,
+    platform: 'linux',
+    execPath: join(dir, 'node-bin', 'node'),
+    env: { PATH: '', DSH_SUPERAGENT_CODEX_HOME: codexHome },
+  })
+  expect(nvmStatus.state).toBe('available')
+  expect(nvmStatus.binaryPath).toBe(nvmCodex)
+  expect(nvmStatus.defaultModel).toBe('gpt-6-codex')
+  expect(nvmStatus.models?.map(m => m.slug)).toEqual(['gpt-6-codex', 'o4-mini'])
+  expect(nvmStatus.models?.[0]?.supportedReasoningLevels).toEqual(['low', 'high'])
+
+  const cacheHome = join(dir, 'cache-home')
+  mkdirSync(cacheHome, { recursive: true })
+  writeFileSync(join(cacheHome, 'models_cache.json'), JSON.stringify({ models: [{ slug: 'cached-model', display_name: 'Cached Model' }] }), 'utf8')
+  expect(discoverCodexCatalog(cacheHome).models.map(m => m.slug)).toEqual(['cached-model'])
 })

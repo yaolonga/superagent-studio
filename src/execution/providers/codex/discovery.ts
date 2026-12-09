@@ -1,15 +1,19 @@
 /**
- * Read-only local Codex CLI runtime discovery and probe helper.
+ * Read-only local Codex CLI runtime & model catalog discovery helper.
  * Completely decoupled from any external launcher directory layout.
- * Precedence:
+ * Binary precedence:
  * 1. Explicit env override (`DSH_SUPERAGENT_CODEX_BIN` or `CODEX_BIN`)
  * 2. Native OS `PATH` entries (ignoring worker shims and cross-mounted `/mnt/*` Windows wrappers on Linux/WSL)
- * 3. Standard Node / package-manager / default Codex install locations
+ * 3. Standard Node / nvm / package-manager / default Codex install locations
+ * Catalog precedence (inside resolved `CODEX_HOME`):
+ * 1. `model_catalog_json` referenced by `config.toml`
+ * 2. `model_catalog.json` inside `codexHome`
+ * 3. `models_cache.json` inside `codexHome`
  */
 import { execFile } from 'node:child_process'
-import { accessSync, constants, existsSync, statSync } from 'node:fs'
+import { accessSync, constants, existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { delimiter, dirname, isAbsolute, join, resolve } from 'node:path'
 import { promisify } from 'node:util'
 import { workerBin } from '../../../infra/environment.ts'
 
@@ -21,6 +25,14 @@ export const CODEX_ENV_HOME = 'DSH_SUPERAGENT_CODEX_HOME'
 
 export type CodexRuntimeSource = 'env-override' | 'system-path' | 'default-install' | 'none'
 
+export interface CodexModelOption {
+  readonly slug: string
+  readonly displayName?: string
+  readonly description?: string
+  readonly defaultReasoningLevel?: string
+  readonly supportedReasoningLevels?: readonly string[]
+}
+
 export interface CodexRuntimeStatus {
   readonly state: 'available' | 'missing' | 'misconfigured'
   readonly source: CodexRuntimeSource
@@ -28,6 +40,8 @@ export interface CodexRuntimeStatus {
   readonly binaryVersion?: string
   readonly authentication: 'known-valid' | 'required' | 'unknown'
   readonly codexHome?: string
+  readonly defaultModel?: string
+  readonly models?: readonly CodexModelOption[]
   readonly detail?: string
   readonly checkedAt: string
 }
@@ -55,6 +69,19 @@ function isExecutableFile(filePath: string, platform: NodeJS.Platform): boolean 
     return true
   } catch {
     return false
+  }
+}
+
+function nvmNodeBinDirs(homeDir: string): string[] {
+  const versionsDir = join(homeDir, '.nvm', 'versions', 'node')
+  try {
+    if (!existsSync(versionsDir)) return []
+    return readdirSync(versionsDir)
+      .filter(name => /^v?\d+/.test(name))
+      .sort((a, b) => b.localeCompare(a, undefined, { numeric: true }))
+      .map(name => join(versionsDir, name, 'bin'))
+  } catch {
+    return []
   }
 }
 
@@ -100,7 +127,7 @@ export function resolveCodexCandidates(options: {
     }
   }
 
-  // 3. Standard default installation locations (active Node bin dir, user local/npm/pnpm, POSIX standard bins)
+  // 3. Standard default installation locations (active Node bin dir, nvm versions, user local/npm/pnpm, POSIX standard bins)
   const defaultDirs = platform === 'win32'
     ? [
       dirname(execPath),
@@ -109,6 +136,7 @@ export function resolveCodexCandidates(options: {
     ]
     : [
       dirname(execPath),
+      ...nvmNodeBinDirs(homeDir),
       join(homeDir, '.local', 'bin'),
       join(homeDir, '.npm-global', 'bin'),
       join(homeDir, '.local', 'share', 'pnpm'),
@@ -136,6 +164,113 @@ export function detectCodexAuth(codexHome: string): CodexRuntimeStatus['authenti
   }
 }
 
+function unquoteTomlString(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    try { return JSON.parse(trimmed) as string } catch { return trimmed.slice(1, -1) }
+  }
+  if (trimmed.startsWith("'") && trimmed.endsWith("'")) return trimmed.slice(1, -1)
+  return trimmed
+}
+
+function parseTopLevelConfigToml(content: string): { model?: string; modelCatalogJson?: string } {
+  let inSection = false
+  let model: string | undefined
+  let modelCatalogJson: string | undefined
+  for (const rawLine of content.split(/\r?\n/)) {
+    const stripped = rawLine.trim()
+    if (!stripped || stripped.startsWith('#')) continue
+    if (stripped.startsWith('[')) {
+      inSection = true
+      continue
+    }
+    if (inSection) continue
+    const match = /^([A-Za-z0-9_]+)\s*=\s*(.+)$/.exec(stripped)
+    if (!match) continue
+    const key = match[1]!
+    const valueRaw = match[2]!.replace(/\s+#.*$/, '').trim()
+    if (key === 'model') {
+      const val = unquoteTomlString(valueRaw)
+      if (val) model = val
+    } else if (key === 'model_catalog_json') {
+      const val = unquoteTomlString(valueRaw)
+      if (val) modelCatalogJson = val
+    }
+  }
+  return {
+    ...(model ? { model } : {}),
+    ...(modelCatalogJson ? { modelCatalogJson } : {}),
+  }
+}
+
+function parseCatalogModels(filePath: string): CodexModelOption[] {
+  try {
+    if (!existsSync(filePath)) return []
+    const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as { models?: unknown[] }
+    if (!Array.isArray(parsed?.models)) return []
+    const out: CodexModelOption[] = []
+    const seen = new Set<string>()
+    for (const raw of parsed.models) {
+      if (!raw || typeof raw !== 'object') continue
+      const item = raw as Record<string, unknown>
+      if (item.visibility === 'hide') continue
+      const slug = typeof item.slug === 'string' && item.slug.trim() ? item.slug.trim()
+        : typeof item.id === 'string' && item.id.trim() ? item.id.trim()
+        : ''
+      if (!slug || seen.has(slug)) continue
+      seen.add(slug)
+      const displayName = typeof item.display_name === 'string' && item.display_name.trim() ? item.display_name.trim() : undefined
+      const description = typeof item.description === 'string' && item.description.trim() ? item.description.trim() : undefined
+      const defaultReasoningLevel = typeof item.default_reasoning_level === 'string' && item.default_reasoning_level.trim()
+        ? item.default_reasoning_level.trim() : undefined
+      const supportedReasoningLevels = Array.isArray(item.supported_reasoning_levels)
+        ? item.supported_reasoning_levels
+          .map(lvl => (lvl && typeof lvl === 'object' && typeof (lvl as Record<string, unknown>).effort === 'string')
+            ? ((lvl as Record<string, unknown>).effort as string).trim()
+            : typeof lvl === 'string' ? lvl.trim() : '')
+          .filter(Boolean)
+        : undefined
+      out.push({
+        slug,
+        ...(displayName ? { displayName } : {}),
+        ...(description ? { description } : {}),
+        ...(defaultReasoningLevel ? { defaultReasoningLevel } : {}),
+        ...(supportedReasoningLevels?.length ? { supportedReasoningLevels } : {}),
+      })
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
+/** Reads `config.toml` and available model catalog JSON files inside `codexHome` without mutating disk. */
+export function discoverCodexCatalog(codexHome: string): { defaultModel?: string; models: CodexModelOption[] } {
+  let defaultModel: string | undefined
+  let catalogOverride: string | undefined
+  const configPath = join(codexHome, 'config.toml')
+  try {
+    if (existsSync(configPath)) {
+      const parsed = parseTopLevelConfigToml(readFileSync(configPath, 'utf8'))
+      defaultModel = parsed.model
+      catalogOverride = parsed.modelCatalogJson
+    }
+  } catch { /* Ignore unreadable config.toml */ }
+
+  const catalogFiles = [
+    ...(catalogOverride ? [isAbsolute(catalogOverride) ? catalogOverride : resolve(codexHome, catalogOverride)] : []),
+    join(codexHome, 'model_catalog.json'),
+    join(codexHome, 'models_cache.json'),
+  ]
+  for (const filePath of catalogFiles) {
+    const models = parseCatalogModels(filePath)
+    if (models.length) {
+      return { ...(defaultModel ? { defaultModel } : {}), models }
+    }
+  }
+  return { ...(defaultModel ? { defaultModel } : {}), models: [] }
+}
+
 export async function discoverCodexRuntime(options: {
   env?: NodeJS.ProcessEnv
   stateDir: string
@@ -150,6 +285,7 @@ export async function discoverCodexRuntime(options: {
   const platform = options.platform ?? process.platform
   const codexHome = resolveCodexHome(env, homeDir)
   const authentication = detectCodexAuth(codexHome)
+  const catalog = discoverCodexCatalog(codexHome)
   const checkedAt = new Date().toISOString()
 
   const runProbe = options.execProbe ?? (async (binaryPath: string, args: string[], signal?: AbortSignal) => {
@@ -182,6 +318,8 @@ export async function discoverCodexRuntime(options: {
         binaryVersion: version,
         authentication,
         codexHome,
+        ...(catalog.defaultModel ? { defaultModel: catalog.defaultModel } : {}),
+        models: catalog.models,
         checkedAt,
       }
     } catch (error) {
@@ -198,6 +336,8 @@ export async function discoverCodexRuntime(options: {
       ...(overridePath ? { binaryPath: overridePath } : {}),
       authentication,
       codexHome,
+      ...(catalog.defaultModel ? { defaultModel: catalog.defaultModel } : {}),
+      models: catalog.models,
       detail: `Explicit Codex binary override failed probe: ${overrideFailure}`,
       checkedAt,
     }
@@ -208,6 +348,8 @@ export async function discoverCodexRuntime(options: {
     source: 'none',
     authentication,
     codexHome,
+    ...(catalog.defaultModel ? { defaultModel: catalog.defaultModel } : {}),
+    models: catalog.models,
     detail: 'No native codex CLI detected in PATH, default install directories, or env override.',
     checkedAt,
   }

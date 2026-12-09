@@ -29,6 +29,8 @@ export interface ClaudeModelOption {
   readonly slug: string
   readonly displayName?: string
   readonly description?: string
+  readonly defaultEffortLevel?: string
+  readonly supportedEffortLevels?: readonly string[]
 }
 
 export interface ClaudeRuntimeStatus {
@@ -39,6 +41,7 @@ export interface ClaudeRuntimeStatus {
   readonly authentication: 'known-valid' | 'required' | 'unknown'
   readonly claudeHome?: string
   readonly defaultModel?: string
+  readonly defaultEffort?: string
   readonly models?: readonly ClaudeModelOption[]
   readonly detail?: string
   readonly checkedAt: string
@@ -116,6 +119,7 @@ export function detectClaudeAuth(
 
 export function discoverClaudeCatalog(claudeHome: string): {
   defaultModel?: string
+  defaultEffort?: string
   models: ClaudeModelOption[]
 } {
   const settings = readJsonRecord(join(claudeHome, 'settings.json'))
@@ -123,6 +127,9 @@ export function discoverClaudeCatalog(claudeHome: string): {
   const settingsModel = (typeof settings?.model === 'string' && settings.model.trim())
     || (typeof envBlock?.ANTHROPIC_MODEL === 'string' && envBlock.ANTHROPIC_MODEL.trim())
     || (typeof envBlock?.ANTHROPIC_DEFAULT_SONNET_MODEL === 'string' && envBlock.ANTHROPIC_DEFAULT_SONNET_MODEL.trim())
+    || undefined
+  const settingsEffort = (typeof settings?.effortLevel === 'string' && settings.effortLevel.trim())
+    || (typeof envBlock?.CLAUDE_CODE_EFFORT_LEVEL === 'string' && envBlock.CLAUDE_CODE_EFFORT_LEVEL.trim())
     || undefined
 
   const catalogRaw = readJsonRecord(join(claudeHome, 'model_catalog.json'))
@@ -146,10 +153,25 @@ export function discoverClaudeCatalog(claudeHome: string): {
       if (item.visibility === 'hide') continue
       const slug = typeof item.slug === 'string' ? item.slug : typeof item.id === 'string' ? item.id : ''
       if (!slug.trim()) continue
+      const defaultEffortLevel = typeof item.defaultEffortLevel === 'string' && item.defaultEffortLevel.trim()
+        ? item.defaultEffortLevel.trim()
+        : typeof item.default_reasoning_level === 'string' && item.default_reasoning_level.trim()
+          ? item.default_reasoning_level.trim()
+          : undefined
+      const rawLevels = Array.isArray(item.supportedEffortLevels)
+        ? item.supportedEffortLevels
+        : Array.isArray(item.supported_reasoning_levels)
+          ? item.supported_reasoning_levels
+          : []
+      const supportedEffortLevels = rawLevels
+        .map(entry => (typeof entry === 'string' ? entry : entry && typeof entry === 'object' ? String((entry as Record<string, unknown>).effort ?? '') : '').trim())
+        .filter(Boolean)
       push({
         slug,
         ...(typeof item.display_name === 'string' && item.display_name.trim() ? { displayName: item.display_name.trim() } : typeof item.displayName === 'string' && item.displayName.trim() ? { displayName: item.displayName.trim() } : {}),
         ...(typeof item.description === 'string' && item.description.trim() ? { description: item.description.trim() } : {}),
+        ...(defaultEffortLevel ? { defaultEffortLevel } : {}),
+        ...(supportedEffortLevels.length ? { supportedEffortLevels } : {}),
       })
     }
   }
@@ -158,6 +180,7 @@ export function discoverClaudeCatalog(claudeHome: string): {
 
   return {
     ...(defaultModel ? { defaultModel } : {}),
+    ...(settingsEffort ? { defaultEffort: settingsEffort } : {}),
     models: out,
   }
 }

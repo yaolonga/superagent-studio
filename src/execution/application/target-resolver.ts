@@ -134,6 +134,7 @@ function defaultOptionsForProvider(providerId: string, settings: Settings): Json
     const claude = settings.executor.claude
     return {
       model: claude?.model ?? '',
+      effort: claude?.effort ?? '',
       permissionMode: claude?.permissionMode ?? 'bypassPermissions',
     }
   }

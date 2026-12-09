@@ -291,11 +291,12 @@ it('discovers Claude CLI precedence, auth modes, model catalog, and skips Window
 
   writeFileSync(join(claudeHome, 'settings.json'), JSON.stringify({
     model: 'claude-sonnet-4-5',
+    effortLevel: 'high',
     env: { ANTHROPIC_AUTH_TOKEN: 'sk-ant-test' },
   }), 'utf8')
   writeFileSync(join(claudeHome, 'model_catalog.json'), JSON.stringify({
     models: [
-      { slug: 'claude-opus-4-1', display_name: 'Claude Opus 4.1' },
+      { slug: 'claude-opus-4-1', display_name: 'Claude Opus 4.1', defaultEffortLevel: 'max', supportedEffortLevels: ['medium', 'high', 'max'] },
       { slug: 'hidden-model', visibility: 'hide' },
     ],
   }), 'utf8')
@@ -314,6 +315,8 @@ it('discovers Claude CLI precedence, auth modes, model catalog, and skips Window
 
   const catalog = discoverClaudeCatalog(claudeHome)
   expect(catalog.defaultModel).toBe('claude-sonnet-4-5')
+  expect(catalog.defaultEffort).toBe('high')
+  expect(catalog.models[0]).toMatchObject({ slug: 'claude-opus-4-1', defaultEffortLevel: 'max', supportedEffortLevels: ['medium', 'high', 'max'] })
   expect(catalog.models.map(m => m.slug)).toEqual(['claude-opus-4-1', 'claude-sonnet-4-5', 'sonnet', 'opus', 'haiku'])
 
   const status = await discoverClaudeRuntime({ stateDir: dir, env, homeDir: fakeHome, platform: 'linux' })
@@ -325,6 +328,7 @@ it('discovers Claude CLI precedence, auth modes, model catalog, and skips Window
     authentication: 'known-valid',
     claudeHome,
     defaultModel: 'claude-sonnet-4-5',
+    defaultEffort: 'high',
   })
 
   const emptyHome = join(dir, 'empty-claude-home')
@@ -398,7 +402,7 @@ it('runs ClaudeAdapter turns via AgentHost, merges tool_use/tool_result, forward
       connection: 'exec-jsonl',
       installationRef: fakeClaude,
       configRevision: 'rev-1',
-      options: { binary: fakeClaude, model: 'sonnet', permissionMode: 'acceptEdits' },
+      options: { binary: fakeClaude, model: 'sonnet', effort: 'high', permissionMode: 'acceptEdits' },
     }),
     resolveBinding: () => binding,
   })
@@ -418,6 +422,7 @@ it('runs ClaudeAdapter turns via AgentHost, merges tool_use/tool_result, forward
   expect(buildClaudeExecArgs({
     permissionMode: 'bypassPermissions',
     model: 'opus',
+    effort: 'xhigh',
     mcpConfigPath: '/tmp/mcp.json',
     resumeSessionId: 'sess-99',
   })).toEqual([
@@ -425,6 +430,7 @@ it('runs ClaudeAdapter turns via AgentHost, merges tool_use/tool_result, forward
     '--permission-mode', 'bypassPermissions',
     '--mcp-config', '/tmp/mcp.json',
     '--model', 'opus',
+    '--effort', 'xhigh',
     '--resume', 'sess-99',
   ])
 
@@ -499,6 +505,8 @@ it('runs ClaudeAdapter turns via AgentHost, merges tool_use/tool_result, forward
     expect(invocations[0].args).toContain('acceptEdits')
     expect(invocations[0].args).toContain('--model')
     expect(invocations[0].args).toContain('sonnet')
+    expect(invocations[0].args).toContain('--effort')
+    expect(invocations[0].args).toContain('high')
     expect(invocations[1].args).toContain('--resume')
     expect(invocations[1].args).toContain('sess-claude-xyz')
   } finally {
@@ -642,7 +650,7 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
   const settings = SettingsSchema.parse({
     executor: {
       driver: 'claude-code',
-      claude: { model: 'opus', permissionMode: 'acceptEdits' },
+      claude: { model: 'opus', effort: 'max', permissionMode: 'acceptEdits' },
     },
   })
 
@@ -664,6 +672,7 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
   })
   expect(resolved.plan.runtimeOptions).toEqual({
     model: 'opus',
+    effort: 'max',
     permissionMode: 'acceptEdits',
   })
 })

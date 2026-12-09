@@ -61,16 +61,18 @@ export type ClaudePermissionMode = 'bypassPermissions' | 'acceptEdits' | 'dontAs
 interface ClaudeRuntimeOptions {
   binary?: string
   model?: string
+  effort?: string
   permissionMode?: ClaudePermissionMode
 }
 
 export function buildClaudeExecArgs(options: {
   permissionMode: ClaudePermissionMode
   model: string
+  effort?: string
   mcpConfigPath: string
   resumeSessionId?: string
 }): string[] {
-  const { permissionMode, model, mcpConfigPath, resumeSessionId } = options
+  const { permissionMode, model, effort, mcpConfigPath, resumeSessionId } = options
   const args = [
     '-p',
     '--verbose',
@@ -82,6 +84,7 @@ export function buildClaudeExecArgs(options: {
     mcpConfigPath,
   ]
   if (model) args.push('--model', model)
+  if (effort) args.push('--effort', effort)
   if (resumeSessionId) args.push('--resume', resumeSessionId)
   return args
 }
@@ -100,6 +103,7 @@ export class ClaudeAdapter implements AgentAdapter {
         type: 'object',
         properties: {
           model: { type: 'string' },
+          effort: { type: 'string' },
           permissionMode: { type: 'string', enum: ['bypassPermissions', 'acceptEdits', 'dontAsk'] },
         },
       },
@@ -144,6 +148,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const binary = opts.binary?.trim() || openSpec.runtime.installationRef || 'claude'
     const permissionMode: ClaudePermissionMode = opts.permissionMode ?? 'bypassPermissions'
     const model = opts.model?.trim() || ''
+    const effort = opts.effort?.trim() || ''
 
     const ticketId = openSpec.ref.scope.ticketId
     const schemas = this.host.toolsForTicket(ticketId)
@@ -207,6 +212,7 @@ export class ClaudeAdapter implements AgentAdapter {
         const args = buildClaudeExecArgs({
           permissionMode,
           model,
+          ...(effort ? { effort } : {}),
           mcpConfigPath,
           resumeSessionId: conversation?.nativeSessionId ?? conversation?.nativeThreadId,
         })

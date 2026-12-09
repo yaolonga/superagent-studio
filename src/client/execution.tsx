@@ -73,8 +73,9 @@ function EnvironmentVariables({ groups, sources,
   </DisclosureRow>
 }
 type CodexFormConfig = { model: string; reasoningEffort: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }
-type ClaudeFormConfig = { model: string; permissionMode: 'bypassPermissions' | 'acceptEdits' | 'dontAsk' }
+type ClaudeFormConfig = { model: string; effort: string; permissionMode: 'bypassPermissions' | 'acceptEdits' | 'dontAsk' }
 const FALLBACK_CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+const FALLBACK_CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 
 interface CliRuntimeInfo {
   readonly state: 'available' | 'missing' | 'misconfigured'
@@ -207,6 +208,12 @@ function ClaudeSettingsSection({
     await reload()
   }
   const models = data?.models ?? []
+  const activeModel = claude.model.trim() || data?.defaultModel || ''
+  const selectedModel = models.find(item => item.slug === activeModel)
+  const effortOptions = selectedModel?.supportedEffortLevels?.length
+    ? selectedModel.supportedEffortLevels
+    : FALLBACK_CLAUDE_EFFORTS
+  const defaultEffort = selectedModel?.defaultEffortLevel || data?.defaultEffort
   return <>
     <CliRuntimeSection
       title={t('claudeRuntime')}
@@ -216,15 +223,26 @@ function ClaudeSettingsSection({
       authText={data ? t(`claudeAuth.${data.authentication}`) : ''}
       onRecheck={() => { void recheck() }}
     />
-    <Field label={t('claudeModel')} hint={t('claudeModelHint')} note={data?.defaultModel ? t('claudeDefaultModel', { model: data.defaultModel }) : undefined}>
-      <Input className="dt-mono" list="dt-claude-models" value={claude.model}
-        placeholder={data?.defaultModel || 'sonnet / opus'} spellCheck={false}
-        onChange={event => onChange({ model: event.target.value })} />
-    </Field>
+    <div className="dt-grid2">
+      <Field label={t('claudeModel')} hint={t('claudeModelHint')} note={data?.defaultModel ? t('claudeDefaultModel', { model: data.defaultModel }) : undefined}>
+        <Input className="dt-mono" list="dt-claude-models" value={claude.model}
+          placeholder={data?.defaultModel || 'sonnet / opus'} spellCheck={false}
+          onChange={event => onChange({ model: event.target.value })} />
+      </Field>
+      <Field label={t('claudeEffort')} hint={t('claudeEffortHint')}
+        note={defaultEffort ? t('claudeDefaultEffort', { effort: defaultEffort }) : undefined}>
+        <Input className="dt-mono" list="dt-claude-efforts" value={claude.effort}
+          placeholder={defaultEffort || t('modelEffortDefault')} spellCheck={false}
+          onChange={event => onChange({ effort: event.target.value })} />
+      </Field>
+    </div>
     <datalist id="dt-claude-models">
       {models.map(item => <option key={item.slug} value={item.slug}>
         {item.displayName && item.displayName !== item.slug ? `${item.displayName} (${item.slug})` : item.slug}
       </option>)}
+    </datalist>
+    <datalist id="dt-claude-efforts">
+      {effortOptions.map(effort => <option key={effort} value={effort}>{effort}</option>)}
     </datalist>
     <Field label={t('claudePermissionMode')} hint={t('claudePermissionModeHint')}>
       <SegmentedControl
@@ -257,6 +275,7 @@ export function ExecutionSettings() {
     },
     claude: {
       model: executor.claude?.model ?? '',
+      effort: executor.claude?.effort ?? '',
       permissionMode: executor.claude?.permissionMode ?? 'bypassPermissions',
     },
     maxWorkers: String(executor.maxWorkers),

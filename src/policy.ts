@@ -95,6 +95,7 @@ export const CodexOptionsSchema = z.object({
 
 export const ClaudeOptionsSchema = z.object({
   model: z.string().trim().default(''),
+  effort: z.string().trim().default(''),
   permissionMode: z.enum(['bypassPermissions', 'acceptEdits', 'dontAsk']).default('bypassPermissions'),
 }).strict()
 

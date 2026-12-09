@@ -232,6 +232,7 @@ export class Runtime extends Service implements SourceHost {
             const credentialRef = claudeHomeOverride()
             const publicOptions = {
               model: claudeCfg?.model ?? '',
+              effort: claudeCfg?.effort ?? '',
               permissionMode: claudeCfg?.permissionMode ?? 'bypassPermissions',
             }
             return {

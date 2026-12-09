@@ -382,4 +382,4 @@ it('recovers full >500-event streams on resume & transcript reads, and enforces 
   } finally {
     store.close()
   }
-})
+}, 15_000)

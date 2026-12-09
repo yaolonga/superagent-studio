@@ -99,6 +99,7 @@ export interface PanelServer {
   transcriptPages?: (id: string, query: { cursor?: string; attemptId?: string }) => ApiResponse<'GET tickets/:id/transcript'> | undefined
   workspaces?: ApiResponse<'GET workspaces'>
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
+  claudeRuntime?: ApiResponse<'GET execution/claude-runtime'>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
   person: TicketRow[]; search: Pick<ApiResponse<'GET search'>, 'items' | 'threads'>; history: HistoryView
@@ -355,6 +356,20 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
       { slug: 'o4-mini', displayName: 'o4-mini' },
     ],
     checkedAt: '2026-12-08T00:00:00Z',
+  } },
+  'GET execution/claude-runtime': { query: ['refresh'], answer: () => server.claudeRuntime ?? {
+    state: 'available',
+    source: 'default-install',
+    binaryPath: '/usr/local/bin/claude',
+    binaryVersion: '2.1.0 (Claude Code)',
+    authentication: 'known-valid',
+    defaultModel: 'sonnet',
+    models: [
+      { slug: 'sonnet', displayName: 'Claude Sonnet (alias)' },
+      { slug: 'opus', displayName: 'Claude Opus (alias)' },
+      { slug: 'haiku', displayName: 'Claude Haiku (alias)' },
+    ],
+    checkedAt: '2026-12-09T00:00:00Z',
   } },
   'POST tickets/:id/retry': { answer: ({ params }) => {
     const ticket = ticketOf(params.id)

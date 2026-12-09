@@ -366,6 +366,21 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   expect(server.requests.find(r => r.path === 'settings/executor' && r.method === 'PUT')?.body).toMatchObject({
     value: { driver: 'codex', codex: { model: 'gpt-5-codex', reasoningEffort: 'high', sandbox: 'workspace-write' } },
   })
+
+  // Switch settings to Claude Code driver and verify runtime probe, model list, and permissionMode saving.
+  await click(zh.driverClaude)
+  expect(text()).toContain(zh.claudeRuntime)
+  expect(text()).toContain('2.1.0 (Claude Code)')
+  expect(text()).toContain(zh.claudeModel)
+  expect(text()).toContain(zh.claudePermissionMode)
+  expect(all('#dt-claude-models option').map(opt => opt.getAttribute('value'))).toEqual(['sonnet', 'opus', 'haiku'])
+  await type(field<HTMLInputElement>(zh.claudeModel), 'opus')
+  await click('acceptEdits')
+  await click(zh.save)
+  const claudePut = server.requests.filter(r => r.path === 'settings/executor' && r.method === 'PUT').at(-1)
+  expect(claudePut?.body).toMatchObject({
+    value: { driver: 'claude-code', claude: { model: 'opus', permissionMode: 'acceptEdits' } },
+  })
 })
 
 it('renders Workspaces header without raw host stop noise, groups multi-step tools and turns, and loads earlier transcript pages', async () => {

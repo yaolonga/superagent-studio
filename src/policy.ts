@@ -93,6 +93,11 @@ export const CodexOptionsSchema = z.object({
   sandbox: z.enum(['workspace-write', 'read-only', 'danger-full-access']).default('workspace-write'),
 }).strict()
 
+export const ClaudeOptionsSchema = z.object({
+  model: z.string().trim().default(''),
+  permissionMode: z.enum(['bypassPermissions', 'acceptEdits', 'dontAsk']).default('bypassPermissions'),
+}).strict()
+
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
 export const ExecutorConfigSchema = z.object({
   model: RoleModelSchema.nullable().default(null),
@@ -103,8 +108,9 @@ export const ExecutorConfigSchema = z.object({
   reviewGate: z.boolean().default(false),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
-  driver: z.enum(['embedded-dsh', 'codex']).optional(),
+  driver: z.enum(['embedded-dsh', 'codex', 'claude-code']).optional(),
   codex: CodexOptionsSchema.optional(),
+  claude: ClaudeOptionsSchema.optional(),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({

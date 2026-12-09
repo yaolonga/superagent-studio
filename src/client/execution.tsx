@@ -73,7 +73,55 @@ function EnvironmentVariables({ groups, sources,
   </DisclosureRow>
 }
 type CodexFormConfig = { model: string; reasoningEffort: string; sandbox: 'workspace-write' | 'read-only' | 'danger-full-access' }
+type ClaudeFormConfig = { model: string; permissionMode: 'bypassPermissions' | 'acceptEdits' | 'dontAsk' }
 const FALLBACK_CODEX_EFFORTS = ['low', 'medium', 'high', 'xhigh'] as const
+
+interface CliRuntimeInfo {
+  readonly state: 'available' | 'missing' | 'misconfigured'
+  readonly source: 'env-override' | 'system-path' | 'default-install' | 'none'
+  readonly binaryPath?: string
+  readonly binaryVersion?: string
+  readonly authentication: 'known-valid' | 'required' | 'unknown'
+  readonly detail?: string
+}
+
+function CliRuntimeSection({
+  title,
+  hint,
+  data,
+  error,
+  authText,
+  onRecheck,
+}: {
+  title: string
+  hint: string
+  data: CliRuntimeInfo | undefined
+  error: Error | undefined
+  authText: string
+  onRecheck: () => void
+}) {
+  const { t } = usePanel()
+  const tone = data?.state === 'available' ? 'success' : data?.state === 'misconfigured' ? 'danger' : 'warning'
+  return (
+    <Section title={title} hint={hint}>
+      <LoadState error={error} loading={!data} />
+      {data && <div className="dt-kv-stack">
+        <div className="dt-row-meta">
+          <Tag tone={tone}>{t(`codexState.${data.state}`)}</Tag>
+          <Button size="sm" variant="outline" onClick={onRecheck}>{t('codexRecheck')}</Button>
+        </div>
+        <KeyValues rows={[
+          [t('codexSourceLabel'), t(`codexSource.${data.source}`)],
+          ...data.binaryPath ? [[t('codexPathLabel'), <span className="dt-mono">{data.binaryPath}</span>] as [string, ReactNode]] : [],
+          ...data.binaryVersion ? [[t('codexVersionLabel'), <span className="dt-mono">{data.binaryVersion}</span>] as [string, ReactNode]] : [],
+          [t('codexAuthLabel'), authText],
+        ]} />
+        {data.detail && <Hint>{data.detail}</Hint>}
+      </div>}
+    </Section>
+  )
+}
+
 function CodexSettingsSection({
   codex,
   disabled,
@@ -90,7 +138,6 @@ function CodexSettingsSection({
     setRefreshTick(n => n + 1)
     await reload()
   }
-  const tone = data?.state === 'available' ? 'success' : data?.state === 'misconfigured' ? 'danger' : 'warning'
   const models = data?.models ?? []
   const activeModel = codex.model.trim() || data?.defaultModel || ''
   const selectedModel = models.find(item => item.slug === activeModel)
@@ -98,22 +145,14 @@ function CodexSettingsSection({
     ? selectedModel.supportedReasoningLevels
     : FALLBACK_CODEX_EFFORTS
   return <>
-    <Section title={t('codexRuntime')} hint={t('codexRuntimeHint')}>
-      <LoadState error={error} loading={!data} />
-      {data && <div className="dt-kv-stack">
-        <div className="dt-row-meta">
-          <Tag tone={tone}>{t(`codexState.${data.state}`)}</Tag>
-          <Button size="sm" variant="outline" onClick={() => { void recheck() }}>{t('codexRecheck')}</Button>
-        </div>
-        <KeyValues rows={[
-          [t('codexSourceLabel'), t(`codexSource.${data.source}`)],
-          ...data.binaryPath ? [[t('codexPathLabel'), <span className="dt-mono">{data.binaryPath}</span>] as [string, ReactNode]] : [],
-          ...data.binaryVersion ? [[t('codexVersionLabel'), <span className="dt-mono">{data.binaryVersion}</span>] as [string, ReactNode]] : [],
-          [t('codexAuthLabel'), t(`codexAuth.${data.authentication}`)],
-        ]} />
-        {data.detail && <Hint>{data.detail}</Hint>}
-      </div>}
-    </Section>
+    <CliRuntimeSection
+      title={t('codexRuntime')}
+      hint={t('codexRuntimeHint')}
+      data={data}
+      error={error}
+      authText={data ? t(`codexAuth.${data.authentication}`) : ''}
+      onRecheck={() => { void recheck() }}
+    />
     <div className="dt-grid2">
       <Field label={t('codexModel')} hint={t('codexModelHint')} note={data?.defaultModel ? t('codexDefaultModel', { model: data.defaultModel }) : undefined}>
         <Input className="dt-mono" list="dt-codex-models" value={codex.model}
@@ -151,6 +190,58 @@ function CodexSettingsSection({
   </>
 }
 
+function ClaudeSettingsSection({
+  claude,
+  disabled,
+  onChange,
+}: {
+  claude: ClaudeFormConfig
+  disabled: boolean
+  onChange: (next: Partial<ClaudeFormConfig>) => void
+}) {
+  const { t, call } = usePanel()
+  const [refreshTick, setRefreshTick] = useState(0)
+  const { data, error, reload } = usePoll(() => call('GET execution/claude-runtime', refreshTick > 0 ? { query: { refresh: '1' } } : undefined), [refreshTick])
+  const recheck = async () => {
+    setRefreshTick(n => n + 1)
+    await reload()
+  }
+  const models = data?.models ?? []
+  return <>
+    <CliRuntimeSection
+      title={t('claudeRuntime')}
+      hint={t('claudeRuntimeHint')}
+      data={data}
+      error={error}
+      authText={data ? t(`claudeAuth.${data.authentication}`) : ''}
+      onRecheck={() => { void recheck() }}
+    />
+    <Field label={t('claudeModel')} hint={t('claudeModelHint')} note={data?.defaultModel ? t('claudeDefaultModel', { model: data.defaultModel }) : undefined}>
+      <Input className="dt-mono" list="dt-claude-models" value={claude.model}
+        placeholder={data?.defaultModel || 'sonnet / opus'} spellCheck={false}
+        onChange={event => onChange({ model: event.target.value })} />
+    </Field>
+    <datalist id="dt-claude-models">
+      {models.map(item => <option key={item.slug} value={item.slug}>
+        {item.displayName && item.displayName !== item.slug ? `${item.displayName} (${item.slug})` : item.slug}
+      </option>)}
+    </datalist>
+    <Field label={t('claudePermissionMode')} hint={t('claudePermissionModeHint')}>
+      <SegmentedControl
+        label={t('claudePermissionMode')}
+        disabled={disabled}
+        value={claude.permissionMode}
+        options={[
+          { value: 'bypassPermissions', label: 'bypassPermissions' },
+          { value: 'acceptEdits', label: 'acceptEdits' },
+          { value: 'dontAsk', label: 'dontAsk' },
+        ]}
+        onChange={permissionMode => onChange({ permissionMode })}
+      />
+    </Field>
+  </>
+}
+
 export function ExecutionSettings() {
   const { t } = usePanel()
   const { blocks, environment, sources } = useSettings().settings
@@ -163,6 +254,10 @@ export function ExecutionSettings() {
       model: executor.codex?.model ?? '',
       reasoningEffort: executor.codex?.reasoningEffort ?? '',
       sandbox: executor.codex?.sandbox ?? 'workspace-write',
+    },
+    claude: {
+      model: executor.claude?.model ?? '',
+      permissionMode: executor.claude?.permissionMode ?? 'bypassPermissions',
     },
     maxWorkers: String(executor.maxWorkers),
     worktreeTtlDays: String(executor.worktreeTtlDays),
@@ -181,13 +276,23 @@ export function ExecutionSettings() {
         watchdogMinutes: numberOf(value.watchdogMinutes),
         worktreeTtlDays: numberOf(value.worktreeTtlDays),
       }
-      return value.driver === 'codex'
-        ? { ...base, driver: 'codex' as const, codex: value.codex }
-        : { ...base, ...(executor.driver ? { driver: value.driver } : {}), ...(executor.codex ? { codex: value.codex } : {}) }
+      if (value.driver === 'codex') {
+        return { ...base, driver: 'codex' as const, codex: value.codex, ...(executor.claude ? { claude: value.claude } : {}) }
+      }
+      if (value.driver === 'claude-code') {
+        return { ...base, driver: 'claude-code' as const, claude: value.claude, ...(executor.codex ? { codex: value.codex } : {}) }
+      }
+      return {
+        ...base,
+        ...(executor.driver ? { driver: value.driver } : {}),
+        ...(executor.codex ? { codex: value.codex } : {}),
+        ...(executor.claude ? { claude: value.claude } : {}),
+      }
     })
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   const editCodex = (next: Partial<typeof value.codex>) => edit({ codex: { ...value.codex, ...next } })
+  const editClaude = (next: Partial<typeof value.claude>) => edit({ claude: { ...value.claude, ...next } })
   const prepare = useRef<HTMLTextAreaElement>(null)
   const insert = (key: string) => {
     const field = prepare.current
@@ -208,14 +313,17 @@ export function ExecutionSettings() {
               options={[
                 { value: 'embedded-dsh', label: t('driverDsh') },
                 { value: 'codex', label: t('driverCodex') },
+                { value: 'claude-code', label: t('driverClaude') },
               ]}
               onChange={driver => edit({ driver })}
             />
           </Field>
           {value.driver === 'codex'
             ? <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />
-            : <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
-                onChange={model => edit({ model })} /></Section>}
+            : value.driver === 'claude-code'
+              ? <ClaudeSettingsSection claude={value.claude} disabled={draft.busy} onChange={editClaude} />
+              : <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
+                  onChange={model => edit({ model })} /></Section>}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

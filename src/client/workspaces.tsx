@@ -12,6 +12,7 @@ type T = ReturnType<typeof usePanel>['t']
 function executorLabel(t: T, executor: { kind: string; providerId: string; placement: string }): string {
   if (executor.kind === 'embedded-dsh') return t('driverDsh')
   if (executor.providerId === 'codex' && executor.placement === 'local') return t('driverCodex')
+  if (executor.providerId === 'claude-code' && executor.placement === 'local') return t('driverClaude')
   return t('workspaceExecutorOther', {
     provider: executor.providerId,
     placement: valueLabel(t, 'placement', executor.placement),

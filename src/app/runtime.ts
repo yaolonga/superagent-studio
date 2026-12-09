@@ -33,6 +33,8 @@ import { AgentHost, LocalExecutionGateway } from '../execution/agent-host/host.t
 import { ControlToolService } from '../execution/agent-host/tool-service.ts'
 import { CodexAdapter } from '../execution/providers/codex/adapter.ts'
 import { codexHomeOverride, discoverCodexRuntime, resolveCodexCandidates, type CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
+import { ClaudeAdapter } from '../execution/providers/claude/adapter.ts'
+import { claudeHomeOverride, discoverClaudeRuntime, resolveClaudeCandidates, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
@@ -107,6 +109,8 @@ export class Runtime extends Service implements SourceHost {
   private quiet = 0
   private cachedCodexRuntime?: CodexRuntimeStatus
   private codexProbeInFlight?: Promise<CodexRuntimeStatus>
+  private cachedClaudeRuntime?: ClaudeRuntimeStatus
+  private claudeProbeInFlight?: Promise<ClaudeRuntimeStatus>
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -191,25 +195,59 @@ export class Runtime extends Service implements SourceHost {
         repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf()),
       })
       const agentRegistry = new DefaultAgentRegistry()
-      const codexAdapter = new CodexAdapter({
+      const adapterHost = {
         stateDir: machine.stateDir,
-        ...(codexHomeOverride() ? { codexHome: codexHomeOverride() } : {}),
-        toolsForTicket: ticketId => {
+        toolsForTicket: (ticketId: string) => {
           const t = store.tickets.get(ticketId)
           return t ? controlToolService.toolsFor(t).schemas : []
         },
-        environmentForTicket: ticketId => {
+        environmentForTicket: (ticketId: string) => {
           const t = store.tickets.get(ticketId)
           return t ? Object.fromEntries(environment(t).map(v => [v.key, v.value])) : {}
         },
-      })
-      agentRegistry.register(codexAdapter)
+      }
+      agentRegistry.register(new CodexAdapter({
+        ...adapterHost,
+        ...(codexHomeOverride() ? { codexHome: codexHomeOverride() } : {}),
+      }))
+      agentRegistry.register(new ClaudeAdapter({
+        ...adapterHost,
+        ...(claudeHomeOverride() ? { claudeHome: claudeHomeOverride() } : {}),
+      }))
       const agentHost = new AgentHost({
         ledger: store.execution,
         registry: agentRegistry,
         toolService: controlToolService,
         verifyConfigRevision: true,
-        resolveRuntime: runtimeId => {
+        resolveRuntime: (runtimeId, spec) => {
+          if (spec.target.providerId === 'claude-code') {
+            const claudeCfg = store.settings().executor.claude
+            const cached = runtime.cachedClaudeRuntime
+            let binary = cached?.state === 'available' ? cached.binaryPath : undefined
+            if (!binary) {
+              binary = resolveClaudeCandidates({ stateDir: machine.stateDir })[0]?.path
+              if (binary && cached && cached.state !== 'available') void runtime.claudeRuntime(true).catch(() => {})
+            }
+            if (!binary) return undefined
+            const credentialRef = claudeHomeOverride()
+            const publicOptions = {
+              model: claudeCfg?.model ?? '',
+              permissionMode: claudeCfg?.permissionMode ?? 'bypassPermissions',
+            }
+            return {
+              id: runtimeId,
+              nodeId: 'self',
+              providerId: 'claude-code',
+              connection: 'exec-jsonl',
+              installationRef: binary,
+              ...(credentialRef ? { credentialRef } : {}),
+              configRevision: canonicalDigest({ providerId: 'claude-code', runtimeId, options: publicOptions }),
+              options: {
+                binary,
+                ...publicOptions,
+              },
+            }
+          }
           const codexCfg = store.settings().executor.codex
           const cached = runtime.cachedCodexRuntime
           let binary = cached?.state === 'available' ? cached.binaryPath : undefined
@@ -363,10 +401,20 @@ export class Runtime extends Service implements SourceHost {
     }
     return this.codexProbeInFlight
   }
+  async claudeRuntime(refresh = false): Promise<ClaudeRuntimeStatus> {
+    if (!refresh && this.cachedClaudeRuntime) return this.cachedClaudeRuntime
+    if (!this.claudeProbeInFlight || refresh) {
+      this.claudeProbeInFlight = discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime })
+        .then(status => { this.cachedClaudeRuntime = status; return status })
+        .finally(() => { this.claudeProbeInFlight = undefined })
+    }
+    return this.claudeProbeInFlight
+  }
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
     void this.codexRuntime(true).catch(() => {})
+    void this.claudeRuntime(true).catch(() => {})
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
       return
@@ -390,7 +438,7 @@ export class Runtime extends Service implements SourceHost {
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
       checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog(),
-      codexRuntime: refresh => runtime.codexRuntime(refresh) }
+      codexRuntime: refresh => runtime.codexRuntime(refresh), claudeRuntime: refresh => runtime.claudeRuntime(refresh) }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }

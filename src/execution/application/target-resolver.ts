@@ -130,6 +130,13 @@ function defaultOptionsForProvider(providerId: string, settings: Settings): Json
       sandbox: codex?.sandbox ?? 'workspace-write',
     }
   }
+  if (providerId === 'claude-code') {
+    const claude = settings.executor.claude
+    return {
+      model: claude?.model ?? '',
+      permissionMode: claude?.permissionMode ?? 'bypassPermissions',
+    }
+  }
   const extra = (settings.executor as Record<string, unknown>)[providerId]
   return extra && typeof extra === 'object' ? (extra as JsonValue) : {}
 }

@@ -398,6 +398,12 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |
 | `src/execution/providers/codex/jsonl.ts` | `CodexJsonlDecoder` streaming UTF-8/CRLF JSONL decoder and event normalizer |
+| `src/execution/providers/claude/adapter.ts` | `ClaudeAdapter` driving local Claude Code CLI (`claude -p --verbose --output-format stream-json --mcp-config --resume`) |
+| `src/execution/providers/claude/discovery.ts` | Read-only local Claude Code CLI, auth (`CLAUDE_CONFIG_DIR`/settings/OAuth), and model catalog discovery |
+| `src/execution/providers/claude/stream-json.ts` | `ClaudeStreamJsonDecoder` normalizer for `system:init`, `thinking`, `text`, `tool_use`/`tool_result`, and `result` events |
+| `src/execution/providers/shared/cli-candidates.ts` | Shared OS-native CLI candidate lookup across env override, native `PATH`, and default install directories |
+| `src/execution/providers/shared/jsonl-stream.ts` | Shared streaming UTF-8/CRLF JSONL line parser and bounded output formatting helpers |
+| `src/execution/providers/shared/turn-prompt.ts` | Shared external-agent prompt envelope and non-zero exit failure formatter |
 | `src/infra/base-branch.ts` | Base branch resolution helpers across repository providers |
 | `src/infra/commands.ts` | `Commands`, the CLI transport: `run`; `api` and `pages`, limited to the configured repository and validated; `lark` as the bot; `git`. `CliError` carries the code a command's output reports, such as a GitHub HTTP status, and a command that prints nothing fails with how it ended, never with its arguments; `validItems` skips and counts the malformed items of a list |
 | `src/infra/environment.ts` | The agent's process environment: command shims, the git configuration and credential helper, `runAsWorker`, and the checks of the environment and of a Ticket's directory |
@@ -526,6 +532,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
 | `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
 | `tests/execution-codex-runtime.spec.ts` | Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
+| `tests/execution-claude-runtime.spec.ts` | Claude Code stream-json decoding, CLI/catalog discovery, MCP loopback config without argv token leaks, session resume, timeout/cleanup, and target resolution |
 | `tests/execution-phase-a.spec.ts` | Phase A invariants (`R01`–`R06`), >500-event stream recovery, and `ControlToolService` guard boundaries |
 | `tests/execution-phase-b.spec.ts` | Phase B executor verification (`R07`–`R10`): provider-agnostic adapter routing, capability rejection, command recovery, watcher filtering, and config consistency |
 | `tests/execution-hosted-codex.spec.ts` | End-to-end hosted turn lifecycle: waiting semantics, transient retries, attachments, hard timeout, input read sync, transcript pagination, and child cleanup |

@@ -1,6 +1,6 @@
 # 010 执行器功能与边界核对清单（Executor Parity Checklist）
 
-本文整理 `dsh-superagent` 中 **Worker 执行器** 必须满足的功能语义、可靠性不变量与验证证据，作为内置 `EmbeddedDshDriver`（`DshExecutor`）、托管 `HostedAgentDriver`（含 `CodexAdapter`）以及后续新增外部/远程执行器的统一验收基线。
+本文整理 `dsh-superagent` 中 **Worker 执行器** 必须满足的功能语义、可靠性不变量与验证证据，作为内置 `EmbeddedDshDriver`（`DshExecutor`）、托管 `HostedAgentDriver`（含 `CodexAdapter` 与 `ClaudeAdapter`）以及后续新增外部/远程执行器的统一验收基线。
 
 每一项均以 **能力定义 | 实现状态 | 测试证据 | 已知限制 / 待验证边界** 四列呈现，仅以可复现测试或源码契约作为状态依据。
 
@@ -11,7 +11,7 @@
 | 能力定义 | 实现状态 | 测试证据 | 已知限制 / 待验证边界 |
 | --- | --- | --- | --- |
 | **按单不可变钉死**（工单一旦创建/启动即绑定执行器，后续切换配置不影响存量单） | 已实现（`ExecutionService` 按 `execution_run` 与已运行状态钉死） | `tests/execution-phase1.spec.ts`、`tests/execution-codex-runtime.spec.ts` | 不涉及旧 DSH 工单向 hosted 自动迁移（禁止隐式迁移） |
-| **Provider 无关路由与能力协商**（`TargetResolver` + 启动前门禁，不支持的能力拒绝启动） | 已实现（`DefaultTargetResolver` + `negotiateCapabilities` + `AgentHost.handleStart`） | `tests/execution-phase-b.spec.ts` (`R07`) | 当前内置仅注册 `CodexAdapter`，非 Codex 第三方适配器仅通过 mock `AgentAdapter` 契约验证 |
+| **Provider 无关路由与能力协商**（`TargetResolver` + 启动前门禁，不支持的能力拒绝启动） | 已实现（`DefaultTargetResolver` + `negotiateCapabilities` + `AgentHost.handleStart`） | `tests/execution-phase-b.spec.ts` (`R07`)、`tests/execution-claude-runtime.spec.ts` | 当前内置已注册 `CodexAdapter`（`codex`）与 `ClaudeAdapter`（`claude-code`）；第三方远程适配器仍通过 mock `AgentAdapter` 契约验证 |
 | **全局槽位配额共享**（`WorkerSlots` 共用 `launch`、`wake`、`person +1` 配额） | 已实现（`EmbeddedDshDriver` 与 `HostedAgentDriver` 共用） | `tests/execution-codex-runtime.spec.ts`、`tests/runtime-concurrency.spec.ts` | — |
 | **暂停状态保持 `Later`**（`paused()` 时重排队，不标记 `failed`） | 已实现（入口及锁后检查并抛 `Later`） | `tests/execution-hosted-codex.spec.ts`、`tests/outbox.spec.ts` | — |
 | **跨仓部署隔离校验**（启动、恢复与 MCP 控制调用均核验仓库身份） | 已实现（`executionMatchesDeployment` + `ControlToolService.repositoryMatches`） | `tests/execution-boundaries.spec.ts`、`tests/execution-origin-migration.spec.ts`、`tests/execution-codex-runtime.spec.ts` | 尚未构建重启过程中 Mandate 策略实时撤销的全链路 E2E 用例 |
@@ -35,8 +35,8 @@
 | 能力定义 | 实现状态 | 测试证据 | 已知限制 / 待验证边界 |
 | --- | --- | --- | --- |
 | **首次启动上下文、Prompt 热更新与重试防空输入**（`title/assignment/skills/devlog/repliedTo`、`contextUpdate`、`RETRIED`） | 已实现（`hosted/inputs.ts` + `CodexAdapter.formatTurnPrompt`） | `tests/execution-hosted-codex.spec.ts` | Prompt 热更新已由桩进程验证，真实 Codex `exec resume` 多轮上下文遵循度视上游模型表现而定 |
-| **输入消费证据 (`consumed`)**（仅模型实际输出或轮次正常完成后标记 `inputsRead`，`turn.started` 后立即 `turn.failed` 不消费） | 已实现（`CodexAdapter` 发射 `consumed` + `syncObservedInputsRead`） | `tests/execution-phase-a.spec.ts` (`R03`)、`tests/execution-hosted-codex.spec.ts` | 历史无 `consumed` 字段的事件仅在 `turn.ended(completed)` 回放或 PR 已合并兜底时兼容标记 |
-| **非交互审批与沙箱延续**（禁用阻塞人工审批，一致透传 `sandbox` 与去敏环境） | 已实现（`-c approval_policy="never"`、`-s` / `sandbox_mode`、`scrubbedParentEnv` + `agentVariables`） | `tests/execution-codex-runtime.spec.ts` | 依赖宿主进程环境变量脱敏；若宿主机手动注入第三方 `~/.codex/config.toml` 插件需用户自行审计 |
+| **输入消费证据 (`consumed`)**（仅模型实际输出或轮次正常完成后标记 `inputsRead`，`turn.started` 后立即 `turn.failed` 不消费） | 已实现（`CodexAdapter` / `ClaudeAdapter` 发射 `consumed` + `syncObservedInputsRead`） | `tests/execution-phase-a.spec.ts` (`R03`)、`tests/execution-hosted-codex.spec.ts`、`tests/execution-claude-runtime.spec.ts` | 历史无 `consumed` 字段的事件仅在 `turn.ended(completed)` 回放或 PR 已合并兜底时兼容标记 |
+| **非交互审批与权限/沙箱隔离**（禁用阻塞人工审批，一致透传策略与去敏环境） | 已实现（Codex `-c approval_policy="never"` / `-s`；Claude `--permission-mode` + temp `--mcp-config`；`scrubbedParentEnv` + `agentVariables`） | `tests/execution-codex-runtime.spec.ts`、`tests/execution-claude-runtime.spec.ts` | 依赖宿主进程环境变量脱敏；MCP bearer token 仅写入权限收紧的临时配置 `env`，严禁出现于 CLI `argv` |
 | **受控工具防线与凭据隔离**（拦截读取 `stateDir` / `skill-env.json` 与执行 `blockedCommands`） | 已实现（`ControlToolService` 调用 `guardDecision`） | `tests/execution-phase-a.spec.ts`、`tests/guard.spec.ts`、`tests/skill-env.spec.ts` | **关键边界**：`ControlToolService` 约束所有 MCP/宿主工具，但 Codex 原生内置 Shell 工具受 Codex `--sandbox` 限制，不会经过 `ControlToolService.guardDecision` |
 
 ---
@@ -48,7 +48,7 @@
 | **`exit 0` 无 `orchestrator_report` 不标完成**（统一上报 `waiting`，保留启动终态失败为 `failed`） | 已实现（`HostedAttemptWatcher` 区分 `waiting` 与 `attempt.terminal` `failed`） | `tests/execution-hosted-codex.spec.ts`、`tests/execution-phase-a.spec.ts` (`R06`) | — |
 | **瞬态失败指数退避重跑与硬超时保护**（429/5xx 静默退避 3 次，`maxTurnMs` 强杀进程树） | 已实现（`HostedAttemptWatcher` + `CodexAdapter` 定时器） | `tests/execution-hosted-codex.spec.ts` | — |
 | **流式执行记录与分页查询**（思维链、命令行/MCP 合并去重、最新优先游标分页） | 已实现（`AgentHost.readTranscript` + `sliceTranscriptPage`） | `tests/execution-hosted-codex.spec.ts`、`tests/panel-execution.spec.tsx` | — |
-| **运行时发现与多模态附件**（CLI 发现、配置解析、入站 `-i`/工作区附件、出站 Markdown 文件/图片） | 已实现（`discovery.ts`、`inbound-media.ts`、`media.ts`） | `tests/execution-codex-runtime.spec.ts`、`tests/execution-hosted-codex.spec.ts` | Windows 原生 `.exe/.cmd` 入口仅作静态配置与路径规则支持，跨平台版本矩阵实测待发布前验证 |
+| **运行时发现与多模态附件**（CLI 发现、配置解析、入站附件、出站 Markdown 文件/图片） | 已实现（`codex/discovery.ts`、`claude/discovery.ts`、`inbound-media.ts`、`media.ts`） | `tests/execution-codex-runtime.spec.ts`、`tests/execution-claude-runtime.spec.ts`、`tests/execution-hosted-codex.spec.ts` | Windows 原生 `.exe/.cmd` 入口仅作静态规则支持；`ClaudeAdapter` 当前声明 `images: []`，入站图片仍主要由 `Codex` `-i` 与工作区附件路径承载 |
 
 ---
 

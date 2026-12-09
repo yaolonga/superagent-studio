@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { OutboundMessage } from '../../src/core/index.ts'
 import { choiceText } from '../../src/infra/text.ts'
@@ -136,5 +139,54 @@ describe('钉钉文字确认', () => {
       await running
     }
     expect(activeCredentials()).toEqual({ clientId: '', clientSecret: '' })
+  })
+
+  it('自动上传本地 Markdown 文件链接为 sampleFile 并清理正文中的本地路径，忽略不存在路径与公网链接', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dingtalk-file-'))
+    const mdFile = join(dir, 'changelog.md')
+    writeFileSync(mdFile, '# v0.5.2\n- fix\n', 'utf8')
+    const uploads: { url: string; fieldName: string | null }[] = []
+    const sends: { url: string; body: any }[] = []
+    vi.stubGlobal('fetch', vi.fn<typeof fetch>(async (input, init) => {
+      const url = String(input)
+      if (url.endsWith('/oauth2/accessToken')) return Response.json({ accessToken: 'tok-file' })
+      if (url.includes('/media/upload')) {
+        const form = init?.body as FormData
+        const entry = form.get('media')
+        uploads.push({ url, fieldName: entry && typeof entry === 'object' && 'name' in entry ? String((entry as File).name) : null })
+        return Response.json({ errcode: 0, media_id: 'media-md-1' })
+      }
+      if (url.endsWith('/robot/oToMessages/batchSend')) {
+        sends.push({ url, body: JSON.parse(String(init?.body)) })
+        return Response.json({ processQueryKey: 'sent-file-1' })
+      }
+      throw new Error(`测试禁止未知网络请求：${url}`)
+    }))
+
+    try {
+      const outgoing: OutboundMessage = {
+        id: 'file-reply-1',
+        kind: 'reply',
+        ticketId: 'ticket-file-1',
+        text: `整理完了。\n\n[下载 changelog.md](${mdFile})\n[不存在](${join(dir, 'missing.md')})\n[在线](https://example.com/a.md)`,
+        channel: {
+          source: 'dingtalk',
+          thread: 'dingtalk:dm_1:root',
+          address: { conversationId: 'dm_1', conversationType: '1', senderId: 'alice', appId: config.clientId },
+        },
+      }
+      expect(await sendDingTalk(outgoing, config)).toBe('sent')
+      expect(uploads).toEqual([{ url: expect.stringContaining('type=file'), fieldName: 'changelog.md' }])
+      expect(sends).toHaveLength(2)
+      expect(sends[0]!.body.msgKey).toBe('sampleMarkdown')
+      expect(JSON.parse(sends[0]!.body.msgParam).text).toContain('[下载 changelog.md]')
+      expect(JSON.parse(sends[0]!.body.msgParam).text).not.toContain(mdFile)
+      expect(JSON.parse(sends[0]!.body.msgParam).text).toContain('https://example.com/a.md')
+      expect(JSON.parse(sends[0]!.body.msgParam).text).toContain('missing.md')
+      expect(sends[1]!.body.msgKey).toBe('sampleFile')
+      expect(JSON.parse(sends[1]!.body.msgParam)).toEqual({ mediaId: 'media-md-1', fileName: 'changelog.md', fileType: 'md' })
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

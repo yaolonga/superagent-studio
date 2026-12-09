@@ -2,8 +2,8 @@
  * DingTalk Stream WebSocket client and OpenAPI / SessionWebhook outbound message sender.
  * Uses Node.js built-in `fetch` and `WebSocket` so no external SDK dependency is required.
  */
-import { readFile } from 'node:fs/promises'
-import { basename, extname } from 'node:path'
+import { readFile, stat } from 'node:fs/promises'
+import { basename, extname, isAbsolute } from 'node:path'
 import type { OutboundMessage } from '../../core/index.ts'
 import { checkedImText } from '../../infra/text.ts'
 
@@ -156,6 +156,8 @@ export async function downloadDingTalkFile(
 }
 
 const LOCAL_IMAGE_RE = /!\[([^\]]*)\]\(([^)\s]+)\)/g
+const LOCAL_LINK_RE = /(?<!!)\[([^\]]*)\]\(([^)\s]+)\)/g
+const MAX_DINGTALK_MEDIA_BYTES = 20 * 1024 * 1024
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
@@ -164,12 +166,19 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.gif': 'image/gif',
 }
 
+function normalizeLocalPath(rawPath: string): string | undefined {
+  const cleanPath = rawPath.replace(/^file:\/\//i, '')
+  if (/^https?:\/\//i.test(cleanPath)) return undefined
+  if (!isAbsolute(cleanPath) && !/^[a-zA-Z]:[\\/]/.test(cleanPath)) return undefined
+  return cleanPath
+}
+
 /** Extracts local Markdown image references (`![alt](/path/to/img.png)`) and returns cleaned display text. */
 export function extractLocalMarkdownImages(text: string): { cleanedText: string; images: { alt: string; path: string }[] } {
   const images: { alt: string; path: string }[] = []
   const cleanedText = text.replace(LOCAL_IMAGE_RE, (full, alt: string, rawPath: string) => {
-    const cleanPath = rawPath.replace(/^file:\/\//i, '')
-    if (/^https?:\/\//i.test(cleanPath)) return full
+    const cleanPath = normalizeLocalPath(rawPath)
+    if (!cleanPath) return full
     const mime = IMAGE_MIME_BY_EXT[extname(cleanPath).toLowerCase()]
     if (!mime) return full
     if (images.length < 5) images.push({ alt: alt.trim(), path: cleanPath })
@@ -178,18 +187,54 @@ export function extractLocalMarkdownImages(text: string): { cleanedText: string;
   return { cleanedText, images }
 }
 
-/** Uploads a local image file to DingTalk temporary media storage and returns its `media_id`. */
+/** Extracts both local Markdown images and existing local non-image file links (`[label](/abs/path/doc.md)`). */
+export async function extractLocalMarkdownMedia(text: string): Promise<{
+  cleanedText: string
+  images: { alt: string; path: string }[]
+  files: { label: string; path: string }[]
+}> {
+  const { cleanedText: afterImages, images } = extractLocalMarkdownImages(text)
+  const candidates: { full: string; label: string; path: string }[] = []
+  for (const match of afterImages.matchAll(LOCAL_LINK_RE)) {
+    const cleanPath = normalizeLocalPath(match[2]!)
+    if (!cleanPath || IMAGE_MIME_BY_EXT[extname(cleanPath).toLowerCase()]) continue
+    candidates.push({ full: match[0], label: match[1]!.trim(), path: cleanPath })
+  }
+  const existingPaths = new Set<string>()
+  for (const candidate of candidates) {
+    if (existingPaths.size >= 5) break
+    try {
+      const info = await stat(candidate.path)
+      if (info.isFile() && info.size > 0 && info.size <= MAX_DINGTALK_MEDIA_BYTES) existingPaths.add(candidate.path)
+    } catch {
+      // Leave missing/unreadable paths untouched in the markdown text.
+    }
+  }
+  const files: { label: string; path: string }[] = []
+  const cleanedText = afterImages.replace(LOCAL_LINK_RE, (full, label: string, rawPath: string) => {
+    const cleanPath = normalizeLocalPath(rawPath)
+    if (!cleanPath || !existingPaths.has(cleanPath)) return full
+    if (files.length < 5) files.push({ label: label.trim(), path: cleanPath })
+    return label.trim() ? `[${label.trim()}]` : basename(cleanPath)
+  }).replace(/\n{3,}/g, '\n\n').trim()
+  return { cleanedText, images, files }
+}
+
+/** Uploads a local image or file to DingTalk temporary media storage and returns its `media_id`. */
 export async function uploadDingTalkMedia(
   token: string,
   filePath: string,
   fetchImpl: FetchLike = fetch,
+  mediaType: 'image' | 'file' = 'image',
 ): Promise<string> {
   const data = await readFile(filePath)
-  const mime = IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'image/png'
+  const mime = mediaType === 'image'
+    ? (IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'image/png')
+    : 'application/octet-stream'
   const form = new FormData()
   form.append('media', new Blob([data], { type: mime }), basename(filePath))
   const res = await fetchImpl(
-    `https://oapi.dingtalk.com/media/upload?access_token=${encodeURIComponent(token)}&type=image`,
+    `https://oapi.dingtalk.com/media/upload?access_token=${encodeURIComponent(token)}&type=${mediaType}`,
     { method: 'POST', body: form },
   )
   if (!res.ok) throw new Error(`DingTalk media upload HTTP ${res.status}: ${await res.text()}`)
@@ -251,7 +296,7 @@ async function postRobotMessage(
 }
 
 /**
- * Sends a markdown reply (and uploads any local Markdown image attachments as `sampleImageMsg`)
+ * Sends a markdown reply (and uploads any local Markdown image or file attachments as `sampleImageMsg` / `sampleFile`)
  * to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback).
  * DingTalk's robot send APIs do not support a client idempotency key; we deduplicate confirmed/ambiguous
  * sends locally by `message.id` so Outbox retries do not double-post when a response times out.
@@ -265,11 +310,14 @@ export async function sendDingTalkMessage(
   if (sentMessageIds.has(message.id)) return 'sent'
   const { conversationId, sessionWebhook } = message.channel.address
   const rawText = checkedImText(message.text)
-  const { cleanedText, images } = extractLocalMarkdownImages(rawText)
+  const hasOpenApi = Boolean(config.clientId && config.clientSecret && conversationId)
+  const { cleanedText, images, files } = hasOpenApi
+    ? await extractLocalMarkdownMedia(rawText)
+    : { ...extractLocalMarkdownImages(rawText), files: [] }
   const text = cleanedText || rawText
   const title = text.split('\n')[0]?.slice(0, 40) || 'Superagent'
 
-  if (config.clientId && config.clientSecret && conversationId) {
+  if (hasOpenApi) {
     const token = await getDingTalkToken(config.clientId, config.clientSecret, fetchImpl)
     const status = await postRobotMessage(
       token,
@@ -284,22 +332,29 @@ export async function sendDingTalkMessage(
     if (status === 'gone') return 'gone'
     rememberSent(message.id)
 
-    for (const img of images) {
-      try {
-        const mediaId = await uploadDingTalkMedia(token, img.path, fetchImpl)
-        await postRobotMessage(
-          token,
-          config,
-          message.channel.address,
-          'sampleImageMsg',
-          { photoURL: mediaId },
-          `${message.id}:img`,
-          fetchImpl,
-        )
-      } catch {
-        // Best-effort image attachment upload; never fail the already-delivered text reply.
+    const sendAttachments = async <T extends { path: string }>(
+      items: readonly T[],
+      mediaType: 'image' | 'file',
+      suffix: string,
+      format: (mediaId: string, item: T) => [msgKey: string, msgParam: Record<string, unknown>],
+    ) => {
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i]!
+        try {
+          const mediaId = await uploadDingTalkMedia(token, item.path, fetchImpl, mediaType)
+          const [msgKey, msgParam] = format(mediaId, item)
+          await postRobotMessage(token, config, message.channel.address, msgKey, msgParam, `${message.id}:${suffix}:${i}`, fetchImpl)
+        } catch {
+          // Best-effort attachment upload; never fail the already-delivered text reply.
+        }
       }
     }
+
+    await sendAttachments(images, 'image', 'img', mediaId => ['sampleImageMsg', { photoURL: mediaId }])
+    await sendAttachments(files, 'file', 'file', (mediaId, file) => {
+      const fileName = basename(file.path)
+      return ['sampleFile', { mediaId, fileName, fileType: extname(fileName).slice(1).toLowerCase() || 'txt' }]
+    })
     return 'sent'
   }
 

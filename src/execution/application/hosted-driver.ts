@@ -80,6 +80,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   private readonly promptRevisions = new Map<string, string>()
   private readonly transientTries = new Map<string, number>()
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
+  private readonly modelRetries = new Map<string, { attempt: number; delayMs: number; at: string; error: string }>()
 
   constructor(private readonly host: HostedAgentDriverHost) {
     host.effects.handle('hosted-launch', payload => this.launchQueued(payload), {
@@ -143,7 +144,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         if (!entry) throw new Error('Unknown transcript entry')
         return entry
       },
-      readModelRetry: () => ({}),
+      readModelRetry: (_context, ticketId) => {
+        const retry = ticketId ? this.modelRetries.get(ticketId) : undefined
+        return retry ? { model_retry: retry } : {}
+      },
       workerSessionRef: () => '',
     }
   }
@@ -186,6 +190,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
     this.clearRetryTimer(assignment.id)
     this.transientTries.delete(assignment.id)
+    this.modelRetries.delete(ticket.id)
     this.host.store.afterCommit(() => {
       const controller = this.watchers.get(ticket.id)
       controller?.abort()
@@ -253,11 +258,45 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     return this.runningTickets.size
   }
 
+  /** Actively cancels all running hosted workers and pending retry timers without waiting for host shutdown. */
+  async cancelWorkers(): Promise<void> {
+    const ticketIds = [...new Set([...this.runningTickets, ...this.watchers.keys(), ...this.modelRetries.keys()])]
+    for (const controller of this.watchers.values()) controller.abort()
+    this.watchers.clear()
+    for (const timer of this.retryTimers.values()) clearTimeout(timer)
+    this.retryTimers.clear()
+    this.modelRetries.clear()
+
+    const dispatches: Promise<unknown>[] = []
+    for (const ticketId of ticketIds) {
+      this.runningTickets.delete(ticketId)
+      this.host.slots.free(ticketId)
+      const ticket = this.host.store.tickets.get(ticketId)
+      const assignment = ticket && runningAssignment(ticket)
+      const run = assignment ? this.host.store.execution.getRunByAssignment(assignment.id) : undefined
+      const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
+        : this.host.store.execution.listAttemptsForTicket(ticketId).at(-1)
+      if (!attempt || attempt.observation.state === 'terminal') continue
+      dispatches.push(this.host.gateway.dispatch({
+        version: 1,
+        commandId: `cancel-all:${attempt.attemptId}:${randomUUID()}`,
+        ordinal: 9999,
+        ref: attempt,
+        issuedAt: nowIso(),
+        kind: 'cancel',
+        reason: 'Cancelled all active workers',
+        deadline: new Date(Date.now() + 10_000).toISOString(),
+      }))
+    }
+    await Promise.allSettled(dispatches)
+  }
+
   async shutdown(): Promise<void> {
     for (const controller of this.watchers.values()) controller.abort()
     this.watchers.clear()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
+    this.modelRetries.clear()
     this.runningTickets.clear()
   }
 
@@ -266,6 +305,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     this.watchers.clear()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
+    this.modelRetries.clear()
     this.runningTickets.clear()
   }
 
@@ -679,6 +719,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
               }
             }
             this.transientTries.delete(assignmentId)
+            this.modelRetries.delete(ticketId)
             this.host.engine.turnEnded(ticketId, assignmentId)
 
             if (!handedOff) {
@@ -695,6 +736,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
             }
           } else {
             this.transientTries.delete(assignmentId)
+            this.modelRetries.delete(ticketId)
             this.host.engine.turnEnded(ticketId, assignmentId)
           }
           break
@@ -719,18 +761,24 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     this.clearRetryTimer(assignmentId)
     const baseMs = this.host.transientBackoffMs ?? DEFAULT_TRANSIENT_BACKOFF_MS
     const schedule = (delayMs: number) => {
+      this.modelRetries.set(ticketId, { attempt: tries, delayMs, at: nowIso(), error: failedMsg.slice(0, 200) })
       const timer = setTimeout(() => {
         this.retryTimers.delete(assignmentId)
         if (this.host.closing()) return
         const ticket = this.host.store.tickets.get(ticketId)
-        if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId) return
+        if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId) {
+          this.modelRetries.delete(ticketId)
+          return
+        }
         if (this.host.paused()) { schedule(SLOT_WAIT_MS); return }
         try { this.host.slots.reserve(ticketId, 'wake') } catch (failure) {
           if (failure instanceof Later) { schedule(SLOT_WAIT_MS); return }
           this.transientTries.delete(assignmentId)
+          this.modelRetries.delete(ticketId)
           this.failTransient(ticketId, assignmentId, String(failure))
           return
         }
+        this.modelRetries.delete(ticketId)
         this.runningTickets.add(ticketId)
         const turn: ExecutionTurn = {
           id: `retry-${tries}-${randomUUID().slice(0, 6)}`,

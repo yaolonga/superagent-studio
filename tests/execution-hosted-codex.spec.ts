@@ -1199,3 +1199,113 @@ process.exit(0)
     store.close()
   }
 })
+
+it('CodexAdapter enforces maxTurnMs hard timeout and HostedAgentDriver exposes readModelRetry & cancelWorkers', async () => {
+  const store = new Store(join(dir, 'orchestrator.sqlite'))
+  const workDir = join(dir, 'work-timeout')
+  mkdirSync(workDir, { recursive: true })
+  const jsFile = join(dir, 'hang-codex.mjs')
+  const binFile = join(dir, 'hang-codex.sh')
+  writeFileSync(jsFile, `
+import { readFileSync } from 'node:fs'
+readFileSync(0, 'utf8')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'eeeeeeee-1111-4222-8333-555555555555' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+setInterval(() => {}, 1000)
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+
+  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.triggers.save({
+    id: 'trig-to', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'u1' },
+    human: true, at: '2026-01-01T00:00:00Z', text: 'Timeout test', meta: {},
+  })
+  const ticket = makeTicket('t-timeout', {
+    origin: { triggerId: 'trig-to', triggerIds: ['trig-to'] },
+    assignments: [{ id: 'asg-to', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    execution: { name: 'work-timeout', directory: workDir, assignment: 'Hang check' },
+  })
+  store.tickets.save(ticket)
+
+  const engine = {
+    assignmentStarted: () => {},
+    inputsDelivered: () => {},
+    inputsRead: () => {},
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string) => store.tickets.get(tid)!,
+  }
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveBinding: (_ref, bindingId) => ({ bindingId, toolNames: [], schemaRevision: 'v1' }),
+  })
+  try {
+    const run = {
+      runId: 'run-to',
+      scope: { profileId: 'default', ticketId: 't-timeout', assignmentId: 'asg-to' },
+      target: { id: 'local-codex', placement: 'local' as const, nodeId: 'self', providerId: 'codex', runtimeId: 'local-codex', configRevision: 'r1' },
+      createdAt: '2026-01-01T00:00:00Z',
+      configDigest: 'r1',
+    }
+    store.execution.saveRun(run)
+    const ref = { scope: run.scope, runId: run.runId, attemptId: 'att-to', attemptNumber: 1, fence: 1 }
+    await host.dispatch({
+      version: 1, commandId: 'start-to', ordinal: 1, ref, issuedAt: '2026-01-01T00:00:00Z', kind: 'start',
+      spec: {
+        target: run.target, effectiveConfigDigest: 'r1',
+        workspace: { nodeId: 'self', workspaceId: workDir, directory: workDir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+        brief: { title: 'Timeout test', assignment: 'Hang', acceptanceCriteria: [], mandate: { digest: 'd', policyVersion: '1', strength: 'explicit', scope: 'test' }, prompt: { revision: '0', digest: 'd', content: [] }, skills: [] },
+        requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: false },
+        negotiated: CODEX_CAPABILITIES, tools: { bindingId: 'b1', toolNames: [], schemaRevision: 'v1' }, budget: { maxTurnMs: 250 }, continuity: { kind: 'new', conversationKey: 'conv-to' },
+      },
+      initialTurn: { id: 'turn-to', mode: 'next-turn', inputs: [{ id: 'i1', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'hang' }] }], providedThroughSeq: 1 },
+    })
+
+    await vi.waitFor(async () => {
+      const page = await host.readEvents(ref, 0, 50)
+      const ended = page.events.find(e => e.payload.kind === 'turn.ended')
+      expect(ended?.payload.kind).toBe('turn.ended')
+      if (ended?.payload.kind === 'turn.ended') {
+        expect(ended.payload.status).toBe('failed')
+        expect(ended.payload.error?.code).toBe('CODEX_TURN_TIMEOUT')
+        expect(ended.payload.error?.message).toContain('250ms')
+      }
+    }, { timeout: 3000 })
+
+    // Verify HostedAgentDriver.cancelWorkers() and readModelRetry()
+    let driver!: HostedAgentDriver
+    driver = new HostedAgentDriver({
+      context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+      engine, store,
+      effects: { handle: () => {}, enqueue: () => {} },
+      health: { get: () => undefined, set: () => {}, release: () => {} },
+      machine: { stateDir: dir }, lifetime: new AbortController().signal,
+      sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+      prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+      slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+      gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => [],
+      closing: () => false, paused: () => false, environment: () => [], sourceLink: async () => ({}), repliedTo: () => undefined,
+    })
+    expect(driver.legacyReader?.readModelRetry({ kind: 'control', subjectKey: 'master' }, 't-timeout')).toEqual({})
+    ;(driver as any).modelRetries.set('t-timeout', { attempt: 1, delayMs: 20, at: '2026-01-01T00:00:00Z', error: '429 rate limit' })
+    expect(driver.legacyReader?.readModelRetry({ kind: 'control', subjectKey: 'master' }, 't-timeout')).toMatchObject({
+      model_retry: { attempt: 1, delayMs: 20, error: '429 rate limit' },
+    })
+    await driver.cancelWorkers()
+    expect(driver.legacyReader?.readModelRetry({ kind: 'control', subjectKey: 'master' }, 't-timeout')).toEqual({})
+    expect(driver.activeCount()).toBe(0)
+  } finally {
+    await host.shutdown()
+    store.close()
+  }
+})

@@ -259,6 +259,7 @@ export class CodexAdapter implements AgentAdapter {
         const decoder = new CodexJsonlDecoder()
         let latestCandidateText = ''
         let turnFailedMessage: string | undefined
+        let timedOut = false
         let stderrText = ''
         let eventChain = Promise.resolve()
 
@@ -314,10 +315,30 @@ export class CodexAdapter implements AgentAdapter {
           }
         }
 
-        const onAbort = () => { void proc.terminate(1500) }
+        const maxTurnMs = openSpec.spec.budget.maxTurnMs
+        const markTimeout = () => {
+          if (timedOut || cancelling) return
+          timedOut = true
+          turnFailedMessage = `Codex turn timed out after ${maxTurnMs}ms`
+        }
+        const turnTimer = maxTurnMs > 0
+          ? setTimeout(() => {
+              if (cancelling || !proc.isRunning()) return
+              markTimeout()
+              void proc.terminate(1500)
+            }, maxTurnMs)
+          : undefined
+        turnTimer?.unref?.()
+
+        const onAbort = () => {
+          if (turnTimer) clearTimeout(turnTimer)
+          if ((turnSignal.reason as { name?: string } | undefined)?.name === 'TimeoutError') markTimeout()
+          void proc.terminate(1500)
+        }
         turnSignal.addEventListener('abort', onAbort, { once: true })
 
         void proc.exited.then(async ({ exitCode }) => {
+          if (turnTimer) clearTimeout(turnTimer)
           turnSignal.removeEventListener('abort', onAbort)
           for (const ev of decoder.flush()) enqueue(ev)
           await eventChain
@@ -338,7 +359,7 @@ export class CodexAdapter implements AgentAdapter {
               kind: 'turn.ended',
               turnId: turn.id,
               status: cancelling ? 'interrupted' : failed ? 'failed' : 'completed',
-              ...(failed ? { error: { code: 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode), phase: 'observe', retryable: true } } : {}),
+              ...(failed ? { error: { code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode), phase: 'observe', retryable: true } } : {}),
             },
           })
           await services.emit({ localEventId: randomUUID(), payload: { kind: 'attempt.status', observation: observation() } })

@@ -14,7 +14,7 @@
 | **暂停检查与 `Later` 传播** | 队列阻塞或进入启动时检查 `paused()`，命中则抛 `Later` 让 `Effects` 稍后重放，**绝不能当成 `failed` 结束** | 已支持 | 已补齐（入口与锁后检查 `paused()` 且 `Later` 直接透传） |
 | **跨仓部署隔离校验** | `executionMatchesDeployment` 不匹配时立即拒绝启动或工具调用，防跨 Profile 越权修改 | 已支持 | 已支持（`launchQueued` 与 `ControlToolService` 双重校验） |
 | **取消与停机清理** | `stop` / `shutdown` 必须先撤销未决控制调用，再终止进程树及其派生子进程，写入终端/取消墓碑事件 | 已支持（含后台 shell/subagent） | 已支持（`revokeAttempt` + `spawnProcessTree.terminate`） |
-| **批量取消 Workers 接口** | `cancelWorkers()` 主动取消活跃 Worker（非仅停机 `shutdown`） | 已支持 | 待补（当前停机走 `AgentHost.shutdown()`） |
+| **批量取消 Workers 接口** | `cancelWorkers()` 主动取消活跃 Worker（非仅停机 `shutdown`） | 已支持 | 已补齐（`HostedAgentDriver.cancelWorkers` 中止监视、清重试定时器并下发 `cancel`） |
 
 ---
 
@@ -52,7 +52,7 @@
 | **进程 exit 0 不等于 `ready`** | 未调用 `orchestrator_report` 就正常退出时，只能汇报 `waiting` 并中继主调度，绝不自动完成或合并 | 已支持 | 已支持 |
 | **崩溃恢复与只读核查** | 重启后 `reconcile` 严格只读（禁止副作用）：在线程可恢复时走 `native-resumable` 原生会话续跑，否则 `needs-context-rebuild` | 已支持 | 已支持 |
 | **退出诊断清晰可见** | 异常非 0 退出且无结构化错误事件时，保留真实 `exitCode` 与尾部 `stderr` 并过滤无关启动噪音（如 `arg0 temp dirs` 警告） | 已支持 | 已补齐（`formatCodexExitFailure`） |
-| **硬超时保护 (`maxTurnMs`)** | 单回合进程运行超过预算上限（如 `maxTurnMs`）应主动中断并回收，避免长挂依赖 30 分钟 Watchdog | DSH Turn 超时控制 | 待补（当前 `maxTurnMs` 仅用于启动与单次 MCP 调用 `deadline`，未强杀长期阻塞的子进程） |
+| **硬超时保护 (`maxTurnMs`)** | 单回合进程运行超过预算上限（如 `maxTurnMs`）应主动中断并回收，避免长挂依赖 30 分钟 Watchdog | DSH Turn 超时控制 | 已补齐（`CodexAdapter.submit` 按 `maxTurnMs` 定时强杀进程树并报 `CODEX_TURN_TIMEOUT`） |
 | **彻底失败 IM 兜底通知** | 中途重试保持静默；连败卡死在 `person/failed` 或无 `attention` 的 `blocked` 时，主调度可通过 `orchestrator_reply purpose=blocker` 发一次去重说明 | 已支持（共用 `Replies`） | 已支持（共用 `Replies`，单次 report 幂等防刷屏） |
 
 ---
@@ -62,7 +62,7 @@
 | 检查项 | 预期语义与边界要求 | `EmbeddedDshDriver` | `HostedAgentDriver` (`Codex`) |
 | --- | --- | --- | --- |
 | **面板流式「执行记录」** | 不仅展示模型自然语言与推理思考（`reasoning`），还展示命令行执行、MCP 工具调用与文件改动摘要 | 已支持（Session 事件流） | 已补齐（`CodexJsonlDecoder` 解码 `command_execution`、`mcp_tool_call`、`file_change`、`web_search` 并映射为 `tool` 角色） |
-| **Token / 用量与重试诊断** | 采集每回合用量（`usage`）供后续统计；`readModelRetry` 返回重试诊断 | 已支持 | 部分支持（`usage` 已持久化到 `execution_event`，`readModelRetry` 仍返回 `{}`） |
+| **Token / 用量与重试诊断** | 采集每回合用量（`usage`）供后续统计；`readModelRetry` 返回重试诊断 | 已支持 | 已补齐（`usage` 持久化到 `execution_event`，`readModelRetry` 暴露瞬态退避状态 `model_retry`） |
 | **运行时发现与热重探** | 独立于管理器，自动发现环境变量 / `PATH` / 默认路径 / `nvm`；若启动时缓存在 `missing`，补装后派单可自动重探 | 不适用（内置） | 已补齐（`runtime.ts` 在 `binary` 缺失时实时回退 `resolveCodexCandidates` 并触发刷新） |
 | **入站图片与文件传递** | 将飞书/钉钉下载的用户图片与文件写入工作区 `.dsh-attachments/`，图片通过 `-i <FILE>` 与 `image` 内容块送入执行器模型，文件附路径；工作区跳过 git 跟踪 | 已支持（`Trigger` 卡片附 `.dsh-attachments/` 下载路径） | 已补齐（`downloadTriggerAttachments` 落盘，图片走 `ContentBlock::image` + `codex -i`，文件附路径且写入 `.git/info/exclude`） |
 | **出站本地文件/图片上传** | 回复中包含本地路径的 Markdown 图片或文件链接（例如图片语法或 `.md` 文件链接语法，目标为绝对路径）时，钉钉与飞书渠道自动上传真实图片与文件消息 | 已支持（渠道层通用） | 已支持（渠道层通用） |

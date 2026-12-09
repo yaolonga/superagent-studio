@@ -142,3 +142,4 @@ export type WorkspacesView = ApiResponse<'GET workspaces'>
 export type WorkspaceItem = WorkspacesView['items'][number]
 export type WorkspaceSessionItem = WorkspaceItem['sessions'][number]
 export type WorkspaceCategory = WorkspacesView['categories'][number]
+export type TranscriptEntry = ApiResponse<'GET tickets/:id/transcript'>['entries'][number]

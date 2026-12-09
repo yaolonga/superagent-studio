@@ -259,7 +259,22 @@ export type ExecutionEventPayload =
   | { kind: 'input.evidence'; receipt: InputReceipt }
   | { kind: 'turn.started'; turnId: string; nativeTurnId?: string }
   | { kind: 'turn.ended'; turnId: string; status: 'completed' | 'failed' | 'interrupted'; error?: ExecutionError }
-  | { kind: 'progress'; text: string; nativeKind?: string }
+  | {
+      kind: 'progress'
+      text: string
+      nativeKind?: string
+      turnId?: string
+      itemId?: string
+      tool?: {
+        category: 'command' | 'mcp' | 'file' | 'search' | 'tool'
+        name: string
+        summary: string
+        detail?: string
+        output?: string
+        status: 'running' | 'done' | 'error'
+        exitCode?: number
+      }
+    }
   | { kind: 'result.candidate'; turnId: string; content: ContentBlock[] }
   | { kind: 'artifact'; artifact: ArtifactRef }
   | { kind: 'usage'; metricId: string; basis: 'delta' | 'cumulative'; tokens?: JsonValue }
@@ -301,7 +316,7 @@ export interface ExecutionGateway {
   inspect(ref: AttemptRef): Promise<AttemptObservation>
   readEvents(ref: AttemptRef, afterSeq: number, limit: number): Promise<EventPage>
   reconcile(ref: AttemptRef): Promise<RecoveryObservation>
-  readTranscript(ref: AttemptRef, cursor?: string): Promise<{ entries: Array<{ id: string; at: string; role: 'user' | 'assistant' | 'tool' | 'system'; text: string; turnId?: string }>; nextCursor?: string }>
+  readTranscript(ref: AttemptRef, cursor?: string): Promise<import('./index.ts').TranscriptPage>
 }
 
 export type WorkerControlCall = {

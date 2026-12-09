@@ -5,6 +5,8 @@
  */
 import { createHash, randomUUID } from 'node:crypto'
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
+import { mergeToolTranscriptEntry, sliceTranscriptPage } from '../application/transcript-page.ts'
+import type { TranscriptEntry, TranscriptPage, TranscriptToolMeta } from '../contracts/index.ts'
 import type { ControlToolService } from './tool-service.ts'
 import type {
   AgentAdapter,
@@ -28,6 +30,56 @@ import type {
 
 const nowIso = (): string => new Date().toISOString()
 const digestOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
+
+/** Parses legacy plain-text Codex progress rows stored prior to structured `payload.tool` enrichment. */
+function parseLegacyToolProgress(nativeKind: string | undefined, text: string): TranscriptToolMeta | undefined {
+  if (nativeKind === 'command_execution' || text.startsWith('Running command: ') || text.startsWith('Command ')) {
+    if (text.startsWith('Running command: ')) {
+      const cmd = text.slice('Running command: '.length).trim()
+      return { category: 'command', name: 'Shell', summary: cmd, detail: cmd, status: 'running' }
+    }
+    const match = /^Command\s+([a-zA-Z_-]+)(?:\s+\(exit\s+(-?\d+)\))?:\s*(.+)$/s.exec(text)
+    if (match) {
+      const statusText = match[1]!
+      const exitCode = match[2] !== undefined ? Number(match[2]) : undefined
+      const cmd = match[3]!.trim()
+      const failed = statusText === 'failed' || statusText === 'error' || (exitCode !== undefined && exitCode !== 0)
+      return {
+        category: 'command',
+        name: 'Shell',
+        summary: cmd,
+        detail: cmd,
+        status: failed ? 'error' : 'done',
+        ...(exitCode !== undefined ? { exitCode } : {}),
+      }
+    }
+    return { category: 'command', name: 'Shell', summary: text, detail: text, status: 'done' }
+  }
+  if (nativeKind === 'mcp_tool_call' || text.startsWith('Calling MCP ') || text.startsWith('MCP ')) {
+    if (text.startsWith('Calling MCP ')) {
+      const name = text.slice('Calling MCP '.length).trim()
+      return { category: 'mcp', name, summary: name, status: 'running' }
+    }
+    const match = /^MCP\s+(\S+)\s+([a-zA-Z_-]+)(?::\s*(.+))?$/s.exec(text)
+    if (match) {
+      const name = match[1]!
+      const statusText = match[2]!
+      const output = match[3]?.trim()
+      const failed = statusText === 'failed' || statusText === 'error' || Boolean(output && !text.includes('completed'))
+      return { category: 'mcp', name, summary: name, ...(output ? { output } : {}), status: failed ? 'error' : 'done' }
+    }
+    return { category: 'mcp', name: 'MCP', summary: text, status: 'done' }
+  }
+  if (nativeKind === 'file_change' || text.startsWith('Files changed: ')) {
+    const summary = text.replace(/^Files changed:\s*/, '').trim()
+    return { category: 'file', name: 'Files', summary, detail: summary, status: 'done' }
+  }
+  if (nativeKind === 'web_search' || text.startsWith('Web search: ')) {
+    const summary = text.replace(/^Web search:\s*/, '').trim()
+    return { category: 'search', name: 'Web Search', summary, detail: summary, status: 'done' }
+  }
+  return undefined
+}
 
 export interface AgentHostConfig {
   readonly nodeId?: string
@@ -214,35 +266,96 @@ export class AgentHost implements ExecutionGateway {
     }
   }
 
-  async readTranscript(ref: AttemptRef, cursor?: string) {
-    type Entry = Awaited<ReturnType<ExecutionGateway['readTranscript']>>['entries'][number]
-    const page = this.config.ledger.readEvents(ref, 0, 500)
-    const entries: Entry[] = []
+  async readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
+    const page = this.config.ledger.readEvents(ref, 0, 2000)
+    const entries: TranscriptEntry[] = []
+    let currentTurnId: string | undefined
+
     for (const event of page.events) {
       const { payload } = event
-      if (payload.kind === 'progress') {
-        const isTool = payload.nativeKind === 'command_execution'
-          || payload.nativeKind === 'mcp_tool_call'
-          || payload.nativeKind === 'file_change'
-          || payload.nativeKind === 'web_search'
-        entries.push({ id: event.eventId, at: event.occurredAt, role: isTool ? 'tool' : 'assistant', text: payload.text })
+      if (payload.kind === 'turn.started') {
+        currentTurnId = payload.turnId
+        entries.push({
+          id: event.eventId,
+          at: event.occurredAt,
+          role: 'system',
+          kind: 'turn-start',
+          text: `Turn started: ${payload.turnId}`,
+          turnId: payload.turnId,
+        })
+      } else if (payload.kind === 'progress') {
+        const turnId = payload.turnId ?? currentTurnId
+        if (payload.tool) {
+          mergeToolTranscriptEntry(entries, {
+            id: event.eventId,
+            at: event.occurredAt,
+            role: 'tool',
+            kind: 'tool',
+            text: payload.text,
+            ...(turnId ? { turnId } : {}),
+            tool: { ...(payload.itemId ? { callId: payload.itemId } : {}), ...payload.tool },
+          })
+        } else {
+          const legacyTool = parseLegacyToolProgress(payload.nativeKind, payload.text)
+          if (legacyTool) {
+            mergeToolTranscriptEntry(entries, {
+              id: event.eventId,
+              at: event.occurredAt,
+              role: 'tool',
+              kind: 'tool',
+              text: payload.text,
+              ...(turnId ? { turnId } : {}),
+              tool: legacyTool,
+            })
+          } else if (payload.nativeKind === 'reasoning') {
+            entries.push({
+              id: event.eventId,
+              at: event.occurredAt,
+              role: 'assistant',
+              kind: 'reasoning',
+              text: payload.text,
+              ...(turnId ? { turnId } : {}),
+            })
+          } else {
+            entries.push({
+              id: event.eventId,
+              at: event.occurredAt,
+              role: 'assistant',
+              kind: 'message',
+              text: payload.text,
+              ...(turnId ? { turnId } : {}),
+            })
+          }
+        }
       } else if (payload.kind === 'result.candidate') {
         const text = payload.content.map(c =>
-          c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`
-        ).join('\n')
-        entries.push({ id: event.eventId, at: event.occurredAt, role: 'assistant', text, turnId: payload.turnId })
-      } else if (payload.kind === 'turn.started') {
-        entries.push({ id: event.eventId, at: event.occurredAt, role: 'system', text: `Turn started: ${payload.turnId}`, turnId: payload.turnId })
+          c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`,
+        ).join('\n').trim()
+        const lastAssistant = [...entries].reverse().find(e => e.role === 'assistant' && e.kind === 'message' && (!e.turnId || e.turnId === payload.turnId))
+        if (text && lastAssistant?.text.trim() !== text) {
+          entries.push({ id: event.eventId, at: event.occurredAt, role: 'assistant', kind: 'message', text, turnId: payload.turnId })
+        }
       } else if (payload.kind === 'turn.ended') {
-        entries.push({ id: event.eventId, at: event.occurredAt, role: 'system', text: `Turn ${payload.status}${payload.error ? `: ${payload.error.message}` : ''}`, turnId: payload.turnId })
+        entries.push({
+          id: event.eventId,
+          at: event.occurredAt,
+          role: 'system',
+          kind: 'turn-end',
+          text: `Turn ${payload.status}${payload.error ? `: ${payload.error.message}` : ''}`,
+          turnId: payload.turnId,
+        })
       } else if (payload.kind === 'warning') {
-        entries.push({ id: event.eventId, at: event.occurredAt, role: 'system', text: `Warning (${payload.error.code}): ${payload.error.message}` })
+        entries.push({
+          id: event.eventId,
+          at: event.occurredAt,
+          role: 'system',
+          kind: 'warning',
+          text: `Warning (${payload.error.code}): ${payload.error.message}`,
+          ...(currentTurnId ? { turnId: currentTurnId } : {}),
+        })
       }
     }
-    const offset = cursor ? Math.max(0, Number(cursor) || 0) : 0
-    const pageSize = 50
-    const slice = entries.slice(offset, offset + pageSize)
-    return { entries: slice, ...(offset + pageSize < entries.length ? { nextCursor: String(offset + pageSize) } : {}) }
+    return sliceTranscriptPage(entries, cursor)
   }
 
   async shutdown(): Promise<void> {

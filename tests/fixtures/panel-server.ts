@@ -96,6 +96,7 @@ export interface PanelServer {
   skillEnv?: ApiResponse<'GET skill-env'>
   tickets: { open: TicketRow[]; ended: TicketRow[] }; ticketDetails: Record<string, TicketPageView>
   transcripts?: Record<string, ApiResponse<'GET tickets/:id/transcript'>>
+  transcriptPages?: (id: string, query: { cursor?: string; attemptId?: string }) => ApiResponse<'GET tickets/:id/transcript'> | undefined
   workspaces?: ApiResponse<'GET workspaces'>
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   threads: ThreadRow[]
@@ -337,9 +338,9 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => page(server.tickets[query.state === 'ended' ? 'ended'
     : 'open']) },
   'GET tickets/:id': { answer: ({ params }) => server.ticketDetails[params.id] ?? refuse(404, 'Ticket not found') },
-  'GET tickets/:id/transcript': { query: ['cursor', 'attemptId'], answer: ({ params }) => {
+  'GET tickets/:id/transcript': { query: ['cursor', 'attemptId'], answer: ({ params, query }) => {
     if (!ticketOf(params.id)) return refuse(404, 'Ticket not found')
-    return server.transcripts?.[params.id] ?? { entries: [] }
+    return server.transcriptPages?.(params.id, query) ?? server.transcripts?.[params.id] ?? { entries: [] }
   } },
   'GET workspaces': { answer: () => server.workspaces ?? { items: [], categories: [] } },
   'GET execution/codex-runtime': { query: ['refresh'], answer: () => server.codexRuntime ?? {

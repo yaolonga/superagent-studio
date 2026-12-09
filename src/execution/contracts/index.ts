@@ -16,16 +16,32 @@ export interface ExecutionInspection {
   displayRef?: { kind: 'dsh-session' | 'execution'; id: string }
 }
 
+export interface TranscriptToolMeta {
+  callId?: string
+  category: 'command' | 'mcp' | 'file' | 'search' | 'tool'
+  name: string
+  summary: string
+  detail?: string
+  output?: string
+  status: 'running' | 'done' | 'error'
+  exitCode?: number
+}
+
 export interface TranscriptEntry {
   id: string
   at: string
   role: 'user' | 'assistant' | 'tool' | 'system'
   text: string
+  turnId?: string
+  kind?: 'message' | 'reasoning' | 'tool' | 'turn-start' | 'turn-end' | 'warning'
+  tool?: TranscriptToolMeta
 }
 
 export interface TranscriptPage {
   entries: TranscriptEntry[]
   nextCursor?: string
+  total?: number
+  hasEarlier?: boolean
 }
 
 export interface PromptBinding {

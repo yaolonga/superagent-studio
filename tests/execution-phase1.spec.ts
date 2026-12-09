@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
+import { EmbeddedDshDriver } from '../src/execution/builtin-dsh/driver.ts'
 import type { ExecutionDriver } from '../src/execution/contracts/index.ts'
 import type { Ticket, Assignment, AssessmentOutcome } from '../src/core/index.ts'
 
@@ -86,5 +87,74 @@ describe('Stage 1 execution boundary', () => {
       const contracts = readFileSync(join(process.cwd(), file), 'utf8')
       expect(contracts, file).not.toMatch(/from\s+['"](?!\.\/)/)
     }
+  })
+
+  it('EmbeddedDshDriver.readTranscript pairs assistant tool-call blocks with tool/result and separates reasoning', async () => {
+    const events = [
+      { type: 'turn/start', data: { turn: 1 } },
+      { type: 'user/message', data: { role: 'user', content: [{ type: 'text', text: 'Fix bug #42' }] } },
+      {
+        type: 'assistant/message',
+        data: {
+          turn: 1,
+          step: 1,
+          message: {
+            role: 'assistant',
+            content: [
+              { type: 'reasoning', text: 'Checking failing test first' },
+              { type: 'text', text: 'Running the test suite.' },
+              { type: 'tool-call', id: 'call-1', name: 'bash', arguments: '{"command":"npm test"}' },
+            ],
+          },
+          stream: [],
+        },
+      },
+      {
+        type: 'tool/result',
+        data: {
+          turn: 1,
+          step: 1,
+          message: { role: 'tool', toolCallId: 'call-1', isError: false, content: [{ type: 'text', text: '42 tests passed' }] },
+        },
+      },
+      { type: 'turn/end', data: { turn: 1, reason: 'stop' } },
+    ]
+    const driver = new EmbeddedDshDriver({
+      context: { sessionController: { inspect: vi.fn(async () => ({ events })) } } as never,
+      store: { tickets: { get: () => undefined }, get: () => undefined } as never,
+      sessions: { modelRetry: () => ({}), promptVersion: () => ({}), mayRead: () => true } as never,
+      masterId: 'master',
+      engine: {} as never,
+      effects: { handle: vi.fn(), enqueue: vi.fn() } as never,
+      health: {} as never,
+      machine: {} as never,
+      deployment: {} as never,
+      lifetime: new AbortController().signal,
+      prompts: {} as never,
+      sources: {} as never,
+      environment: () => [],
+      sourceLink: async () => ({}),
+      repliedTo: () => undefined,
+      paused: () => false,
+      closing: () => false,
+    } as never)
+
+    const page = await driver.reader.readTranscript({ kind: 'control', subjectKey: 'master' }, 't1')
+    expect(page.entries.map(e => ({ role: e.role, kind: e.kind }))).toEqual([
+      { role: 'system', kind: 'turn-start' },
+      { role: 'user', kind: 'message' },
+      { role: 'assistant', kind: 'reasoning' },
+      { role: 'assistant', kind: 'message' },
+      { role: 'tool', kind: 'tool' },
+      { role: 'system', kind: 'turn-end' },
+    ])
+    expect(page.entries[4]!.tool).toMatchObject({
+      callId: 'call-1',
+      category: 'command',
+      name: 'bash',
+      summary: 'npm test',
+      output: '42 tests passed',
+      status: 'done',
+    })
   })
 })

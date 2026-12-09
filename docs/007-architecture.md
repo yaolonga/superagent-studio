@@ -381,6 +381,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
 | `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
 | `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
+| `src/execution/application/transcript-page.ts` | Shared transcript tail-window pagination, tool call/result merging, and argument formatting helpers |
 | `src/execution/builtin-dsh/driver.ts` | `EmbeddedDshDriver` wrapping `DshExecutor` behind `ExecutionDriver` and `ExecutionReadPort` |
 | `src/execution/builtin-dsh/worker-sessions.ts` | DSH worker session policy and prompt composition adapter |
 | `src/execution/agent-host/agent-registry.ts` | `DefaultAgentRegistry` mapping external provider/connection pairs to adapters |

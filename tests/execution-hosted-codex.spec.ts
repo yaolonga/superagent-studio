@@ -10,6 +10,7 @@ import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { startMcpBridge } from '../src/execution/agent-host/mcp-bridge.ts'
 import { ExecutionLedgerStore } from '../src/execution/application/ledger.ts'
+import { sliceTranscriptPage } from '../src/execution/application/transcript-page.ts'
 import { ExecutionService, type AnyExecutionDriver } from '../src/execution/application/execution-service.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
@@ -1415,6 +1416,77 @@ it('HostedAgentDriver records inputsRead on turn-observed evidence and heals alr
     expect(healed.inputs[0]!.kind === 'trigger' && typeof healed.inputs[0]!.readAt === 'string').toBe(true)
   } finally {
     await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
+})
+
+it('AgentHost.readTranscript merges paired tool start/complete events, separates reasoning, deduplicates trailing candidate, and paginates latest-first', async () => {
+  const store = new Store(join(dir, 'transcript.sqlite'))
+  const registry = new DefaultAgentRegistry()
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine: {} as never } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: 'codex', configRevision: 'r1', options: {} }),
+    resolveBinding: () => undefined,
+  })
+  const ref: AttemptRef = {
+    scope: { profileId: 'default', ticketId: 't-tr', assignmentId: 'asg-tr' },
+    runId: 'run-tr', attemptId: 'att-tr', attemptNumber: 1, fence: 1,
+  }
+  const emit = (seq: number, payload: ExecutionEventPayload) => {
+    store.execution.appendEvent(ref, `ev-${seq}`, payload, `2026-01-01T00:00:${String(seq).padStart(2, '0')}Z`)
+  }
+  try {
+    store.execution.saveRun({
+      runId: 'run-tr', scope: ref.scope,
+      target: { id: 'local-codex', placement: 'local', nodeId: 'self', providerId: 'codex', runtimeId: 'local-codex', configRevision: 'r1' },
+      createdAt: '2026-01-01T00:00:00Z', configDigest: 'd1', currentAttemptId: 'att-tr',
+    })
+    store.execution.saveAttempt({
+      attemptId: 'att-tr', runId: 'run-tr', scope: ref.scope,
+      attemptNumber: 1, fence: 1, nodeIncarnation: 'inc-1', adapterVersion: '1', createdAt: '2026-01-01T00:00:00Z',
+      observation: { ref, nodeIncarnation: 'inc-1', state: 'idle', lastEventSeq: 0, ownedWork: 'confirmed-stopped' },
+    })
+
+    emit(1, { kind: 'turn.started', turnId: 'turn-1' })
+    emit(2, { kind: 'progress', text: 'Let me inspect package files first.', nativeKind: 'reasoning' })
+    emit(3, { kind: 'progress', text: 'Running command: ls -la', nativeKind: 'command_execution' })
+    emit(4, { kind: 'progress', text: 'Command completed (exit 0): ls -la', nativeKind: 'command_execution' })
+    emit(5, { kind: 'progress', text: 'Calling MCP dsh_worker.orchestrator_read', nativeKind: 'mcp_tool_call' })
+    emit(6, { kind: 'progress', text: 'MCP dsh_worker.orchestrator_read completed', nativeKind: 'mcp_tool_call' })
+    emit(7, { kind: 'progress', text: 'Inspected files and read ticket details.', nativeKind: 'agent_message' })
+    emit(8, { kind: 'result.candidate', turnId: 'turn-1', content: [{ kind: 'text', text: 'Inspected files and read ticket details.' }] })
+    emit(9, { kind: 'turn.ended', turnId: 'turn-1', status: 'completed' })
+
+    const page = await host.readTranscript(ref)
+    expect(page.entries.map(e => ({ role: e.role, kind: e.kind }))).toEqual([
+      { role: 'system', kind: 'turn-start' },
+      { role: 'assistant', kind: 'reasoning' },
+      { role: 'tool', kind: 'tool' },
+      { role: 'tool', kind: 'tool' },
+      { role: 'assistant', kind: 'message' },
+      { role: 'system', kind: 'turn-end' },
+    ])
+    expect(page.entries[2]!.tool).toMatchObject({ category: 'command', summary: 'ls -la', status: 'done', exitCode: 0 })
+    expect(page.entries[3]!.tool).toMatchObject({ category: 'mcp', name: 'dsh_worker.orchestrator_read', status: 'done' })
+
+    // Tail pagination: sliceTranscriptPage returns newest N entries and `before:<N>` cursor for earlier items
+    const many = Array.from({ length: 65 }, (_, idx) => ({ id: `m-${idx}`, at: '', role: 'assistant' as const, kind: 'message' as const, text: `msg-${idx}` }))
+    const latest = sliceTranscriptPage(many, undefined, 25)
+    expect(latest.entries).toHaveLength(25)
+    expect(latest.entries[0]!.id).toBe('m-40')
+    expect(latest.entries[24]!.id).toBe('m-64')
+    expect(latest.nextCursor).toBe('before:40')
+    const earlier = sliceTranscriptPage(many, latest.nextCursor, 25)
+    expect(earlier.entries).toHaveLength(25)
+    expect(earlier.entries[0]!.id).toBe('m-15')
+    expect(earlier.nextCursor).toBe('before:15')
+  } finally {
     await host.shutdown()
     store.close()
   }

@@ -367,3 +367,96 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
     value: { driver: 'codex', codex: { model: 'gpt-5-codex', reasoningEffort: 'high', sandbox: 'workspace-write' } },
   })
 })
+
+it('renders Workspaces header without raw host stop noise, groups multi-step tools and turns, and loads earlier transcript pages', async () => {
+  server.workspaces = {
+    categories: [
+      { key: 'hosted-agent:local:codex', kind: 'hosted-agent', providerId: 'codex', placement: 'local', count: 1 },
+    ],
+    items: [
+      {
+        ticketId: 't1',
+        ticketTitle: '版本号水印展示',
+        directory: '/home/yaolong/.dsh-superagent-manager/data/projects/tle/state/work/add-version-watermark',
+        worktreeName: 'add-version-watermark',
+        state: 'ended',
+        stage: 'ended',
+        ended: { at: '2026-09-23T00:10:00Z', by: 'executor', outcome: 'merged' },
+        updatedAt: '2026-09-23T00:10:00Z',
+        executor: { kind: 'hosted-agent', providerId: 'codex', placement: 'local' },
+        sessions: [{
+          id: 'att-1', kind: 'hosted-attempt', attemptNumber: 1, assignmentId: 'a1', state: 'terminal',
+          nativeThreadId: '01a258dd-8566-7991-b249-510debc43a7e', createdAt: '2026-09-23T00:00:00Z',
+          exitReason: 'dsh-superagent stopped',
+        }],
+      },
+    ],
+  }
+  server.transcriptPages = (_id, query) => {
+    if (query.cursor === 'before:2') {
+      return {
+        entries: [
+          { id: 't0-s', at: '2026-09-23T00:00:00Z', role: 'system', kind: 'turn-start', text: 'Turn started: t0', turnId: 't0' },
+          { id: 't0-m', at: '2026-09-23T00:00:10Z', role: 'assistant', kind: 'message', text: 'Earlier turn inspection result', turnId: 't0' },
+        ],
+        total: 8,
+      }
+    }
+    return {
+      total: 8,
+      hasEarlier: true,
+      nextCursor: 'before:2',
+      entries: [
+        { id: 't1-s', at: '2026-09-23T00:01:00Z', role: 'system', kind: 'turn-start', text: 'Turn started: t1', turnId: 't1' },
+        { id: 't1-r', at: '2026-09-23T00:01:02Z', role: 'assistant', kind: 'reasoning', text: 'Checking repo layout silently', turnId: 't1' },
+        {
+          id: 't1-c1', at: '2026-09-23T00:01:05Z', role: 'tool', kind: 'tool', text: 'Command completed (exit 0): git status', turnId: 't1',
+          tool: { category: 'command', name: 'Shell', summary: 'git status', detail: 'git status --short', output: 'clean', status: 'done', exitCode: 0 },
+        },
+        {
+          id: 't1-c2', at: '2026-09-23T00:01:06Z', role: 'tool', kind: 'tool', text: 'Command completed (exit 0): ls src', turnId: 't1',
+          tool: { category: 'command', name: 'Shell', summary: 'ls src', status: 'done', exitCode: 0 },
+        },
+        {
+          id: 't1-c3', at: '2026-09-23T00:01:07Z', role: 'tool', kind: 'tool', text: 'MCP dsh_worker.orchestrator_read completed', turnId: 't1',
+          tool: { category: 'mcp', name: 'dsh_worker.orchestrator_read', summary: 'dsh_worker.orchestrator_read', status: 'done' },
+        },
+        { id: 't1-m', at: '2026-09-23T00:01:20Z', role: 'assistant', kind: 'message', text: 'Updated login watermark component.', turnId: 't1' },
+      ],
+    }
+  }
+
+  at({ page: 'workspaces' })
+  await mount()
+
+  expect(document.querySelector('.dt-status-title')?.textContent).toBe(zh['tab.workspaces'])
+  expect(text()).not.toContain('dsh-superagent stopped')
+  expect(text()).toContain(zh['workspaceSessionState.terminal'])
+  expect(document.querySelector(`button[aria-label="${zh.workspaceCopyPath}"]`)).not.toBeNull()
+  expect(document.querySelector(`button[aria-label="${zh.workspaceCopyThread}"]`)).not.toBeNull()
+
+  // Reasoning is collapsed by default; expands on click.
+  expect(text()).not.toContain('Checking repo layout silently')
+  await click(zh.workspaceThinking)
+  expect(text()).toContain('Checking repo layout silently')
+
+  // 3 consecutive tools collapse into a summary toggle; clicking expands them and their details.
+  const groupBtn = find(zh.workspaceToolGroup.replace('{count}', '3'), '.dt-ws-tools-toggle')
+  expect(text()).not.toContain('dsh_worker.orchestrator_read')
+  await click(groupBtn)
+  expect(text()).toContain('git status')
+  expect(text()).toContain('dsh_worker.orchestrator_read')
+  await click(all('.dt-ws-tool-clickable')[0]!)
+  expect(text()).toContain('git status --short')
+  expect(text()).toContain('clean')
+
+  // Assistant markdown message renders fully without truncation.
+  expect(text()).toContain('Updated login watermark component.')
+
+  // Load earlier turn: older turn starts collapsed while latest turn remains expanded.
+  await click(zh.workspaceLoadEarlier)
+  expect(text()).toContain('Updated login watermark component.')
+  expect(text()).not.toContain('Earlier turn inspection result')
+  await click(all('.dt-ws-turn-head').find(el => el.textContent?.includes(zh.workspaceTurnTitle.replace('{number}', '1')))!)
+  expect(text()).toContain('Earlier turn inspection result')
+})

@@ -309,9 +309,22 @@ export class CodexAdapter implements AgentAdapter {
             })
           } else if (ev.kind === 'assistant.text') {
             latestCandidateText = ev.text
-            await services.emit({ localEventId: randomUUID(), payload: { kind: 'progress', text: ev.text, ...(ev.nativeKind ? { nativeKind: ev.nativeKind } : {}) } })
+            await services.emit({
+              localEventId: randomUUID(),
+              payload: { kind: 'progress', text: ev.text, turnId: turn.id, ...(ev.nativeKind ? { nativeKind: ev.nativeKind } : {}) },
+            })
           } else if (ev.kind === 'progress') {
-            await services.emit({ localEventId: randomUUID(), payload: { kind: 'progress', text: ev.text, ...(ev.nativeKind ? { nativeKind: ev.nativeKind } : {}) } })
+            await services.emit({
+              localEventId: randomUUID(),
+              payload: {
+                kind: 'progress',
+                text: ev.text,
+                turnId: turn.id,
+                ...(ev.nativeKind ? { nativeKind: ev.nativeKind } : {}),
+                ...(ev.itemId ? { itemId: ev.itemId } : {}),
+                ...(ev.tool ? { tool: ev.tool } : {}),
+              },
+            })
           } else if (ev.kind === 'turn.completed' && ev.usage !== undefined) {
             await services.emit({ localEventId: randomUUID(), payload: { kind: 'usage', metricId: randomUUID(), basis: 'delta', tokens: ev.usage } })
           } else if (ev.kind === 'turn.failed') {

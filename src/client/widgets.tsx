@@ -115,10 +115,10 @@ export function LoadMore({ onMore }: { onMore: () => void }) {
   return <Button variant="outline" size="sm" icon={<Icon name="chevron-down" size={14} />} onClick={onMore}>{t('loadMore')}</Button>
 }
 
-export function StatusHead({ hint, settings }: { hint: string; settings?: SettingsGroup }) {
+export function StatusHead({ hint, settings, title }: { hint: string; settings?: SettingsGroup; title?: string }) {
   const { t, navigate } = usePanel()
   return <div className="dt-status-head">
-    <h2 className="dt-status-title">{t('statusTitle')}<InfoTip text={hint} /></h2>
+    <h2 className="dt-status-title">{title ?? t('statusTitle')}<InfoTip text={hint} /></h2>
     {settings && <Button variant="ghost" size="sm" icon={<Icon name="settings" />}
       onClick={() => navigate(settingsRoute(settings))}>{t('tab.settings')}</Button>}
   </div>

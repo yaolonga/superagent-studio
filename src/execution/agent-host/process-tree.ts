@@ -61,6 +61,7 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
 
   let closed = false
   let settled = false
+  let groupReaped = false
   let closeTimer: ReturnType<typeof setTimeout> | undefined
   child.stdout?.on('data', chunk => { options.onStdoutChunk?.(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
   child.stderr?.on('data', chunk => { options.onStderrChunk?.(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
@@ -72,6 +73,7 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
         closeTimer = undefined
       }
       closed = true
+      if (isWin || (child.pid && !isGroupAlive(child.pid))) groupReaped = true
       if (settled) return
       settled = true
       resolve({ exitCode: code, signal })
@@ -102,13 +104,24 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
   const terminate = async (graceMs = 1500): Promise<'confirmed-stopped' | 'unknown'> => {
     const pid = child.pid
     if (!pid || pid <= 1 || pid === process.pid) return closed ? 'confirmed-stopped' : 'unknown'
+    if (groupReaped) return 'confirmed-stopped'
 
     if (closed) {
-      if (isWin || !isGroupAlive(pid)) return 'confirmed-stopped'
+      if (isWin || !isGroupAlive(pid)) {
+        groupReaped = true
+        return 'confirmed-stopped'
+      }
       try { process.kill(-pid, 'SIGTERM') } catch { /* Group may have already exited. */ }
-      if (await waitForGroupExit(pid, graceMs)) return 'confirmed-stopped'
+      if (await waitForGroupExit(pid, graceMs)) {
+        groupReaped = true
+        return 'confirmed-stopped'
+      }
       try { process.kill(-pid, 'SIGKILL') } catch { /* Already stopped. */ }
-      return (await waitForGroupExit(pid, 1000)) ? 'confirmed-stopped' : 'unknown'
+      if (await waitForGroupExit(pid, 1000)) {
+        groupReaped = true
+        return 'confirmed-stopped'
+      }
+      return 'unknown'
     }
 
     try {
@@ -126,7 +139,10 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
         t.unref?.()
       }),
     ])
-    if ((graceDone || closed) && (isWin || !isGroupAlive(pid))) return 'confirmed-stopped'
+    if ((graceDone || closed) && (isWin || !isGroupAlive(pid))) {
+      groupReaped = true
+      return 'confirmed-stopped'
+    }
 
     try {
       if (isWin) {
@@ -143,8 +159,18 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
         t.unref?.()
       }),
     ])
-    if (isWin) return forced || closed ? 'confirmed-stopped' : 'unknown'
-    return (await waitForGroupExit(pid, 1000)) && (forced || closed) ? 'confirmed-stopped' : 'unknown'
+    if (isWin) {
+      if (forced || closed) {
+        groupReaped = true
+        return 'confirmed-stopped'
+      }
+      return 'unknown'
+    }
+    if ((await waitForGroupExit(pid, 1000)) && (forced || closed)) {
+      groupReaped = true
+      return 'confirmed-stopped'
+    }
+    return 'unknown'
   }
 
   return {

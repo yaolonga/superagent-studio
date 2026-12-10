@@ -547,27 +547,32 @@ function RemoteNodesSection({
                 ? t(`${activeProviderId === 'claude-code' ? 'claudeAuth' : 'codexAuth'}.${activeProvider.probe.authentication}`)
                 : ''
               return (
-                <div key={node.nodeId} className={`dt-ws-card${selected ? ' dt-ws-card-active' : ''}`}>
-                  <DisclosureRow
-                    icon={<Icon name="external" />}
-                    title={
-                      <span className="dt-row-meta">
-                        <strong className="dt-mono">{node.nodeId}</strong>
-                        <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
-                          {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
-                        </Tag>
-                        <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
-                        {node.providers.map(p => (
-                          <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
-                            {p.providerId}
-                          </Tag>
-                        ))}
-                      </span>
-                    }
-                    open={open}
-                    onToggle={() => toggleNode(node.nodeId, node.providers[0]?.providerId)}
+                <div key={node.nodeId} className="dt-node-card" data-selected={selected ? 'true' : 'false'} data-open={open ? 'true' : 'false'}>
+                  <button
+                    type="button"
+                    className="dt-node-head"
+                    aria-expanded={open}
+                    disabled={disabled}
+                    onClick={() => toggleNode(node.nodeId, node.providers[0]?.providerId)}
                   >
-                    <div className="dt-disclosure-body">
+                    <span className="dt-row-meta">
+                      <span className="dt-node-chevron"><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span>
+                      <strong className="dt-mono">{node.nodeId}</strong>
+                      <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
+                        {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
+                      </Tag>
+                      <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
+                    </span>
+                    <span className="dt-row-meta">
+                      {node.providers.map(p => (
+                        <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
+                          {p.providerId}
+                        </Tag>
+                      ))}
+                    </span>
+                  </button>
+                  {open && (
+                    <div className="dt-node-body">
                       <KeyValues rows={[
                         [t('remoteNodeHostLabel'), <span className="dt-mono">{node.hostname} ({node.platform}/{node.arch})</span>],
                         ...node.stateDir ? [[t('remoteNodeStateDirLabel'), <span className="dt-mono">{node.stateDir}</span>] as [string, ReactNode]] : [],
@@ -639,7 +644,7 @@ function RemoteNodesSection({
                           />
                         )}
                     </div>
-                  </DisclosureRow>
+                  )}
                 </div>
               )
             })}

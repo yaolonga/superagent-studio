@@ -1,0 +1,169 @@
+/**
+ * Stage 3 remote execution contracts: JSON-RPC 2.0 transport envelopes, `node.hello` handshake,
+ * node discovery snapshots, `gateway.*` RPC mappings, `control.call` callbacks, and `events.batch` pushes.
+ */
+import type { TranscriptPage } from './index.ts'
+import type {
+  AttemptObservation,
+  AttemptRef,
+  CommandReceipt,
+  CommandRecord,
+  ControlRequest,
+  ControlResponse,
+  EventPage,
+  ExecutionCommand,
+  ExecutionError,
+  ExecutionEvent,
+  RecoveryObservation,
+  RuntimeProbe,
+  Timestamp,
+} from './hosted.ts'
+
+export const REMOTE_PROTOCOL_VERSION = 1 as const
+
+export const REMOTE_ERROR_CODES = {
+  PROTOCOL_INCOMPATIBLE: -32001,
+  UNAUTHORIZED: -32002,
+  HANDSHAKE_REQUIRED: -32003,
+  NODE_UNAVAILABLE: -32004,
+  STALE_FENCE: -32005,
+  COMMAND_CONFLICT: -32006,
+  ATTEMPT_CANCELLED: -32007,
+  WORKSPACE_LOCKED_UNKNOWN: -32008,
+  UNSUPPORTED_CAPABILITY: -32009,
+  REQUEST_TIMEOUT: -32010,
+  INTERNAL_ERROR: -32603,
+} as const
+
+export type JsonRpcId = string | number
+
+export interface JsonRpcErrorObject {
+  code: number
+  message: string
+  data?: ExecutionError
+}
+
+export interface JsonRpcRequest<TMethod extends string = string, TParams = unknown> {
+  jsonrpc: '2.0'
+  id: JsonRpcId
+  method: TMethod
+  params: TParams
+}
+
+export interface JsonRpcNotification<TMethod extends string = string, TParams = unknown> {
+  jsonrpc: '2.0'
+  method: TMethod
+  params: TParams
+}
+
+export type JsonRpcResponse<TResult = unknown> =
+  | { jsonrpc: '2.0'; id: JsonRpcId; result: TResult }
+  | { jsonrpc: '2.0'; id: JsonRpcId; error: JsonRpcErrorObject }
+
+export type JsonRpcMessage = JsonRpcRequest | JsonRpcNotification | JsonRpcResponse
+
+export interface RemoteProviderSnapshot {
+  providerId: string
+  adapterVersion: string
+  probe: RuntimeProbe
+}
+
+export interface RemoteAttemptSummary {
+  ref: AttemptRef
+  state: AttemptObservation['state']
+  lastEventSeq: number
+  ownedWork: AttemptObservation['ownedWork']
+}
+
+export interface NodeHelloParams {
+  protocolVersion: number
+  minSupportedVersion: number
+  nodeId: string
+  nodeIncarnation: string
+  hostname: string
+  platform: string
+  arch: string
+  agentHostVersion: string
+  providers: RemoteProviderSnapshot[]
+  activeAttempts: RemoteAttemptSummary[]
+}
+
+export type NodeHelloResult =
+  | {
+      accepted: true
+      negotiatedVersion: number
+      controlPlaneIncarnation: string
+      serverTime: Timestamp
+      heartbeatIntervalMs: number
+      heartbeatTimeoutMs: number
+    }
+  | {
+      accepted: false
+      error: ExecutionError
+    }
+
+export interface RuntimeProbeParams {
+  providerId?: string
+  refresh?: boolean
+}
+
+export interface EventsBatchNotification {
+  ref: AttemptRef
+  throughSeq: number
+  events: ExecutionEvent[]
+}
+
+export interface EventsAckNotification {
+  attemptId: string
+  ackedSeq: number
+}
+
+export interface HeartbeatNotification {
+  sentAt: Timestamp
+}
+
+/** Control -> Host JSON-RPC requests. */
+export interface ControlToHostRequests {
+  'gateway.dispatch': { params: ExecutionCommand; result: CommandReceipt }
+  'gateway.inspect': { params: { ref: AttemptRef }; result: AttemptObservation }
+  'gateway.readEvents': { params: { ref: AttemptRef; afterSeq: number; limit: number }; result: EventPage }
+  'gateway.reconcile': { params: { ref: AttemptRef }; result: RecoveryObservation }
+  'gateway.readTranscript': { params: { ref: AttemptRef; cursor?: string }; result: TranscriptPage }
+  'gateway.getCommand': { params: { commandId: string }; result: CommandRecord | null }
+  'runtime.probe': { params: RuntimeProbeParams; result: RemoteProviderSnapshot[] }
+}
+
+/** Host -> Control JSON-RPC requests. */
+export interface HostToControlRequests {
+  'node.hello': { params: NodeHelloParams; result: NodeHelloResult }
+  'control.call': { params: ControlRequest; result: ControlResponse }
+}
+
+export interface RemoteNotifications {
+  'events.batch': EventsBatchNotification
+  'events.ack': EventsAckNotification
+  heartbeat: HeartbeatNotification
+}
+
+/** Transport abstraction over WebSocket or in-memory loopback channels carrying serialized JSON-RPC 2.0 frames. */
+export interface RemoteTransport {
+  send(message: JsonRpcMessage): void
+  onMessage(handler: (message: JsonRpcMessage) => void): () => void
+  onClose(handler: (code?: number, reason?: string) => void): () => void
+  close(code?: number, reason?: string): void
+}
+
+export interface RemoteNodeRecord {
+  nodeId: string
+  nodeIncarnation: string
+  hostname: string
+  platform: string
+  arch: string
+  agentHostVersion: string
+  status: 'online' | 'offline'
+  connectedAt: Timestamp
+  lastSeenAt: Timestamp
+  disconnectedAt?: Timestamp
+  providers: RemoteProviderSnapshot[]
+  activeAttempts: RemoteAttemptSummary[]
+}

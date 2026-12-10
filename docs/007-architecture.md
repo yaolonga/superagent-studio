@@ -373,6 +373,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/ticket-execution.ts` | Pure helpers: worker session naming (`workerSessionId`, `ticketOfSession`) and `ticketExecution` metadata for newly accepted tickets |
 | `src/execution/contracts/index.ts` | Stage 1 execution driver, read port, and inspection interfaces decoupling control plane from drivers |
 | `src/execution/contracts/hosted.ts` | Stage 2 hosted agent contracts: runs, fenced attempts, commands, events, recovery, and tool control |
+| `src/execution/contracts/remote-protocol.ts` | Stage 3 JSON-RPC 2.0 remote agent protocol contracts, handshake, discovery snapshots, and transport interfaces |
 | `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |
 | `src/execution/application/hosted-driver.ts` | Thin `HostedAgentDriver` coordinating hosted runs, `WorkerSlots`, workspace locking, and `ExecutionGateway` |
 | `src/execution/application/hosted/inputs.ts` | Hosted turn input formatting, attachment staging, devlog recall, and prompt hot-update builders |
@@ -395,6 +396,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/agent-host/process-tree.ts` | Cross-platform process-tree supervision and termination (`kill -pid` on POSIX, `taskkill /T /F` on Windows) |
 | `src/execution/agent-host/tool-service.ts` | `ControlToolService` enforcing host-bound Ticket/Attempt ownership, fences, guard policy, and deduplication |
 | `src/execution/agent-host/transcript.ts` | Projects persisted `AgentHost` execution events and observation into paginated UI `TranscriptPage` entries |
+| `src/execution/remote/json-rpc-peer.ts` | Bidirectional JSON-RPC 2.0 peer and loopback transport pair for remote execution |
+| `src/execution/remote/node-registry.ts` | Control-plane `RemoteNodeRegistry` for node handshake, discovery, `control.call`, and `events.batch` |
+| `src/execution/remote/gateway.ts` | `RemoteExecutionGateway` implementing `ExecutionGateway` over `RemoteNodeRegistry` |
+| `src/execution/remote/host-bridge.ts` | `RemoteHostBridge` adapting a host-side `ExecutionGateway` to a remote `RemoteTransport` |
 | `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |
@@ -538,6 +543,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-claude-runtime.spec.ts` | Claude Code stream-json decoding, CLI/catalog discovery, MCP loopback config without argv token leaks, session resume, timeout/cleanup, and target resolution |
 | `tests/execution-phase-a.spec.ts` | Phase A invariants (`R01`–`R06`), >500-event stream recovery, and `ControlToolService` guard boundaries |
 | `tests/execution-phase-b.spec.ts` | Phase B executor verification (`R07`–`R10`): provider-agnostic adapter routing, capability rejection, command recovery, watcher filtering, and config consistency |
+| `tests/execution-remote-protocol.spec.ts` | Stage 3 remote JSON-RPC 2.0 protocol, node registry handshake/discovery, `control.call`, `events.batch`, and offline `RemoteExecutionGateway` tests |
 | `tests/execution-hosted-codex.spec.ts` | End-to-end hosted turn lifecycle: waiting semantics, transient retries, attachments, hard timeout, input read sync, transcript pagination, and child cleanup |
 | `tests/base-branch.spec.ts` | Base branch resolution rules across GitHub and Gitea configurations |
 | `tests/panel-env.spec.tsx`, `tests/skill-env.spec.ts` | Skill environment UI editing, secret masking, manifest isolation, and `run_skill_command` execution |

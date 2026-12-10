@@ -14,7 +14,7 @@ import { Store } from '../src/app/store.ts'
 import { Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import type { Ticket } from '../src/core/index.ts'
-import type { AttemptRef, ExecutionEventPayload, StartSpec } from '../src/execution/contracts/hosted.ts'
+import type { AttemptRef, ExecutionEventPayload, ExecutionGateway, StartSpec } from '../src/execution/contracts/hosted.ts'
 
 let dir: string
 beforeEach(() => {
@@ -966,6 +966,113 @@ if (!isResume) {
     const lines = readFileSync(invocationsFile, 'utf8').trim().split('\n')
     expect(lines.length).toBe(2)
     expect(JSON.parse(lines[1]!)).toContain('resume')
+  } finally {
+    await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
+})
+
+it('HostedAgentDriver watcher survives transient gateway.readEvents errors and still settles when remote node recovers', async () => {
+  const store = new Store(join(dir, 'orchestrator-watcher-offline.sqlite'))
+  const workDir = join(dir, 'work-watcher-offline')
+  mkdirSync(workDir, { recursive: true })
+  const jsFile = join(dir, 'ok-codex-offline.mjs')
+  writeFileSync(jsFile, `
+import { readFileSync } from 'node:fs'
+readFileSync(0, 'utf8')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: '11111111-2222-4333-8444-555555555555' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-1', type: 'agent_message', text: 'Completed after brief disconnect' } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  const binFile = writeFakeWrapper(join(dir, 'ok-codex-offline'), jsFile)
+
+  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.triggers.save({
+    id: 'trig-off', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'u1' },
+    human: true, at: '2026-01-01T00:00:00Z', text: 'Watcher offline test', meta: {},
+  })
+  const ticket = makeTicket('t-watcher-off', {
+    origin: { triggerId: 'trig-off', triggerIds: ['trig-off'] },
+    assignments: [{ id: 'asg-off', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    execution: { name: 'work-watcher-offline', directory: workDir, assignment: 'Survive disconnect' },
+  })
+  store.tickets.save(ticket)
+
+  const reports: Array<{ state: string; summary: string }> = []
+  const handlers = new Map<string, (payload: unknown, key: string) => Promise<void>>()
+  const engine = {
+    assignmentStarted: (tid: string, asgId: string) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({ ...t, assignments: t.assignments.map(a => a.id === asgId ? { ...a, state: 'running' as const } : a) })
+    },
+    inputsDelivered: () => {},
+    inputsRead: () => {},
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string, r: { state: 'waiting' | 'failed'; summary: string }) => {
+      reports.push({ state: r.state, summary: r.summary })
+      const t = store.tickets.get(tid)!
+      const updated = {
+        ...t,
+        assignments: t.assignments.map(a => a.id === 'asg-off' ? { ...a, report: { state: r.state, summary: r.summary, at: new Date().toISOString() } } : a),
+      }
+      store.tickets.save(updated)
+      return updated
+    },
+  }
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveBinding: (_ref, bindingId) => ({ bindingId, toolNames: [], schemaRevision: 'v1' }),
+  })
+  const innerGateway = new LocalExecutionGateway(host)
+  let readCalls = 0
+  const flakyGateway: ExecutionGateway = {
+    dispatch: cmd => innerGateway.dispatch(cmd),
+    inspect: ref => innerGateway.inspect(ref),
+    readEvents: async (ref, afterSeq, limit) => {
+      readCalls += 1
+      if (readCalls === 1) throw new Error('Remote node win-dev-01 is offline')
+      return innerGateway.readEvents(ref, afterSeq, limit)
+    },
+    reconcile: ref => innerGateway.reconcile(ref),
+    readTranscript: (ref, cursor) => innerGateway.readTranscript(ref, cursor),
+    getCommand: commandId => innerGateway.getCommand(commandId),
+  }
+
+  let driver!: HostedAgentDriver
+  driver = new HostedAgentDriver({
+    context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+    engine, store,
+    effects: { handle: (kind, fn) => { handlers.set(kind, fn as never) }, enqueue: (kind, key, payload) => { void handlers.get(kind)?.(payload, key) } },
+    health: { get: () => undefined, set: () => {}, release: () => {} },
+    machine: { stateDir: dir }, lifetime: new AbortController().signal,
+    sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+    slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+    gateway: flakyGateway, toolNamesForTicket: () => [],
+    closing: () => false, paused: () => false, environment: () => [], sourceLink: async () => ({}), repliedTo: () => undefined,
+  })
+
+  try {
+    driver.start(ticket, ticket.assignments[0]!)
+    await vi.waitFor(() => {
+      expect(reports).toHaveLength(1)
+      expect(reports[0]!.state).toBe('waiting')
+      expect(reports[0]!.summary).toContain('Completed after brief disconnect')
+    }, { timeout: 6000 })
+    expect(readCalls).toBeGreaterThanOrEqual(2)
   } finally {
     await driver.shutdown()
     await host.shutdown()

@@ -155,7 +155,17 @@ export class HostedAttemptWatcher {
 
     void (async () => {
       while (stillOwnsWatch()) {
-        const page = await this.deps.gateway.readEvents(ref, afterSeq, 100)
+        let page: Awaited<ReturnType<ExecutionGateway['readEvents']>>
+        try {
+          page = await this.deps.gateway.readEvents(ref, afterSeq, 100)
+        } catch {
+          // Remote node may be temporarily offline or an RPC timed out; keep watching until ownership ends.
+          await new Promise(resolve => {
+            const timer = setTimeout(resolve, 1000)
+            timer.unref?.()
+          })
+          continue
+        }
         if (!stillOwnsWatch()) break
         afterSeq = page.throughSeq
         let finished = false

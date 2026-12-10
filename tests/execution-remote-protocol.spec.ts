@@ -21,6 +21,8 @@ import { RemoteExecutionGateway } from '../src/execution/remote/gateway.ts'
 import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
 import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from '../src/execution/remote/json-rpc-peer.ts'
 import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
+import { startRemoteAgentHost } from '../src/execution/remote/cli.ts'
+import { connectWebSocketTransport, RemoteWsServer } from '../src/execution/remote/ws-transport.ts'
 import { Store } from '../src/app/store.ts'
 
 const CAPABILITIES: ExecutionCapabilities = {
@@ -385,5 +387,46 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     )
     p1.close()
     p2.close()
+  })
+
+  it('accepts authenticated real WebSocket dsh-agent-host clients over /ws/nodes, supports multi-server, and rejects bad tokens', async () => {
+    const registryA = new RemoteNodeRegistry()
+    const registryB = new RemoteNodeRegistry()
+    const wsServerA = new RemoteWsServer({ port: 0, authTokens: ['secret-a'], registry: registryA })
+    const wsServerB = new RemoteWsServer({ port: 0, authTokens: ['secret-b'], registry: registryB })
+    const addrA = await wsServerA.start()
+    const addrB = await wsServerB.start()
+    const urlA = `ws://${addrA.host}:${addrA.port}/ws/nodes`
+    const urlB = `ws://${addrB.host}:${addrB.port}/ws/nodes`
+
+    const stateDir = mkdtempSync(join(tmpdir(), 'dsh-agent-host-ws-'))
+    dirs.push(stateDir)
+    let runningHost: Awaited<ReturnType<typeof startRemoteAgentHost>> | undefined
+    try {
+      await expect(connectWebSocketTransport(urlA, 'wrong-token')).rejects.toThrow()
+
+      runningHost = await startRemoteAgentHost({
+        nodeId: 'remote-ws-node',
+        stateDir,
+        servers: [
+          { url: urlA, token: 'secret-a' },
+          { url: urlB, token: 'secret-b' },
+        ],
+        reconnectDelaysMs: [50, 100],
+      })
+
+      await vi.waitFor(() => {
+        expect(registryA.getNode('remote-ws-node')?.status).toBe('online')
+        expect(registryB.getNode('remote-ws-node')?.status).toBe('online')
+      }, { timeout: 5000 })
+
+      const gwA = new RemoteExecutionGateway(registryA, 'remote-ws-node')
+      const probes = await gwA.probeRuntime({ refresh: false })
+      expect(Array.isArray(probes)).toBe(true)
+    } finally {
+      await runningHost?.stop()
+      await wsServerA.stop()
+      await wsServerB.stop()
+    }
   })
 })

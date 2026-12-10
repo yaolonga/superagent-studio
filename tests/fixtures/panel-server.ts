@@ -100,6 +100,7 @@ export interface PanelServer {
   workspaces?: ApiResponse<'GET workspaces'>
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   claudeRuntime?: ApiResponse<'GET execution/claude-runtime'>
+  remoteNodes?: ApiResponse<'GET execution/remote-nodes'>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
   person: TicketRow[]; search: Pick<ApiResponse<'GET search'>, 'items' | 'threads'>; history: HistoryView
@@ -371,6 +372,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     ],
     checkedAt: '2026-12-09T00:00:00Z',
   } },
+  'GET execution/remote-nodes': { answer: () => server.remoteNodes ?? [] },
   'POST tickets/:id/retry': { answer: ({ params }) => {
     const ticket = ticketOf(params.id)
     if (!ticket) return refuse(404, 'Ticket not found')

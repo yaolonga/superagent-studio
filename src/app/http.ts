@@ -14,6 +14,7 @@ import { SetupError, type SetupProblem } from '../setup.ts'
 import { UserError, type EngineForMainSession, type EngineForPeople, type Ticket } from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { ExecutionService } from '../execution/application/execution-service.ts'
+import type { RemoteNodeRecord } from '../execution/contracts/remote-protocol.ts'
 import type { CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
 import type { ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import type { Health } from '../sources/host.ts'
@@ -59,6 +60,7 @@ export interface HttpHost {
   models(): Promise<ModelCatalog>
   codexRuntime(refresh?: boolean): Promise<CodexRuntimeStatus>
   claudeRuntime(refresh?: boolean): Promise<ClaudeRuntimeStatus>
+  remoteNodes?(): RemoteNodeRecord[]
 }
 /**
  * Represents a client-facing 400 or 404 error raised during management route parsing or lookup.
@@ -212,6 +214,7 @@ function routes(runtime: HttpHost): Routes {
     'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
     'GET execution/codex-runtime': ({ query }) => runtime.codexRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/claude-runtime': ({ query }) => runtime.claudeRuntime(query.refresh === '1' || query.refresh === 'true'),
+    'GET execution/remote-nodes': () => runtime.remoteNodes?.() ?? [],
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },
     'POST tickets/:id/review': async ({ params, body }) => {

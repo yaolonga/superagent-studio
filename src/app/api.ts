@@ -1,6 +1,7 @@
 /** Type-only management API contract between the web panel and host routes, imported by the panel without bundling host code. */
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { TranscriptPage } from '../execution/contracts/index.ts'
+import type { RemoteNodeRecord } from '../execution/contracts/remote-protocol.ts'
 import type { CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
 import type { ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import type { PromptConfig, Prompts } from './prompts.ts'
@@ -41,6 +42,7 @@ export interface Api {
   'GET workspaces': { response: WorkspacesView }
   'GET execution/codex-runtime': { query?: { refresh?: string }; response: CodexRuntimeStatus }
   'GET execution/claude-runtime': { query?: { refresh?: string }; response: ClaudeRuntimeStatus }
+  'GET execution/remote-nodes': { response: RemoteNodeRecord[] }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }
   'POST tickets/:id/review': { body: { decision: 'approve' | 'reject'; note?: string }; response: { reviewed: true } }

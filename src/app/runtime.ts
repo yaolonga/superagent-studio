@@ -35,6 +35,7 @@ import { discoverCodexRuntime, type CodexRuntimeStatus } from '../execution/prov
 import { RuntimeStatusCache } from '../execution/providers/shared/discovery.ts'
 import { discoverClaudeRuntime, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
+import { RemoteNodeRegistry } from '../execution/remote/node-registry.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
@@ -112,6 +113,7 @@ export class Runtime extends Service implements SourceHost {
     discoverCodexRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
   private readonly claudeStatus = new RuntimeStatusCache<ClaudeRuntimeStatus>(() =>
     discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
+  readonly remoteRegistry = new RemoteNodeRegistry()
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -423,7 +425,8 @@ export class Runtime extends Service implements SourceHost {
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
       checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog(),
-      codexRuntime: refresh => runtime.codexRuntime(refresh), claudeRuntime: refresh => runtime.claudeRuntime(refresh) }
+      codexRuntime: refresh => runtime.codexRuntime(refresh), claudeRuntime: refresh => runtime.claudeRuntime(refresh),
+      remoteNodes: () => runtime.remoteRegistry.listNodes() }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }

@@ -260,6 +260,52 @@ function ClaudeSettingsSection({
   </>
 }
 
+function RemoteNodesSection() {
+  const { t, call } = usePanel()
+  const [guideOpen, setGuideOpen] = useState(false)
+  const { data, error, reload } = usePoll(() => call('GET execution/remote-nodes'), [])
+  return (
+    <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
+      <LoadState error={error} loading={!data} />
+      {data && (data.length ? (
+        <ul className="dt-list">
+          {data.map(node => (
+            <li key={node.nodeId} className="dt-row-meta">
+              <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
+                {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
+              </Tag>
+              <strong className="dt-mono">{node.nodeId}</strong>
+              <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
+              {node.providers.map(p => (
+                <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
+                  {p.providerId}
+                </Tag>
+              ))}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <Hint>{t('remoteNodesEmpty')}</Hint>
+      ))}
+      <div className="dt-row-meta">
+        <Button size="sm" variant="outline" onClick={() => { void reload() }}>{t('codexRecheck')}</Button>
+      </div>
+      <DisclosureRow
+        icon={<Icon name="external" />}
+        title={t('remoteNodesGuide')}
+        open={guideOpen}
+        onToggle={() => setGuideOpen(!guideOpen)}
+      >
+        <div className="dt-disclosure-body">
+          <pre className="dt-mono">
+            {`node lib/agent-host.js --server ws://<superagent-host>:<port>/ws/nodes --node-id gpu-box-01 --token <token>`}
+          </pre>
+        </div>
+      </DisclosureRow>
+    </Section>
+  )
+}
+
 export function ExecutionSettings() {
   const { t } = usePanel()
   const { blocks, environment, sources } = useSettings().settings
@@ -322,7 +368,6 @@ export function ExecutionSettings() {
   const [lastLocalDriver, setLastLocalDriver] = useState<'codex' | 'claude-code'>(
     () => saved.driver === 'claude-code' ? 'claude-code' : 'codex',
   )
-  const [remoteGuideOpen, setRemoteGuideOpen] = useState(false)
   const activePlacement = placementTab === 'remote'
     ? 'remote'
     : value.driver === 'embedded-dsh'
@@ -390,23 +435,7 @@ export function ExecutionSettings() {
                 : <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />}
             </>
           )}
-          {activePlacement === 'remote' && (
-            <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
-              <Hint>{t('remoteNodesEmpty')}</Hint>
-              <DisclosureRow
-                icon={<Icon name="external" />}
-                title={t('remoteNodesGuide')}
-                open={remoteGuideOpen}
-                onToggle={() => setRemoteGuideOpen(!remoteGuideOpen)}
-              >
-                <div className="dt-disclosure-body">
-                  <pre className="dt-mono">
-                    {`dsh-agent-host --server wss://<superagent-host>/ws/nodes --node-id gpu-box-01 --token <token>`}
-                  </pre>
-                </div>
-              </DisclosureRow>
-            </Section>
-          )}
+          {activePlacement === 'remote' && <RemoteNodesSection />}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

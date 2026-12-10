@@ -406,6 +406,8 @@ const TEXT = {
   remoteNodesTitle: ['远程节点接入与发现', 'Remote node discovery'],
   remoteNodesHint: ['通过 WebSocket JSON-RPC 2.0 反向注册接入远端执行机（支持多 Server 与多 Profile 共享）。', 'Remote machines register over WebSocket JSON-RPC 2.0 (supports multi-server and multi-profile routing).'],
   remoteNodesEmpty: ['暂无在线远程节点。在远端执行机启动 dsh-agent-host 并接入服务端 /ws/nodes 后，节点与可用执行器将自动出现在此处。', 'No remote nodes connected yet. Start dsh-agent-host on a remote machine pointing to /ws/nodes to register here.'],
+  remoteNodeOnline: ['在线', 'Online'],
+  remoteNodeOffline: ['离线', 'Offline'],
   remoteNodesGuide: ['查看远程客户端接入命令示例', 'Remote client launch command example'],
   driverDsh: ['内置 DSH', 'Built-in DSH'],
   driverCodex: ['本地 Codex', 'Local Codex'],

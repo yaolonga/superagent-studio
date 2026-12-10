@@ -59,6 +59,7 @@ interface CodexRuntimeOptions {
 }
 
 const tomlString = (value: string): string => JSON.stringify(value)
+const tomlKey = (value: string): string => (/^[A-Za-z0-9_-]+$/.test(value) ? value : JSON.stringify(value))
 
 function formatTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, includeBrief: boolean): string {
   const parts: string[] = []
@@ -230,6 +231,10 @@ export class CodexAdapter implements AgentAdapter {
       ...(bridge.env.DSH_WORKER_MCP_TOOLS
         ? ['-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_TOOLS=${tomlString(bridge.env.DSH_WORKER_MCP_TOOLS)}`]
         : []),
+      ...schemas.flatMap(schema => [
+        '-c',
+        `mcp_servers.dsh_worker.tools.${tomlKey(schema.name)}.approval_mode=${tomlString('approve')}`,
+      ]),
     ]
 
     return {

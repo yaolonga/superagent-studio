@@ -160,6 +160,7 @@ export class HostedAttemptWatcher {
         afterSeq = page.throughSeq
         let finished = false
         let failedMsg: string | undefined
+        let failedCode: string | undefined
 
         syncObservedInputsRead(this.deps, ticketId, page.events)
 
@@ -182,6 +183,7 @@ export class HostedAttemptWatcher {
           } else if (ev.payload.kind === 'turn.started' && !expectedTurnId) {
             finished = false
             failedMsg = undefined
+            failedCode = undefined
             candidateText = ''
           } else if (ev.payload.kind === 'result.candidate') {
             if (!expectedTurnId || ev.payload.turnId === expectedTurnId) {
@@ -190,7 +192,10 @@ export class HostedAttemptWatcher {
           } else if (ev.payload.kind === 'turn.ended') {
             if (!expectedTurnId || ev.payload.turnId === expectedTurnId) {
               finished = true
-              if (ev.payload.status === 'failed') failedMsg = ev.payload.error?.message || 'Hosted execution turn failed'
+              if (ev.payload.status === 'failed') {
+                failedMsg = ev.payload.error?.message || 'Hosted execution turn failed'
+                failedCode = ev.payload.error?.code
+              }
             }
             const cur = this.deps.store.execution.getAttempt(ref.attemptId)
             if (cur && cur.observation.nodeIncarnation === 'remote') {
@@ -208,6 +213,7 @@ export class HostedAttemptWatcher {
             const exit = ev.payload.observation.exit
             if (exit?.kind === 'failure') {
               failedMsg = exit.error?.message || `Hosted attempt failed (${exit.error?.code ?? 'UNKNOWN'})`
+              failedCode = exit.error?.code
             }
             const cur = this.deps.store.execution.getAttempt(ref.attemptId)
             if (cur && cur.observation.nodeIncarnation === 'remote') {
@@ -226,7 +232,10 @@ export class HostedAttemptWatcher {
           if (current && liveTicket(current) && latestAsg?.id === assignmentId && latestAsg.state !== 'ended') {
             const report = latestAsg.report
             const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
-            if (!handedOff && failedMsg && transient(failedMsg)) {
+            const retryableTurnFailure = Boolean(
+              failedMsg && (transient(failedMsg) || failedCode === 'CODEX_TURN_TIMEOUT' || failedCode === 'CLAUDE_TURN_TIMEOUT'),
+            )
+            if (!handedOff && failedMsg && retryableTurnFailure) {
               const tries = (this.transientTries.get(assignmentId) ?? 0) + 1
               const obs = await this.deps.gateway.inspect(ref)
               if (!stillOwnsWatch()) break

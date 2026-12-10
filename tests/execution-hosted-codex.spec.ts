@@ -9,6 +9,7 @@ import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { sliceTranscriptPage } from '../src/execution/application/transcript-page.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import { Store } from '../src/app/store.ts'
 import { Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
@@ -863,5 +864,111 @@ process.exit(0)
     expect(alive).toBe(false)
   } finally {
     await session.close()
+  }
+})
+
+it('HostedAgentDriver automatically resumes and retries after CODEX_TURN_TIMEOUT', async () => {
+  const store = new Store(join(dir, 'orchestrator-timeout-retry.sqlite'))
+  const workDir = join(dir, 'work-timeout-retry')
+  mkdirSync(workDir, { recursive: true })
+  const invocationsFile = join(dir, 'timeout-retry-invocations.txt')
+  const jsFile = join(dir, 'timeout-then-ok-codex.mjs')
+  writeFileSync(jsFile, `
+import { appendFileSync, readFileSync } from 'node:fs'
+const prompt = readFileSync(0, 'utf8')
+appendFileSync(${JSON.stringify(invocationsFile)}, JSON.stringify(process.argv.slice(2)) + '\\n', 'utf8')
+const isResume = process.argv.includes('resume')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'ffffffff-1111-4222-8333-666666666666' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+if (!isResume) {
+  // Hang on the first turn so CodexAdapter hits maxTurnMs timeout
+  setInterval(() => {}, 1000)
+} else {
+  process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-ok', type: 'agent_message', text: 'Resumed and completed after timeout' } }) + '\\n')
+  process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 10, output_tokens: 5 } }) + '\\n')
+  process.exit(0)
+}
+`, 'utf8')
+  const binFile = writeFakeWrapper(join(dir, 'timeout-then-ok-codex'), jsFile)
+
+  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.triggers.save({
+    id: 'trig-tr', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'u1' },
+    human: true, at: '2026-01-01T00:00:00Z', text: 'Timeout retry test', meta: {},
+  })
+  const ticket = makeTicket('t-timeout-retry', {
+    origin: { triggerId: 'trig-tr', triggerIds: ['trig-tr'] },
+    assignments: [{ id: 'asg-tr', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
+    execution: { name: 'work-timeout-retry', directory: workDir, assignment: 'Retry after timeout' },
+  })
+  store.tickets.save(ticket)
+
+  const reports: Array<{ state: string; summary: string }> = []
+  const handlers = new Map<string, (payload: unknown, key: string) => Promise<void>>()
+  const engine = {
+    assignmentStarted: (tid: string, asgId: string) => {
+      const t = store.tickets.get(tid)!
+      store.tickets.save({ ...t, assignments: t.assignments.map(a => a.id === asgId ? { ...a, state: 'running' as const } : a) })
+    },
+    inputsDelivered: () => {},
+    inputsRead: () => {},
+    turnEnded: () => {},
+    deliveryFailed: () => {},
+    assignmentInterrupted: () => {},
+    report: (tid: string, r: { state: 'waiting' | 'failed'; summary: string }) => {
+      reports.push({ state: r.state, summary: r.summary })
+      const t = store.tickets.get(tid)!
+      const updated = {
+        ...t,
+        assignments: t.assignments.map(a => a.id === 'asg-tr' ? { ...a, report: { state: r.state, summary: r.summary, at: new Date().toISOString() } } : a),
+      }
+      store.tickets.save(updated)
+      return updated
+    },
+  }
+  const registry = new DefaultAgentRegistry()
+  registry.register(new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+  const toolService = new ControlToolService({
+    store, ledger: store.execution, executorToolsHost: { store, engine } as never,
+    stateDir: dir, skillEnvFile: join(dir, 'missing-skill-env.json'), subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution, registry, toolService,
+    resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: { binary: binFile } }),
+    resolveBinding: (_ref, bindingId) => ({ bindingId, toolNames: [], schemaRevision: 'v1' }),
+  })
+
+  let driver!: HostedAgentDriver
+  driver = new HostedAgentDriver({
+    context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+    engine, store,
+    effects: { handle: (kind, fn) => { handlers.set(kind, fn as never) }, enqueue: (kind, key, payload) => { void handlers.get(kind)?.(payload, key) } },
+    health: { get: () => undefined, set: () => {}, release: () => {} },
+    machine: { stateDir: dir }, lifetime: new AbortController().signal,
+    sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+    slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
+    gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => [],
+    targetResolver: new DefaultTargetResolver({ registry, defaultBudget: { maxTurnMs: 250 } }),
+    transientBackoffMs: 20,
+    closing: () => false, paused: () => false, environment: () => [], sourceLink: async () => ({}), repliedTo: () => undefined,
+  })
+
+  try {
+    driver.start(ticket, ticket.assignments[0]!)
+    await vi.waitFor(() => {
+      expect(reports).toHaveLength(1)
+      expect(reports[0]!.state).toBe('waiting')
+      expect(reports[0]!.summary).toContain('Resumed and completed after timeout')
+    }, { timeout: 6000 })
+
+    const lines = readFileSync(invocationsFile, 'utf8').trim().split('\n')
+    expect(lines.length).toBe(2)
+    expect(JSON.parse(lines[1]!)).toContain('resume')
+  } finally {
+    await driver.shutdown()
+    await host.shutdown()
+    store.close()
   }
 })

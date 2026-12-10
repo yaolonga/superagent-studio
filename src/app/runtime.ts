@@ -37,7 +37,7 @@ import { discoverClaudeRuntime, type ClaudeRuntimeStatus } from '../execution/pr
 import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
 import { RemoteNodeRegistry } from '../execution/remote/node-registry.ts'
 import { RoutedExecutionGateway } from '../execution/remote/routed-gateway.ts'
-import { RemoteWsServer } from '../execution/remote/ws-transport.ts'
+import { connectWebSocketTransport, RemoteWsServer } from '../execution/remote/ws-transport.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
@@ -117,6 +117,7 @@ export class Runtime extends Service implements SourceHost {
     discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
   readonly remoteRegistry: RemoteNodeRegistry
   private remoteWsServer?: { server: RemoteWsServer; key: string }
+  private remoteWsClient?: { key: string; stop: () => void }
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -425,18 +426,75 @@ export class Runtime extends Service implements SourceHost {
     const cfg = this.store.settings().executor.remoteServer
     const envPort = Number(process.env.REMOTE_WS_PORT ?? process.env.DSH_SUPERAGENT_REMOTE_WS_PORT)
     const enabled = cfg?.enabled ?? (Number.isInteger(envPort) && envPort > 0)
+    const mode = cfg?.mode ?? 'server'
     const host = cfg?.host || process.env.REMOTE_WS_HOST || process.env.DSH_SUPERAGENT_REMOTE_WS_HOST || '127.0.0.1'
     const port = cfg?.port ?? envPort
     const rawTokens = cfg?.tokens ?? (process.env.REMOTE_WS_TOKENS ?? process.env.DSH_SUPERAGENT_REMOTE_TOKENS ?? '')
       .split(/[\s,]+/).map(t => t.trim()).filter(Boolean)
-    const desiredKey = enabled && Number.isInteger(port) && port > 0 ? JSON.stringify({ host, port, rawTokens }) : ''
-    if (this.remoteWsServer?.key === desiredKey) return
+    const endpointUrl = cfg?.endpointUrl?.trim() ?? ''
+    const clientToken = cfg?.clientToken?.trim() ?? ''
+
+    const desiredKey = !enabled || this.closingFlag
+      ? ''
+      : mode === 'client'
+        ? (endpointUrl ? JSON.stringify({ mode, endpointUrl, clientToken }) : '')
+        : (Number.isInteger(port) && port > 0 ? JSON.stringify({ mode, host, port, rawTokens }) : '')
+
+    if (mode === 'server' && this.remoteWsServer?.key === desiredKey && desiredKey) return
+    if (mode === 'client' && this.remoteWsClient?.key === desiredKey && desiredKey) return
+
     if (this.remoteWsServer) {
       const prev = this.remoteWsServer.server
       this.remoteWsServer = undefined
       await prev.stop().catch(() => {})
     }
+    if (this.remoteWsClient) {
+      this.remoteWsClient.stop()
+      this.remoteWsClient = undefined
+    }
     if (!desiredKey || this.closingFlag) return
+
+    if (mode === 'client') {
+      let stopped = false
+      let timer: ReturnType<typeof setTimeout> | undefined
+      let activeTransport: Awaited<ReturnType<typeof connectWebSocketTransport>> | undefined
+      const delays = [1000, 2000, 5000, 10_000, 30_000]
+      const connectLoop = (attempt = 0) => {
+        if (stopped || this.closingFlag) return
+        void (async () => {
+          try {
+            const transport = await connectWebSocketTransport(endpointUrl, clientToken || undefined)
+            if (stopped || this.closingFlag) {
+              transport.close(1000, 'Stopping')
+              return
+            }
+            activeTransport = transport
+            this.remoteRegistry.bindTransport(transport)
+            transport.onClose(() => {
+              if (activeTransport === transport) activeTransport = undefined
+              if (!stopped && !this.closingFlag) schedule(0)
+            })
+          } catch {
+            if (!stopped && !this.closingFlag) schedule(attempt + 1)
+          }
+        })()
+      }
+      const schedule = (attempt: number) => {
+        const delay = delays[Math.min(attempt, delays.length - 1)]!
+        timer = setTimeout(() => connectLoop(attempt), delay)
+      }
+      this.remoteWsClient = {
+        key: desiredKey,
+        stop: () => {
+          stopped = true
+          if (timer) clearTimeout(timer)
+          activeTransport?.close(1000, 'Config changed')
+        },
+      }
+      connectLoop(0)
+      return
+    }
+
     const wsServer = new RemoteWsServer({
       host,
       port,
@@ -453,7 +511,10 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
-    this.disposers.push(() => { void this.remoteWsServer?.server.stop() })
+    this.disposers.push(() => {
+      void this.remoteWsServer?.server.stop()
+      this.remoteWsClient?.stop()
+    })
     void this.syncRemoteWsServer()
     void this.codexRuntime(true).catch(() => {})
     void this.claudeRuntime(true).catch(() => {})

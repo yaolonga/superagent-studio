@@ -101,9 +101,12 @@ export const ClaudeOptionsSchema = z.object({
 
 export const RemoteServerSchema = z.object({
   enabled: z.boolean().default(false),
+  mode: z.enum(['server', 'client']).default('server'),
   host: z.string().trim().min(1).default('127.0.0.1'),
   port: z.number().int().min(1).max(65535).default(19830),
   tokens: z.array(z.string().trim().min(1)).default([]),
+  endpointUrl: z.string().trim().default(''),
+  clientToken: z.string().trim().default(''),
 }).strict()
 
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */

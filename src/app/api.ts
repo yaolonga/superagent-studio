@@ -15,6 +15,12 @@ import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } f
 import type { TicketListView } from './views/tickets.ts'
 import type { WorkspacesView } from './views/workspaces.ts'
 
+export interface NetworkInterfaceOption {
+  address: string
+  label: string
+  family: 'IPv4' | 'IPv6' | 'any'
+}
+
 export const TICKET_FILTERS = ['open', 'person', 'working', 'idle', 'ended'] as const
 export const THREAD_FILTERS = ['subscribed', 'evaluating', 'recent', 'all'] as const
 export type TicketFilter = typeof TICKET_FILTERS[number]
@@ -43,6 +49,7 @@ export interface Api {
   'GET execution/codex-runtime': { query?: { refresh?: string }; response: CodexRuntimeStatus }
   'GET execution/claude-runtime': { query?: { refresh?: string }; response: ClaudeRuntimeStatus }
   'GET execution/remote-nodes': { response: RemoteNodeRecord[] }
+  'GET execution/network-interfaces': { response: NetworkInterfaceOption[] }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }
   'POST tickets/:id/review': { body: { decision: 'approve' | 'reject'; note?: string }; response: { reviewed: true } }

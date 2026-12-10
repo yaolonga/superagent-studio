@@ -2,8 +2,9 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { networkInterfaces } from 'node:os'
 import { z } from 'zod'
-import { THREAD_FILTERS, TICKET_FILTERS, type Api, type ApiResponse, type RouteParams } from './api.ts'
+import { THREAD_FILTERS, TICKET_FILTERS, type Api, type ApiResponse, type NetworkInterfaceOption, type RouteParams } from './api.ts'
 import { sourceSkills } from './context.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
@@ -167,6 +168,27 @@ const SourceBlock = z.templateLiteral(['source:', z.string().regex(/^[a-z][a-z0-
 const SettingsBlockSchema = z.union([z.enum(['policy', 'eval', 'executor']), SourceBlock])
 const SaveRequest = z.object({ value: z.unknown(), revision: z.number().int().nonnegative() })
 
+function listBindableInterfaces(): NetworkInterfaceOption[] {
+  const out: NetworkInterfaceOption[] = [
+    { address: '0.0.0.0', label: '0.0.0.0 (All interfaces)', family: 'any' },
+    { address: '127.0.0.1', label: '127.0.0.1 (Loopback)', family: 'IPv4' },
+  ]
+  const seen = new Set(out.map(o => o.address))
+  const nics = networkInterfaces()
+  for (const [name, entries] of Object.entries(nics)) {
+    for (const entry of entries ?? []) {
+      if (seen.has(entry.address)) continue
+      seen.add(entry.address)
+      out.push({
+        address: entry.address,
+        label: `${entry.address} (${name})`,
+        family: entry.family === 'IPv6' ? 'IPv6' : 'IPv4',
+      })
+    }
+  }
+  return out
+}
+
 function routes(runtime: HttpHost): Routes {
   const { store } = runtime
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
@@ -215,6 +237,7 @@ function routes(runtime: HttpHost): Routes {
     'GET execution/codex-runtime': ({ query }) => runtime.codexRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/claude-runtime': ({ query }) => runtime.claudeRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/remote-nodes': () => runtime.remoteNodes?.() ?? [],
+    'GET execution/network-interfaces': () => listBindableInterfaces(),
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },
     'POST tickets/:id/review': async ({ params, body }) => {

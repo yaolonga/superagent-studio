@@ -260,7 +260,15 @@ function ClaudeSettingsSection({
   </>
 }
 
-type RemoteServerFormConfig = { enabled: boolean; host: string; port: string; tokens: string }
+type RemoteServerFormConfig = {
+  enabled: boolean
+  mode: 'server' | 'client'
+  host: string
+  port: string
+  tokens: string
+  endpointUrl: string
+  clientToken: string
+}
 
 function generateRemoteToken(): string {
   const bytes = new Uint8Array(18)
@@ -289,10 +297,16 @@ function RemoteNodesSection({
   const { t, call } = usePanel()
   const [guideOpen, setGuideOpen] = useState(false)
   const { data, error, reload } = usePoll(() => call('GET execution/remote-nodes'), [])
+  const { data: nics } = usePoll(() => call('GET execution/network-interfaces'), [])
   const activeNode = data?.find(n => n.nodeId === selectedNodeId)
   const providers = activeNode?.providers.filter(p => p.providerId === 'codex' || p.providerId === 'claude-code') ?? []
   const firstToken = remoteServer.tokens.split(/[\s,]+/).find(Boolean) || '<token>'
   const portText = remoteServer.port.trim() || '19830'
+  const nicOptions = nics ?? [
+    { address: '0.0.0.0', label: '0.0.0.0 (All interfaces)', family: 'any' as const },
+    { address: '127.0.0.1', label: '127.0.0.1 (Loopback)', family: 'IPv4' as const },
+  ]
+  const hasSavedHost = nicOptions.some(o => o.address === remoteServer.host)
   return (
     <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
       <Field label={t('remoteServerEnabled')} hint={t('remoteServerEnabledHint')}>
@@ -304,35 +318,84 @@ function RemoteNodesSection({
       </Field>
       {remoteServer.enabled && (
         <>
-          <div className="dt-grid2">
-            <Field label={t('remoteServerHost')} hint={t('remoteServerHostHint')}>
-              <Input className="dt-mono" value={remoteServer.host} placeholder="0.0.0.0" spellCheck={false}
-                onChange={event => onChangeServer({ host: event.target.value })} />
-            </Field>
-            <Field label={t('remoteServerPort')} hint={t('remoteServerPortHint')}>
-              <Input type="number" min={1} max={65535} value={remoteServer.port} placeholder="19830"
-                onChange={event => onChangeServer({ port: event.target.value })} />
-            </Field>
-          </div>
-          <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
-            <Input
-              className="dt-mono"
-              value={remoteServer.tokens}
-              placeholder="my-secret-token"
-              spellCheck={false}
-              onChange={event => onChangeServer({ tokens: event.target.value })}
-              suffix={
-                <button
-                  type="button"
-                  className="dt-input-action"
-                  disabled={disabled}
-                  onClick={() => onChangeServer({ tokens: generateRemoteToken() })}
-                >
-                  {t('remoteGenerateToken')}
-                </button>
-              }
+          <Field label={t('remoteServerMode')} hint={t('remoteServerModeHint')}>
+            <SegmentedControl
+              label={t('remoteServerMode')}
+              disabled={disabled}
+              value={remoteServer.mode}
+              options={[
+                { value: 'server', label: t('remoteModeServer') },
+                { value: 'client', label: t('remoteModeClient') },
+              ]}
+              onChange={mode => onChangeServer({ mode })}
             />
           </Field>
+          {remoteServer.mode === 'server' ? (
+            <>
+              <div className="dt-grid2">
+                <Field label={t('remoteServerHost')} hint={t('remoteServerHostHint')}>
+                  <select
+                    className="dt-select dt-mono"
+                    aria-label={t('remoteServerHost')}
+                    disabled={disabled}
+                    value={remoteServer.host}
+                    onChange={event => onChangeServer({ host: event.target.value })}
+                  >
+                    {!hasSavedHost && remoteServer.host && (
+                      <option value={remoteServer.host}>{remoteServer.host}</option>
+                    )}
+                    {nicOptions.map(nic => (
+                      <option key={nic.address} value={nic.address}>{nic.label}</option>
+                    ))}
+                  </select>
+                </Field>
+                <Field label={t('remoteServerPort')} hint={t('remoteServerPortHint')}>
+                  <Input type="number" min={1} max={65535} value={remoteServer.port} placeholder="19830"
+                    onChange={event => onChangeServer({ port: event.target.value })} />
+                </Field>
+              </div>
+              <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
+                <Input
+                  className="dt-mono"
+                  value={remoteServer.tokens}
+                  placeholder="my-secret-token"
+                  spellCheck={false}
+                  onChange={event => onChangeServer({ tokens: event.target.value })}
+                  suffix={
+                    <button
+                      type="button"
+                      className="dt-input-action"
+                      disabled={disabled}
+                      onClick={() => onChangeServer({ tokens: generateRemoteToken() })}
+                    >
+                      {t('remoteGenerateToken')}
+                    </button>
+                  }
+                />
+              </Field>
+            </>
+          ) : (
+            <div className="dt-grid2">
+              <Field label={t('remoteClientEndpoint')} hint={t('remoteClientEndpointHint')}>
+                <Input
+                  className="dt-mono"
+                  value={remoteServer.endpointUrl}
+                  placeholder="ws://127.0.0.1:19840/ws/nodes"
+                  spellCheck={false}
+                  onChange={event => onChangeServer({ endpointUrl: event.target.value })}
+                />
+              </Field>
+              <Field label={t('remoteClientToken')} hint={t('remoteClientTokenHint')}>
+                <Input
+                  className="dt-mono"
+                  value={remoteServer.clientToken}
+                  placeholder="optional-token"
+                  spellCheck={false}
+                  onChange={event => onChangeServer({ clientToken: event.target.value })}
+                />
+              </Field>
+            </div>
+          )}
         </>
       )}
       <LoadState error={error} loading={!data} />
@@ -420,9 +483,12 @@ export function ExecutionSettings() {
     },
     remoteServer: {
       enabled: executor.remoteServer?.enabled ?? false,
+      mode: executor.remoteServer?.mode ?? 'server',
       host: executor.remoteServer?.host ?? '0.0.0.0',
       port: String(executor.remoteServer?.port ?? 19830),
       tokens: (executor.remoteServer?.tokens ?? []).join(' '),
+      endpointUrl: executor.remoteServer?.endpointUrl ?? '',
+      clientToken: executor.remoteServer?.clientToken ?? '',
     },
     maxWorkers: String(executor.maxWorkers),
     worktreeTtlDays: String(executor.worktreeTtlDays),
@@ -446,9 +512,12 @@ export function ExecutionSettings() {
           ? {
               remoteServer: {
                 enabled: value.remoteServer.enabled,
+                mode: value.remoteServer.mode,
                 host: value.remoteServer.host.trim() || '0.0.0.0',
                 port: numberOf(value.remoteServer.port),
                 tokens: value.remoteServer.tokens.split(/[\s,]+/).map(t => t.trim()).filter(Boolean),
+                endpointUrl: value.remoteServer.endpointUrl.trim(),
+                clientToken: value.remoteServer.clientToken.trim(),
               },
             }
           : {}),

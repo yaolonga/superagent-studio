@@ -3,7 +3,7 @@
  * composing `TargetResolver`, `HostedAttemptWatcher`, and `createHostedReaders`.
  */
 import { randomUUID } from 'node:crypto'
-import { latestAssignment, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '../../core/index.ts'
+import { latestAssignment, latestReport, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '../../core/index.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Deployment, Machine } from '../../deployment.ts'
 import type { Store } from '../../app/store.ts'
@@ -22,7 +22,7 @@ import { executionMatchesDeployment, executionRepository } from './repository-or
 import { DefaultTargetResolver, canonicalDigest, type ResolvedTargetPlan, type TargetResolver } from './target-resolver.ts'
 import { buildInitialHostedTurnInputs, buildPromptContextUpdate, formatHostedInputs } from './hosted/inputs.ts'
 import { createHostedReaders, readAttemptTranscriptPage } from './hosted/transcript-reader.ts'
-import { HostedAttemptWatcher, syncObservedInputsRead } from './hosted/watcher.ts'
+import { HostedAttemptWatcher, settleHostedOutcome, syncObservedInputsRead } from './hosted/watcher.ts'
 import type { WorkerSlots } from './slots.ts'
 import type { ExecutionDriver, ExecutionReadPort, LegacyExecutionResourcePort, TranscriptPage } from '../contracts/index.ts'
 import type {
@@ -316,6 +316,52 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
           }
           this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
           this.start(currentTicket, assignment)
+          return
+        }
+        if (rec.disposition === 'terminal') {
+          const latestTicket = this.host.store.tickets.get(currentTicket.id)
+          const latestAsg = latestTicket && latestAssignment(latestTicket)
+          if (!latestTicket || !liveTicket(latestTicket) || latestAsg?.id !== assignment.id || latestAsg.state === 'ended') return
+          const report = latestAsg.report
+          const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
+          if (handedOff) {
+            this.host.engine.turnEnded(currentTicket.id, assignment.id)
+            return
+          }
+          const events = this.host.store.execution.readAllEvents(attempt)
+          const lastTurnEnded = [...events].reverse().find(e => e.payload.kind === 'turn.ended')?.payload as
+            | { kind: 'turn.ended'; turnId: string; status: 'completed' | 'failed' | 'interrupted'; error?: { message?: string } }
+            | undefined
+          if (lastTurnEnded?.status === 'failed' || rec.observation.exit?.kind === 'failure') {
+            const summary = (lastTurnEnded?.status === 'failed' ? lastTurnEnded.error?.message : undefined)
+              || rec.observation.exit?.error?.message
+              || 'Hosted execution ended with failure.'
+            settleHostedOutcome(this.host, currentTicket.id, assignment.id, { state: 'failed', summary })
+            return
+          }
+          if (lastTurnEnded?.status === 'completed') {
+            const candidate = [...events].reverse().find(e => e.payload.kind === 'result.candidate' && e.payload.turnId === lastTurnEnded.turnId)
+            const candidateText = candidate?.payload.kind === 'result.candidate'
+              ? candidate.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
+              : ''
+            const summary = candidateText || latestReport(latestTicket)?.summary || 'Hosted execution ended without a status report.'
+            settleHostedOutcome(this.host, currentTicket.id, assignment.id, { state: 'waiting', summary })
+            return
+          }
+          if (rec.observation.exit?.kind === 'cancelled') {
+            const origin = this.host.store.triggers.get(currentTicket.origin.triggerId)
+            if (!executionMatchesDeployment(currentTicket, origin, this.host.deployment)) {
+              this.host.engine.report(currentTicket.id, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
+              return
+            }
+            this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
+            this.start(currentTicket, assignment)
+            return
+          }
+          settleHostedOutcome(this.host, currentTicket.id, assignment.id, {
+            state: 'failed',
+            summary: rec.observation.exit?.error?.message || 'Hosted attempt terminated unexpectedly.',
+          })
         }
       }).catch(() => {})
     }

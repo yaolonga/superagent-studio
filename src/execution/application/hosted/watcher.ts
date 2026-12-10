@@ -36,6 +36,25 @@ export interface RetryDiagnostic {
   error: string
 }
 
+/** Records hosted turn end and optionally settles an un-reported Assignment outcome (`waiting` / `failed`) atomically with main-Session relay. */
+export function settleHostedOutcome(
+  deps: Pick<HostedWatcherDeps, 'store' | 'engine' | 'sessions'>,
+  ticketId: string,
+  assignmentId: string,
+  outcome?: { state: 'waiting' | 'failed'; summary: string },
+): void {
+  deps.engine.turnEnded(ticketId, assignmentId)
+  if (!outcome) return
+  const current = deps.store.tickets.get(ticketId)
+  const latestAsg = current ? latestAssignment(current) : undefined
+  if (!current || !liveTicket(current) || latestAsg?.id !== assignmentId || latestAsg.state === 'ended') return
+  deps.store.atomic(() => {
+    const updated = deps.engine.report(ticketId, outcome)
+    const relay = resultRelay(updated, outcome.state, outcome.summary)
+    if (relay) deps.sessions.relay(relay.id, relay.text)
+  })
+}
+
 /** Synchronizes `inputsRead` domain state strictly from verified `consumed` (or completed historical turn) evidence. */
 export function syncObservedInputsRead(
   deps: Pick<HostedWatcherDeps, 'store' | 'engine'>,
@@ -186,17 +205,13 @@ export class HostedAttemptWatcher {
             if (!stillOwnsWatch()) break
             this.transientTries.delete(assignmentId)
             this.modelRetries.delete(ticketId)
-            this.deps.engine.turnEnded(ticketId, assignmentId)
-
-            if (!handedOff) {
-              const state = failedMsg ? 'failed' as const : 'waiting' as const
-              const summary = failedMsg || candidateText || latestReport(current)?.summary || 'Hosted execution ended without a status report.'
-              this.deps.store.atomic(() => {
-                const updated = this.deps.engine.report(ticketId, { state, summary })
-                const relay = resultRelay(updated, state, summary)
-                if (relay) this.deps.sessions.relay(relay.id, relay.text)
-              })
-            }
+            const summary = failedMsg || candidateText || latestReport(current)?.summary || 'Hosted execution ended without a status report.'
+            settleHostedOutcome(
+              this.deps,
+              ticketId,
+              assignmentId,
+              handedOff ? undefined : { state: failedMsg ? 'failed' : 'waiting', summary },
+            )
             if (current.undelivered.length) {
               this.deps.effects.enqueue('hosted-delivery', ticketId, { ticketId })
             }
@@ -294,13 +309,6 @@ export class HostedAttemptWatcher {
   }
 
   private failTransient(ticketId: string, assignmentId: string, summary: string): void {
-    this.deps.engine.turnEnded(ticketId, assignmentId)
-    const current = this.deps.store.tickets.get(ticketId)
-    if (!current || !liveTicket(current) || runningAssignment(current)?.id !== assignmentId) return
-    this.deps.store.atomic(() => {
-      const updated = this.deps.engine.report(ticketId, { state: 'failed', summary })
-      const relay = resultRelay(updated, 'failed', summary)
-      if (relay) this.deps.sessions.relay(relay.id, relay.text)
-    })
+    settleHostedOutcome(this.deps, ticketId, assignmentId, { state: 'failed', summary })
   }
 }

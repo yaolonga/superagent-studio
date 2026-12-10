@@ -825,3 +825,139 @@ process.exit(1)
     store.close()
   }
 })
+
+it('settles a running assignment whose terminal attempt already recorded turn.ended(failed) before host restart', async () => {
+  const store = new Store(join(dir, 'resume-terminal.sqlite'))
+  const board = new HealthBoard()
+  const effects = new Effects(store, board)
+  store.triggers.save({
+    id: 'trig-term',
+    source: 'dingtalk',
+    threads: [{ source: 'dingtalk', id: 'c1' }],
+    actor: { source: 'dingtalk', id: 'u1' },
+    human: true,
+    at: '2026-01-01T00:00:00Z',
+    text: 'Fix page width',
+    meta: {},
+  })
+  const ticket = makeTicket('t-term-fail', {
+    origin: { triggerId: 'trig-term', triggerIds: ['trig-term'] },
+    assignments: [{ id: 'asg-term-1', state: 'running', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:01Z' }],
+  })
+  store.tickets.save(ticket)
+  const ref = {
+    scope: { profileId: 'default', ticketId: 't-term-fail', assignmentId: 'asg-term-1' },
+    runId: 'run-term-1',
+    attemptId: 'att-term-1',
+    attemptNumber: 1,
+    fence: 1,
+  }
+  store.execution.saveRun({
+    runId: ref.runId,
+    scope: ref.scope,
+    target: makeSpec('t-term-fail').target,
+    createdAt: '2026-01-01T00:00:00Z',
+    configDigest: 'cfg-1',
+    currentAttemptId: ref.attemptId,
+  })
+  store.execution.saveAttempt({
+    ...ref,
+    nodeIncarnation: 'self',
+    createdAt: '2026-01-01T00:00:01Z',
+    adapterVersion: '1.0.0',
+    observation: {
+      ref,
+      nodeIncarnation: 'self',
+      state: 'terminal',
+      lastEventSeq: 2,
+      ownedWork: 'confirmed-stopped',
+      exit: { kind: 'cancelled', at: '2026-01-01T00:05:00Z', error: { code: 'CANCELLED', message: 'Cancelled all active workers', phase: 'stop', retryable: false } },
+    },
+  })
+  store.execution.markAttemptCancelled(ref, 'Cancelled all active workers')
+  store.execution.appendEvent(ref, 'ev-fail-1', {
+    kind: 'turn.ended',
+    turnId: 'turn-1',
+    status: 'failed',
+    error: { code: 'CLAUDE_TURN_FAILED', message: "There's an issue with the selected model (group/xingchi-gpt).", phase: 'observe', retryable: true },
+  })
+  store.execution.appendEvent(ref, 'ev-term-1', {
+    kind: 'attempt.terminal',
+    observation: {
+      ref,
+      nodeIncarnation: 'self',
+      state: 'terminal',
+      lastEventSeq: 2,
+      ownedWork: 'confirmed-stopped',
+      exit: { kind: 'cancelled', at: '2026-01-01T00:05:00Z', error: { code: 'CANCELLED', message: 'Cancelled all active workers', phase: 'stop', retryable: false } },
+    },
+  })
+
+  const ac = new AbortController()
+  const relayed: Array<{ id: string; text: string }> = []
+  const registry = new DefaultAgentRegistry()
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { github: { deployment: { github: { login: 'bot' } } } } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'nonexistent-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: () => undefined,
+    resolveBinding: () => undefined,
+  })
+  const gateway = new LocalExecutionGateway(host)
+  let lateEngine!: Engine
+  const driver = new HostedAgentDriver({
+    context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) }, logger: { warn: () => {} } } as never,
+    get engine() { return lateEngine },
+    store,
+    effects,
+    health: board.claim('worker'),
+    machine: { stateDir: dir },
+    lifetime: ac.signal,
+    sessions: { relay: (id, text) => { relayed.push({ id, text }) }, promptVersion: () => ({} as never), mayRead: () => true },
+    prompts: { current: () => ({ revision: 1, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+    slots: new WorkerSlots(() => [], () => 2),
+    gateway,
+    registry,
+    toolNamesForTicket: () => [],
+    closing: () => false,
+    paused: () => false,
+    environment: () => [],
+    sourceLink: async () => ({}),
+    repliedTo: () => undefined,
+  })
+  lateEngine = new Engine({
+    repo: store,
+    scope: { list: () => [], instance: () => undefined, channel: () => undefined, policy: () => undefined } as never,
+    policy: () => ({ paused: false, revalidate: () => true, decide: () => ({ kind: 'ignore' }), version: '1' }) as never,
+    assessor: { enqueue: () => {}, cancel: () => {} } as never,
+    executor: driver,
+    outbox: { send: () => {}, withdrawAttention: () => {}, status: () => undefined } as never,
+    emit: () => {},
+  })
+
+  try {
+    driver.resume()
+    await vi.waitFor(() => {
+      expect(store.tickets.get('t-term-fail')?.assignments[0]?.report?.state).toBe('failed')
+    }, { timeout: 5000 })
+    const settled = store.tickets.get('t-term-fail')!
+    expect(settled.assignments[0]?.idleAt).toBeDefined()
+    expect(settled.assignments[0]?.report?.summary).toContain('selected model')
+    expect(relayed.some(r => r.text.includes('selected model'))).toBe(true)
+  } finally {
+    ac.abort()
+    await effects.drain()
+    await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
+})

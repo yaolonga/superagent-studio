@@ -860,11 +860,7 @@ process.exit(0)
     expect(readFileSync(promptLog, 'utf8')).toContain('Do not leave background servers')
     let alive = false
     try { process.kill(orphanPid, 0); alive = true } catch { alive = false }
-    if (process.platform === 'win32') {
-      try { process.kill(orphanPid, 'SIGKILL') } catch {}
-    } else {
-      expect(alive).toBe(false)
-    }
+    expect(alive).toBe(false)
   } finally {
     await session.close()
   }

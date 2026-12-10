@@ -3,7 +3,6 @@
  * settings-to-options extractor, and local CLI runtime resolver without hardcoded switch chains
  * or silent fallback to Codex for unknown providers (`R13`).
  */
-import { createHash } from 'node:crypto'
 import type { Settings } from '../../policy.ts'
 import type { ToolSchemaInfo } from '../agent-host/tool-service.ts'
 import type { AgentAdapter, AgentRuntime, JsonValue } from '../contracts/hosted.ts'
@@ -11,8 +10,7 @@ import { ClaudeAdapter } from './claude/adapter.ts'
 import { claudeHomeOverride, resolveClaudeCandidates } from './claude/discovery.ts'
 import { CodexAdapter } from './codex/adapter.ts'
 import { codexHomeOverride, resolveCodexCandidates } from './codex/discovery.ts'
-
-const digestOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
+import { canonicalDigest } from './shared/canonical-digest.ts'
 
 export interface LocalProviderAdapterHost {
   readonly stateDir: string
@@ -51,7 +49,7 @@ function resolveCliRuntime(params: {
     connection: 'exec-jsonl',
     installationRef: params.binary,
     ...(params.credentialRef ? { credentialRef: params.credentialRef } : {}),
-    configRevision: digestOf({ providerId: params.providerId, runtimeId: params.runtimeId, options: params.publicOptions }),
+    configRevision: canonicalDigest({ providerId: params.providerId, runtimeId: params.runtimeId, options: params.publicOptions }),
     options: {
       binary: params.binary,
       ...publicObj,

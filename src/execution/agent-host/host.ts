@@ -3,7 +3,9 @@
  * implements durable command idempotency, attempt session management, read-only reconciliation,
  * ordered event persistence, and host-bound `ControlToolService` callbacks.
  */
-import { createHash, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
+import { canonicalDigest } from '../providers/shared/canonical-digest.ts'
+import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
 import { negotiateCapabilities } from '../application/target-resolver.ts'
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
 import { mergeToolTranscriptEntry, settleRunningToolEntries, sliceTranscriptPage } from '../application/transcript-page.ts'
@@ -33,8 +35,7 @@ import type {
 } from '../contracts/hosted.ts'
 
 const nowIso = (): string => new Date().toISOString()
-const digestOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
-const turnHasImageInputs = (turn: ExecutionTurn): boolean => turn.inputs.some(input => input.content.some(block => block.kind === 'image'))
+const digestOf = canonicalDigest
 
 /** Parses legacy plain-text Codex progress rows stored prior to structured `payload.tool` enrichment. */
 function parseLegacyToolProgress(nativeKind: string | undefined, text: string): TranscriptToolMeta | undefined {
@@ -120,6 +121,7 @@ export interface AgentHostConfig {
   readonly registry: AgentRegistry
   readonly toolService: ControlToolService
   readonly verifyConfigRevision?: boolean
+  canRecoverCommand?(command: ExecutionCommand): Promise<{ ok: true } | { ok: false; code?: string; reason: string }> | { ok: true } | { ok: false; code?: string; reason: string }
   resolveRuntime(runtimeId: string, spec: StartSpec): AgentRuntime | undefined
   resolveBinding(ref: AttemptRef, bindingId: string): ToolBinding | undefined
 }
@@ -128,6 +130,8 @@ export interface AgentHostConfig {
 export class AgentHost implements ExecutionGateway {
   private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime }>()
   private readonly activeCommands = new Set<string>()
+  private readonly inFlightRecoveries = new Set<Promise<unknown>>()
+  private readonly shutdownAbort = new AbortController()
   private readonly incarnation: string
   private closed = false
 
@@ -228,56 +232,80 @@ export class AgentHost implements ExecutionGateway {
 
   /** Recovers interrupted durable commands after a host restart without blindly replaying unknown side effects. */
   async recoverCommands(): Promise<Array<{ commandId: string; outcome: 'recovered' | 'unknown' | 'skipped' }>> {
-    this.config.ledger.markExecutingCommandsUnknown()
-    const recoverable = this.config.ledger.listRecoverableCommands()
-    const results: Array<{ commandId: string; outcome: 'recovered' | 'unknown' | 'skipped' }> = []
-    for (const record of recoverable) {
-      const cmd = record.command
-      if (!cmd) {
-        results.push({ commandId: record.commandId, outcome: 'skipped' })
-        continue
-      }
-      if (record.status === 'unknown') {
-        const stored = this.config.ledger.getAttempt(cmd.ref.attemptId)
-        if (!stored && cmd.kind === 'start') {
-          const error: ExecutionError = {
-            code: 'COMMAND_INTERRUPTED',
-            message: `Start command ${record.commandId} was interrupted while executing; workspace state is unconfirmed`,
+    const run = (async (): Promise<Array<{ commandId: string; outcome: 'recovered' | 'unknown' | 'skipped' }>> => {
+      if (this.closed) return []
+      this.config.ledger.markExecutingCommandsUnknown()
+      const recoverable = this.config.ledger.listRecoverableCommands()
+      const results: Array<{ commandId: string; outcome: 'recovered' | 'unknown' | 'skipped' }> = []
+      for (const record of recoverable) {
+        if (this.closed) break
+        const cmd = record.command
+        if (!cmd) {
+          results.push({ commandId: record.commandId, outcome: 'skipped' })
+          continue
+        }
+        if (record.status === 'unknown') {
+          const stored = this.config.ledger.getAttempt(cmd.ref.attemptId)
+          if (!stored && cmd.kind === 'start') {
+            const error: ExecutionError = {
+              code: 'COMMAND_INTERRUPTED',
+              message: `Start command ${record.commandId} was interrupted while executing; workspace state is unconfirmed`,
+              phase: 'recover',
+              retryable: false,
+            }
+            const obs: AttemptObservation = {
+              ref: cmd.ref,
+              nodeIncarnation: this.incarnation,
+              state: 'terminal',
+              lastEventSeq: 0,
+              ownedWork: 'unknown',
+              exit: { kind: 'failure', at: nowIso(), error },
+            }
+            this.config.ledger.saveAttempt({ ...cmd.ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: 'interrupted', observation: obs }, cmd.spec)
+            this.config.ledger.appendEvent(cmd.ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
+          }
+          results.push({ commandId: record.commandId, outcome: 'unknown' })
+          continue
+        }
+        if (cmd.kind !== 'cancel' && !this.config.ledger.isCurrentAttempt(cmd.ref)) {
+          this.config.ledger.failCommand(record.commandId, {
+            code: 'ATTEMPT_INVALID',
+            message: 'Attempt is cancelled or superseded before accepted command could run',
             phase: 'recover',
             retryable: false,
-          }
-          const obs: AttemptObservation = {
-            ref: cmd.ref,
-            nodeIncarnation: this.incarnation,
-            state: 'terminal',
-            lastEventSeq: 0,
-            ownedWork: 'unknown',
-            exit: { kind: 'failure', at: nowIso(), error },
-          }
-          this.config.ledger.saveAttempt({ ...cmd.ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: 'interrupted', observation: obs }, cmd.spec)
-          this.config.ledger.appendEvent(cmd.ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
+          })
+          results.push({ commandId: record.commandId, outcome: 'skipped' })
+          continue
         }
-        results.push({ commandId: record.commandId, outcome: 'unknown' })
-        continue
+        if (cmd.kind !== 'cancel' && this.config.canRecoverCommand) {
+          const verdict = await this.config.canRecoverCommand(cmd)
+          if (this.closed) break
+          if (!verdict.ok) {
+            this.config.ledger.failCommand(record.commandId, {
+              code: verdict.code ?? 'COMMAND_RECOVERY_DENIED',
+              message: verdict.reason,
+              phase: 'recover',
+              retryable: true,
+            })
+            results.push({ commandId: record.commandId, outcome: 'skipped' })
+            continue
+          }
+        }
+        try {
+          await this.executeRecordedCommand(cmd)
+          results.push({ commandId: record.commandId, outcome: 'recovered' })
+        } catch {
+          results.push({ commandId: record.commandId, outcome: 'unknown' })
+        }
       }
-      if (cmd.kind !== 'cancel' && !this.config.ledger.isCurrentAttempt(cmd.ref)) {
-        this.config.ledger.failCommand(record.commandId, {
-          code: 'ATTEMPT_INVALID',
-          message: 'Attempt is cancelled or superseded before accepted command could run',
-          phase: 'recover',
-          retryable: false,
-        })
-        results.push({ commandId: record.commandId, outcome: 'skipped' })
-        continue
-      }
-      try {
-        await this.executeRecordedCommand(cmd)
-        results.push({ commandId: record.commandId, outcome: 'recovered' })
-      } catch {
-        results.push({ commandId: record.commandId, outcome: 'unknown' })
-      }
+      return results
+    })()
+    this.inFlightRecoveries.add(run)
+    try {
+      return await run
+    } finally {
+      this.inFlightRecoveries.delete(run)
     }
-    return results
   }
 
   private async handleStart(ref: AttemptRef, spec: StartSpec, initialTurn: Extract<ExecutionCommand, { kind: 'start' }>['initialTurn']): Promise<void> {
@@ -299,14 +327,9 @@ export class AgentHost implements ExecutionGateway {
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
       return
     }
-    if (turnHasImageInputs(initialTurn) && negotiated.negotiated.images.length === 0) {
-      const error: ExecutionError = {
-        code: 'UNSUPPORTED_INPUT_IMAGES',
-        message: `Provider "${spec.target.providerId}" does not support image attachments in turn ${initialTurn.id}.`,
-        phase: 'input',
-        retryable: false,
-      }
-      const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error } }
+    const imgCheck = validateTurnImages(initialTurn.inputs, negotiated.negotiated, spec.target.providerId, initialTurn.id)
+    if (!imgCheck.ok) {
+      const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: imgCheck.error } }
       this.config.ledger.saveAttempt({ ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: provider.adapterVersion, observation: obs }, spec)
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
       return
@@ -330,14 +353,26 @@ export class AgentHost implements ExecutionGateway {
 
     const binding = this.config.resolveBinding(ref, spec.tools.bindingId) ?? spec.tools
     const services = this.servicesFor(ref, binding)
+    const turnTimeoutSignal = AbortSignal.any([AbortSignal.timeout(spec.budget.maxTurnMs), this.shutdownAbort.signal])
     try {
-      const session = await adapter.open({ ref, runtime, workspace: spec.workspace, spec }, services, AbortSignal.timeout(spec.budget.maxTurnMs))
-      this.sessions.set(ref.attemptId, { session, adapter, ref, spec, runtime })
-      // Submit initialTurn exactly once after open succeeds (assuming cancel didn't race while opening).
-      if (!this.config.ledger.isCurrentAttempt(ref)) {
-        await session.cancel('Superseded while opening', new Date(Date.now() + 5000).toISOString())
+      const session = await adapter.open({ ref, runtime, workspace: spec.workspace, spec }, services, turnTimeoutSignal)
+      if (this.closed || !this.config.ledger.isCurrentAttempt(ref)) {
+        const stopReason = this.closed ? 'dsh-superagent stopped' : 'Superseded while opening'
+        const cancelledObs = await session.cancel(stopReason, new Date(Date.now() + 5000).toISOString()).catch(() => undefined)
+        await session.close().catch(() => {})
+        if (!this.closed) {
+          const obsNow: AttemptObservation = cancelledObs ?? {
+            ...obs,
+            state: 'terminal',
+            ownedWork: 'confirmed-stopped',
+            exit: { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: stopReason, phase: 'stop', retryable: false } },
+          }
+          this.config.ledger.updateAttemptObservation(ref.attemptId, { ...obsNow, state: 'terminal' })
+          this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: { ...obsNow, state: 'terminal' } })
+        }
         return
       }
+      this.sessions.set(ref.attemptId, { session, adapter, ref, spec, runtime })
       const userText = extractTurnInputText(initialTurn.inputs, spec.brief.assignment)
       if (userText) {
         this.config.ledger.appendEvent(ref, randomUUID(), {
@@ -347,12 +382,14 @@ export class AgentHost implements ExecutionGateway {
           inputIds: initialTurn.inputs.map(i => i.id),
         })
       }
-      const inputReceipt = await session.submit(initialTurn, AbortSignal.timeout(spec.budget.maxTurnMs))
+      const inputReceipt = await session.submit(initialTurn, turnTimeoutSignal)
+      if (this.closed) return
       for (const input of initialTurn.inputs) {
         this.config.ledger.recordInput(ref.scope.ticketId, input.id, input.ticketSeq, initialTurn.id, inputReceipt.evidence, inputReceipt.nativeMessageIds?.[0])
       }
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'input.evidence', receipt: inputReceipt })
     } catch (error) {
+      if (this.closed) return
       const err: ExecutionError = { code: 'START_FAILED', message: error instanceof Error ? error.message : String(error), phase: 'start', retryable: true }
       const failedObs: AttemptObservation = { ...obs, state: 'terminal', ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: err } }
       this.config.ledger.updateAttemptObservation(ref.attemptId, failedObs)
@@ -367,8 +404,9 @@ export class AgentHost implements ExecutionGateway {
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'warning', error })
       return
     }
-    if (turnHasImageInputs(turn) && active.spec.negotiated.images.length === 0) {
-      throw new Error(`Provider "${active.spec.target.providerId}" does not support image attachments in turn ${turn.id}.`)
+    const imgCheck = validateTurnImages(turn.inputs, active.spec.negotiated, active.spec.target.providerId, turn.id)
+    if (!imgCheck.ok) {
+      throw new Error(imgCheck.error.message)
     }
     const userText = extractTurnInputText(turn.inputs)
     if (userText) {
@@ -602,6 +640,8 @@ export class AgentHost implements ExecutionGateway {
 
   async shutdown(): Promise<void> {
     this.closed = true
+    this.shutdownAbort.abort()
+    await Promise.allSettled([...this.inFlightRecoveries])
     const entries = [...this.sessions.entries()]
     await Promise.allSettled(entries.map(async ([attemptId, entry]) => {
       this.config.toolService.revokeAttempt(attemptId)

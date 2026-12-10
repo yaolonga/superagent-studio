@@ -12,7 +12,7 @@ import { agentVariables, withoutDirectory, workerBin } from '../../../infra/envi
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
 import { execCliCommand, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
-import { formatCliExitFailure, formatExternalAgentTurnPrompt } from '../shared/turn-prompt.ts'
+import { extractTurnImagePaths, formatCliExitFailure, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
 import type {
   AgentAdapter,
   AgentHostServices,
@@ -259,7 +259,10 @@ export class ClaudeAdapter implements AgentAdapter {
         const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn)
         firstTurn = false
 
-        const imagePaths = turn.inputs.flatMap(input => input.content.flatMap(block => block.kind === 'image' ? [block.path] : [])).slice(0, 5)
+        const imagePaths = extractTurnImagePaths(turn.inputs)
+        if (imagePaths.length > MAX_TURN_IMAGES) {
+          throw new Error(`Claude turn ${turn.id} exceeds maximum of ${MAX_TURN_IMAGES} images (got ${imagePaths.length}).`)
+        }
         const imageBlocks = imagePaths.map(filePath => {
           if (!existsSync(filePath)) {
             throw new Error(`Image attachment does not exist for Claude Code: ${filePath}`)

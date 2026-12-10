@@ -10,6 +10,7 @@ import { agentVariables, withoutDirectory, workerBin } from '../../../infra/envi
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
 import { execCliCommand, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
+import { extractTurnImagePaths, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
 import type {
   AgentAdapter,
   AgentHostServices,
@@ -109,7 +110,7 @@ function buildCodexExecArgs(options: {
   const nonInteractivePolicy = ['-c', `approval_policy=${tomlString('never')}`]
   const effortFlag = reasoningEffort ? ['-c', `model_reasoning_effort=${tomlString(reasoningEffort)}`] : []
   const modelFlag = model ? ['-m', model] : []
-  const imageFlags = images.slice(0, 5).flatMap(file => ['-i', file])
+  const imageFlags = images.flatMap(file => ['-i', file])
   if (resumeUuid) {
     // `codex exec resume` has no `-s` flag, so enforce sandbox via `-c sandbox_mode=...`.
     return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, resumeUuid, '-']
@@ -236,7 +237,10 @@ export class CodexAdapter implements AgentAdapter {
 
         const promptText = formatTurnPrompt(openSpec.spec, turn, firstTurn)
         firstTurn = false
-        const images = [...new Set(turn.inputs.flatMap(i => i.content.flatMap(c => c.kind === 'image' && c.path ? [c.path] : [])))]
+        const images = extractTurnImagePaths(turn.inputs)
+        if (images.length > MAX_TURN_IMAGES) {
+          throw new Error(`Codex turn ${turn.id} exceeds maximum of ${MAX_TURN_IMAGES} images (got ${images.length}).`)
+        }
 
         const args = buildCodexExecArgs({
           directory: openSpec.workspace.directory,

@@ -20,6 +20,7 @@ import { withWorkspaceLock } from './cleanup.ts'
 import { ExecutionLedgerStore } from './ledger.ts'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
 import { DefaultTargetResolver, canonicalDigest, type ResolvedTargetPlan, type TargetResolver } from './target-resolver.ts'
+import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
 import { buildInitialHostedTurnInputs, buildPromptContextUpdate, formatHostedInputs } from './hosted/inputs.ts'
 import { createHostedReaders, readAttemptTranscriptPage } from './hosted/transcript-reader.ts'
 import { HostedAttemptWatcher, settleHostedOutcome, syncObservedInputsRead } from './hosted/watcher.ts'
@@ -172,6 +173,31 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       .find(a => a.observation.ownedWork === 'unknown')
   }
 
+  private activeWorkspaceAttempt(ticketId: string) {
+    return this.host.store.execution.listAttemptsForTicket(ticketId)
+      .find(a => a.observation.state === 'starting' || a.observation.state === 'running' || a.observation.state === 'stopping')
+  }
+
+  private syncRecoveredActiveAttempt(ticketId: string, assignmentId: string, attempt: AttemptRef): void {
+    const ticket = this.host.store.tickets.get(ticketId)
+    const asg = ticket?.assignments.find(a => a.id === assignmentId)
+    if (ticket && asg?.state === 'pending') {
+      this.host.engine.assignmentStarted(ticketId, assignmentId)
+      const events = this.host.store.execution.readAllEvents(attempt)
+      const userInputIds = events.flatMap(e => e.payload.kind === 'user.input' ? e.payload.inputIds : [])
+        .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      const candidateIds = userInputIds.length
+        ? userInputIds
+        : ticket.inputs.filter(i => ticket.undelivered.includes(i.id)).map(i => i.id)
+      const deliveredIds = candidateIds.filter(id => ticket.undelivered.includes(id))
+      if (deliveredIds.length) {
+        this.host.engine.inputsDelivered(ticketId, assignmentId, deliveredIds)
+      }
+    }
+    this.runningTickets.add(ticketId)
+    this.startWatcher(attempt, assignmentId, 0)
+  }
+
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
     this.watcher.clearAssignmentRetry(assignment.id)
     this.watcher.clearTicketRetryDiagnostic(ticket.id)
@@ -267,8 +293,29 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const assignment = runningAssignment(currentTicket)
       if (!assignment) {
         const latest = latestAssignment(currentTicket)
-        if (latest?.state === 'pending' && this.host.store.execution.getRunByAssignment(latest.id)) {
-          if (!this.unconfirmedWorkspaceAttempt(currentTicket.id)) this.start(currentTicket, latest)
+        const pendingRun = latest ? this.host.store.execution.getRunByAssignment(latest.id) : undefined
+        if (latest?.state === 'pending' && pendingRun) {
+          const activeAttempt = (pendingRun.currentAttemptId ? this.host.store.execution.getAttempt(pendingRun.currentAttemptId) : undefined)
+            ?? this.activeWorkspaceAttempt(currentTicket.id)
+          if (activeAttempt) {
+            void this.host.gateway.reconcile(activeAttempt).then(rec => {
+              if (this.host.closing()) return
+              if (rec.disposition === 'still-running') {
+                this.syncRecoveredActiveAttempt(currentTicket.id, latest.id, activeAttempt)
+                return
+              }
+              if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
+                this.host.engine.report(currentTicket.id, {
+                  state: 'failed',
+                  summary: 'Hosted worker process was orphaned across host restart (ownedWork: unknown); workspace is locked against concurrent writers.',
+                })
+                return
+              }
+              if (!this.unconfirmedWorkspaceAttempt(currentTicket.id)) this.start(currentTicket, latest)
+            }).catch(() => {})
+          } else if (!this.unconfirmedWorkspaceAttempt(currentTicket.id)) {
+            this.start(currentTicket, latest)
+          }
         }
         continue
       }
@@ -482,6 +529,29 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       })
       return
     }
+    const existingActive = this.activeWorkspaceAttempt(ticketId)
+    if (existingActive) {
+      const rec = await this.host.gateway.reconcile(existingActive)
+      if (this.host.closing()) return
+      if (rec.disposition === 'still-running') {
+        if (existingActive.scope.assignmentId === assignmentId) {
+          this.syncRecoveredActiveAttempt(ticketId, assignmentId, existingActive)
+        } else {
+          this.host.engine.report(ticketId, {
+            state: 'failed',
+            summary: `Active attempt ${existingActive.attemptId} is still running in workspace; refusing concurrent workspace writer.`,
+          })
+        }
+        return
+      }
+      if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
+        this.host.engine.report(ticketId, {
+          state: 'failed',
+          summary: `Previous attempt ${existingActive.attemptId} is orphaned with unconfirmed stop status; refusing concurrent workspace launch.`,
+        })
+        return
+      }
+    }
 
     const fromPerson = ticket.inputs.some(i => i.kind === 'text' || (i.kind === 'trigger' && i.human && !i.context))
     this.host.slots.reserve(ticketId, fromPerson ? 'person' : 'launch')
@@ -603,11 +673,12 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         inputs: turnInputs,
         providedThroughSeq: turnInputs.at(-1)?.ticketSeq ?? 0,
       }
-      if (turnInputs.some(i => i.content.some(c => c.kind === 'image')) && plan.negotiated.images.length === 0) {
+      const imgCheck = validateTurnImages(initialTurn.inputs, plan.negotiated, plan.target.providerId, initialTurn.id)
+      if (!imgCheck.ok) {
         this.runningTickets.delete(ticketId)
         this.host.engine.report(ticketId, {
           state: 'failed',
-          summary: `Provider "${plan.target.providerId}" does not support image attachments; cannot deliver image inputs in ticket ${ticketId}.`,
+          summary: imgCheck.error.message,
         })
         return
       }
@@ -680,12 +751,15 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     try {
       const turnInputs = await formatHostedInputs(this.host, ticket, pending)
       if (this.host.closing()) return
-      if (turnInputs.some(i => i.content.some(c => c.kind === 'image')) && attempt.startSpec && attempt.startSpec.negotiated.images.length === 0) {
+      const imgCheck = attempt.startSpec
+        ? validateTurnImages(turnInputs, attempt.startSpec.negotiated, attempt.startSpec.target.providerId, 'next-turn')
+        : { ok: true as const, imagePaths: [] }
+      if (!imgCheck.ok) {
         this.runningTickets.delete(ticketId)
         this.host.engine.deliveryFailed(
           ticketId,
           assignment.id,
-          `Provider "${attempt.startSpec.target.providerId}" does not support image attachments; cannot deliver follow-up images.`,
+          imgCheck.error.message,
         )
         return
       }

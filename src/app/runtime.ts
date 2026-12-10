@@ -13,7 +13,7 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lockSync } from 'proper-lockfile'
-import { Engine, key, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
+import { Engine, key, latestAssignment, liveTicket, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '../core/index.ts'
 import { allowedSender, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { dingtalkSettings } from '../sources/dingtalk/index.ts'
@@ -25,6 +25,7 @@ import { WorktreeCleaner } from '../execution/application/cleanup.ts'
 import { ExecutionService } from '../execution/application/execution-service.ts'
 import { HostedAgentDriver } from '../execution/application/hosted-driver.ts'
 import { WorkerSlots } from '../execution/application/slots.ts'
+import { DefaultTargetResolver } from '../execution/application/target-resolver.ts'
 import { EmbeddedDshDriver } from '../execution/builtin-dsh/driver.ts'
 import { createDshWorkerPolicy } from '../execution/builtin-dsh/worker-sessions.ts'
 import { DefaultAgentRegistry } from '../execution/agent-host/agent-registry.ts'
@@ -105,6 +106,7 @@ export class Runtime extends Service implements SourceHost {
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
   private quiet = 0
+  private recovering?: Promise<void>
   private cachedCodexRuntime?: CodexRuntimeStatus
   private codexProbeInFlight?: Promise<CodexRuntimeStatus>
   private cachedClaudeRuntime?: ClaudeRuntimeStatus
@@ -208,11 +210,53 @@ export class Runtime extends Service implements SourceHost {
       for (const provider of localProviders.list()) {
         agentRegistry.register(provider.createAdapter(adapterHost))
       }
+      const targetChecker = new DefaultTargetResolver({ registry: agentRegistry })
       const agentHost = new AgentHost({
         ledger: store.execution,
         registry: agentRegistry,
         toolService: controlToolService,
         verifyConfigRevision: true,
+        canRecoverCommand: cmd => {
+          if (cmd.kind === 'cancel') return { ok: true }
+          if (this.closing()) return { ok: false, code: 'HOST_CLOSING', reason: 'Execution command recovery aborted because host is stopping' }
+          if (this.paused()) return { ok: false, code: 'PROFILE_PAUSED', reason: 'Execution command recovery deferred while Profile is paused' }
+          const ticket = store.tickets.get(cmd.ref.scope.ticketId)
+          if (!ticket || !liveTicket(ticket)) {
+            return { ok: false, code: 'TICKET_NOT_LIVE', reason: `Ticket ${cmd.ref.scope.ticketId} is no longer live` }
+          }
+          const latestAsg = latestAssignment(ticket)
+          if (!latestAsg || latestAsg.id !== cmd.ref.scope.assignmentId || (latestAsg.state !== 'pending' && latestAsg.state !== 'running')) {
+            return { ok: false, code: 'ASSIGNMENT_INVALID', reason: `Assignment ${cmd.ref.scope.assignmentId} is no longer active` }
+          }
+          const origin = store.triggers.get(ticket.origin.triggerId)
+          if (!executionMatchesDeployment(ticket, origin, deploymentOf())) {
+            return { ok: false, code: 'ORIGIN_MISMATCH', reason: 'Ticket repository is unknown or differs from this Profile' }
+          }
+          const currentPolicy = settingsPolicy(store.settings(), sources)
+          if (!currentPolicy.revalidate(ticket.mandate)) {
+            return { ok: false, code: 'MANDATE_INVALID', reason: 'Ticket mandate is no longer authorized by current Policy' }
+          }
+          if (cmd.kind === 'start') {
+            const planCheck = targetChecker.resolve({
+              settings: store.settings(),
+              ticket,
+              promptRevision: cmd.spec.brief.prompt.revision,
+              promptDigest: cmd.spec.brief.prompt.digest,
+              skillsDigest: '',
+              priorTarget: cmd.spec.target,
+            })
+            if (!planCheck.ok) {
+              return { ok: false, code: planCheck.error.code, reason: planCheck.error.message }
+            }
+            if (planCheck.plan.requirements.allowInternalSubagents !== cmd.spec.requirements.allowInternalSubagents) {
+              return { ok: false, code: 'POLICY_CHANGED', reason: 'Executor subagent policy changed before command recovery' }
+            }
+            if (planCheck.plan.target.configRevision !== cmd.spec.target.configRevision) {
+              return { ok: false, code: 'CONFIG_MISMATCH', reason: 'Executor runtime settings changed before command recovery' }
+            }
+          }
+          return { ok: true }
+        },
         resolveRuntime: (runtimeId, spec) => localProviders.resolveRuntime(spec.target.providerId, runtimeId, store.settings(), {
           stateDir: machine.stateDir,
           cachedBinaryPath: providerId => {
@@ -375,7 +419,11 @@ export class Runtime extends Service implements SourceHost {
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
-    await this.executor.recover()
+    const recovery = this.executor.recover().finally(() => {
+      if (this.recovering === recovery) this.recovering = undefined
+    })
+    this.recovering = recovery
+    await recovery
     if (this.closing()) return
     this.executor.resume()
     this.passes.start()
@@ -400,7 +448,7 @@ export class Runtime extends Service implements SourceHost {
       this.assessor.stop()
       const masterAgent = this.ctx.agents.get(this.masterId as SessionId)
       masterAgent?.cancel({ kind: 'user' }, { keepInbox: true })
-      await Promise.allSettled([passes, this.effects.drain(), this.executor.cancelWorkers(), ...masterAgent ? [masterAgent.whenIdle()] : []])
+      await Promise.allSettled([passes, this.recovering ?? Promise.resolve(), this.effects.drain(), this.executor.cancelWorkers(), ...masterAgent ? [masterAgent.whenIdle()] : []])
       // The workers' jobs and subagents stop too: their ends would start worker turns without the tool limits released below.
       await this.executor.shutdown()
       this.executor.dispose()

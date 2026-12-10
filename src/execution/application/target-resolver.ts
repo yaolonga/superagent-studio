@@ -3,10 +3,10 @@
  * resolves configured hosted execution targets, checks compatibility against declared
  * `ExecutionCapabilities`, and computes deterministic config digests across run/start/runtime.
  */
-import { createHash } from 'node:crypto'
 import type { Ticket } from '../../core/index.ts'
 import type { Settings } from '../../policy.ts'
 import { defaultLocalProviderCatalog } from '../providers/registry.ts'
+import { canonicalDigest, canonicalizeJson } from '../providers/shared/canonical-digest.ts'
 import type {
   AgentProvider,
   AgentRegistry,
@@ -20,22 +20,7 @@ import type {
   Placement,
 } from '../contracts/hosted.ts'
 
-export function canonicalizeJson(value: unknown): unknown {
-  if (Array.isArray(value)) return value.map(canonicalizeJson)
-  if (value && typeof value === 'object') {
-    const out: Record<string, unknown> = {}
-    for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-      const v = (value as Record<string, unknown>)[key]
-      if (v !== undefined) out[key] = canonicalizeJson(v)
-    }
-    return out
-  }
-  return value
-}
-
-export function canonicalDigest(value: unknown): Digest {
-  return createHash('sha256').update(JSON.stringify(canonicalizeJson(value ?? null))).digest('hex')
-}
+export { canonicalDigest, canonicalizeJson }
 
 export type CapabilityNegotiationResult =
   | { ok: true; negotiated: ExecutionCapabilities }

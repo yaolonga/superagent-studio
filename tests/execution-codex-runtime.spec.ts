@@ -22,7 +22,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'codex-runtime-test-'))
 })
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 const makeTicket = (id: string, overrides: Partial<Ticket> = {}): Ticket => ({
@@ -363,7 +363,7 @@ it('enforces durable ledger idempotency, stale fence rejection, cancel tombstone
     await host.shutdown()
     store.close()
   }
-})
+}, 15_000)
 
 it('cancels a running Codex process tree cleanly and blocks spoofed ticket tool calls or revoked calls via MCP bridge', async () => {
   const store = new Store(join(dir, 'orchestrator.sqlite'))

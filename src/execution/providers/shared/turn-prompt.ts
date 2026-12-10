@@ -1,5 +1,46 @@
-/** Shared headless agent prompt formatting and exit diagnostic helpers. */
-import type { AgentOpenSpec, ExecutionTurn } from '../../contracts/hosted.ts'
+/** Shared headless agent prompt formatting, image validation, and exit diagnostic helpers. */
+import type { AgentOpenSpec, ExecutionCapabilities, ExecutionError, ExecutionInput, ExecutionTurn } from '../../contracts/hosted.ts'
+
+export const MAX_TURN_IMAGES = 5
+
+/** Returns deduplicated local image attachment paths across a turn's inputs in order. */
+export function extractTurnImagePaths(inputs: readonly ExecutionInput[]): string[] {
+  return [...new Set(inputs.flatMap(input => input.content.flatMap(block => block.kind === 'image' && block.path ? [block.path] : [])))]
+}
+
+/** Validates image capability support and per-turn image count limits before invoking an adapter or spawning a CLI (`R12`, `R21`). */
+export function validateTurnImages(
+  inputs: readonly ExecutionInput[],
+  capabilities: ExecutionCapabilities,
+  providerId: string,
+  turnId: string,
+): { ok: true; imagePaths: string[] } | { ok: false; error: ExecutionError } {
+  const imagePaths = extractTurnImagePaths(inputs)
+  if (imagePaths.length === 0) return { ok: true, imagePaths }
+  if (capabilities.images.length === 0) {
+    return {
+      ok: false,
+      error: {
+        code: 'UNSUPPORTED_INPUT_IMAGES',
+        message: `Provider "${providerId}" does not support image attachments in turn ${turnId}.`,
+        phase: 'input',
+        retryable: false,
+      },
+    }
+  }
+  if (imagePaths.length > MAX_TURN_IMAGES) {
+    return {
+      ok: false,
+      error: {
+        code: 'IMAGE_LIMIT_EXCEEDED',
+        message: `Turn ${turnId} contains ${imagePaths.length} images, exceeding the maximum of ${MAX_TURN_IMAGES} supported per turn for provider "${providerId}".`,
+        phase: 'input',
+        retryable: false,
+      },
+    }
+  }
+  return { ok: true, imagePaths }
+}
 
 export function formatExternalAgentTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, includeBrief: boolean): string {
   const parts: string[] = []

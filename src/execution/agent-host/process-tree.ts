@@ -1,16 +1,182 @@
 /**
  * Cross-platform process-tree supervision: owns a detached process group on POSIX
- * and uses `taskkill /T /F` on Windows so grandchild processes never survive turn completion or cancellation.
+ * and uses a Win32 Job Object supervisor (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`) on Windows
+ * so detached or no-stdio grandchild processes cannot outlive turn completion or cancellation (`R15`, `R20`).
  */
-import { execFile, spawn, type ChildProcess } from 'node:child_process'
+import { execFile, execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { promisify } from 'node:util'
 
 const execFileAsync = promisify(execFile)
+
+function quoteWinCrtArg(arg: string): string {
+  if (!arg) return '""'
+  const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
+  return `"${escaped}"`
+}
 
 function quoteWinCmdArg(arg: string): string {
   if (!arg) return '""'
   const escaped = arg.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1')
   return `"${escaped.replace(/%/g, '^%')}"`
+}
+
+const WIN_JOB_RUNNER_CS = `
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+
+/** Win32 Job Object runner ensuring child and detached descendants terminate with parent or job handle close. */
+class DshWinJobRunner {
+  [StructLayout(LayoutKind.Sequential)]
+  struct STARTUPINFO {
+    public int cb; public IntPtr lpReserved; public IntPtr lpDesktop; public IntPtr lpTitle;
+    public int dwX; public int dwY; public int dwXSize; public int dwYSize;
+    public int dwXCountChars; public int dwYCountChars; public int dwFillAttribute;
+    public int dwFlags; public short wShowWindow; public short cbReserved2;
+    public IntPtr lpReserved2; public IntPtr hStdInput; public IntPtr hStdOutput; public IntPtr hStdError;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct PROCESS_INFORMATION {
+    public IntPtr hProcess; public IntPtr hThread; public int dwProcessId; public int dwThreadId;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+    public long PerProcessUserTimeLimit; public long PerJobUserTimeLimit;
+    public uint LimitFlags; public UIntPtr MinimumWorkingSetSize; public UIntPtr MaximumWorkingSetSize;
+    public uint ActiveProcessLimit; public UIntPtr Affinity; public uint PriorityClass; public uint SchedulingClass;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct IO_COUNTERS {
+    public ulong ReadOperationCount; public ulong WriteOperationCount; public ulong OtherOperationCount;
+    public ulong ReadTransferCount; public ulong WriteTransferCount; public ulong OtherTransferCount;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+    public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+    public IO_COUNTERS IoInfo;
+    public UIntPtr ProcessMemoryLimit; public UIntPtr JobMemoryLimit;
+    public UIntPtr PeakProcessMemoryUsed; public UIntPtr PeakJobMemoryUsed;
+  }
+  [StructLayout(LayoutKind.Sequential)]
+  struct JOBOBJECT_BASIC_ACCOUNTING_INFORMATION {
+    public long TotalUserTime; public long TotalKernelTime;
+    public long ThisPeriodTotalUserTime; public long ThisPeriodTotalKernelTime;
+    public uint TotalPageFaultCount; public uint TotalProcesses;
+    public uint ActiveProcesses; public uint TotalTerminatedProcesses;
+  }
+
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern IntPtr CreateJobObjectW(IntPtr lpJobAttributes, string lpName);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, ref JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, int cbInfo);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool QueryInformationJobObject(IntPtr hJob, int infoClass, out JOBOBJECT_BASIC_ACCOUNTING_INFORMATION info, int cbInfo, out int returnLength);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  static extern bool CreateProcessW(string app, string cmdLine, IntPtr procAttr, IntPtr threadAttr, bool inherit, uint flags, IntPtr env, string cwd, ref STARTUPINFO si, out PROCESS_INFORMATION pi);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint ResumeThread(IntPtr hThread);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern uint WaitForSingleObject(IntPtr hHandle, uint ms);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool GetExitCodeProcess(IntPtr hProcess, out uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool TerminateJobObject(IntPtr hJob, uint exitCode);
+  [DllImport("kernel32.dll", SetLastError = true)]
+  static extern bool CloseHandle(IntPtr hObject);
+
+  static int Main() {
+    string cmdLine = Environment.GetEnvironmentVariable("DSH_WIN_JOB_CMDLINE");
+    if (string.IsNullOrEmpty(cmdLine)) return 199;
+    Environment.SetEnvironmentVariable("DSH_WIN_JOB_CMDLINE", null);
+    IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
+    if (job == IntPtr.Zero) return 198;
+    var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+    info.BasicLimitInformation.LimitFlags = 0x2000; // JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+    if (!SetInformationJobObject(job, 9, ref info, Marshal.SizeOf(info))) {
+      CloseHandle(job);
+      return 198;
+    }
+
+    var si = new STARTUPINFO();
+    si.cb = Marshal.SizeOf(si);
+    PROCESS_INFORMATION pi;
+    const uint CREATE_SUSPENDED = 0x00000004;
+    if (!CreateProcessW(null, cmdLine, IntPtr.Zero, IntPtr.Zero, true, CREATE_SUSPENDED, IntPtr.Zero, null, ref si, out pi)) {
+      int err = Marshal.GetLastWin32Error();
+      Console.Error.WriteLine("CreateProcessW failed: " + err);
+      CloseHandle(job);
+      return 197;
+    }
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+      TerminateJobObject(job, 1);
+      CloseHandle(pi.hThread);
+      CloseHandle(pi.hProcess);
+      CloseHandle(job);
+      return 196;
+    }
+    ResumeThread(pi.hThread);
+    WaitForSingleObject(pi.hProcess, 0xFFFFFFFF);
+    uint code = 1;
+    GetExitCodeProcess(pi.hProcess, out code);
+    TerminateJobObject(job, code);
+    var acct = new JOBOBJECT_BASIC_ACCOUNTING_INFORMATION();
+    int retLen;
+    for (int i = 0; i < 100; i++) {
+      if (!QueryInformationJobObject(job, 1, out acct, Marshal.SizeOf(acct), out retLen) || acct.ActiveProcesses == 0) break;
+      Thread.Sleep(10);
+    }
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(job);
+    return (int)code;
+  }
+}
+`
+
+let cachedWinJobExe: string | null | undefined
+function getWinJobSupervisorExe(): string | null {
+  if (process.platform !== 'win32') return null
+  if (process.env.DSH_DISABLE_WIN_JOB === '1') return null
+  if (cachedWinJobExe !== undefined) return cachedWinJobExe
+  const cacheDir = join(tmpdir(), 'dsh-superagent-win-job')
+  const targetExe = join(cacheDir, 'dsh-win-job-v1.exe')
+  if (existsSync(targetExe)) {
+    cachedWinJobExe = targetExe
+    return targetExe
+  }
+  const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
+  if (!existsSync(csc)) {
+    cachedWinJobExe = null
+    return null
+  }
+  const suffix = `${process.pid}-${randomUUID().slice(0, 8)}`
+  const csPath = join(cacheDir, `job-${suffix}.cs`)
+  const tmpExe = join(cacheDir, `job-${suffix}.exe`)
+  try {
+    mkdirSync(cacheDir, { recursive: true })
+    writeFileSync(csPath, WIN_JOB_RUNNER_CS, 'utf8')
+    execFileSync(csc, ['/nologo', '/optimize+', `/out:${tmpExe}`, csPath], { windowsHide: true, timeout: 15_000 })
+    if (!existsSync(targetExe)) {
+      try { renameSync(tmpExe, targetExe) } catch {}
+    }
+    if (existsSync(targetExe)) {
+      cachedWinJobExe = targetExe
+      return targetExe
+    }
+  } catch {
+    // Fall back safely: callers return `ownedWork: 'unknown'` when Windows Job tracking is unavailable.
+  } finally {
+    try { rmSync(csPath, { force: true }) } catch {}
+    try { rmSync(tmpExe, { force: true }) } catch {}
+  }
+  cachedWinJobExe = null
+  return null
 }
 
 /** Resolves native binaries and Windows `.cmd`/`.bat` shims with lossless argument forwarding. */
@@ -91,12 +257,24 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
   const isWin = process.platform === 'win32'
   const cleanEnv = Object.fromEntries(Object.entries(options.env).filter((entry): entry is [string, string] => entry[1] !== undefined))
   const resolved = resolveCliSpawn(options.command, options.args)
-  const child = spawn(resolved.command, resolved.args, {
+  const winJobExe = isWin ? getWinJobSupervisorExe() : null
+  const jobSupervised = Boolean(winJobExe)
+  const spawnCmd = winJobExe ?? resolved.command
+  const spawnArgs = winJobExe ? [] : resolved.args
+  const spawnEnv = winJobExe
+    ? {
+        ...cleanEnv,
+        DSH_WIN_JOB_CMDLINE: resolved.windowsVerbatimArguments
+          ? `${quoteWinCrtArg(resolved.command)} /d /s /c ${resolved.args[3]}`
+          : [resolved.command, ...resolved.args].map(quoteWinCrtArg).join(' '),
+      }
+    : cleanEnv
+  const child = spawn(spawnCmd, spawnArgs, {
     cwd: options.cwd,
-    env: cleanEnv,
+    env: spawnEnv,
     detached: !isWin,
     windowsHide: true,
-    ...(resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
+    ...(!winJobExe && resolved.windowsVerbatimArguments ? { windowsVerbatimArguments: true } : {}),
     stdio: ['pipe', 'pipe', 'pipe'],
   })
 
@@ -116,7 +294,7 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
       }
       closed = true
       if (forcedClose) forcedPipeDestroy = true
-      if (!forcedClose && (isWin || (child.pid && !isGroupAlive(child.pid)))) {
+      if (!forcedClose && ((!isWin && child.pid && !isGroupAlive(child.pid)) || (isWin && jobSupervised && code !== null))) {
         groupReaped = true
       }
       if (settled) return
@@ -153,16 +331,9 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
 
     if (closed) {
       if (isWin) {
-        if (!forcedPipeDestroy) {
-          groupReaped = true
-          return 'confirmed-stopped'
-        }
-        // A descendant kept stdio pipes open after parent exited on Windows; try `taskkill /T /F`
-        // and confirm only if it actually located/terminated the tree rather than hitting an already-gone PID.
-        const killed = await execFileAsync('taskkill', ['/PID', String(pid), '/T', '/F'], { windowsHide: true, timeout: 5000 })
-          .then(() => true)
-          .catch(() => false)
-        if (killed) {
+        // Without an active Win32 Job Object supervisor, parent exit (`close`) does NOT prove detached
+        // descendants stopped — return `'unknown'` unless forced `taskkill` actually reaped a live tree.
+        if (jobSupervised && !forcedPipeDestroy) {
           groupReaped = true
           return 'confirmed-stopped'
         }
@@ -209,7 +380,7 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
         t.unref?.()
       }),
     ])
-    if ((graceDone || closed) && (!forcedPipeDestroy || taskkillOk) && (isWin || !isGroupAlive(pid))) {
+    if ((graceDone || closed) && (!isWin || (jobSupervised && !forcedPipeDestroy)) && (isWin || !isGroupAlive(pid))) {
       groupReaped = true
       return 'confirmed-stopped'
     }
@@ -234,7 +405,7 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
       }),
     ])
     if (isWin) {
-      if ((forced || closed) && (!forcedPipeDestroy || taskkillOk)) {
+      if ((forced || closed) && jobSupervised && !forcedPipeDestroy) {
         groupReaped = true
         return 'confirmed-stopped'
       }

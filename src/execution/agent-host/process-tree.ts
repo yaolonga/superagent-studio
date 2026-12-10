@@ -185,7 +185,8 @@ export function resolveCliSpawn(command: string, args: readonly string[]): {
   args: string[]
   windowsVerbatimArguments?: boolean
 } {
-  if (process.platform === 'win32' && /\.(cmd|bat)$/i.test(command.trim())) {
+  const trimmed = command.trim()
+  if (process.platform === 'win32' && (/\.(cmd|bat)$/i.test(trimmed) || !/\.[a-z0-9]+$/i.test(trimmed))) {
     const line = `"${quoteWinCmdArg(command)} ${args.map(quoteWinCmdArg).join(' ')}"`.trim()
     return {
       command: process.env.ComSpec || 'cmd.exe',

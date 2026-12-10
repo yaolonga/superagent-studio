@@ -149,6 +149,8 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
   registry.register(codexAdapter)
   registry.register(claudeAdapter)
 
+  const discoveredBinaries = new Map<string, string>()
+
   const resolveRuntime = (runtimeId: string, spec: { target: { providerId: string } }): AgentRuntime | undefined => {
     if (spec.target.providerId === 'codex') {
       return {
@@ -156,7 +158,7 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
         nodeId: config.nodeId,
         providerId: 'codex',
         connection: 'exec-jsonl',
-        installationRef: 'codex',
+        installationRef: discoveredBinaries.get('codex') ?? 'codex',
         configRevision: 'remote-default',
         options: {},
       }
@@ -167,7 +169,7 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
         nodeId: config.nodeId,
         providerId: 'claude-code',
         connection: 'exec-jsonl',
-        installationRef: 'claude',
+        installationRef: discoveredBinaries.get('claude-code') ?? 'claude',
         configRevision: 'remote-default',
         options: {},
       }
@@ -225,6 +227,7 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
     ])
     const snapshots: RemoteProviderSnapshot[] = []
     if (codex.state === 'available' && codex.binaryPath) {
+      discoveredBinaries.set('codex', codex.binaryPath)
       const rt = resolveRuntime('codex-default', { target: { providerId: 'codex' } })!
       const probe = await codexAdapter.probe({ ...rt, installationRef: codex.binaryPath }, new AbortController().signal)
       snapshots.push({
@@ -239,6 +242,7 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
       })
     }
     if (claude.state === 'available' && claude.binaryPath) {
+      discoveredBinaries.set('claude-code', claude.binaryPath)
       const rt = resolveRuntime('claude-default', { target: { providerId: 'claude-code' } })!
       const probe = await claudeAdapter.probe({ ...rt, installationRef: claude.binaryPath }, new AbortController().signal)
       snapshots.push({

@@ -4,7 +4,7 @@
  */
 import { accessSync, constants, existsSync, readdirSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { delimiter, dirname, join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { workerBin } from '../../../infra/environment.ts'
 
 export type CliRuntimeSource = 'env-override' | 'system-path' | 'default-install' | 'none'
@@ -75,13 +75,14 @@ export function resolveCliCandidates(options: {
   }
 
   const shimDir = resolve(workerBin(options.stateDir))
+  const pathDelim = platform === 'win32' ? ';' : ':'
   const pathEnv = env.PATH ?? ''
-  for (const dir of pathEnv.split(delimiter)) {
+  for (const dir of pathEnv.split(pathDelim)) {
     const trimmed = dir.trim()
     if (!trimmed) continue
     const resolvedDir = resolve(trimmed)
     if (resolvedDir === shimDir) continue
-    if (platform === 'linux' && resolvedDir.startsWith('/mnt/')) continue
+    if (platform === 'linux' && (trimmed.startsWith('/mnt/') || resolvedDir.startsWith('/mnt/'))) continue
     for (const binName of binNames) {
       const candidate = join(trimmed, binName)
       if (isExecutableFile(candidate, platform)) pushUnique('system-path', candidate)

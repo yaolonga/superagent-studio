@@ -485,6 +485,8 @@ const TEXT = {
   blockedCommandsNone: ['以空格分隔；没有', 'Separated by spaces; none'],
   reviewGate: ['总管前置验收（Review Gate）', 'Orchestrator review gate'],
   reviewGateHint: ['开启后，执行器报就绪时会先停在待验收状态，需总管或人工验收通过后才结单或对外回复。', 'When enabled, ready reports pause for orchestrator or manual review before completing or replying.'],
+  allowInternalSubagents: ['允许内部子代理（Subagent）', 'Allow internal subagents'],
+  allowInternalSubagentsHint: ['默认开启。关闭后将禁止 Claude Code 调用内部子代理，且拒绝无法受控限制子代理的执行器。', 'Enabled by default. Disabling denies internal subagent spawning in Claude Code and rejects uncontrolled providers.'],
   watchdogMinutes: ['Watchdog 巡检间隔（分钟）', 'Watchdog patrol interval (minutes)'],
   watchdogMinutesHint: ['定期检查卡死工单、超时待验收和长期未答的提问；签名无变化不唤醒总管。填 0 关闭。', 'Checks for stalled workers, overdue reviews, and unanswered questions; silent when unchanged. 0 disables.'],
   worktreeTtlDays: ['已结单工作区保留天数', 'Ended worktree retention (days)'],

@@ -7,7 +7,7 @@ import { Later, type Effects } from '../../../app/effects.ts'
 import { resultRelay } from '../../../app/notices.ts'
 import type { Sessions } from '../../../app/sessions.ts'
 import type { Store } from '../../../app/store.ts'
-import { transient } from '../../../executor/dsh.ts'
+import { transient } from '../transient-error.ts'
 import type { AttemptRef, ExecutionEvent, ExecutionGateway, ExecutionTurn } from '../../contracts/hosted.ts'
 import type { WorkerSlots } from '../slots.ts'
 
@@ -55,7 +55,10 @@ export function settleHostedOutcome(
   })
 }
 
-/** Synchronizes `inputsRead` domain state strictly from verified `consumed` (or completed historical turn) evidence. */
+/**
+ * Synchronizes `inputsRead` domain state strictly from verified `consumed` evidence.
+ * `includeCompletedTurnObserved` is restricted to historical pre-`consumed` attempts that have no native `consumed` events (`R16`).
+ */
 export function syncObservedInputsRead(
   deps: Pick<HostedWatcherDeps, 'store' | 'engine'>,
   ticketId: string,
@@ -66,7 +69,8 @@ export function syncObservedInputsRead(
   if (!ticket || !liveTicket(ticket)) return
   const unread = new Set(ticket.inputs.filter(i => i.kind === 'trigger' && !i.readAt).map(i => i.id))
   if (!unread.size) return
-  const completedTurnIds = includeCompletedTurnObserved
+  const hasNativeConsumed = events.some(e => e.payload.kind === 'input.evidence' && e.payload.receipt.evidence === 'consumed')
+  const completedTurnIds = includeCompletedTurnObserved && !hasNativeConsumed
     ? new Set(events.filter(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed').map(e => (e.payload as { turnId: string }).turnId))
     : undefined
   for (const ev of events) {

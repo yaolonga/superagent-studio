@@ -34,6 +34,7 @@ import type {
 
 const nowIso = (): string => new Date().toISOString()
 const digestOf = (value: unknown): string => createHash('sha256').update(JSON.stringify(value ?? null)).digest('hex')
+const turnHasImageInputs = (turn: ExecutionTurn): boolean => turn.inputs.some(input => input.content.some(block => block.kind === 'image'))
 
 /** Parses legacy plain-text Codex progress rows stored prior to structured `payload.tool` enrichment. */
 function parseLegacyToolProgress(nativeKind: string | undefined, text: string): TranscriptToolMeta | undefined {
@@ -269,8 +270,12 @@ export class AgentHost implements ExecutionGateway {
         results.push({ commandId: record.commandId, outcome: 'skipped' })
         continue
       }
-      await this.executeRecordedCommand(cmd)
-      results.push({ commandId: record.commandId, outcome: 'recovered' })
+      try {
+        await this.executeRecordedCommand(cmd)
+        results.push({ commandId: record.commandId, outcome: 'recovered' })
+      } catch {
+        results.push({ commandId: record.commandId, outcome: 'unknown' })
+      }
     }
     return results
   }
@@ -290,6 +295,18 @@ export class AgentHost implements ExecutionGateway {
     const negotiated = negotiateCapabilities(spec.requirements, provider.capabilities ?? spec.negotiated)
     if (!negotiated.ok) {
       const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: negotiated.error } }
+      this.config.ledger.saveAttempt({ ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: provider.adapterVersion, observation: obs }, spec)
+      this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
+      return
+    }
+    if (turnHasImageInputs(initialTurn) && negotiated.negotiated.images.length === 0) {
+      const error: ExecutionError = {
+        code: 'UNSUPPORTED_INPUT_IMAGES',
+        message: `Provider "${spec.target.providerId}" does not support image attachments in turn ${initialTurn.id}.`,
+        phase: 'input',
+        retryable: false,
+      }
+      const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error } }
       this.config.ledger.saveAttempt({ ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: provider.adapterVersion, observation: obs }, spec)
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
       return
@@ -349,6 +366,9 @@ export class AgentHost implements ExecutionGateway {
       const error: ExecutionError = { code: 'SESSION_NOT_OPEN', message: `No active AgentSession for attempt ${ref.attemptId}`, phase: 'input', retryable: true }
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'warning', error })
       return
+    }
+    if (turnHasImageInputs(turn) && active.spec.negotiated.images.length === 0) {
+      throw new Error(`Provider "${active.spec.target.providerId}" does not support image attachments in turn ${turn.id}.`)
     }
     const userText = extractTurnInputText(turn.inputs)
     if (userText) {

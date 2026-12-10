@@ -258,7 +258,8 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     for (const ticket of this.host.store.tickets.open()) {
       for (const att of this.host.store.execution.listAttemptsForTicket(ticket.id)) {
         const events = this.host.store.execution.readAllEvents(att)
-        const allowCompletedFallback = events.some(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed')
+        const hasNativeConsumed = events.some(e => e.payload.kind === 'input.evidence' && e.payload.receipt.evidence === 'consumed')
+        const allowCompletedFallback = !hasNativeConsumed && events.some(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed')
         syncObservedInputsRead(this.host, ticket.id, events, allowCompletedFallback)
       }
       const currentTicket = this.host.store.tickets.get(ticket.id)
@@ -496,6 +497,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         }, ticket)
       })
 
+      if (this.host.closing()) return
       const latest = this.host.store.tickets.get(ticketId)
       if (!latest || !liveTicket(latest) || latestAssignment(latest)?.id !== assignmentId) {
         this.runningTickets.delete(ticketId)
@@ -594,11 +596,20 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         pendingInputs,
         continuityKind: continuity.kind,
       })
+      if (this.host.closing()) return
       const initialTurn: ExecutionTurn = {
         id: `turn-${randomUUID().slice(0, 8)}`,
         mode: 'next-turn',
         inputs: turnInputs,
         providedThroughSeq: turnInputs.at(-1)?.ticketSeq ?? 0,
+      }
+      if (turnInputs.some(i => i.content.some(c => c.kind === 'image')) && plan.negotiated.images.length === 0) {
+        this.runningTickets.delete(ticketId)
+        this.host.engine.report(ticketId, {
+          state: 'failed',
+          summary: `Provider "${plan.target.providerId}" does not support image attachments; cannot deliver image inputs in ticket ${ticketId}.`,
+        })
+        return
       }
 
       const receipt = await this.host.gateway.dispatch({
@@ -626,6 +637,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     } catch (error) {
       this.runningTickets.delete(ticketId)
       if (error instanceof Later) throw error
+      if (this.host.closing()) return
       const ticketNow = this.host.store.tickets.get(ticketId)
       if (ticketNow && liveTicket(ticketNow) && latestAssignment(ticketNow)?.id === assignmentId) {
         this.host.engine.report(ticketId, { state: 'failed', summary: error instanceof Error ? error.message : String(error) })
@@ -648,7 +660,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const obs = await this.host.gateway.inspect(attempt)
     if (obs.state === 'starting' || obs.state === 'running' || obs.state === 'stopping') {
       // Wait for current turn to finish before submitting next-turn resume!
-      throw new Later('Hosted Codex turn is still running; queued inputs wait for next-turn')
+      throw new Later(`Hosted agent turn (${attempt.attemptId}) is still running; queued inputs wait for next-turn`)
     }
     if (obs.ownedWork === 'unknown') {
       this.host.engine.deliveryFailed(ticketId, assignment.id, `Attempt ${attempt.attemptId} has unconfirmed workspace work (ownedWork: unknown)`)
@@ -667,6 +679,16 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
     try {
       const turnInputs = await formatHostedInputs(this.host, ticket, pending)
+      if (this.host.closing()) return
+      if (turnInputs.some(i => i.content.some(c => c.kind === 'image')) && attempt.startSpec && attempt.startSpec.negotiated.images.length === 0) {
+        this.runningTickets.delete(ticketId)
+        this.host.engine.deliveryFailed(
+          ticketId,
+          assignment.id,
+          `Provider "${attempt.startSpec.target.providerId}" does not support image attachments; cannot deliver follow-up images.`,
+        )
+        return
+      }
       const knownRevision = this.promptRevisions.get(attempt.attemptId) ?? attempt.startSpec?.brief.prompt.revision
       const promptChange = buildPromptContextUpdate(this.host, ticket, knownRevision)
       const turn: ExecutionTurn = {

@@ -268,6 +268,7 @@ export function ExecutionSettings() {
   const saved = {
     ...executor,
     driver: executor.driver ?? 'embedded-dsh',
+    allowInternalSubagents: executor.allowInternalSubagents ?? true,
     codex: {
       model: executor.codex?.model ?? '',
       reasoningEffort: executor.codex?.reasoningEffort ?? '',
@@ -292,6 +293,9 @@ export function ExecutionSettings() {
         prepare: value.prepare,
         blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean),
         reviewGate: value.reviewGate,
+        ...(value.allowInternalSubagents === false || executor.allowInternalSubagents !== undefined
+          ? { allowInternalSubagents: value.allowInternalSubagents }
+          : {}),
         watchdogMinutes: numberOf(value.watchdogMinutes),
         worktreeTtlDays: numberOf(value.worktreeTtlDays),
       }
@@ -349,6 +353,9 @@ export function ExecutionSettings() {
           </Field>
           <Field label={t('reviewGate')} hint={t('reviewGateHint')}>
             <Switch checked={value.reviewGate} onChange={reviewGate => edit({ reviewGate })} label={t('reviewGate')} />
+          </Field>
+          <Field label={t('allowInternalSubagents')} hint={t('allowInternalSubagentsHint')}>
+            <Switch checked={value.allowInternalSubagents} onChange={allowInternalSubagents => edit({ allowInternalSubagents })} label={t('allowInternalSubagents')} />
           </Field>
           <Field label={t('watchdogMinutes')} hint={t('watchdogMinutesHint')}>
             <Input type="number" min={0} max={1440} required value={value.watchdogMinutes}

@@ -3,16 +3,14 @@
  * Preserves DSH git/shim isolation (`agentVariables` + `workerBin`), passes per-attempt loopback MCP config via
  * temp `--mcp-config` file (never exposing bearer tokens on argv), and handles `--resume <session_id>`, process-tree cancel, and `consumed` evidence.
  */
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
-import { promisify } from 'node:util'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
-import { spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
+import { execCliCommand, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
 import { formatCliExitFailure, formatExternalAgentTurnPrompt } from '../shared/turn-prompt.ts'
 import type {
@@ -33,7 +31,6 @@ import type {
 import { ClaudeStreamJsonDecoder } from './stream-json.ts'
 import { resolveClaudeHome } from './discovery.ts'
 
-const execFileAsync = promisify(execFile)
 const nowIso = (): string => new Date().toISOString()
 
 export const CLAUDE_CAPABILITIES: ExecutionCapabilities = {
@@ -43,11 +40,27 @@ export const CLAUDE_CAPABILITIES: ExecutionCapabilities = {
   reattach: false,
   cancellation: 'process-tree',
   toolBridges: ['mcp'],
-  images: [],
+  images: ['local-file'],
   promptUpdate: 'next-turn',
   background: 'none',
   subagents: 'bounded',
   usage: ['tokens'],
+}
+
+type ClaudeImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
+
+/** Detects supported Anthropic multimodal image MIME types from magic bytes with extension fallback. */
+export function detectClaudeImageMediaType(bytes: Buffer, filePath: string): ClaudeImageMediaType | undefined {
+  if (bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47) return 'image/png'
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg'
+  if (bytes.length >= 4 && bytes.subarray(0, 4).toString('ascii') === 'GIF8') return 'image/gif'
+  if (bytes.length >= 12 && bytes.subarray(0, 4).toString('ascii') === 'RIFF' && bytes.subarray(8, 12).toString('ascii') === 'WEBP') return 'image/webp'
+  const lower = filePath.toLowerCase()
+  if (lower.endsWith('.png')) return 'image/png'
+  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg'
+  if (lower.endsWith('.gif')) return 'image/gif'
+  if (lower.endsWith('.webp')) return 'image/webp'
+  return undefined
 }
 
 export interface ClaudeAdapterHost {
@@ -98,11 +111,13 @@ export function buildClaudeExecArgs(options: {
   permissionMode: ClaudePermissionMode
   model: string
   effort?: string
+  inputFormat?: 'text' | 'stream-json'
+  disallowedTools?: readonly string[]
   mcpConfigPath: string
   settingsPath?: string
   resumeSessionId?: string
 }): string[] {
-  const { permissionMode, model, effort, mcpConfigPath, settingsPath, resumeSessionId } = options
+  const { permissionMode, model, effort, inputFormat, disallowedTools, mcpConfigPath, settingsPath, resumeSessionId } = options
   const args = [
     '-p',
     '--verbose',
@@ -113,6 +128,8 @@ export function buildClaudeExecArgs(options: {
     '--mcp-config',
     mcpConfigPath,
   ]
+  if (inputFormat && inputFormat !== 'text') args.push('--input-format', inputFormat)
+  if (disallowedTools?.length) args.push('--disallowedTools', disallowedTools.join(','))
   if (settingsPath) args.push('--settings', settingsPath)
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
@@ -148,7 +165,7 @@ export class ClaudeAdapter implements AgentAdapter {
     const binary = opts.binary?.trim() || runtime.installationRef || 'claude'
     const checkedAt = nowIso()
     try {
-      const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 10_000, signal, windowsHide: true })
+      const { stdout } = await execCliCommand(binary, ['--version'], { timeout: 10_000, signal })
       const version = stdout.trim()
       return {
         runtimeId: runtime.id,
@@ -242,10 +259,46 @@ export class ClaudeAdapter implements AgentAdapter {
         const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn)
         firstTurn = false
 
+        const imagePaths = turn.inputs.flatMap(input => input.content.flatMap(block => block.kind === 'image' ? [block.path] : [])).slice(0, 5)
+        const imageBlocks = imagePaths.map(filePath => {
+          if (!existsSync(filePath)) {
+            throw new Error(`Image attachment does not exist for Claude Code: ${filePath}`)
+          }
+          const bytes = readFileSync(filePath)
+          const mediaType = detectClaudeImageMediaType(bytes, filePath)
+          if (!mediaType) {
+            throw new Error(`Unsupported image format for Claude Code (${filePath}); supported formats are PNG, JPEG, GIF, and WEBP.`)
+          }
+          return {
+            type: 'image' as const,
+            source: {
+              type: 'base64' as const,
+              media_type: mediaType,
+              data: bytes.toString('base64'),
+            },
+          }
+        })
+        const useStreamJsonInput = imageBlocks.length > 0
+        const stdinText = useStreamJsonInput
+          ? JSON.stringify({
+              type: 'user',
+              message: {
+                role: 'user',
+                content: [
+                  { type: 'text', text: promptText },
+                  ...imageBlocks,
+                ],
+              },
+            }) + '\n'
+          : promptText
+
+        const disallowedTools = openSpec.spec.requirements.allowInternalSubagents ? undefined : ['Agent', 'Task']
         const args = buildClaudeExecArgs({
           permissionMode,
           model,
           ...(effort ? { effort } : {}),
+          ...(useStreamJsonInput ? { inputFormat: 'stream-json' } : {}),
+          ...(disallowedTools ? { disallowedTools } : {}),
           mcpConfigPath,
           ...(settingsOverridePath ? { settingsPath: settingsOverridePath } : {}),
           resumeSessionId: conversation?.nativeSessionId ?? conversation?.nativeThreadId,
@@ -306,7 +359,7 @@ export class ClaudeAdapter implements AgentAdapter {
           args,
           cwd: openSpec.workspace.directory,
           env,
-          stdinText: promptText,
+          stdinText,
           onStdoutChunk: chunk => {
             for (const ev of decoder.push(chunk)) enqueue(ev)
           },

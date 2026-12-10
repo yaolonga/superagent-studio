@@ -388,6 +388,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
 | `src/execution/application/target-resolver.ts` | Provider-agnostic `TargetResolver`, `negotiateCapabilities()`, and deterministic config revision digests (`R07`, `R10`) |
 | `src/execution/application/transcript-page.ts` | Shared transcript tail-window pagination, tool call/result merging, and argument formatting helpers |
+| `src/execution/application/transient-error.ts` | Shared transient failure detector for network, rate-limit, and upstream model-provider outages |
 | `src/execution/builtin-dsh/driver.ts` | `EmbeddedDshDriver` wrapping `DshExecutor` behind `ExecutionDriver` and `ExecutionReadPort` |
 | `src/execution/builtin-dsh/worker-sessions.ts` | DSH worker session policy and prompt composition adapter |
 | `src/execution/agent-host/agent-registry.ts` | `DefaultAgentRegistry` mapping external provider/connection pairs to adapters |
@@ -395,6 +396,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/agent-host/mcp-bridge.ts` | Per-attempt loopback HTTP + stdio JSON-RPC 2.0 MCP bridge for external hosted agents |
 | `src/execution/agent-host/process-tree.ts` | Cross-platform process-tree supervision and termination (`kill -pid` on POSIX, `taskkill /T /F` on Windows) |
 | `src/execution/agent-host/tool-service.ts` | `ControlToolService` enforcing host-bound Ticket/Attempt ownership, fences, guard policy, and deduplication |
+| `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |
 | `src/execution/providers/codex/jsonl.ts` | `CodexJsonlDecoder` streaming UTF-8/CRLF JSONL decoder and event normalizer |

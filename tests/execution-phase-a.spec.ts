@@ -18,7 +18,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'hosted-phase-a-'))
 })
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 const makeTicket = (id: string, overrides: Partial<Ticket> = {}): Ticket => ({
@@ -119,6 +119,7 @@ it('enforces Phase A invariants: R04 concurrent pending/conflict control calls, 
     return base
   })
 
+  const pendingEffects = new Set<Promise<unknown>>()
   try {
     const deadline = new Date(Date.now() + 30_000).toISOString()
     const results = await Promise.all(
@@ -164,7 +165,7 @@ it('enforces Phase A invariants: R04 concurrent pending/conflict control calls, 
 
     // 2) R03: turn.started followed immediately by turn.failed never triggers inputsRead.
     const jsFailAfterTurnStart = join(dir, 'r03-fail.mjs')
-    const binFail = join(dir, 'r03-fail.sh')
+    const binFail = join(dir, process.platform === 'win32' ? 'r03-fail.cmd' : 'r03-fail.sh')
     writeFileSync(jsFailAfterTurnStart, `
 import { readFileSync } from 'node:fs'
 readFileSync(0, 'utf8')
@@ -173,8 +174,12 @@ process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
 process.stdout.write(JSON.stringify({ type: 'turn.failed', error: { message: 'Invalid API key' } }) + '\\n')
 process.exit(1)
 `, 'utf8')
-    writeFileSync(binFail, `#!/bin/sh\nexec "${process.execPath}" "${jsFailAfterTurnStart}" "$@"\n`, 'utf8')
-    chmodSync(binFail, 0o755)
+    if (process.platform === 'win32') {
+      writeFileSync(binFail, `@echo off\r\n"${process.execPath}" "${jsFailAfterTurnStart}" %*\r\n`, 'utf8')
+    } else {
+      writeFileSync(binFail, `#!/bin/sh\nexec "${process.execPath}" "${jsFailAfterTurnStart}" "$@"\n`, 'utf8')
+      chmodSync(binFail, 0o755)
+    }
 
     const r03Ticket = makeTicket('t-r03', {
       assignments: [{ id: 'asg-r03', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
@@ -213,7 +218,13 @@ process.exit(1)
         report: (tid, rep) => { r03Reports.push({ ticketId: tid, state: rep.state, summary: rep.summary }); return store.tickets.get(tid)! },
       },
       store,
-      effects: { handle: (k, fn) => { r03Handlers.set(k, fn as never) }, enqueue: (k, key, payload) => { void r03Handlers.get(k)?.(payload, key) } },
+      effects: {
+        handle: (k, fn) => { r03Handlers.set(k, fn as never) },
+        enqueue: (k, key, payload) => {
+          const p = Promise.resolve(r03Handlers.get(k)?.(payload, key)).catch(() => {}).finally(() => { pendingEffects.delete(p) })
+          pendingEffects.add(p)
+        },
+      },
       health: { get: () => undefined, set: () => {}, release: () => {} },
       machine: { stateDir: dir },
       lifetime: new AbortController().signal,
@@ -279,7 +290,9 @@ process.exit(1)
 
     await driver.shutdown()
     await host.shutdown()
+    await Promise.allSettled([...pendingEffects])
   } finally {
+    await Promise.allSettled([...pendingEffects])
     store.close()
   }
 }, 15_000)
@@ -353,6 +366,7 @@ it('recovers full >500-event streams on resume & transcript reads, and enforces 
     repliedTo: () => undefined,
   })
 
+  const pendingEffects = new Set<Promise<unknown>>()
   try {
     driver.resume()
     expect(readCalls).toEqual([['in-late']])

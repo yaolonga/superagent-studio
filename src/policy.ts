@@ -107,9 +107,10 @@ export const ExecutorConfigSchema = z.object({
   prepare: z.string().max(LIMITS.prepareCommand).default(''),
   blockedCommands: z.array(CommandNameSchema).default([]),
   reviewGate: z.boolean().default(false),
+  allowInternalSubagents: z.boolean().optional(),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
-  driver: z.enum(['embedded-dsh', 'codex', 'claude-code']).optional(),
+  driver: z.string().trim().min(1).optional(),
   codex: CodexOptionsSchema.optional(),
   claude: ClaudeOptionsSchema.optional(),
 }).strict()

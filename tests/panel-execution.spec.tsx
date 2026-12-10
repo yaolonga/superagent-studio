@@ -379,10 +379,11 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   await type(field<HTMLInputElement>(zh.claudeModel), 'opus')
   await type(field<HTMLInputElement>(zh.claudeEffort), 'high')
   await click('acceptEdits')
+  await click(zh.allowInternalSubagents)
   await click(zh.save)
   const claudePut = server.requests.filter(r => r.path === 'settings/executor' && r.method === 'PUT').at(-1)
   expect(claudePut?.body).toMatchObject({
-    value: { driver: 'claude-code', claude: { model: 'opus', effort: 'high', permissionMode: 'acceptEdits' } },
+    value: { driver: 'claude-code', allowInternalSubagents: false, claude: { model: 'opus', effort: 'high', permissionMode: 'acceptEdits' } },
   })
 })
 

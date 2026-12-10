@@ -7,6 +7,7 @@ export const SETTINGS_TEXT = {
   secretMemoryOnly: ['为保护凭据，刷新或离开页面后需重新输入未保存的新值。', 'For security, re-enter unsaved credentials after refreshing or leaving the page.'],
   'change.sourceSecret': ['{source} · {field}：凭据已更改', '{source} · {field}: credential changed'],
   'change.reviewGate': ['审核门：{from} → {to}', 'Review gate: {from} → {to}'],
+  'change.allowInternalSubagents': ['内部子代理：{from} → {to}', 'Internal subagents: {from} → {to}'],
   'change.watchdogMinutes': ['看门狗超时分钟数：{from} → {to}', 'Watchdog timeout in minutes: {from} → {to}'],
   'change.worktreeTtlDays': ['工作区保留天数：{from} → {to}', 'Worktree retention in days: {from} → {to}'],
 } as const satisfies Record<string, readonly [string, string]>

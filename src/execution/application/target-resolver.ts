@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import type { Ticket } from '../../core/index.ts'
 import type { Settings } from '../../policy.ts'
+import { defaultLocalProviderCatalog } from '../providers/registry.ts'
 import type {
   AgentProvider,
   AgentRegistry,
@@ -121,27 +122,6 @@ const FALLBACK_CAPABILITIES: ExecutionCapabilities = {
   usage: [],
 }
 
-function defaultOptionsForProvider(providerId: string, settings: Settings): JsonValue {
-  if (providerId === 'codex') {
-    const codex = settings.executor.codex
-    return {
-      model: codex?.model ?? '',
-      reasoningEffort: codex?.reasoningEffort ?? '',
-      sandbox: codex?.sandbox ?? 'workspace-write',
-    }
-  }
-  if (providerId === 'claude-code') {
-    const claude = settings.executor.claude
-    return {
-      model: claude?.model ?? '',
-      effort: claude?.effort ?? '',
-      permissionMode: claude?.permissionMode ?? 'bypassPermissions',
-    }
-  }
-  const extra = (settings.executor as Record<string, unknown>)[providerId]
-  return extra && typeof extra === 'object' ? (extra as JsonValue) : {}
-}
-
 /** Provider-agnostic resolver pairing registered adapter metadata, settings, capabilities, and config digests. */
 export class DefaultTargetResolver implements TargetResolver {
   constructor(private readonly config: DefaultTargetResolverConfig = {}) {}
@@ -154,6 +134,17 @@ export class DefaultTargetResolver implements TargetResolver {
       : undefined
     const matchedByPrior = priorTarget ? providers.find(p => p.id === priorTarget.providerId) : undefined
     const matchedBySetting = requestedDriver ? providers.find(p => p.id === requestedDriver) : undefined
+    if (requestedDriver && !priorTarget && providers.length > 0 && !matchedBySetting) {
+      return {
+        ok: false,
+        error: {
+          code: 'ADAPTER_UNAVAILABLE',
+          message: `Provider "${requestedDriver}" is unavailable or not registered.`,
+          phase: 'configuration',
+          retryable: false,
+        },
+      }
+    }
     const provider: AgentProvider | undefined = matchedByPrior ?? matchedBySetting ?? providers[0]
     const providerId = priorTarget?.providerId ?? provider?.id ?? requestedDriver ?? this.config.defaultProviderId ?? 'codex'
     const placement: Placement = priorTarget?.placement ?? this.config.defaultPlacement ?? 'local'
@@ -168,7 +159,7 @@ export class DefaultTargetResolver implements TargetResolver {
       requireConsumedEvidence: this.config.defaultRequirements?.requireConsumedEvidence ?? false,
       requireImages: this.config.defaultRequirements?.requireImages ?? false,
       requireOwnedCancellation: this.config.defaultRequirements?.requireOwnedCancellation ?? (caps.cancellation !== 'none'),
-      allowInternalSubagents: this.config.defaultRequirements?.allowInternalSubagents ?? true,
+      allowInternalSubagents: this.config.defaultRequirements?.allowInternalSubagents ?? settings.executor.allowInternalSubagents ?? true,
     }
 
     const negotiation = negotiateCapabilities(requirements, caps)
@@ -176,7 +167,7 @@ export class DefaultTargetResolver implements TargetResolver {
 
     const runtimeOptions = this.config.resolveProviderOptions
       ? this.config.resolveProviderOptions(providerId, settings)
-      : defaultOptionsForProvider(providerId, settings)
+      : defaultLocalProviderCatalog.resolveOptions(providerId, settings)
     const runtimeConfigRevision = canonicalDigest({ providerId, runtimeId, options: runtimeOptions })
     const effectiveConfigDigest = canonicalDigest({
       targetId,
@@ -187,6 +178,7 @@ export class DefaultTargetResolver implements TargetResolver {
       runtimeConfigRevision,
       promptDigest,
       skillsDigest,
+      allowInternalSubagents: requirements.allowInternalSubagents,
       blockedCommands: settings.executor.blockedCommands,
     })
 

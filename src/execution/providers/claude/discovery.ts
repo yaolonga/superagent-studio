@@ -9,14 +9,11 @@
  * - `.credentials.json` or `~/.claude.json` for OAuth login status
  * - `model_catalog.json` (if synced by manager) merged with well-known Anthropic model aliases
  */
-import { execFile } from 'node:child_process'
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { promisify } from 'node:util'
+import { execCliCommand } from '../../agent-host/process-tree.ts'
 import { resolveCliCandidates, type CliCandidate, type CliRuntimeSource } from '../shared/cli-candidates.ts'
-
-const execFileAsync = promisify(execFile)
 
 export const CLAUDE_ENV_BIN = 'DSH_SUPERAGENT_CLAUDE_BIN'
 export const CLAUDE_ALT_ENV_BIN = 'CLAUDE_BIN'
@@ -73,7 +70,7 @@ export function resolveClaudeCandidates(options: {
   return resolveCliCandidates({
     ...options,
     envBinKeys: [CLAUDE_ENV_BIN, CLAUDE_ALT_ENV_BIN],
-    binNamesWin32: ['claude.exe', 'claude'],
+    binNamesWin32: ['claude.exe', 'claude.cmd', 'claude'],
     binNamesPosix: ['claude'],
     extraWinDirs: env.LOCALAPPDATA ? [join(env.LOCALAPPDATA, 'Programs', 'claude')] : [],
   })
@@ -192,6 +189,7 @@ export async function discoverClaudeRuntime(options: {
   platform?: NodeJS.Platform
   execPath?: string
   signal?: AbortSignal
+  execProbe?: (binaryPath: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string }>
 }): Promise<ClaudeRuntimeStatus> {
   const checkedAt = new Date().toISOString()
   const env = options.env ?? process.env
@@ -200,6 +198,18 @@ export async function discoverClaudeRuntime(options: {
   const authentication = detectClaudeAuth(claudeHome, env, homeDir)
   const catalog = discoverClaudeCatalog(claudeHome)
   const candidates = resolveClaudeCandidates(options)
+
+  const runProbe = options.execProbe ?? (async (binaryPath: string, args: string[], signal?: AbortSignal) => {
+    const { stdout } = await execCliCommand(binaryPath, args, {
+      timeout: 8000,
+      ...(signal ? { signal } : {}),
+      env: {
+        ...env,
+        ...(claudeHomeOverride(env) ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
+      },
+    })
+    return { stdout }
+  })
 
   if (!candidates.length) {
     return {
@@ -216,15 +226,7 @@ export async function discoverClaudeRuntime(options: {
   let firstFailure: { candidate: ClaudeCandidate; reason: string } | undefined
   for (const candidate of candidates) {
     try {
-      const { stdout } = await execFileAsync(candidate.path, ['--version'], {
-        timeout: 8000,
-        signal: options.signal,
-        windowsHide: true,
-        env: {
-          ...env,
-          ...(claudeHomeOverride(env) ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
-        },
-      })
+      const { stdout } = await runProbe(candidate.path, ['--version'], options.signal)
       const binaryVersion = stdout.trim().split(/\r?\n/)[0]?.trim() || 'claude'
       return {
         state: 'available',

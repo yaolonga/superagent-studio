@@ -3,8 +3,11 @@
  * The stdio child process holds only a short-lived loopback URL and bearer token, forwarding tool calls
  * to the host `AgentHostServices.controlCall`, where Ticket/Attempt/fence validation runs.
  */
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { randomUUID } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import type { ControlRequest, ControlResponse, JsonValue } from '../contracts/hosted.ts'
 import type { ToolSchemaInfo } from './tool-service.ts'
 
@@ -127,9 +130,12 @@ export async function startMcpBridge(
 
   await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as { port: number }
+  const scriptDir = mkdtempSync(join(tmpdir(), 'dsh-mcp-bridge-'))
+  const scriptPath = join(scriptDir, 'bridge.cjs')
+  writeFileSync(scriptPath, MCP_STDIO_SCRIPT, { encoding: 'utf8', mode: 0o600 })
   return {
     command: process.execPath,
-    args: ['-e', MCP_STDIO_SCRIPT],
+    args: [scriptPath],
     env: {
       DSH_WORKER_MCP_URL: `http://127.0.0.1:${port}/call`,
       DSH_WORKER_MCP_TOKEN: token,
@@ -140,6 +146,7 @@ export async function startMcpBridge(
       for (const controller of active) controller.abort()
       active.clear()
       await new Promise<void>(resolve => server.close(() => resolve()))
+      try { rmSync(scriptDir, { recursive: true, force: true }) } catch {}
     },
   }
 }

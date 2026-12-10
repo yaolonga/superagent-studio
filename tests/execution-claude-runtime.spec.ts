@@ -3,6 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ClaudeStreamJsonDecoder } from '../src/execution/providers/claude/stream-json.ts'
+import { CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
 import { CLAUDE_CAPABILITIES, ClaudeAdapter, buildClaudeExecArgs, normalizeAnthropicBaseUrl } from '../src/execution/providers/claude/adapter.ts'
 import {
   claudeHomeOverride,
@@ -109,6 +110,18 @@ const makeRef = (ticketId: string, attemptId: string, fence: number, attemptNumb
   fence,
 })
 
+function writeFakeWrapper(basePath: string, jsFile: string): string {
+  if (process.platform === 'win32') {
+    const cmdFile = `${basePath}.cmd`
+    writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${jsFile}" %*\r\n`, 'utf8')
+    return cmdFile
+  }
+  const shFile = `${basePath}.sh`
+  writeFileSync(shFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(shFile, 0o755)
+  return shFile
+}
+
 function writeFakeClaude(logFile: string, options: {
   hangForever?: boolean
   sessionId?: string
@@ -118,7 +131,6 @@ function writeFakeClaude(logFile: string, options: {
   callMcpAck?: boolean
 } = {}): string {
   const jsFile = join(dir, `fake-claude-${Math.random().toString(36).slice(2)}.mjs`)
-  const binFile = join(dir, `fake-claude-${Math.random().toString(36).slice(2)}.sh`)
   writeFileSync(jsFile, `
 import { appendFileSync, readFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -212,9 +224,7 @@ if (${options.hangForever ? 'true' : 'false'}) {
   process.exit(0)
 }
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
-  return binFile
+  return writeFakeWrapper(join(dir, `fake-claude-${Math.random().toString(36).slice(2)}`), jsFile)
 }
 
 it('decodes Claude stream-json events including UTF-8 splits, thinking, tool_use/tool_result, malformed lines, and error results', () => {
@@ -294,6 +304,10 @@ it('discovers Claude CLI precedence, auth modes, model catalog, and skips Window
   const customBin = join(binDir, 'claude')
   writeFileSync(customBin, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo "2.1.4 (Claude Code)"; exit 0; fi\n`, 'utf8')
   chmodSync(customBin, 0o755)
+  const stubExecProbe = async (binaryPath: string) => {
+    const content = readFileSync(binaryPath, 'utf8')
+    return { stdout: content.includes('2.1.4') ? '2.1.4 (Claude Code)\n' : '' }
+  }
 
   writeFileSync(join(claudeHome, 'settings.json'), JSON.stringify({
     model: 'claude-sonnet-4-5',
@@ -325,7 +339,7 @@ it('discovers Claude CLI precedence, auth modes, model catalog, and skips Window
   expect(catalog.models[0]).toMatchObject({ slug: 'claude-opus-4-1', defaultEffortLevel: 'max', supportedEffortLevels: ['medium', 'high', 'max'] })
   expect(catalog.models.map(m => m.slug)).toEqual(['claude-opus-4-1', 'claude-sonnet-4-5', 'sonnet', 'opus', 'haiku'])
 
-  const status = await discoverClaudeRuntime({ stateDir: dir, env, homeDir: fakeHome, platform: 'linux' })
+  const status = await discoverClaudeRuntime({ stateDir: dir, env, homeDir: fakeHome, platform: 'linux', execProbe: stubExecProbe })
   expect(status).toMatchObject({
     state: 'available',
     source: 'env-override',
@@ -336,6 +350,16 @@ it('discovers Claude CLI precedence, auth modes, model catalog, and skips Window
     defaultModel: 'claude-sonnet-4-5',
     defaultEffort: 'high',
   })
+
+  const nativeJs = join(dir, 'native-claude-ver.mjs')
+  writeFileSync(nativeJs, 'console.log("2.1.4 (Claude Code)")\n', 'utf8')
+  const nativeBin = writeFakeWrapper(join(dir, 'native-claude'), nativeJs)
+  const nativeStatus = await discoverClaudeRuntime({
+    stateDir: dir,
+    env: { DSH_SUPERAGENT_CLAUDE_BIN: nativeBin, DSH_SUPERAGENT_CLAUDE_HOME: claudeHome, PATH: '' },
+    homeDir: fakeHome,
+  })
+  expect(nativeStatus).toMatchObject({ state: 'available', binaryVersion: '2.1.4 (Claude Code)' })
 
   const emptyHome = join(dir, 'empty-claude-home')
   mkdirSync(emptyHome, { recursive: true })
@@ -683,6 +707,145 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
     effort: 'max',
     permissionMode: 'acceptEdits',
   })
+
+  // R14: allowInternalSubagents=false rejects uncontrolled Codex while allowing bounded Claude Code.
+  registry.register(new CodexAdapter({
+    stateDir: dir,
+    toolsForTicket: () => [],
+    environmentForTicket: () => ({}),
+  }))
+  const disallowSubagents = SettingsSchema.parse({
+    executor: { driver: 'claude-code', allowInternalSubagents: false },
+  })
+  const claudeStrict = resolver.resolve({
+    settings: disallowSubagents,
+    ticket: makeTicket('t-sub-claude'),
+    promptRevision: 'p1',
+    promptDigest: 'pd1',
+    skillsDigest: 'sd1',
+  })
+  expect(claudeStrict.ok).toBe(true)
+  if (claudeStrict.ok) expect(claudeStrict.plan.requirements.allowInternalSubagents).toBe(false)
+
+  const codexStrict = resolver.resolve({
+    settings: SettingsSchema.parse({ executor: { driver: 'codex', allowInternalSubagents: false } }),
+    ticket: makeTicket('t-sub-codex'),
+    promptRevision: 'p1',
+    promptDigest: 'pd1',
+    skillsDigest: 'sd1',
+  })
+  expect(codexStrict.ok).toBe(false)
+  if (!codexStrict.ok) expect(codexStrict.error.message).toContain('uncontrolled internal subagents')
+})
+
+it('forwards local PNG images via --input-format stream-json, passes --disallowedTools Agent,Task, and rejects missing/unsupported images', async () => {
+  const store = new Store(join(dir, 'claude-images.sqlite'))
+  const registry = new DefaultAgentRegistry()
+  const logFile = join(dir, 'claude-image-invocations.jsonl')
+  const fakeClaude = writeFakeClaude(logFile, { sessionId: 'sess-img-1' })
+  registry.register(new ClaudeAdapter({
+    stateDir: dir,
+    toolsForTicket: () => [],
+    environmentForTicket: () => ({}),
+  }))
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { github: { deployment: { github: { login: 'bot' } } } } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'missing-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({
+      id,
+      nodeId: 'self',
+      providerId: 'claude-code',
+      connection: 'exec-jsonl',
+      installationRef: fakeClaude,
+      configRevision: 'rev-img',
+      options: { binary: fakeClaude, model: 'sonnet', permissionMode: 'bypassPermissions' },
+    }),
+    resolveBinding: id => ({ bindingId: id.runId, toolNames: [], schemaRevision: 'v1' }),
+  })
+
+  const pngBytes = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const pngPath = join(dir, 'shot.png')
+  writeFileSync(pngPath, pngBytes)
+
+  try {
+    const tOk = makeTicket('t-claude-img')
+    store.tickets.save(tOk)
+    const refOk = makeRef('t-claude-img', 'att-img-ok', 1, 1)
+    const specNoSub = {
+      ...makeSpec('t-claude-img'),
+      requirements: { ...makeSpec('t-claude-img').requirements, allowInternalSubagents: false },
+    }
+    store.execution.saveRun({ runId: refOk.runId, scope: refOk.scope, target: specNoSub.target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-img' })
+    await host.dispatch({
+      version: 1,
+      commandId: 'cmd-img-ok',
+      ordinal: 1,
+      ref: refOk,
+      issuedAt: '2026-01-01T00:00:00Z',
+      kind: 'start',
+      spec: specNoSub,
+      initialTurn: {
+        id: 'turn-img-ok',
+        mode: 'next-turn',
+        inputs: [{ id: 'in-img', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'Inspect screenshot' }, { kind: 'image', path: pngPath }] }],
+        providedThroughSeq: 1,
+      },
+    })
+    await vi.waitFor(async () => expect((await host.inspect(refOk)).state).toBe('idle'), { timeout: 10_000 })
+    const logged = JSON.parse(readFileSync(logFile, 'utf8').trim().split('\n')[0]!)
+    expect(logged.args).toContain('--input-format')
+    expect(logged.args[logged.args.indexOf('--input-format') + 1]).toBe('stream-json')
+    expect(logged.args).toContain('--disallowedTools')
+    expect(logged.args[logged.args.indexOf('--disallowedTools') + 1]).toBe('Agent,Task')
+    const streamPayload = JSON.parse(logged.stdin.trim())
+    expect(streamPayload).toMatchObject({
+      type: 'user',
+      message: {
+        role: 'user',
+        content: [
+          { type: 'text', text: expect.stringContaining('Inspect screenshot') },
+          { type: 'image', source: { type: 'base64', media_type: 'image/png', data: pngBytes.toString('base64') } },
+        ],
+      },
+    })
+
+    // Missing image path fails explicitly rather than degrading silently to plain text.
+    const refMissing = makeRef('t-claude-img-missing', 'att-img-missing', 1, 1)
+    store.tickets.save(makeTicket('t-claude-img-missing'))
+    store.execution.saveRun({ runId: refMissing.runId, scope: refMissing.scope, target: makeSpec('t-claude-img-missing').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-img' })
+    const missingReceipt = await host.dispatch({
+      version: 1,
+      commandId: 'cmd-img-missing',
+      ordinal: 1,
+      ref: refMissing,
+      issuedAt: '2026-01-01T00:00:00Z',
+      kind: 'start',
+      spec: makeSpec('t-claude-img-missing'),
+      initialTurn: {
+        id: 'turn-img-miss',
+        mode: 'next-turn',
+        inputs: [{ id: 'in-miss', ticketSeq: 1, source: 'request', content: [{ kind: 'image', path: join(dir, 'nope.png') }] }],
+        providedThroughSeq: 1,
+      },
+    })
+    expect(missingReceipt.state).toBe('durably-accepted')
+    const missingAttempt = store.execution.getAttempt('att-img-missing')
+    expect(missingAttempt?.observation.state).toBe('terminal')
+    expect(missingAttempt?.observation.exit?.error?.message).toContain('Image attachment does not exist for Claude Code')
+  } finally {
+    await host.shutdown()
+    store.close()
+  }
 })
 
 it('preserves lazy get engine() getter in HostedAgentDriver so HostedAttemptWatcher settles failed Claude turns and consumed PR follow-ups', async () => {
@@ -695,15 +858,13 @@ it('preserves lazy get engine() getter in HostedAgentDriver so HostedAttemptWatc
   })
   // Overwrite fake binary to emit the exact non-transient bad-model assistant+result failure.
   const badModelJs = join(dir, 'bad-model.mjs')
-  const badModelSh = join(dir, 'bad-model.sh')
   writeFileSync(badModelJs, `
 process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-bad-model', uuid: 'u1' }) + '\\n')
 process.stdout.write(JSON.stringify({ type: 'assistant', session_id: 'sess-bad-model', message: { content: [{ type: 'text', text: "There's an issue with the selected model (group/xingchi-gpt). It may not exist or you may not have access to it." }] } }) + '\\n')
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: true, session_id: 'sess-bad-model', result: "There's an issue with the selected model (group/xingchi-gpt). It may not exist or you may not have access to it." }) + '\\n')
 process.exit(1)
 `, 'utf8')
-  writeFileSync(badModelSh, `#!/bin/sh\nexec "${process.execPath}" "${badModelJs}" "$@"\n`, 'utf8')
-  chmodSync(badModelSh, 0o755)
+  const badModelSh = writeFakeWrapper(join(dir, 'bad-model'), badModelJs)
   void failBin
 
   store.saveSettings(SettingsSchema.parse({
@@ -850,7 +1011,6 @@ it('normalizes trailing /v1 in ANTHROPIC_BASE_URL via temp --settings override a
   }), 'utf8')
 
   const jsFile = join(dir, 'fake-claude-settings.mjs')
-  const binFile = join(dir, 'fake-claude-settings.sh')
   const outLog = join(dir, 'settings-override-log.json')
   writeFileSync(jsFile, `
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -863,8 +1023,7 @@ process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_i
 process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'sess-norm', result: 'ok' }) + '\\n')
 process.exit(0)
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
+  const binFile = writeFakeWrapper(join(dir, 'fake-claude-settings'), jsFile)
 
   const store = new Store(join(dir, 'norm.sqlite'))
   const registry = new DefaultAgentRegistry()
@@ -1066,112 +1225,6 @@ it('settles a running assignment whose terminal attempt already recorded turn.en
     ac.abort()
     await effects.drain()
     await driver.shutdown()
-    await host.shutdown()
-    store.close()
-  }
-})
-
-it('normalizes trailing /v1 in ANTHROPIC_BASE_URL via temp --settings override and env when settings.json appends /v1', async () => {
-  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425/v1')).toBe('http://10.1.102.48:3425')
-  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425/v1/')).toBe('http://10.1.102.48:3425')
-  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425')).toBe('http://10.1.102.48:3425')
-  expect(buildClaudeExecArgs({
-    permissionMode: 'bypassPermissions',
-    model: 'sonnet',
-    mcpConfigPath: '/tmp/mcp.json',
-    settingsPath: '/tmp/settings.json',
-  })).toContain('--settings')
-
-  const claudeHome = join(dir, 'claude-home-v1')
-  mkdirSync(claudeHome, { recursive: true })
-  writeFileSync(join(claudeHome, 'settings.json'), JSON.stringify({
-    env: {
-      ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425/v1',
-      ANTHROPIC_AUTH_TOKEN: 'tok-test',
-    },
-  }), 'utf8')
-
-  const jsFile = join(dir, 'fake-claude-settings.mjs')
-  const binFile = join(dir, 'fake-claude-settings.sh')
-  const outLog = join(dir, 'settings-override-log.json')
-  writeFileSync(jsFile, `
-import { readFileSync, writeFileSync } from 'node:fs'
-readFileSync(0, 'utf8')
-const args = process.argv.slice(2)
-const idx = args.indexOf('--settings')
-const override = idx >= 0 && args[idx + 1] ? JSON.parse(readFileSync(args[idx + 1], 'utf8')) : null
-writeFileSync(${JSON.stringify(outLog)}, JSON.stringify({ args, override, envBaseUrl: process.env.ANTHROPIC_BASE_URL ?? null }))
-process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-norm' }) + '\\n')
-process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'sess-norm', result: 'ok' }) + '\\n')
-process.exit(0)
-`, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
-
-  const store = new Store(join(dir, 'norm.sqlite'))
-  const registry = new DefaultAgentRegistry()
-  registry.register(new ClaudeAdapter({
-    stateDir: dir,
-    claudeHome,
-    toolsForTicket: () => [],
-    environmentForTicket: () => ({ ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425/v1/' }),
-  }))
-  const toolService = new ControlToolService({
-    store,
-    ledger: store.execution,
-    executorToolsHost: { github: { deployment: { github: { login: 'bot' } } } } as never,
-    stateDir: dir,
-    skillEnvFile: join(dir, 'nonexistent-skill-env.json'),
-    subprocess: { spawn: () => { throw new Error('unused') } },
-    lifetime: new AbortController().signal,
-  })
-  const host = new AgentHost({
-    ledger: store.execution,
-    registry,
-    toolService,
-    resolveRuntime: id => ({
-      id,
-      nodeId: 'self',
-      providerId: 'claude-code',
-      connection: 'exec-jsonl',
-      installationRef: binFile,
-      configRevision: 'rev-norm',
-      options: { binary: binFile, model: 'workbuddy/hy4flash-free', permissionMode: 'bypassPermissions' },
-    }),
-    resolveBinding: id => ({ bindingId: id.runId, toolNames: [], schemaRevision: 'v1' }),
-  })
-  const gateway = new LocalExecutionGateway(host)
-  store.tickets.save(makeTicket('t-norm'))
-  const nums = store.execution.nextAttemptNumbers('t-norm')
-  const ref = makeRef('t-norm', 'att-norm', nums.fence, nums.attemptNumber)
-  store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target: makeSpec('t-norm').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-norm' })
-
-  try {
-    await gateway.dispatch({
-      version: 1,
-      commandId: 'cmd-norm',
-      ordinal: 1,
-      ref,
-      issuedAt: '2026-01-01T00:00:00Z',
-      kind: 'start',
-      spec: makeSpec('t-norm'),
-      initialTurn: { id: 'turn-norm', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
-    })
-    await vi.waitFor(async () => {
-      const obs = await gateway.inspect(ref)
-      expect(obs?.state).toBe('idle')
-    }, { timeout: 10_000 })
-
-    const captured = JSON.parse(readFileSync(outLog, 'utf8'))
-    expect(captured.args).toContain('--settings')
-    expect(captured.override).toEqual({
-      env: {
-        ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425',
-        ANTHROPIC_AUTH_TOKEN: 'tok-test',
-      },
-    })
-    expect(captured.envBaseUrl).toBe('http://10.1.102.48:3425')
-  } finally {
     await host.shutdown()
     store.close()
   }

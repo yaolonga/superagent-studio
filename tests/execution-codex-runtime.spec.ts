@@ -90,9 +90,20 @@ const makeRef = (ticketId: string, attemptId: string, fence: number, attemptNumb
   fence,
 })
 
+function writeFakeLauncher(basePath: string, jsFile: string): string {
+  if (process.platform === 'win32') {
+    const cmdFile = `${basePath}.cmd`
+    writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${jsFile}" %*\r\n`, 'utf8')
+    return cmdFile
+  }
+  const shFile = `${basePath}.sh`
+  writeFileSync(shFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(shFile, 0o755)
+  return shFile
+}
+
 function writeFakeCodex(logFile: string, options: { hangForever?: boolean; threadId?: string; exitAfterTurn?: boolean; failExitCode?: number; failStderr?: string } = {}): string {
   const jsFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.mjs`)
-  const binFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.sh`)
   writeFileSync(jsFile, `
 import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
@@ -120,9 +131,7 @@ if (${options.hangForever ? 'true' : 'false'}) {
   process.exit(0)
 }
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
-  return binFile
+  return writeFakeLauncher(join(dir, `fake-codex-${Math.random().toString(36).slice(2)}`), jsFile)
 }
 
 it('decodes split UTF-8, CRLF, malformed JSON noise, oversized lines, and normal events without misclassifying exit 0 as ready', () => {
@@ -606,11 +615,28 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
     writeFileSync(p, `#!/bin/sh\necho "${ver}"\n`, 'utf8')
     chmodSync(p, 0o755)
   }
+  const stubExecProbe = async (binaryPath: string) => {
+    const content = readFileSync(binaryPath, 'utf8')
+    const match = /echo "([^"]+)"/.exec(content)
+    return { stdout: match ? `${match[1]}\n` : '' }
+  }
   makeStub(defaultCodex, 'codex-cli 0.200.0-default')
   makeStub(sysCodex, 'codex-cli 0.174.0-system')
 
   const injectedBin = join(dir, 'injected-codex')
   makeStub(injectedBin, 'codex-cli 0.999.0-override')
+
+  // Verify real OS command execution path via cross-platform launcher too.
+  const nativeStubJs = join(dir, 'native-ver.mjs')
+  writeFileSync(nativeStubJs, 'console.log("codex-cli 0.999.0-native")\n', 'utf8')
+  const nativeStubBin = writeFakeLauncher(join(dir, 'native-codex'), nativeStubJs)
+  const nativeStatus = await discoverCodexRuntime({
+    stateDir,
+    homeDir: fakeHome,
+    env: { DSH_SUPERAGENT_CODEX_BIN: nativeStubBin, DSH_SUPERAGENT_CODEX_HOME: codexHome, PATH: '' },
+  })
+  expect(nativeStatus.state).toBe('available')
+  expect(nativeStatus.binaryVersion).toBe('codex-cli 0.999.0-native')
   const candsWithEnv = resolveCodexCandidates({
     stateDir,
     homeDir: fakeHome,
@@ -629,6 +655,7 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
     homeDir: fakeHome,
     platform: 'linux',
     execPath: join(dir, 'node-bin', 'node'),
+    execProbe: stubExecProbe,
     env: {
       DSH_SUPERAGENT_CODEX_BIN: injectedBin,
       DSH_SUPERAGENT_CODEX_HOME: codexHome,
@@ -648,6 +675,7 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
     homeDir: join(dir, 'no-default-home'),
     platform: 'linux',
     execPath: join(dir, 'node-bin', 'node'),
+    execProbe: stubExecProbe,
     env: {
       DSH_SUPERAGENT_CODEX_BIN: join(dir, 'does-not-exist'),
       PATH: '',
@@ -661,6 +689,7 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
     homeDir: fakeHome,
     platform: 'linux',
     execPath: join(dir, 'node-bin', 'node'),
+    execProbe: stubExecProbe,
     env: { PATH: '' },
   })
   expect(defaultStatus.state).toBe('available')
@@ -687,6 +716,7 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
     homeDir: fakeHome,
     platform: 'linux',
     execPath: join(dir, 'node-bin', 'node'),
+    execProbe: stubExecProbe,
     env: { PATH: '', DSH_SUPERAGENT_CODEX_HOME: codexHome },
   })
   expect(nvmStatus.state).toBe('available')

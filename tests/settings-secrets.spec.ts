@@ -98,7 +98,7 @@ it('redacts credential rotation history and audits executor safety switches', ()
   store.saveSettings({ ...old, sources: { ...old.sources, github: { ...old.sources.github!,
     config: { ...old.sources.github!.config, token: 'new-pat' } }, dingtalk: { ...old.sources.dingtalk!,
       config: { ...old.sources.dingtalk!.config, clientSecret: 'new-bot-secret' } } },
-    executor: { ...old.executor, reviewGate: true, watchdogMinutes: 0, worktreeTtlDays: 0 } })
+    executor: { ...old.executor, reviewGate: true, allowInternalSubagents: false, watchdogMinutes: 0, worktreeTtlDays: 0 } })
   const history = policyHistory(store, sources, 'v')
   const exposed = JSON.stringify(history)
   for (const secret of [PAT, SECRET, 'new-pat', 'new-bot-secret']) expect(exposed).not.toContain(secret)
@@ -106,6 +106,7 @@ it('redacts credential rotation history and audits executor safety switches', ()
     { code: 'sourceSecret', source: 'github', field: 'token' },
     { code: 'sourceSecret', source: 'dingtalk', field: 'clientSecret' },
     { code: 'reviewGate', from: false, to: true },
+    { code: 'allowInternalSubagents', from: true, to: false },
     { code: 'watchdogMinutes', from: 10, to: 0 },
     { code: 'worktreeTtlDays', from: 7, to: 0 },
   ]))

@@ -23,6 +23,8 @@ import { ensureWorkspace, PrepareFailed } from './workspace.ts'
 import { WorkerSlots } from './slots.ts'
 export { WorkerSlots } from './slots.ts'
 import type { InboundAttachment } from '../sources/inbound-media.ts'
+import { transient } from '../execution/application/transient-error.ts'
+export { transient } from '../execution/application/transient-error.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchLine, batchOf, capped, inputMessage, inputResource, triggerMessage } from './messages.ts'
 export { batchLine, batchOf, inputMessage, inputResource, triggerMessage } from './messages.ts'
 
@@ -41,18 +43,6 @@ const SHUTDOWN_STOP_MS = 10_000
 const SLOT_WAIT_MS = 5000
 /** True when an input comes from a person (a non-context human trigger or a direct text input such as a status request). */
 const fromPerson = (input?: TicketInput): boolean => input?.kind === 'trigger' ? !!input.human && !input.context : input?.kind === 'text'
-const PASSING = new RegExp(['ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'EAI_AGAIN', 'ENOTFOUND', 'EPIPE', 'UND_ERR', 'socket hang up', 'fetch failed',
-  'network error', 'overloaded', 'rate limit', '\\b(?:408|429|50[0-4])\\b'].join('|'), 'i')
-/**
- * True when an error represents a transient network or model-provider failure: an HTTP 408, 429, or 5xx status, or a
- * connection that was refused, reset, timed out, or could not resolve its host.
- */
-export function transient(error: unknown): boolean {
-  const status = (error as { status?: unknown } | undefined)?.status
-  if (typeof status === 'number') return status === 408 || status === 429 || status >= 500
-  const text = error instanceof Error ? `${error.name} ${error.message} ${String((error as { code?: unknown }).code ?? '')}` : String(error)
-  return PASSING.test(text)
-}
 /** Appends a stable 12-character ticket ID suffix to a validated English worktree name. */
 const ticketWorktreeName = (name: string, id: string): string => `${WorktreeNameSchema.parse(name)}-${id.slice(0, 12)}`
 /** Host dependencies used by `DshExecutor`. */

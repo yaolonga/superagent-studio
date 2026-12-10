@@ -22,6 +22,7 @@ export interface ExecutionServiceDeps {
   readonly hosted?: AnyExecutionDriver
   readonly settings?: () => Settings
   readonly ledger?: Pick<ExecutionLedgerStore, 'listRunsForTicket'>
+  readonly onRecover?: () => Promise<void>
   readonly onShutdown?: () => Promise<void>
 }
 
@@ -31,6 +32,7 @@ export class ExecutionService implements Executor {
   private readonly hosted?: AnyExecutionDriver
   private readonly settings?: () => Settings
   private readonly ledger?: Pick<ExecutionLedgerStore, 'listRunsForTicket'>
+  private readonly onRecover?: () => Promise<void>
   private readonly onShutdown?: () => Promise<void>
   private readonly pinned = new Map<string, AnyExecutionDriver['kind']>()
   readonly reader: ExecutionReadPort
@@ -44,6 +46,7 @@ export class ExecutionService implements Executor {
       this.hosted = depsOrDriver.hosted
       this.settings = depsOrDriver.settings
       this.ledger = depsOrDriver.ledger
+      this.onRecover = depsOrDriver.onRecover
       this.onShutdown = depsOrDriver.onShutdown
     }
 
@@ -132,6 +135,11 @@ export class ExecutionService implements Executor {
   install(): void {
     this.embedded.install()
     this.hosted?.install()
+  }
+
+  /** Recovers durably accepted host commands and reconciles interrupted executing commands prior to `resume()`. */
+  async recover(): Promise<void> {
+    await this.onRecover?.()
   }
 
   resume(): void {

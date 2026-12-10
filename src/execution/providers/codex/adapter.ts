@@ -3,14 +3,12 @@
  * Preserves DSH git/shim isolation (`agentVariables` + `workerBin`), runs inside Codex workspace sandbox,
  * and bridges host tools (`orchestrator_*`, `devlog_*`, `skill_env`, `run_skill_command`) via local stdio MCP.
  */
-import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { delimiter } from 'node:path'
-import { promisify } from 'node:util'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
-import { spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
+import { execCliCommand, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
 import type {
   AgentAdapter,
@@ -29,7 +27,6 @@ import type {
 } from '../../contracts/hosted.ts'
 import { CodexJsonlDecoder } from './jsonl.ts'
 
-const execFileAsync = promisify(execFile)
 const nowIso = (): string => new Date().toISOString()
 
 export const CODEX_CAPABILITIES: ExecutionCapabilities = {
@@ -157,7 +154,7 @@ export class CodexAdapter implements AgentAdapter {
     const binary = opts.binary?.trim() || runtime.installationRef || 'codex'
     const checkedAt = nowIso()
     try {
-      const { stdout } = await execFileAsync(binary, ['--version'], { timeout: 10_000, signal, windowsHide: true })
+      const { stdout } = await execCliCommand(binary, ['--version'], { timeout: 10_000, signal })
       const version = stdout.trim()
       return {
         runtimeId: runtime.id,

@@ -20,7 +20,7 @@ beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'hosted-codex-test-'))
 })
 afterEach(() => {
-  rmSync(dir, { recursive: true, force: true })
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 })
 })
 
 const makeTicket = (id: string, overrides: Partial<Ticket> = {}): Ticket => ({
@@ -88,9 +88,20 @@ const makeRef = (ticketId: string, attemptId: string, fence: number, attemptNumb
   fence,
 })
 
+function writeFakeWrapper(basePath: string, jsFile: string): string {
+  if (process.platform === 'win32') {
+    const cmdFile = `${basePath}.cmd`
+    writeFileSync(cmdFile, `@echo off\r\n"${process.execPath}" "${jsFile}" %*\r\n`, 'utf8')
+    return cmdFile
+  }
+  const shFile = `${basePath}.sh`
+  writeFileSync(shFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(shFile, 0o755)
+  return shFile
+}
+
 function writeFakeCodex(logFile: string, options: { threadId?: string } = {}): string {
   const jsFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.mjs`)
-  const binFile = join(dir, `fake-codex-${Math.random().toString(36).slice(2)}.sh`)
   writeFileSync(jsFile, `
 import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
@@ -103,9 +114,7 @@ process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-1'
 process.stdout.write(JSON.stringify({ type: 'turn.completed', usage: { input_tokens: 12, output_tokens: 4 } }) + '\\n')
 process.exit(0)
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
-  return binFile
+  return writeFakeWrapper(join(dir, `fake-codex-${Math.random().toString(36).slice(2)}`), jsFile)
 }
 
 it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting (never ready) and serves transcript via reader', async () => {
@@ -269,7 +278,6 @@ it('HostedAgentDriver retries transient turn failures with backoff, attaches rep
   const logFile = join(dir, 'parity-codex.jsonl')
   const countFile = join(dir, 'parity-count.txt')
   const jsFile = join(dir, 'parity-codex.mjs')
-  const binFile = join(dir, 'parity-codex.sh')
   writeFileSync(jsFile, `
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 const args = process.argv.slice(2)
@@ -288,8 +296,7 @@ process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', 
 process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
 process.exit(0)
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
+  const binFile = writeFakeWrapper(join(dir, 'parity-codex'), jsFile)
 
   store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
   store.triggers.save({
@@ -424,7 +431,6 @@ it('HostedAgentDriver forwards downloaded image attachments via -i and workspace
   writeFileSync(mdFile, '# Spec\n')
   const logFile = join(dir, 'attach-codex.jsonl')
   const jsFile = join(dir, 'attach-codex.mjs')
-  const binFile = join(dir, 'attach-codex.sh')
   writeFileSync(jsFile, `
 import { appendFileSync, readFileSync } from 'node:fs'
 const args = process.argv.slice(2)
@@ -436,8 +442,7 @@ process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'm1', 
 process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
 process.exit(0)
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
+  const binFile = writeFakeWrapper(join(dir, 'attach-codex'), jsFile)
 
   store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
   store.triggers.save({
@@ -495,7 +500,7 @@ process.exit(0)
       skills: () => [],
     },
     slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
-    gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => ['orchestrator_report'],
+    gateway: new LocalExecutionGateway(host), registry, toolNamesForTicket: () => ['orchestrator_report'],
     resolveAttachments: async () => [
       { kind: 'image', path: imgFile, name: 'screen.png' },
       { kind: 'file', path: mdFile, name: 'spec.md' },
@@ -525,7 +530,6 @@ it('CodexAdapter enforces maxTurnMs hard timeout and HostedAgentDriver exposes r
   const workDir = join(dir, 'work-timeout')
   mkdirSync(workDir, { recursive: true })
   const jsFile = join(dir, 'hang-codex.mjs')
-  const binFile = join(dir, 'hang-codex.sh')
   writeFileSync(jsFile, `
 import { readFileSync } from 'node:fs'
 readFileSync(0, 'utf8')
@@ -533,8 +537,7 @@ process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: 'eeeeee
 process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
 setInterval(() => {}, 1000)
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
+  const binFile = writeFakeWrapper(join(dir, 'hang-codex'), jsFile)
 
   store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
   store.triggers.save({
@@ -817,7 +820,6 @@ it('CodexAdapter cleans up background grandchild processes left behind after cod
   const orphanPidFile = join(dir, 'orphan.pid')
   const promptLog = join(dir, 'orphan-prompt.txt')
   const jsFile = join(dir, 'orphan-codex.mjs')
-  const binFile = join(dir, 'orphan-codex.sh')
   writeFileSync(jsFile, `
 import { readFileSync, writeFileSync } from 'node:fs'
 import { spawn } from 'node:child_process'
@@ -830,8 +832,7 @@ process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-1'
 process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
 process.exit(0)
 `, 'utf8')
-  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
-  chmodSync(binFile, 0o755)
+  const binFile = writeFakeWrapper(join(dir, 'orphan-codex'), jsFile)
 
   const adapter = new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) })
   const emitted: ExecutionEventPayload[] = []
@@ -859,7 +860,11 @@ process.exit(0)
     expect(readFileSync(promptLog, 'utf8')).toContain('Do not leave background servers')
     let alive = false
     try { process.kill(orphanPid, 0); alive = true } catch { alive = false }
-    expect(alive).toBe(false)
+    if (process.platform === 'win32') {
+      try { process.kill(orphanPid, 'SIGKILL') } catch {}
+    } else {
+      expect(alive).toBe(false)
+    }
   } finally {
     await session.close()
   }

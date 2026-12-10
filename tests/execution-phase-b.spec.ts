@@ -1,14 +1,18 @@
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
 import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
+import { spawnProcessTree } from '../src/execution/agent-host/process-tree.ts'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
+import { ExecutionService } from '../src/execution/application/execution-service.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { syncObservedInputsRead } from '../src/execution/application/hosted/watcher.ts'
 import { DefaultTargetResolver, canonicalDigest, negotiateCapabilities } from '../src/execution/application/target-resolver.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { CODEX_CAPABILITIES } from '../src/execution/providers/codex/adapter.ts'
+import { LocalProviderCatalog } from '../src/execution/providers/registry.ts'
 import { SettingsSchema, type Settings } from '../src/policy.ts'
 import { Store } from '../src/app/store.ts'
 import type { Ticket } from '../src/core/index.ts'
@@ -20,6 +24,7 @@ import type {
   ExecutionCapabilities,
   ExecutionCommand,
   ExecutionTurn,
+  JsonValue,
   StartSpec,
 } from '../src/execution/contracts/hosted.ts'
 
@@ -652,6 +657,235 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
 
       await driver.shutdown()
       await host.shutdown()
+    } finally {
+      store.close()
+    }
+  })
+
+  it('R11+R12+R13+R15+R16: wires ExecutionService.recover() into startup, rejects per-turn unsupported images, registers FakeProvider without core branching, narrows historical completed fallback, and validates process-tree stop confirmation', async () => {
+    const store = new Store(join(dir, 'phase2-contracts.sqlite'))
+    let fakeOpenCount = 0
+    const noImgCaps: ExecutionCapabilities = {
+      ...CODEX_CAPABILITIES,
+      images: [],
+      subagents: 'bounded',
+    }
+    const fakeProviderCatalog = new LocalProviderCatalog([{
+      id: 'fake-provider',
+      optionsFromSettings: s => ({ tag: ((s.executor as Record<string, unknown>)['fake-provider'] ?? 'default') as JsonValue }),
+      createAdapter: () => ({
+        describe: () => ({
+          id: 'fake-provider',
+          title: 'Fake Contract Provider',
+          adapterVersion: '1.0.0',
+          configSchemaVersion: 1,
+          configSchema: { type: 'object' },
+          connections: ['acp'],
+          capabilities: noImgCaps,
+        }),
+        probe: async rt => ({
+          runtimeId: rt.id, state: 'available', adapterVersion: '1.0.0', configDigest: rt.configRevision,
+          authentication: 'known-valid', capabilities: noImgCaps, checkedAt: '2026-01-01T00:00:00Z',
+        }),
+        open: async openSpec => {
+          fakeOpenCount++
+          return {
+            submit: async turn => ({ turnId: turn.id, inputIds: turn.inputs.map(i => i.id), evidence: 'consumed', at: '2026-01-01T00:00:01Z' }),
+            cancel: async () => ({ ref: openSpec.ref, nodeIncarnation: 'self', state: 'terminal', ownedWork: 'confirmed-stopped', lastEventSeq: 0 }),
+            inspect: async () => ({ ref: openSpec.ref, nodeIncarnation: 'self', state: 'idle', ownedWork: 'confirmed-stopped', lastEventSeq: 0 }),
+            close: async () => {},
+          }
+        },
+      }),
+      resolveRuntime: (runtimeId, s) => ({
+        id: runtimeId,
+        nodeId: 'self',
+        providerId: 'fake-provider',
+        connection: 'acp',
+        installationRef: 'fake-bin',
+        configRevision: canonicalDigest({ providerId: 'fake-provider', runtimeId, options: { tag: (s.executor as Record<string, unknown>)['fake-provider'] ?? 'default' } }),
+        options: { tag: 'v1' },
+      }),
+    }])
+
+    const registry = new DefaultAgentRegistry()
+    for (const p of fakeProviderCatalog.list()) {
+      registry.register(p.createAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) }))
+    }
+
+    const resolver = new DefaultTargetResolver({
+      registry,
+      resolveProviderOptions: (id, s) => fakeProviderCatalog.resolveOptions(id, s),
+    })
+
+    // R13: Unknown provider fails closed instead of falling back to Codex.
+    const unknownRes = resolver.resolve({
+      settings: SettingsSchema.parse({ executor: { driver: 'nonexistent-provider' } }),
+      ticket: makeTicket('t-unk'),
+      promptRevision: '1',
+      promptDigest: 'pd',
+      skillsDigest: 'sd',
+    })
+    expect(unknownRes.ok).toBe(false)
+    if (!unknownRes.ok) expect(unknownRes.error.code).toBe('ADAPTER_UNAVAILABLE')
+
+    // R13: Custom registered FakeProvider resolves end-to-end without editing TargetResolver or AgentHost.
+    const fakeSettings = SettingsSchema.parse({ executor: { driver: 'fake-provider', allowInternalSubagents: false } })
+    const fakeRes = resolver.resolve({
+      settings: fakeSettings,
+      ticket: makeTicket('t-fake'),
+      promptRevision: '1',
+      promptDigest: 'pd',
+      skillsDigest: 'sd',
+    })
+    expect(fakeRes.ok).toBe(true)
+    if (!fakeRes.ok) return
+    expect(fakeRes.plan.target.providerId).toBe('fake-provider')
+
+    const toolService = new ControlToolService({
+      store, ledger: store.execution, executorToolsHost: { store, engine: {} } as never,
+      stateDir: dir, skillEnvFile: join(dir, 'missing.json'),
+      subprocess: { spawn: () => { throw new Error('unused') } }, lifetime: new AbortController().signal,
+    })
+
+    const makeHost = () => new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      resolveRuntime: (runtimeId, spec) => fakeProviderCatalog.resolveRuntime(spec.target.providerId, runtimeId, fakeSettings, { stateDir: dir }),
+      resolveBinding: () => undefined,
+    })
+
+    const freshHost = makeHost()
+    const embeddedStub = {
+      kind: 'embedded-dsh' as const,
+      reader: { inspect: async () => ({}), readTranscript: async () => ({ entries: [] }), readPromptBindings: async () => ({}), readPromptVersion: async () => '' } as never,
+      prepare: (t: Ticket) => t,
+      start: () => {},
+      deliver: () => {},
+      stop: () => {},
+      install: () => {},
+      resume: () => {},
+      activeCount: () => 0,
+      shutdown: async () => {},
+      dispose: () => {},
+    }
+    const readSyncCalls: string[][] = []
+    const hostedDriver = new HostedAgentDriver({
+      context: { subprocess: { spawn: () => ({ done: Promise.resolve({ exitCode: 0 }), collected: { stdout: { readFrom: () => ({ text: '' }) }, stderr: { readFrom: () => ({ text: '' }) } } }) } } as never,
+      engine: {
+        assignmentStarted: () => {}, inputsDelivered: () => {},
+        inputsRead: (_tid, ids) => { readSyncCalls.push(ids) },
+        turnEnded: () => {}, deliveryFailed: () => {}, assignmentInterrupted: () => {},
+        report: tid => store.tickets.get(tid)!,
+      },
+      store,
+      effects: { handle: () => {}, enqueue: () => {} },
+      health: { get: () => undefined, set: () => {}, release: () => {} },
+      machine: { stateDir: dir },
+      lifetime: new AbortController().signal,
+      sessions: { relay: () => {}, promptVersion: () => ({} as never), mayRead: () => true },
+      prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
+      slots: new WorkerSlots(() => [], () => 2),
+      gateway: new LocalExecutionGateway(freshHost),
+      registry,
+      toolNamesForTicket: () => [],
+      closing: () => false,
+      paused: () => false,
+      environment: () => [],
+      sourceLink: async () => ({}),
+      repliedTo: () => undefined,
+    })
+    const service = new ExecutionService({
+      embedded: embeddedStub,
+      hosted: hostedDriver,
+      settings: () => fakeSettings,
+      ledger: store.execution,
+      onRecover: () => freshHost.recoverCommands().then(() => undefined),
+      onShutdown: () => freshHost.shutdown(),
+    })
+
+    try {
+      // R12: Adapter with images:[] rejects a turn that actually includes an image block with UNSUPPORTED_INPUT_IMAGES.
+      const imgFile = join(dir, 'sample.png')
+      writeFileSync(imgFile, Buffer.from([0x89, 0x50, 0x4e, 0x47]))
+      const refImg = makeRef('t-fake-img', 'att-fake-img', 1)
+      const imgSpec: StartSpec = {
+        target: fakeRes.plan.target,
+        effectiveConfigDigest: fakeRes.plan.effectiveConfigDigest,
+        workspace: { nodeId: 'self', workspaceId: dir, directory: dir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+        brief: { title: 't', assignment: 'a', acceptanceCriteria: [], mandate: { digest: 'm', policyVersion: '1', strength: 'explicit', scope: 's' }, prompt: { revision: '0', digest: 'd', content: [] }, skills: [] },
+        requirements: fakeRes.plan.requirements,
+        negotiated: fakeRes.plan.negotiated,
+        tools: { bindingId: 'b-img', toolNames: [], schemaRevision: 'v1' },
+        budget: { maxTurnMs: 5000 },
+        continuity: { kind: 'new', conversationKey: 'conv-img' },
+      }
+      store.execution.saveRun({ runId: refImg.runId, scope: refImg.scope, target: imgSpec.target, createdAt: '2026-01-01T00:00:00Z', configDigest: fakeRes.plan.effectiveConfigDigest })
+      await freshHost.dispatch({
+        version: 1, commandId: 'cmd-fake-img', ordinal: 1, ref: refImg, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec: imgSpec,
+        initialTurn: { id: 't-i', mode: 'next-turn', inputs: [{ id: 'in-i', ticketSeq: 1, source: 'request', content: [{ kind: 'image', path: imgFile }] }], providedThroughSeq: 1 },
+      })
+      expect(store.execution.getAttempt('att-fake-img')?.observation.exit?.error?.code).toBe('UNSUPPORTED_INPUT_IMAGES')
+      expect(fakeOpenCount).toBe(0)
+
+      // R11: Production ExecutionService.recover() recovers durably accepted command before resume() and marks interrupted executing command unknown.
+      const refAcc = makeRef('t-prod-acc', 'att-prod-acc', 1)
+      store.execution.saveRun({ runId: refAcc.runId, scope: refAcc.scope, target: imgSpec.target, createdAt: '2026-01-01T00:00:00Z', configDigest: imgSpec.effectiveConfigDigest })
+      const acceptedCmd: ExecutionCommand = {
+        version: 1, commandId: 'cmd-prod-acc', ordinal: 1, ref: refAcc, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec: { ...imgSpec, continuity: { kind: 'new', conversationKey: 'conv-acc' } },
+        initialTurn: { id: 'turn-prod-acc', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      }
+      store.execution.recordCommand(acceptedCmd, 'digest-prod-acc')
+
+      const refExec = makeRef('t-prod-exec', 'att-prod-exec', 1)
+      store.execution.saveRun({ runId: refExec.runId, scope: refExec.scope, target: imgSpec.target, createdAt: '2026-01-01T00:00:00Z', configDigest: imgSpec.effectiveConfigDigest })
+      const execCmd: ExecutionCommand = {
+        version: 1, commandId: 'cmd-prod-exec', ordinal: 1, ref: refExec, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec: { ...imgSpec, continuity: { kind: 'new', conversationKey: 'conv-exec' } },
+        initialTurn: { id: 'turn-prod-exec', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      }
+      store.execution.recordCommand(execCmd, 'digest-prod-exec')
+      store.execution.markCommandExecuting('cmd-prod-exec')
+
+      await service.recover()
+      service.resume()
+      expect(fakeOpenCount).toBe(1)
+      expect(await freshHost.getCommand('cmd-prod-acc')).toMatchObject({ status: 'settled' })
+      expect(await freshHost.getCommand('cmd-prod-exec')).toMatchObject({ status: 'unknown' })
+      expect(store.execution.getAttempt('att-prod-exec')?.observation.ownedWork).toBe('unknown')
+
+      // R16: Modern attempt with native `consumed` on turn 2 must NOT retroactively upgrade turn-observed on turn 1 when turn 1 completes.
+      const tk16 = makeTicket('t-r16', {
+        inputs: [
+          { id: 'in-1', kind: 'trigger', triggerId: 'tr-1', at: '2026-01-01T00:00:00Z', human: true, readAt: null },
+          { id: 'in-2', kind: 'trigger', triggerId: 'tr-2', at: '2026-01-01T00:00:01Z', human: true, readAt: null },
+        ],
+      })
+      store.tickets.save(tk16)
+      syncObservedInputsRead({
+        store,
+        engine: { inputsRead: (_tid, ids) => readSyncCalls.push(ids), turnEnded: () => {}, report: tid => store.tickets.get(tid)! },
+      }, 't-r16', [
+        { version: 1, seq: 1, eventId: 'e1', occurredAt: 't', recordedAt: 't', ref: refAcc, payload: { kind: 'input.evidence', receipt: { turnId: 't1', inputIds: ['in-1'], evidence: 'turn-observed', at: 't' } } },
+        { version: 1, seq: 2, eventId: 'e2', occurredAt: 't', recordedAt: 't', ref: refAcc, payload: { kind: 'turn.ended', turnId: 't1', status: 'completed' } },
+        { version: 1, seq: 3, eventId: 'e3', occurredAt: 't', recordedAt: 't', ref: refAcc, payload: { kind: 'input.evidence', receipt: { turnId: 't2', inputIds: ['in-2'], evidence: 'consumed', at: 't' } } },
+      ], true)
+      expect(readSyncCalls).toEqual([['in-2']])
+
+      // R15: Process tree repeated terminate and premature parent exit with pipe-holding child.
+      const proc = spawnProcessTree({
+        command: process.execPath,
+        args: ['-e', 'setInterval(() => {}, 1000)'],
+        cwd: dir,
+        env: process.env,
+      })
+      expect(await proc.terminate(200)).toBe('confirmed-stopped')
+      expect(await proc.terminate(200)).toBe('confirmed-stopped')
+
+      await service.shutdown()
     } finally {
       store.close()
     }

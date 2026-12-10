@@ -25,16 +25,14 @@ import { WorktreeCleaner } from '../execution/application/cleanup.ts'
 import { ExecutionService } from '../execution/application/execution-service.ts'
 import { HostedAgentDriver } from '../execution/application/hosted-driver.ts'
 import { WorkerSlots } from '../execution/application/slots.ts'
-import { canonicalDigest } from '../execution/application/target-resolver.ts'
 import { EmbeddedDshDriver } from '../execution/builtin-dsh/driver.ts'
 import { createDshWorkerPolicy } from '../execution/builtin-dsh/worker-sessions.ts'
 import { DefaultAgentRegistry } from '../execution/agent-host/agent-registry.ts'
 import { AgentHost, LocalExecutionGateway } from '../execution/agent-host/host.ts'
 import { ControlToolService } from '../execution/agent-host/tool-service.ts'
-import { CodexAdapter } from '../execution/providers/codex/adapter.ts'
-import { codexHomeOverride, discoverCodexRuntime, resolveCodexCandidates, type CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
-import { ClaudeAdapter } from '../execution/providers/claude/adapter.ts'
-import { claudeHomeOverride, discoverClaudeRuntime, resolveClaudeCandidates, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
+import { discoverCodexRuntime, type CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
+import { discoverClaudeRuntime, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
+import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
@@ -194,6 +192,7 @@ export class Runtime extends Service implements SourceHost {
         lifetime: this.lifetime,
         repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf()),
       })
+      const localProviders = createBuiltinLocalProviderCatalog()
       const agentRegistry = new DefaultAgentRegistry()
       const adapterHost = {
         stateDir: machine.stateDir,
@@ -206,77 +205,26 @@ export class Runtime extends Service implements SourceHost {
           return t ? Object.fromEntries(environment(t).map(v => [v.key, v.value])) : {}
         },
       }
-      agentRegistry.register(new CodexAdapter({
-        ...adapterHost,
-        ...(codexHomeOverride() ? { codexHome: codexHomeOverride() } : {}),
-      }))
-      agentRegistry.register(new ClaudeAdapter({
-        ...adapterHost,
-        ...(claudeHomeOverride() ? { claudeHome: claudeHomeOverride() } : {}),
-      }))
+      for (const provider of localProviders.list()) {
+        agentRegistry.register(provider.createAdapter(adapterHost))
+      }
       const agentHost = new AgentHost({
         ledger: store.execution,
         registry: agentRegistry,
         toolService: controlToolService,
         verifyConfigRevision: true,
-        resolveRuntime: (runtimeId, spec) => {
-          if (spec.target.providerId === 'claude-code') {
-            const claudeCfg = store.settings().executor.claude
-            const cached = runtime.cachedClaudeRuntime
-            let binary = cached?.state === 'available' ? cached.binaryPath : undefined
-            if (!binary) {
-              binary = resolveClaudeCandidates({ stateDir: machine.stateDir })[0]?.path
-              if (binary && cached && cached.state !== 'available') void runtime.claudeRuntime(true).catch(() => {})
-            }
-            if (!binary) return undefined
-            const credentialRef = claudeHomeOverride()
-            const publicOptions = {
-              model: claudeCfg?.model ?? '',
-              effort: claudeCfg?.effort ?? '',
-              permissionMode: claudeCfg?.permissionMode ?? 'bypassPermissions',
-            }
-            return {
-              id: runtimeId,
-              nodeId: 'self',
-              providerId: 'claude-code',
-              connection: 'exec-jsonl',
-              installationRef: binary,
-              ...(credentialRef ? { credentialRef } : {}),
-              configRevision: canonicalDigest({ providerId: 'claude-code', runtimeId, options: publicOptions }),
-              options: {
-                binary,
-                ...publicOptions,
-              },
-            }
-          }
-          const codexCfg = store.settings().executor.codex
-          const cached = runtime.cachedCodexRuntime
-          let binary = cached?.state === 'available' ? cached.binaryPath : undefined
-          if (!binary) {
-            binary = resolveCodexCandidates({ stateDir: machine.stateDir })[0]?.path
-            if (binary && cached && cached.state !== 'available') void runtime.codexRuntime(true).catch(() => {})
-          }
-          if (!binary) return undefined
-          const credentialRef = codexHomeOverride()
-          const publicOptions = {
-            model: codexCfg?.model ?? '',
-            reasoningEffort: codexCfg?.reasoningEffort ?? '',
-            sandbox: codexCfg?.sandbox ?? 'workspace-write',
-          }
-          return {
-            id: runtimeId,
-            nodeId: 'self',
-            providerId: 'codex',
-            connection: 'exec-jsonl',
-            installationRef: binary,
-            ...(credentialRef ? { credentialRef } : {}),
-            configRevision: canonicalDigest({ providerId: 'codex', runtimeId, options: publicOptions }),
-            options: {
-              binary,
-              ...publicOptions,
-            },
-          }
-        },
+        resolveRuntime: (runtimeId, spec) => localProviders.resolveRuntime(spec.target.providerId, runtimeId, store.settings(), {
+          stateDir: machine.stateDir,
+          cachedBinaryPath: providerId => {
+            if (providerId === 'codex') return runtime.cachedCodexRuntime?.state === 'available' ? runtime.cachedCodexRuntime.binaryPath : undefined
+            if (providerId === 'claude-code') return runtime.cachedClaudeRuntime?.state === 'available' ? runtime.cachedClaudeRuntime.binaryPath : undefined
+            return undefined
+          },
+          refreshRuntime: providerId => {
+            if (providerId === 'codex' && runtime.cachedCodexRuntime && runtime.cachedCodexRuntime.state !== 'available') void runtime.codexRuntime(true).catch(() => {})
+            if (providerId === 'claude-code' && runtime.cachedClaudeRuntime && runtime.cachedClaudeRuntime.state !== 'available') void runtime.claudeRuntime(true).catch(() => {})
+          },
+        }),
         resolveBinding: (_ref, bindingId) => hostedDriver.getBinding(bindingId.replace(/^bind-/, '')),
       })
       const gateway = new LocalExecutionGateway(agentHost)
@@ -307,6 +255,7 @@ export class Runtime extends Service implements SourceHost {
         hosted: hostedDriver,
         settings: () => store.settings(),
         ledger: store.execution,
+        onRecover: () => agentHost.recoverCommands().then(() => undefined),
         onShutdown: () => agentHost.shutdown(),
       })
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
@@ -425,6 +374,8 @@ export class Runtime extends Service implements SourceHost {
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
+    if (this.closing()) return
+    await this.executor.recover()
     if (this.closing()) return
     this.executor.resume()
     this.passes.start()

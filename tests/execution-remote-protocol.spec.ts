@@ -20,9 +20,12 @@ import { REMOTE_PROTOCOL_VERSION, type EventsBatchNotification, type NodeHelloPa
 import { RemoteExecutionGateway } from '../src/execution/remote/gateway.ts'
 import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
 import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from '../src/execution/remote/json-rpc-peer.ts'
+import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
+import { RoutedExecutionGateway } from '../src/execution/remote/routed-gateway.ts'
 import { startRemoteAgentHost } from '../src/execution/remote/cli.ts'
 import { connectWebSocketTransport, RemoteWsServer } from '../src/execution/remote/ws-transport.ts'
+import { SettingsSchema } from '../src/policy.ts'
 import { Store } from '../src/app/store.ts'
 
 const CAPABILITIES: ExecutionCapabilities = {
@@ -428,5 +431,95 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       await wsServerA.stop()
       await wsServerB.stop()
     }
+  })
+
+  it('routes remote nodeId targets through DefaultTargetResolver and RoutedExecutionGateway while keeping local runs local', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-routed-gw-'))
+    dirs.push(dir)
+    const store = new Store(join(dir, 'routed.db'))
+    stores.push(store)
+
+    const resolver = new DefaultTargetResolver()
+    const settings = SettingsSchema.parse({ executor: { driver: 'codex', nodeId: 'gpu-box-01' } })
+    const resolved = resolver.resolve({
+      settings,
+      ticket: { id: 't-route' } as never,
+      promptRevision: '1',
+      promptDigest: 'p1',
+      skillsDigest: 's1',
+    })
+    expect(resolved.ok).toBe(true)
+    if (!resolved.ok) return
+    expect(resolved.plan.target).toMatchObject({ placement: 'remote', nodeId: 'gpu-box-01', providerId: 'codex' })
+
+    const localInspect = vi.fn(async (ref: AttemptRef) => ({
+      ref,
+      nodeIncarnation: 'local-1',
+      state: 'idle' as const,
+      lastEventSeq: 1,
+      ownedWork: 'confirmed-stopped' as const,
+    }))
+    const localGateway = {
+      dispatch: vi.fn(),
+      inspect: localInspect,
+      readEvents: vi.fn(),
+      reconcile: vi.fn(),
+      readTranscript: vi.fn(),
+    }
+
+    const remoteRegistry = new RemoteNodeRegistry()
+    const [ctrlT, hostT] = createLoopbackTransportPair()
+    remoteRegistry.bindTransport(ctrlT)
+    const hostGateway = {
+      dispatch: vi.fn(async cmd => ({ commandId: cmd.commandId, ref: cmd.ref, requestDigest: 'd', state: 'durably-accepted' as const, recordedAt: new Date().toISOString() })),
+      inspect: vi.fn(async (ref: AttemptRef) => ({ ref, nodeIncarnation: 'rem-1', state: 'running' as const, lastEventSeq: 3, ownedWork: 'active' as const })),
+      readEvents: vi.fn(),
+      reconcile: vi.fn(),
+      readTranscript: vi.fn(),
+    }
+    const bridge = new RemoteHostBridge(hostT, {
+      nodeId: 'gpu-box-01',
+      nodeIncarnation: 'rem-1',
+      hostname: 'gpu-box-01',
+      platform: 'linux',
+      arch: 'x64',
+      agentHostVersion: '0.2.0',
+      gateway: hostGateway,
+      probeRuntime: () => [],
+    })
+    await bridge.connectHandshake()
+
+    const routed = new RoutedExecutionGateway(localGateway, remoteRegistry, store.execution)
+    const remoteRef: AttemptRef = {
+      scope: { profileId: 'default', ticketId: 't-rem-1', assignmentId: 'a-rem-1' },
+      runId: 'r-rem-1',
+      attemptId: 'att-rem-1',
+      attemptNumber: 1,
+      fence: 1,
+    }
+    store.execution.saveRun({
+      runId: 'r-rem-1',
+      scope: remoteRef.scope,
+      target: resolved.plan.target,
+      createdAt: new Date().toISOString(),
+      configDigest: 'cfg',
+    })
+    const localRef: AttemptRef = {
+      scope: { profileId: 'default', ticketId: 't-loc-1', assignmentId: 'a-loc-1' },
+      runId: 'r-loc-1',
+      attemptId: 'att-loc-1',
+      attemptNumber: 1,
+      fence: 1,
+    }
+
+    const obsRemote = await routed.inspect(remoteRef)
+    expect(obsRemote.nodeIncarnation).toBe('rem-1')
+    expect(hostGateway.inspect).toHaveBeenCalledTimes(1)
+    expect(localInspect).not.toHaveBeenCalled()
+
+    const obsLocal = await routed.inspect(localRef)
+    expect(obsLocal.nodeIncarnation).toBe('local-1')
+    expect(localInspect).toHaveBeenCalledTimes(1)
+    bridge.close()
   })
 })

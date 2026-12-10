@@ -132,8 +132,10 @@ export class DefaultTargetResolver implements TargetResolver {
     }
     const provider: AgentProvider | undefined = matchedByPrior ?? matchedBySetting ?? providers[0]
     const providerId = priorTarget?.providerId ?? provider?.id ?? requestedDriver ?? this.config.defaultProviderId ?? 'codex'
-    const placement: Placement = priorTarget?.placement ?? this.config.defaultPlacement ?? 'local'
-    const nodeId = priorTarget?.nodeId ?? this.config.defaultNodeId ?? 'self'
+    const configuredNodeId = settings.executor.nodeId?.trim()
+    const placement: Placement = priorTarget?.placement
+      ?? (configuredNodeId && configuredNodeId !== 'self' ? 'remote' : this.config.defaultPlacement ?? 'local')
+    const nodeId = priorTarget?.nodeId ?? configuredNodeId ?? this.config.defaultNodeId ?? 'self'
     const runtimeId = priorTarget?.runtimeId ?? `${placement}-${providerId}`
     const targetId = priorTarget?.id ?? runtimeId
 

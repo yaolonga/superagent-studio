@@ -111,6 +111,7 @@ export const ExecutorConfigSchema = z.object({
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
   driver: z.string().trim().min(1).optional(),
+  nodeId: z.string().trim().min(1).optional(),
   codex: CodexOptionsSchema.optional(),
   claude: ClaudeOptionsSchema.optional(),
 }).strict()

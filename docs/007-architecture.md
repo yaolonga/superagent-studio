@@ -402,6 +402,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/remote/host-bridge.ts` | `RemoteHostBridge` adapting a host-side `ExecutionGateway` to a remote `RemoteTransport` |
 | `src/execution/remote/ws-transport.ts` | Zero-dependency RFC 6455 WebSocket server (`RemoteWsServer`) and Node 22+ client transport |
 | `src/execution/remote/cli.ts` | Standalone `dsh-agent-host` daemon entry connecting to one or more `/ws/nodes` servers |
+| `src/execution/remote/routed-gateway.ts` | `RoutedExecutionGateway` routing `ExecutionGateway` calls between local `AgentHost` and remote nodes by `ExecutionTarget` |
 | `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |

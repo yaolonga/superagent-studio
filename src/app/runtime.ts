@@ -36,6 +36,8 @@ import { RuntimeStatusCache } from '../execution/providers/shared/discovery.ts'
 import { discoverClaudeRuntime, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
 import { RemoteNodeRegistry } from '../execution/remote/node-registry.ts'
+import { RoutedExecutionGateway } from '../execution/remote/routed-gateway.ts'
+import { RemoteWsServer } from '../execution/remote/ws-transport.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
@@ -113,7 +115,7 @@ export class Runtime extends Service implements SourceHost {
     discoverCodexRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
   private readonly claudeStatus = new RuntimeStatusCache<ClaudeRuntimeStatus>(() =>
     discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
-  readonly remoteRegistry = new RemoteNodeRegistry()
+  readonly remoteRegistry: RemoteNodeRegistry
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -274,7 +276,33 @@ export class Runtime extends Service implements SourceHost {
         }),
         resolveBinding: (_ref, bindingId) => hostedDriver.getBinding(bindingId.replace(/^bind-/, '')),
       })
-      const gateway = new LocalExecutionGateway(agentHost)
+      const localGateway = new LocalExecutionGateway(agentHost)
+      this.remoteRegistry = new RemoteNodeRegistry({
+        onControlCall: async (_nodeId, request) => {
+          const binding = hostedDriver.getBinding(request.ref.attemptId)
+          if (!binding) {
+            return {
+              callId: request.callId,
+              state: 'denied',
+              error: { code: 'BINDING_NOT_FOUND', message: `No active tool binding for attempt ${request.ref.attemptId}`, phase: 'tool', retryable: false },
+            }
+          }
+          const controller = new AbortController()
+          const onAbort = () => controller.abort()
+          this.lifetime.addEventListener('abort', onAbort, { once: true })
+          try {
+            return await controlToolService.invoke(
+              { kind: 'agent-host', ref: request.ref, bindingId: binding.bindingId, deadline: request.deadline },
+              binding,
+              request,
+              controller.signal,
+            )
+          } finally {
+            this.lifetime.removeEventListener('abort', onAbort)
+          }
+        },
+      })
+      const gateway = new RoutedExecutionGateway(localGateway, this.remoteRegistry, store.execution)
       hostedDriver = new HostedAgentDriver({
         context: ctx,
         get engine() { return runtime.engine },
@@ -394,6 +422,18 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    const remoteWsPort = Number(process.env.DSH_SUPERAGENT_REMOTE_WS_PORT)
+    if (Number.isInteger(remoteWsPort) && remoteWsPort > 0) {
+      const authTokens = (process.env.DSH_SUPERAGENT_REMOTE_TOKENS ?? '').split(',').map(t => t.trim()).filter(Boolean)
+      const wsServer = new RemoteWsServer({
+        host: process.env.DSH_SUPERAGENT_REMOTE_WS_HOST || '127.0.0.1',
+        port: remoteWsPort,
+        ...(authTokens.length ? { authTokens } : {}),
+        registry: this.remoteRegistry,
+      })
+      void wsServer.start().catch(error => this.ctx.logger.warn('remote ws server failed to start: %s', String(error)))
+      this.disposers.push(() => { void wsServer.stop() })
+    }
     void this.codexRuntime(true).catch(() => {})
     void this.claudeRuntime(true).catch(() => {})
     if (!await this.setup.run(this.store.settings())) {

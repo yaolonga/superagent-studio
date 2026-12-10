@@ -260,30 +260,67 @@ function ClaudeSettingsSection({
   </>
 }
 
-function RemoteNodesSection() {
+function RemoteNodesSection({
+  selectedNodeId,
+  selectedDriver,
+  disabled,
+  onSelectNode,
+  onSelectDriver,
+}: {
+  selectedNodeId: string
+  selectedDriver: string
+  disabled: boolean
+  onSelectNode: (nodeId: string, defaultProvider?: string) => void
+  onSelectDriver: (driver: 'codex' | 'claude-code') => void
+}) {
   const { t, call } = usePanel()
   const [guideOpen, setGuideOpen] = useState(false)
   const { data, error, reload } = usePoll(() => call('GET execution/remote-nodes'), [])
+  const activeNode = data?.find(n => n.nodeId === selectedNodeId)
+  const providers = activeNode?.providers.filter(p => p.providerId === 'codex' || p.providerId === 'claude-code') ?? []
   return (
     <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
       <LoadState error={error} loading={!data} />
       {data && (data.length ? (
-        <ul className="dt-list">
-          {data.map(node => (
-            <li key={node.nodeId} className="dt-row-meta">
-              <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
-                {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
-              </Tag>
-              <strong className="dt-mono">{node.nodeId}</strong>
-              <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
-              {node.providers.map(p => (
-                <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
-                  {p.providerId}
+        <>
+          <ul className="dt-list">
+            {data.map(node => (
+              <li key={node.nodeId} className="dt-row-meta">
+                <Button
+                  size="sm"
+                  variant={selectedNodeId === node.nodeId ? 'primary' : 'outline'}
+                  disabled={disabled}
+                  onClick={() => onSelectNode(node.nodeId, node.providers[0]?.providerId)}
+                >
+                  {node.nodeId}
+                </Button>
+                <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
+                  {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
                 </Tag>
-              ))}
-            </li>
-          ))}
-        </ul>
+                <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
+                {node.providers.map(p => (
+                  <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
+                    {p.providerId}
+                  </Tag>
+                ))}
+              </li>
+            ))}
+          </ul>
+          {activeNode && providers.length > 0 && (
+            <Field label={t('nodeExecutor')} hint={t('nodeExecutorHint')}>
+              <SegmentedControl
+                label={t('nodeExecutor')}
+                disabled={disabled}
+                value={selectedDriver === 'claude-code' ? 'claude-code' : 'codex'}
+                options={providers.map(p => ({
+                  value: p.providerId as 'codex' | 'claude-code',
+                  label: p.providerId === 'claude-code' ? 'Claude Code' : 'Codex',
+                }))}
+                onChange={onSelectDriver}
+              />
+            </Field>
+          )}
+        </>
       ) : (
         <Hint>{t('remoteNodesEmpty')}</Hint>
       ))}
@@ -314,6 +351,7 @@ export function ExecutionSettings() {
   const saved = {
     ...executor,
     driver: executor.driver ?? 'embedded-dsh',
+    nodeId: executor.nodeId ?? 'self',
     allowInternalSubagents: executor.allowInternalSubagents ?? true,
     codex: {
       model: executor.codex?.model ?? '',
@@ -342,6 +380,7 @@ export function ExecutionSettings() {
         ...(value.allowInternalSubagents === false || executor.allowInternalSubagents !== undefined
           ? { allowInternalSubagents: value.allowInternalSubagents }
           : {}),
+        ...(value.nodeId && value.nodeId !== 'self' ? { nodeId: value.nodeId } : {}),
         watchdogMinutes: numberOf(value.watchdogMinutes),
         worktreeTtlDays: numberOf(value.worktreeTtlDays),
       }
@@ -363,7 +402,7 @@ export function ExecutionSettings() {
   const editCodex = (next: Partial<typeof value.codex>) => edit({ codex: { ...value.codex, ...next } })
   const editClaude = (next: Partial<typeof value.claude>) => edit({ claude: { ...value.claude, ...next } })
   const [placementTab, setPlacementTab] = useState<'embedded' | 'local' | 'remote'>(
-    () => saved.driver === 'embedded-dsh' ? 'embedded' : 'local',
+    () => saved.driver === 'embedded-dsh' ? 'embedded' : saved.nodeId !== 'self' ? 'remote' : 'local',
   )
   const [lastLocalDriver, setLastLocalDriver] = useState<'codex' | 'claude-code'>(
     () => saved.driver === 'claude-code' ? 'claude-code' : 'codex',
@@ -376,14 +415,23 @@ export function ExecutionSettings() {
   const selectPlacement = (next: 'embedded' | 'local' | 'remote') => {
     setPlacementTab(next)
     if (next === 'embedded') {
-      edit({ driver: 'embedded-dsh' })
+      edit({ driver: 'embedded-dsh', nodeId: 'self' })
     } else if (next === 'local') {
-      edit({ driver: value.driver === 'embedded-dsh' ? lastLocalDriver : value.driver })
+      edit({ driver: value.driver === 'embedded-dsh' ? lastLocalDriver : value.driver, nodeId: 'self' })
     }
   }
   const selectLocalDriver = (next: 'codex' | 'claude-code') => {
     setLastLocalDriver(next)
     setPlacementTab('local')
+    edit({ driver: next, nodeId: 'self' })
+  }
+  const selectRemoteNode = (nodeId: string, defaultProvider?: string) => {
+    setPlacementTab('remote')
+    const nextDriver = defaultProvider === 'claude-code' ? 'claude-code' : 'codex'
+    edit({ nodeId, driver: value.driver === 'embedded-dsh' ? nextDriver : value.driver })
+  }
+  const selectRemoteDriver = (next: 'codex' | 'claude-code') => {
+    setPlacementTab('remote')
     edit({ driver: next })
   }
   const prepare = useRef<HTMLTextAreaElement>(null)
@@ -435,7 +483,15 @@ export function ExecutionSettings() {
                 : <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />}
             </>
           )}
-          {activePlacement === 'remote' && <RemoteNodesSection />}
+          {activePlacement === 'remote' && (
+            <RemoteNodesSection
+              selectedNodeId={value.nodeId}
+              selectedDriver={value.driver}
+              disabled={draft.busy}
+              onSelectNode={selectRemoteNode}
+              onSelectDriver={selectRemoteDriver}
+            />
+          )}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

@@ -67,6 +67,8 @@ export interface ExecutionDriver<TTicket, TAssignment, TAccepted> {
   readonly kind: 'embedded-dsh' | 'hosted-agent'
   readonly reader: ExecutionReadPort
   readonly legacyReader?: LegacyExecutionResourcePort
+  /** Reads one specific attempt's transcript; drivers without per-attempt history omit it. */
+  readAttemptTranscript?(ticketId: string, attemptId: string, cursor?: string): ReturnType<ExecutionReadPort['readTranscript']>
   prepare(ticket: TTicket, accepted: TAccepted): TTicket
   start(ticket: TTicket, assignment: TAssignment): void
   deliver(ticket: TTicket, assignment: TAssignment): void

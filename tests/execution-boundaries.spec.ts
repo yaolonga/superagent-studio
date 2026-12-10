@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Ticket, Trigger } from '../src/core/index.ts'
 import { DshExecutor, type ExecutorHost } from '../src/executor/dsh.ts'
-import { executionMatchesDeployment, executionRepository } from '../src/executor/repository-origin.ts'
+import { executionMatchesDeployment, executionRepository } from '../src/execution/application/repository-origin.ts'
 import { ensureWorkspace } from '../src/executor/workspace.ts'
 
 const github = { provider: 'github' as const, repository: 'old/repo' }

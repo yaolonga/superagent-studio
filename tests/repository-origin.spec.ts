@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { Ticket, Trigger } from '../src/core/index.ts'
 import { DshExecutor } from '../src/executor/dsh.ts'
-import { ticketMatchesDeployment } from '../src/executor/repository-origin.ts'
+import { ticketMatchesDeployment } from '../src/execution/application/repository-origin.ts'
 import type { ExecutorHost } from '../src/executor/dsh.ts'
 
 const trigger = (source: string, address?: Record<string, string>, url?: string): Trigger => ({

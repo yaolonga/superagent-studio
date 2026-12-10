@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { Ticket } from '../src/core/index.ts'
-import { WorktreeCleaner, defaultRemoveWorktree, expiredWorktrees } from '../src/executor/cleanup.ts'
+import { WorktreeCleaner, defaultRemoveWorktree, expiredWorktrees } from '../src/execution/application/cleanup.ts'
 import { SettingsSchema } from '../src/policy.ts'
 
 const BASE = Date.parse('2026-12-02T00:00:00Z')

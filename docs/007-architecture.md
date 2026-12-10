@@ -368,12 +368,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/views/settings.ts` | The settings page's view: each block with its revision, each Source's settings with its kind's form, and the execution environment |
 | `src/app/views/overview.ts` | The overview: Tickets that need a person, problems, the last day's flow and the Executor's load |
 | `src/executor/dsh.ts` | DshExecutor：派工、输入投递、恢复与自动重试的生命周期，以及每次进入工作区前的仓库身份检查 |
-| `src/executor/messages.ts` | 派工消息、输入消息、批次摘要及执行约束的纯函数 |
-| `src/executor/slots.ts` | WorkerSlots：派工、唤醒与人工追问保留槽位的并发控制 |
 | `src/executor/workspace.ts` | 缺失工作区的准备及失败边界，首次进入和复用目录均验证 Git 凭据配置 |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
-| `src/executor/cleanup.ts` | Worktree directory locking and stale worktree cleanup |
-| `src/executor/repository-origin.ts` | Verifies that repository tickets only execute under the deployment matching their origin Trigger |
+| `src/execution/application/ticket-execution.ts` | Pure helpers: worker session naming (`workerSessionId`, `ticketOfSession`) and `ticketExecution` metadata for newly accepted tickets |
 | `src/execution/contracts/index.ts` | Stage 1 execution driver, read port, and inspection interfaces decoupling control plane from drivers |
 | `src/execution/contracts/hosted.ts` | Stage 2 hosted agent contracts: runs, fenced attempts, commands, events, recovery, and tool control |
 | `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |

@@ -7,7 +7,7 @@ import { key, latestAssignment, latestReport, liveTicket, runningAssignment, thr
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
-import { withWorkspaceLock } from './cleanup.ts'
+import { withWorkspaceLock } from '../execution/application/cleanup.ts'
 import type { Settings } from '../policy.ts'
 import type { Store } from '../app/store.ts'
 import type { DevlogStore } from '../app/devlog.ts'
@@ -18,21 +18,19 @@ import { WorktreeNameSchema } from '../app/assessment.ts'
 import { resultRelay } from '../app/notices.ts'
 import type { HealthEntry } from '../infra/health.ts'
 import { cancelled, collectJob, killJobs, runningJobs, stopBackground, stopSubagents, until, untilQuiet } from './background.ts'
-import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
+import { executionMatchesDeployment, executionRepository } from '../execution/application/repository-origin.ts'
 import { ensureWorkspace, PrepareFailed } from './workspace.ts'
-import { WorkerSlots } from './slots.ts'
-export { WorkerSlots } from './slots.ts'
+import { WorkerSlots } from '../execution/application/slots.ts'
+export { WorkerSlots } from '../execution/application/slots.ts'
+import { ticketExecution, ticketOfSession, workerSessionId } from '../execution/application/ticket-execution.ts'
+export { ticketExecution, ticketOfSession, workerSessionId } from '../execution/application/ticket-execution.ts'
 import type { InboundAttachment } from '../sources/inbound-media.ts'
 import { transient } from '../execution/application/transient-error.ts'
 export { transient } from '../execution/application/transient-error.ts'
-import { ASSIGNMENT_CHARS, RETRIED, batchLine, batchOf, capped, inputMessage, inputResource, triggerMessage } from './messages.ts'
-export { batchLine, batchOf, inputMessage, inputResource, triggerMessage } from './messages.ts'
+import { ASSIGNMENT_CHARS, RETRIED, batchLine, batchOf, capped, inputMessage, inputResource, triggerMessage } from '../execution/application/messages.ts'
+export { batchLine, batchOf, inputMessage, inputResource, triggerMessage } from '../execution/application/messages.ts'
 
 const now = (): string => new Date().toISOString()
-/** Returns the worker session ID (`worker-<ticketId>`) for a ticket. */
-export const workerSessionId = (ticketId: string): string => `worker-${ticketId}`
-/** Returns the ticket ID for a worker session ID (`worker-<ticketId>`), or undefined for non-worker sessions. */
-export const ticketOfSession = (sessionId: string): string | undefined => sessionId.startsWith('worker-') ? sessionId.slice('worker-'.length) : undefined
 /** Maximum transient retry attempts for a launch or worker turn, and the initial backoff before resuming a turn. */
 const TRANSIENT_TRIES = 3, TRANSIENT_BACKOFF_MS = 15_000
 /** How long a worker's background work may run on after its turn ended before it is stopped and the worker reported waiting. */
@@ -43,8 +41,6 @@ const SHUTDOWN_STOP_MS = 10_000
 const SLOT_WAIT_MS = 5000
 /** True when an input comes from a person (a non-context human trigger or a direct text input such as a status request). */
 const fromPerson = (input?: TicketInput): boolean => input?.kind === 'trigger' ? !!input.human && !input.context : input?.kind === 'text'
-/** Appends a stable 12-character ticket ID suffix to a validated English worktree name. */
-const ticketWorktreeName = (name: string, id: string): string => `${WorktreeNameSchema.parse(name)}-${id.slice(0, 12)}`
 /** Host dependencies used by `DshExecutor`. */
 export interface ExecutorHost {
   /** DSH Cordis context: agents and their events, and the subprocess service used to run prepare commands. */
@@ -90,25 +86,6 @@ export function mandateInstructions(mandate: Pick<Mandate, 'strength'>): string 
   return mandate.strength === 'inferred' ? 'This ticket has limited proactive authorization. Independently verify that it is a small change '
     + 'internal to one module within the accepted rule scope. If it requires public-interface or behavior changes, new interaction, product '
     + 'decisions or clarification, stop and report dropped; do not expand scope.' : ''
-}
-/** Builds a newly accepted ticket's Execution metadata: its worktree name, workspace directory, and assignment text. */
-export function ticketExecution(ticket: Ticket, outcome: Extract<AssessmentOutcome, { kind: 'accept' }>, settings: Settings,
-  stateDir: string): Execution {
-  const name = ticketWorktreeName(outcome.name ?? '', ticket.id)
-  const source = ticket.origin.triggerId
-  const note = outcome.note ? `\nRouting note (not the source request): ${outcome.note}` : ''
-  const ruleIds = ticket.mandate.basis.rules
-  const rules = settings.policy.rules.filter(rule => ruleIds?.includes(rule.id))
-    .map(rule => `\n- ${rule.name} (${rule.id}): ${rule.instruction}`).join('')
-  const precedence = rules ? `\nMatched rules; their procedure and communication instructions take precedence over the default acknowledgement and messaging policy for this ticket:${rules}` : ''
-  // The origin trigger is delivered alongside the assignment, so `assignment` omits the trigger text.
-  const criteria = ticket.acceptanceCriteria?.length
-    ? `\nAcceptance criteria:\n${ticket.acceptanceCriteria.map(item => `- ${item}`).join('\n')}` : ''
-  const base = ticket.mandate.strength === 'inferred' && ruleIds
-    ? `Proactively accepted under ${ruleIds.join(', ')}. Scope: ${outcome.scope}.${precedence}${note}`
-    : note.trim()
-  const assignment = `${base}${criteria}`.trim()
-  return { name, directory: join(executionRoot(settings, stateDir), name), assignment }
 }
 /**
  * Executes ticket assignments in persistent per-ticket DSH worker sessions and isolated workspace directories.

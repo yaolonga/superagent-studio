@@ -20,9 +20,14 @@ export interface McpBridgeHandle {
 
 const MCP_STDIO_SCRIPT = `'use strict';
 const { randomUUID } = require('node:crypto');
+const { readFileSync } = require('node:fs');
+const { join } = require('node:path');
 const url = process.env.DSH_WORKER_MCP_URL;
 const token = process.env.DSH_WORKER_MCP_TOKEN;
-const tools = JSON.parse(process.env.DSH_WORKER_MCP_TOOLS || '[]');
+const tools = (() => {
+  if (process.env.DSH_WORKER_MCP_TOOLS) return JSON.parse(process.env.DSH_WORKER_MCP_TOOLS);
+  try { return JSON.parse(readFileSync(join(__dirname, 'tools.json'), 'utf8')); } catch { return []; }
+})();
 let buf = '';
 const send = msg => process.stdout.write(JSON.stringify(msg) + '\\n');
 async function handle(msg) {
@@ -133,13 +138,13 @@ export async function startMcpBridge(
   const scriptDir = mkdtempSync(join(tmpdir(), 'dsh-mcp-bridge-'))
   const scriptPath = join(scriptDir, 'bridge.cjs')
   writeFileSync(scriptPath, MCP_STDIO_SCRIPT, { encoding: 'utf8', mode: 0o600 })
+  writeFileSync(join(scriptDir, 'tools.json'), JSON.stringify(schemas), { encoding: 'utf8', mode: 0o600 })
   return {
     command: process.execPath,
     args: [scriptPath],
     env: {
       DSH_WORKER_MCP_URL: `http://127.0.0.1:${port}/call`,
       DSH_WORKER_MCP_TOKEN: token,
-      DSH_WORKER_MCP_TOOLS: JSON.stringify(schemas),
     },
     close: async () => {
       closed = true

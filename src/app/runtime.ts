@@ -338,6 +338,11 @@ export class Runtime extends Service implements SourceHost {
         gateway,
         registry: agentRegistry,
         toolNamesForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => s.name),
+        toolSchemasForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => ({
+          name: s.name,
+          description: s.description,
+          parameters: s.parameters as Record<string, never>,
+        })),
         resolveAttachments,
         closing: () => this.closing(),
         paused: () => this.paused(),

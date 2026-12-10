@@ -36,6 +36,7 @@ import type {
   ExecutionTurn,
   StartSpec,
   ToolBinding,
+  ToolSchemaDescriptor,
 } from '../contracts/hosted.ts'
 
 const nowIso = (): string => new Date().toISOString()
@@ -59,6 +60,7 @@ export interface HostedAgentDriverHost {
   readonly registry?: Pick<AgentRegistry, 'list'>
   readonly targetResolver?: TargetResolver
   readonly toolNamesForTicket: (ticket: Ticket) => string[]
+  readonly toolSchemasForTicket?: (ticket: Ticket) => ToolSchemaDescriptor[]
   readonly transientBackoffMs?: number
   resolveAttachments?(ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal): Promise<Array<{ kind: 'image' | 'file'; path: string; name: string }>>
   closing(): boolean
@@ -495,11 +497,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         fence,
       }
 
-      const toolNames = this.host.toolNamesForTicket(latest)
+      const toolSchemas = this.host.toolSchemasForTicket?.(latest)
+      const toolNames = toolSchemas ? toolSchemas.map(s => s.name) : this.host.toolNamesForTicket(latest)
       const binding: ToolBinding = {
         bindingId: `bind-${ref.attemptId}`,
         toolNames,
         schemaRevision: 'v1',
+        ...(toolSchemas ? { toolSchemas: toolSchemas.map(s => ({ ...s })) } : {}),
       }
       this.bindingsByAttempt.set(ref.attemptId, binding)
       this.promptRevisions.set(ref.attemptId, promptRevision)

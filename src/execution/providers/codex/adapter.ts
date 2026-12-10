@@ -227,7 +227,9 @@ export class CodexAdapter implements AgentAdapter {
       '-c', `mcp_servers.dsh_worker.args=[${bridge.args.map(tomlString).join(', ')}]`,
       '-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_URL=${tomlString(bridge.env.DSH_WORKER_MCP_URL!)}`,
       '-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_TOKEN=${tomlString(bridge.env.DSH_WORKER_MCP_TOKEN!)}`,
-      '-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_TOOLS=${tomlString(bridge.env.DSH_WORKER_MCP_TOOLS!)}`,
+      ...(bridge.env.DSH_WORKER_MCP_TOOLS
+        ? ['-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_TOOLS=${tomlString(bridge.env.DSH_WORKER_MCP_TOOLS)}`]
+        : []),
     ]
 
     return {

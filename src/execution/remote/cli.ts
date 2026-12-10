@@ -14,6 +14,7 @@ import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
 import { DefaultAgentRegistry } from '../agent-host/agent-registry.ts'
 import { AgentHost, LocalExecutionGateway } from '../agent-host/host.ts'
+import type { ToolSchemaInfo } from '../agent-host/tool-service.ts'
 import { ExecutionLedgerStore } from '../application/ledger.ts'
 import type {
   AgentRuntime,
@@ -139,9 +140,12 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
   const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
   const agentHostVersion = config.agentHostVersion ?? '0.2.0'
 
+  const toolSchemasByTicket = new Map<string, ToolSchemaInfo[]>()
+  const bindingsByAttempt = new Map<string, ToolBinding>()
+
   const adapterHost = {
     stateDir: resolvedStateDir,
-    toolsForTicket: () => [],
+    toolsForTicket: (ticketId: string) => toolSchemasByTicket.get(ticketId) ?? [],
     environmentForTicket: () => ({}),
   }
   const codexAdapter = new CodexAdapter(adapterHost)
@@ -216,7 +220,11 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
       },
     } as never,
     resolveRuntime,
-    resolveBinding: (_ref, bindingId) => ({ bindingId, toolNames: [], schemaRevision: 'v1' }),
+    resolveBinding: (ref, bindingId) => {
+      const stored = bindingsByAttempt.get(ref.attemptId) ?? ledger.getAttempt(ref.attemptId)?.startSpec?.tools
+      if (stored) return stored
+      return { bindingId, toolNames: [], schemaRevision: 'v1' }
+    },
   })
   const localGateway = new LocalExecutionGateway(agentHost)
 
@@ -278,6 +286,17 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
           async dispatch(command: ExecutionCommand) {
             bridgeByAttempt.set(command.ref.attemptId, bridge)
             if (command.kind === 'start') {
+              bindingsByAttempt.set(command.ref.attemptId, command.spec.tools)
+              if (command.spec.tools.toolSchemas?.length) {
+                toolSchemasByTicket.set(
+                  command.ref.scope.ticketId,
+                  command.spec.tools.toolSchemas.map(s => ({
+                    name: s.name,
+                    description: s.description,
+                    parameters: (s.parameters ?? {}) as Record<string, unknown>,
+                  })),
+                )
+              }
               const workDir = await ensureRemoteWorkspace(
                 resolvedStateDir,
                 command.ref,

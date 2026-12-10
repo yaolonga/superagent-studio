@@ -151,10 +151,17 @@ export interface ExecutionBrief {
   skills: Array<{ name: string; revision: string; content: ContentBlock[] }>
 }
 
+export interface ToolSchemaDescriptor {
+  name: string
+  description: string
+  parameters: JsonValue
+}
+
 export interface ToolBinding {
   bindingId: string
   toolNames: string[]
   schemaRevision: string
+  toolSchemas?: ToolSchemaDescriptor[]
 }
 
 export interface ExecutionBudget {

@@ -3,7 +3,7 @@
  * composing `TargetResolver`, `HostedAttemptWatcher`, and `createHostedReaders`.
  */
 import { randomUUID } from 'node:crypto'
-import { latestAssignment, latestReport, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '../../core/index.ts'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Deployment, Machine } from '../../deployment.ts'
 import type { Store } from '../../app/store.ts'
@@ -11,7 +11,7 @@ import { Later, type Effects } from '../../app/effects.ts'
 import { ticketExecution } from './ticket-execution.ts'
 import type { DevlogStore } from '../../app/devlog.ts'
 import { type Variable } from '../../app/execution-environment.ts'
-import { Prompts } from '../../app/prompts.ts'
+import type { Prompts } from '../../app/prompts.ts'
 import type { Sessions } from '../../app/sessions.ts'
 import type { HealthEntry } from '../../infra/health.ts'
 import { ensureWorkspace } from '../../executor/workspace.ts'
@@ -23,7 +23,8 @@ import { DefaultTargetResolver, canonicalDigest, type ResolvedTargetPlan, type T
 import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
 import { buildInitialHostedTurnInputs, buildPromptContextUpdate, formatHostedInputs } from './hosted/inputs.ts'
 import { createHostedReaders, readAttemptTranscriptPage } from './hosted/transcript-reader.ts'
-import { HostedAttemptWatcher, settleHostedOutcome, syncObservedInputsRead } from './hosted/watcher.ts'
+import { resumeHostedTickets } from './hosted/recovery.ts'
+import { HostedAttemptWatcher } from './hosted/watcher.ts'
 import type { WorkerSlots } from './slots.ts'
 import type { ExecutionDriver, ExecutionReadPort, LegacyExecutionResourcePort, TranscriptPage } from '../contracts/index.ts'
 import type {
@@ -279,140 +280,22 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   install(): void {}
 
   resume(): void {
-    this.host.store.execution.markPendingControlCallsUnknown()
-    this.host.store.execution.markExecutingCommandsUnknown()
-    for (const ticket of this.host.store.tickets.open()) {
-      for (const att of this.host.store.execution.listAttemptsForTicket(ticket.id)) {
-        const events = this.host.store.execution.readAllEvents(att)
-        const hasNativeConsumed = events.some(e => e.payload.kind === 'input.evidence' && e.payload.receipt.evidence === 'consumed')
-        const allowCompletedFallback = !hasNativeConsumed && events.some(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed')
-        syncObservedInputsRead(this.host, ticket.id, events, allowCompletedFallback)
-      }
-      const currentTicket = this.host.store.tickets.get(ticket.id)
-      if (!currentTicket || !liveTicket(currentTicket)) continue
-      const assignment = runningAssignment(currentTicket)
-      if (!assignment) {
-        const latest = latestAssignment(currentTicket)
-        const pendingRun = latest ? this.host.store.execution.getRunByAssignment(latest.id) : undefined
-        if (latest?.state === 'pending' && pendingRun) {
-          const activeAttempt = (pendingRun.currentAttemptId ? this.host.store.execution.getAttempt(pendingRun.currentAttemptId) : undefined)
-            ?? this.activeWorkspaceAttempt(currentTicket.id)
-          if (activeAttempt) {
-            void this.host.gateway.reconcile(activeAttempt).then(rec => {
-              if (this.host.closing()) return
-              if (rec.disposition === 'still-running') {
-                this.syncRecoveredActiveAttempt(currentTicket.id, latest.id, activeAttempt)
-                return
-              }
-              if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
-                this.host.engine.report(currentTicket.id, {
-                  state: 'failed',
-                  summary: 'Hosted worker process was orphaned across host restart (ownedWork: unknown); workspace is locked against concurrent writers.',
-                })
-                return
-              }
-              if (!this.unconfirmedWorkspaceAttempt(currentTicket.id)) this.start(currentTicket, latest)
-            }).catch(() => {})
-          } else if (!this.unconfirmedWorkspaceAttempt(currentTicket.id)) {
-            this.start(currentTicket, latest)
-          }
-        }
-        continue
-      }
-      const run = this.host.store.execution.getRunByAssignment(assignment.id)
-      if (!run) continue
-      const attempt = run.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
-        : this.host.store.execution.listAttemptsForTicket(currentTicket.id).at(-1)
-      if (!attempt) {
-        this.start(currentTicket, assignment)
-        continue
-      }
-      void this.host.gateway.reconcile(attempt).then(rec => {
-        if (this.host.closing()) return
-        if (rec.disposition === 'still-running') {
-          this.runningTickets.add(currentTicket.id)
-          this.startWatcher(attempt, assignment.id, 0)
-          return
-        }
-        if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
-          this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
-          if (attempt.observation.state !== 'terminal') {
-            this.cancellingTickets.add(currentTicket.id)
-            this.host.effects.enqueue('hosted-cancel', attempt.attemptId, {
-              ticketId: currentTicket.id,
-              assignmentId: assignment.id,
-              attemptId: attempt.attemptId,
-              reason: 'Hosted worker process was orphaned across host restart',
-              commandId: `cancel:${attempt.attemptId}`,
-            })
-          } else {
-            const latestNow = this.host.store.tickets.get(currentTicket.id)
-            if (latestNow && liveTicket(latestNow)) {
-              this.host.engine.report(currentTicket.id, {
-                state: 'failed',
-                summary: 'Hosted worker process was orphaned across host restart (ownedWork: unknown); workspace is locked against concurrent writers.',
-              })
-            }
-          }
-          return
-        }
-        if (rec.disposition === 'native-resumable' || rec.disposition === 'needs-context-rebuild') {
-          const origin = this.host.store.triggers.get(currentTicket.origin.triggerId)
-          if (!executionMatchesDeployment(currentTicket, origin, this.host.deployment)) {
-            this.host.engine.report(currentTicket.id, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
-            return
-          }
-          this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
-          this.start(currentTicket, assignment)
-          return
-        }
-        if (rec.disposition === 'terminal') {
-          const latestTicket = this.host.store.tickets.get(currentTicket.id)
-          const latestAsg = latestTicket && latestAssignment(latestTicket)
-          if (!latestTicket || !liveTicket(latestTicket) || latestAsg?.id !== assignment.id || latestAsg.state === 'ended') return
-          const report = latestAsg.report
-          const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
-          if (handedOff) {
-            this.host.engine.turnEnded(currentTicket.id, assignment.id)
-            return
-          }
-          const events = this.host.store.execution.readAllEvents(attempt)
-          const lastTurnEnded = [...events].reverse().find(e => e.payload.kind === 'turn.ended')?.payload as
-            | { kind: 'turn.ended'; turnId: string; status: 'completed' | 'failed' | 'interrupted'; error?: { message?: string } }
-            | undefined
-          if (lastTurnEnded?.status === 'failed' || rec.observation.exit?.kind === 'failure') {
-            const summary = (lastTurnEnded?.status === 'failed' ? lastTurnEnded.error?.message : undefined)
-              || rec.observation.exit?.error?.message
-              || 'Hosted execution ended with failure.'
-            settleHostedOutcome(this.host, currentTicket.id, assignment.id, { state: 'failed', summary })
-            return
-          }
-          if (lastTurnEnded?.status === 'completed') {
-            const candidate = [...events].reverse().find(e => e.payload.kind === 'result.candidate' && e.payload.turnId === lastTurnEnded.turnId)
-            const candidateText = candidate?.payload.kind === 'result.candidate'
-              ? candidate.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
-              : ''
-            const summary = candidateText || latestReport(latestTicket)?.summary || 'Hosted execution ended without a status report.'
-            settleHostedOutcome(this.host, currentTicket.id, assignment.id, { state: 'waiting', summary })
-            return
-          }
-          if (rec.observation.exit?.kind === 'cancelled') {
-            const origin = this.host.store.triggers.get(currentTicket.origin.triggerId)
-            if (!executionMatchesDeployment(currentTicket, origin, this.host.deployment)) {
-              this.host.engine.report(currentTicket.id, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
-              return
-            }
-            this.host.engine.assignmentInterrupted(currentTicket.id, assignment.id)
-            this.start(currentTicket, assignment)
-            return
-          }
-          settleHostedOutcome(this.host, currentTicket.id, assignment.id, {
-            state: 'failed',
-            summary: rec.observation.exit?.error?.message || 'Hosted attempt terminated unexpectedly.',
-          })
-        }
-      }).catch(() => {})
-    }
+    resumeHostedTickets({
+      engine: this.host.engine,
+      store: this.host.store,
+      effects: this.host.effects,
+      deployment: this.host.deployment,
+      gateway: this.host.gateway,
+      sessions: this.host.sessions,
+      runningTickets: this.runningTickets,
+      cancellingTickets: this.cancellingTickets,
+      closing: () => this.host.closing(),
+      start: (ticket, assignment) => this.start(ticket, assignment),
+      startWatcher: (attempt, assignmentId, startAfterSeq) => this.startWatcher(attempt, assignmentId, startAfterSeq),
+      activeWorkspaceAttempt: ticketId => this.activeWorkspaceAttempt(ticketId),
+      unconfirmedWorkspaceAttempt: ticketId => this.unconfirmedWorkspaceAttempt(ticketId),
+      syncRecoveredActiveAttempt: (ticketId, assignmentId, attempt) => this.syncRecoveredActiveAttempt(ticketId, assignmentId, attempt),
+    })
   }
 
   runningTicketIds(): string[] {

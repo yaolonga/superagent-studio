@@ -8,8 +8,8 @@ import { canonicalDigest } from '../providers/shared/canonical-digest.ts'
 import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
 import { negotiateCapabilities } from '../application/target-resolver.ts'
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
-import { mergeToolTranscriptEntry, settleRunningToolEntries, sliceTranscriptPage } from '../application/transcript-page.ts'
-import type { TranscriptEntry, TranscriptPage, TranscriptToolMeta } from '../contracts/index.ts'
+import { projectHostedTranscript } from './transcript.ts'
+import type { TranscriptPage } from '../contracts/index.ts'
 import type { ControlToolService } from './tool-service.ts'
 import type {
   AgentAdapter,
@@ -36,56 +36,6 @@ import type {
 
 const nowIso = (): string => new Date().toISOString()
 const digestOf = canonicalDigest
-
-/** Parses legacy plain-text Codex progress rows stored prior to structured `payload.tool` enrichment. */
-function parseLegacyToolProgress(nativeKind: string | undefined, text: string): TranscriptToolMeta | undefined {
-  if (nativeKind === 'command_execution' || text.startsWith('Running command: ') || text.startsWith('Command ')) {
-    if (text.startsWith('Running command: ')) {
-      const cmd = text.slice('Running command: '.length).trim()
-      return { category: 'command', name: 'Shell', summary: cmd, detail: cmd, status: 'running' }
-    }
-    const match = /^Command\s+([a-zA-Z_-]+)(?:\s+\(exit\s+(-?\d+)\))?:\s*(.+)$/s.exec(text)
-    if (match) {
-      const statusText = match[1]!
-      const exitCode = match[2] !== undefined ? Number(match[2]) : undefined
-      const cmd = match[3]!.trim()
-      const failed = statusText === 'failed' || statusText === 'error' || (exitCode !== undefined && exitCode !== 0)
-      return {
-        category: 'command',
-        name: 'Shell',
-        summary: cmd,
-        detail: cmd,
-        status: failed ? 'error' : 'done',
-        ...(exitCode !== undefined ? { exitCode } : {}),
-      }
-    }
-    return { category: 'command', name: 'Shell', summary: text, detail: text, status: 'done' }
-  }
-  if (nativeKind === 'mcp_tool_call' || text.startsWith('Calling MCP ') || text.startsWith('MCP ')) {
-    if (text.startsWith('Calling MCP ')) {
-      const name = text.slice('Calling MCP '.length).trim()
-      return { category: 'mcp', name, summary: name, status: 'running' }
-    }
-    const match = /^MCP\s+(\S+)\s+([a-zA-Z_-]+)(?::\s*(.+))?$/s.exec(text)
-    if (match) {
-      const name = match[1]!
-      const statusText = match[2]!
-      const output = match[3]?.trim()
-      const failed = statusText === 'failed' || statusText === 'error' || Boolean(output && !text.includes('completed'))
-      return { category: 'mcp', name, summary: name, ...(output ? { output } : {}), status: failed ? 'error' : 'done' }
-    }
-    return { category: 'mcp', name: 'MCP', summary: text, status: 'done' }
-  }
-  if (nativeKind === 'file_change' || text.startsWith('Files changed: ')) {
-    const summary = text.replace(/^Files changed:\s*/, '').trim()
-    return { category: 'file', name: 'Files', summary, detail: summary, status: 'done' }
-  }
-  if (nativeKind === 'web_search' || text.startsWith('Web search: ')) {
-    const summary = text.replace(/^Web search:\s*/, '').trim()
-    return { category: 'search', name: 'Web Search', summary, detail: summary, status: 'done' }
-  }
-  return undefined
-}
 
 function extractTurnInputText(inputs: ExecutionTurn['inputs'], fallbackAssignment?: string): string {
   const parts: string[] = []
@@ -507,135 +457,7 @@ export class AgentHost implements ExecutionGateway {
   async readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
     const events = this.config.ledger.readAllEvents(ref)
     const obs = this.config.ledger.getAttempt(ref.attemptId)?.observation
-    const entries: TranscriptEntry[] = []
-    const pendingUsers = new Map<string, TranscriptEntry[]>()
-    let currentTurnId: string | undefined
-
-    const flushUsers = (turnId: string | undefined) => {
-      if (!turnId) return
-      const list = pendingUsers.get(turnId)
-      if (!list?.length) return
-      entries.push(...list)
-      pendingUsers.delete(turnId)
-    }
-
-    for (const event of events) {
-      const { payload } = event
-      if (payload.kind === 'user.input') {
-        const entry: TranscriptEntry = {
-          id: event.eventId,
-          at: event.occurredAt,
-          role: 'user',
-          kind: 'message',
-          text: payload.text,
-          turnId: payload.turnId,
-        }
-        if (currentTurnId === payload.turnId) entries.push(entry)
-        else pendingUsers.set(payload.turnId, [...(pendingUsers.get(payload.turnId) ?? []), entry])
-      } else if (payload.kind === 'turn.started') {
-        currentTurnId = payload.turnId
-        entries.push({
-          id: event.eventId,
-          at: event.occurredAt,
-          role: 'system',
-          kind: 'turn-start',
-          text: `Turn started: ${payload.turnId}`,
-          turnId: payload.turnId,
-        })
-        flushUsers(payload.turnId)
-      } else if (payload.kind === 'progress') {
-        const turnId = payload.turnId ?? currentTurnId
-        flushUsers(turnId)
-        if (payload.tool) {
-          mergeToolTranscriptEntry(entries, {
-            id: event.eventId,
-            at: event.occurredAt,
-            role: 'tool',
-            kind: 'tool',
-            text: payload.text,
-            ...(turnId ? { turnId } : {}),
-            tool: { ...(payload.itemId ? { callId: payload.itemId } : {}), ...payload.tool },
-          })
-        } else {
-          const legacyTool = parseLegacyToolProgress(payload.nativeKind, payload.text)
-          if (legacyTool) {
-            mergeToolTranscriptEntry(entries, {
-              id: event.eventId,
-              at: event.occurredAt,
-              role: 'tool',
-              kind: 'tool',
-              text: payload.text,
-              ...(turnId ? { turnId } : {}),
-              tool: legacyTool,
-            })
-          } else if (payload.nativeKind === 'reasoning' || payload.nativeKind === 'thinking') {
-            if (payload.text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
-              entries.push({
-                id: event.eventId,
-                at: event.occurredAt,
-                role: 'assistant',
-                kind: 'reasoning',
-                text: payload.text,
-                ...(turnId ? { turnId } : {}),
-              })
-            }
-          } else if (payload.text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
-            entries.push({
-              id: event.eventId,
-              at: event.occurredAt,
-              role: 'assistant',
-              kind: 'message',
-              text: payload.text,
-              ...(turnId ? { turnId } : {}),
-            })
-          }
-        }
-      } else if (payload.kind === 'result.candidate') {
-        const text = payload.content.map(c =>
-          c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`,
-        ).join('\n').trim()
-        const lastAssistant = [...entries].reverse().find(e => e.role === 'assistant' && e.kind === 'message' && (!e.turnId || e.turnId === payload.turnId))
-        if (text && lastAssistant?.text.trim() !== text) {
-          entries.push({ id: event.eventId, at: event.occurredAt, role: 'assistant', kind: 'message', text, turnId: payload.turnId })
-        }
-      } else if (payload.kind === 'turn.ended') {
-        flushUsers(payload.turnId)
-        const exitMsg = obs?.exit?.error?.message
-        const settledStatus: 'done' | 'error' = payload.status === 'failed'
-          ? 'error'
-          : payload.status === 'interrupted' && exitMsg !== 'completed' && exitMsg !== 'merged'
-            ? 'error'
-            : 'done'
-        settleRunningToolEntries(entries, settledStatus, payload.turnId)
-        entries.push({
-          id: event.eventId,
-          at: event.occurredAt,
-          role: 'system',
-          kind: 'turn-end',
-          text: `Turn ${payload.status}${payload.error ? `: ${payload.error.message}` : ''}`,
-          turnId: payload.turnId,
-        })
-      } else if (payload.kind === 'warning') {
-        entries.push({
-          id: event.eventId,
-          at: event.occurredAt,
-          role: 'system',
-          kind: 'warning',
-          text: `Warning (${payload.error.code}): ${payload.error.message}`,
-          ...(currentTurnId ? { turnId: currentTurnId } : {}),
-        })
-      }
-    }
-    for (const remaining of pendingUsers.values()) entries.push(...remaining)
-    pendingUsers.clear()
-    if (obs && obs.state !== 'running' && obs.state !== 'starting') {
-      const exitMsg = obs.exit?.error?.message
-      const settledStatus: 'done' | 'error' = obs.exit?.kind === 'failure' || (obs.exit?.kind === 'cancelled' && exitMsg !== 'completed' && exitMsg !== 'merged')
-        ? 'error'
-        : 'done'
-      settleRunningToolEntries(entries, settledStatus)
-    }
-    return sliceTranscriptPage(entries, cursor)
+    return projectHostedTranscript(events, obs, cursor)
   }
 
   async shutdown(): Promise<void> {

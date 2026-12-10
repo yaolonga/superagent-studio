@@ -376,6 +376,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |
 | `src/execution/application/hosted-driver.ts` | Thin `HostedAgentDriver` coordinating hosted runs, `WorkerSlots`, workspace locking, and `ExecutionGateway` |
 | `src/execution/application/hosted/inputs.ts` | Hosted turn input formatting, attachment staging, devlog recall, and prompt hot-update builders |
+| `src/execution/application/hosted/recovery.ts` | Startup reconciliation for hosted runs, reconciling active/orphaned attempts and resuming interrupted assignments |
 | `src/execution/application/hosted/transcript-reader.ts` | Hosted `ExecutionReadPort` / `LegacyExecutionResourcePort` projections and synthetic user-entry enrichment |
 | `src/execution/application/hosted/watcher.ts` | `HostedAttemptWatcher` with fence/turn ownership checks, `consumed` input-read sync, and transient retry scheduling |
 | `src/execution/application/ledger.ts` | SQLite-backed durable execution ledger storing runs, fenced attempts, commands, full-page events, inputs, and control calls |
@@ -393,6 +394,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/agent-host/mcp-bridge.ts` | Per-attempt loopback HTTP + stdio JSON-RPC 2.0 MCP bridge for external hosted agents |
 | `src/execution/agent-host/process-tree.ts` | Cross-platform process-tree supervision and termination (`kill -pid` on POSIX, `taskkill /T /F` on Windows) |
 | `src/execution/agent-host/tool-service.ts` | `ControlToolService` enforcing host-bound Ticket/Attempt ownership, fences, guard policy, and deduplication |
+| `src/execution/agent-host/transcript.ts` | Projects persisted `AgentHost` execution events and observation into paginated UI `TranscriptPage` entries |
 | `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |

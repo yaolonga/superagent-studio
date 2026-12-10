@@ -9,12 +9,14 @@ import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { sliceTranscriptPage } from '../src/execution/application/transcript-page.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { resumeHostedTickets } from '../src/execution/application/hosted/recovery.ts'
+import { HostedAttemptWatcher } from '../src/execution/application/hosted/watcher.ts'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import { Store } from '../src/app/store.ts'
 import { Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import type { Ticket } from '../src/core/index.ts'
-import type { AttemptRef, ExecutionEventPayload, ExecutionGateway, StartSpec } from '../src/execution/contracts/hosted.ts'
+import type { AttemptObservation, AttemptRef, ExecutionEventPayload, ExecutionGateway, StartSpec } from '../src/execution/contracts/hosted.ts'
 
 let dir: string
 beforeEach(() => {
@@ -1130,5 +1132,79 @@ process.exit(0)
     expect(argv).toContain('model_reasoning_effort="high"')
   } finally {
     await session.close()
+  }
+})
+
+
+it.each([true, false])('reattaches to a remote attempt after reconnect (failed=%s), without sending a restart-only relay', async failed => {
+  vi.useFakeTimers()
+  const store = new Store(join(dir, 'recovery.sqlite'))
+  const remote = new Store(join(dir, 'node.sqlite'))
+  const lifetime = new AbortController()
+  const ticket = makeTicket('t-recovery')
+  const ref = makeRef(ticket.id, 'att-recovery', 1)
+  const target = { ...makeSpec(ticket.id).target, placement: 'remote' as const, nodeId: 'worker' }
+  const conversation = { key: 'conv-recovery', providerId: 'codex', nodeId: 'worker', runtimeId: 'codex', continuity: 'native-session' as const, nativeThreadId: 'thread-recovery' }
+  const idle: AttemptObservation = { ref, nodeIncarnation: 'node-instance', state: 'idle', lastEventSeq: 3, conversation, ownedWork: 'confirmed-stopped' }
+  store.tickets.save(ticket)
+  store.execution.saveRun({ ...ref, target, configDigest: 'cfg-1', createdAt: ticket.createdAt })
+  store.execution.saveAttempt({ ...ref, nodeIncarnation: 'remote', adapterVersion: '1', createdAt: ticket.createdAt,
+    observation: { ...idle, nodeIncarnation: 'remote', state: 'running', lastEventSeq: 1, ownedWork: 'active' } })
+  remote.execution.appendEvent(ref, 'started', { kind: 'attempt.started', conversation })
+  remote.execution.appendEvent(ref, 'ended', { kind: 'turn.ended', turnId: 'initial', status: failed ? 'failed' : 'completed',
+    ...(failed ? { error: { code: 'CODEX_TURN_FAILED', message: 'stream disconnected before completion: WorkBuddy: an empty reply', phase: 'observe' as const, retryable: true } } : {}) })
+  remote.execution.appendEvent(ref, 'idle', { kind: 'attempt.status', observation: idle })
+
+  const engine = { assignmentStarted: vi.fn(), assignmentInterrupted: vi.fn(), inputsRead: vi.fn(), inputsDelivered: vi.fn(),
+    turnEnded: vi.fn(), deliveryFailed: vi.fn(), report: vi.fn(() => ticket) }
+  const sessions = { relay: vi.fn() }
+  const effects = { enqueue: vi.fn() }
+  const runningTickets = new Set<string>()
+  const start = vi.fn()
+  let connected = false
+  let inspectCalls = 0
+  const gateway: ExecutionGateway = {
+    reconcile: async () => connected ? { ref, observation: idle, disposition: 'still-running', evidence: [] }
+      : { ref, observation: { ...idle, state: 'unknown', ownedWork: 'unknown' }, disposition: 'unknown', evidence: [] },
+    inspect: async () => {
+      if (++inspectCalls === 1) throw new Error('brief disconnect during inspect')
+      return idle
+    },
+    readEvents: async (_ref, afterSeq, limit) => remote.execution.readEvents(ref, afterSeq, Math.min(2, limit)),
+    readTranscript: async () => ({ entries: [] }),
+    dispatch: vi.fn(async command => {
+      if (command.kind !== 'submit') throw new Error('Recovery must not launch another attempt')
+      expect(command.ordinal).toBe(2)
+      remote.execution.appendEvent(ref, 'retry-result', { kind: 'result.candidate', turnId: command.turn.id, content: [{ kind: 'text', text: 'Recovered result' }] })
+      remote.execution.appendEvent(ref, 'retry-ended', { kind: 'turn.ended', turnId: command.turn.id, status: 'completed' })
+      remote.execution.appendEvent(ref, 'retry-idle', { kind: 'attempt.status', observation: idle })
+      return { state: 'durably-accepted' as const, commandId: command.commandId, ref, requestDigest: 'retry', recordedAt: ticket.createdAt }
+    }),
+  }
+  const watcher = new HostedAttemptWatcher({ engine, store, gateway, effects, sessions, runningTickets, lifetime: lifetime.signal,
+    slots: new WorkerSlots(() => [...runningTickets], () => 2), closing: () => lifetime.signal.aborted, paused: () => false, transientBackoffMs: 20 })
+  try {
+    resumeHostedTickets({ engine, store, gateway, effects, sessions, start, runningTickets, cancellingTickets: new Set(),
+      closing: () => lifetime.signal.aborted, startWatcher: (attempt, ...args) => watcher.watch(attempt, ...args),
+      activeWorkspaceAttempt: () => undefined, unconfirmedWorkspaceAttempt: () => undefined, syncRecoveredActiveAttempt: vi.fn() })
+    await vi.advanceTimersByTimeAsync(100)
+    expect(engine.report).not.toHaveBeenCalled()
+    expect(effects.enqueue).not.toHaveBeenCalled()
+    connected = true
+    await vi.advanceTimersByTimeAsync(2000)
+    expect(sessions.relay).not.toHaveBeenCalled()
+    expect(engine.assignmentInterrupted).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(1500)
+    expect(gateway.dispatch).toHaveBeenCalledTimes(failed ? 1 : 0)
+    expect(sessions.relay).toHaveBeenCalledTimes(failed ? 1 : 0)
+    expect(engine.report).toHaveBeenCalledExactlyOnceWith(ticket.id, { state: 'waiting', summary: failed ? 'Recovered result' : 'Hosted execution ended without a status report.' })
+    expect(store.execution.getAttempt(ref.attemptId)?.observation).toMatchObject({ state: 'idle', lastEventSeq: failed ? 6 : 3 })
+  } finally {
+    lifetime.abort()
+    watcher.clearAll()
+    store.close()
+    remote.close()
+    vi.useRealTimers()
   }
 })

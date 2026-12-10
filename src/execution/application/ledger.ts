@@ -101,6 +101,7 @@ export class ExecutionLedgerStore {
         cancel_reason TEXT,
         observation_json TEXT NOT NULL,
         start_spec_json TEXT,
+        remote_submit_ordinal INTEGER NOT NULL DEFAULT 1,
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS execution_attempt_ticket ON execution_attempt(ticket_id, fence);
@@ -158,6 +159,10 @@ export class ExecutionLedgerStore {
     const cols = (this.db.prepare('PRAGMA table_info(execution_control_call)').all() as Array<{ name: string }>).map(c => c.name)
     if (!cols.includes('request_digest')) {
       this.db.exec('ALTER TABLE execution_control_call ADD COLUMN request_digest TEXT')
+    }
+    const attemptCols = this.db.prepare('PRAGMA table_info(execution_attempt)').all() as Array<{ name: string }>
+    if (!attemptCols.some(c => c.name === 'remote_submit_ordinal')) {
+      this.db.exec('ALTER TABLE execution_attempt ADD COLUMN remote_submit_ordinal INTEGER NOT NULL DEFAULT 1')
     }
     const cmdCols = (this.db.prepare('PRAGMA table_info(execution_command)').all() as Array<{ name: string }>).map(c => c.name)
     if (!cmdCols.includes('status')) this.db.exec("ALTER TABLE execution_command ADD COLUMN status TEXT NOT NULL DEFAULT 'settled'")
@@ -331,8 +336,13 @@ export class ExecutionLedgerStore {
     return !attempt || attempt.fence === ref.fence
   }
 
-  /** Computes the next strictly monotonic command ordinal for `attemptId` (excluding sentinel cancel ordinals). */
+  /** Computes the next local command ordinal, or reserves one for a remote submit whose command is recorded on the node. */
   nextCommandOrdinal(attemptId: string): number {
+    const remote = this.db.prepare(`
+      UPDATE execution_attempt SET remote_submit_ordinal = remote_submit_ordinal + 1
+      WHERE attempt_id = ? AND node_incarnation = 'remote' RETURNING remote_submit_ordinal
+    `).get(attemptId) as { remote_submit_ordinal: number } | undefined
+    if (remote) return remote.remote_submit_ordinal // Remote start already used ordinal 1.
     const row = this.db.prepare(
       "SELECT COALESCE(MAX(ordinal), 0) AS max_ord FROM execution_command WHERE attempt_id = ? AND status != 'rejected' AND kind != 'cancel'",
     ).get(attemptId) as { max_ord: number }

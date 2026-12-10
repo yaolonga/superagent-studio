@@ -21,7 +21,7 @@ export interface HostedRecoveryContext {
   readonly cancellingTickets: Set<string>
   closing(): boolean
   start(ticket: Ticket, assignment: Assignment): void
-  startWatcher(attempt: ExecutionAttempt, assignmentId: string, startAfterSeq: number): void
+  startWatcher(attempt: ExecutionAttempt, assignmentId: string, startAfterSeq: number, expectedTurnId?: string, recovering?: boolean): void
   activeWorkspaceAttempt(ticketId: string): ExecutionAttempt | undefined
   unconfirmedWorkspaceAttempt(ticketId: string): ExecutionAttempt | undefined
   syncRecoveredActiveAttempt(ticketId: string, assignmentId: string, attempt: ExecutionAttempt): void
@@ -85,11 +85,25 @@ function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTicket: T
     ctx.start(currentTicket, assignment)
     return
   }
+  const current = () => {
+    const ticket = ctx.store.tickets.get(currentTicket.id)
+    return !ctx.closing() && !!ticket && liveTicket(ticket) && runningAssignment(ticket)?.id === assignment.id
+      && ctx.store.execution.getRunByAssignment(assignment.id)?.currentAttemptId === run.currentAttemptId
+  }
+  const retryRecovery = () => {
+    if (!current()) return
+    setTimeout(() => { if (current()) reconcileRunningAssignment(ctx, currentTicket, assignment) }, 2000).unref?.()
+  }
   void ctx.gateway.reconcile(attempt).then(rec => {
-    if (ctx.closing()) return
+    if (!current()) return
+    if (rec.disposition === 'unknown' && attempt.nodeIncarnation === 'remote') {
+      // The node may not have reconnected yet. Unreachable is not evidence of an orphan or failure.
+      retryRecovery()
+      return
+    }
     if (rec.disposition === 'still-running') {
       ctx.runningTickets.add(currentTicket.id)
-      ctx.startWatcher(attempt, assignment.id, 0)
+      ctx.startWatcher(attempt, assignment.id, 0, undefined, true)
       return
     }
     if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
@@ -127,7 +141,7 @@ function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTicket: T
     if (rec.disposition === 'terminal') {
       settleTerminalAttempt(ctx, currentTicket, assignment, attempt, rec)
     }
-  }).catch(() => {})
+  }).catch(() => { if (attempt.nodeIncarnation === 'remote') retryRecovery() })
 }
 
 function settleTerminalAttempt(
@@ -163,7 +177,7 @@ function settleTerminalAttempt(
       ? candidate.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
       : ''
     const summary = candidateText || latestReport(latestTicket)?.summary || 'Hosted execution ended without a status report.'
-    settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'waiting', summary })
+    settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'waiting', summary }, Boolean(candidateText))
     return
   }
   if (rec.observation.exit?.kind === 'cancelled') {

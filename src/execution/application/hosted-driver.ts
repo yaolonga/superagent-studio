@@ -294,7 +294,8 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       cancellingTickets: this.cancellingTickets,
       closing: () => this.host.closing(),
       start: (ticket, assignment) => this.start(ticket, assignment),
-      startWatcher: (attempt, assignmentId, startAfterSeq) => this.startWatcher(attempt, assignmentId, startAfterSeq),
+      startWatcher: (attempt, assignmentId, startAfterSeq, expectedTurnId, recovering) =>
+        this.watcher.watch(attempt, assignmentId, startAfterSeq, expectedTurnId, recovering),
       activeWorkspaceAttempt: ticketId => this.activeWorkspaceAttempt(ticketId),
       unconfirmedWorkspaceAttempt: ticketId => this.unconfirmedWorkspaceAttempt(ticketId),
       syncRecoveredActiveAttempt: (ticketId, assignmentId, attempt) => this.syncRecoveredActiveAttempt(ticketId, assignmentId, attempt),

@@ -276,10 +276,11 @@ it('decodes Claude stream-json events including UTF-8 splits, thinking, tool_use
 
   const errDecoder = new ClaudeStreamJsonDecoder()
   const errEvents = [
+    ...errDecoder.push(Buffer.from(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'thinking', thinking: '\u200b' }, { type: 'text', text: '\u200b\uFEFF' }] } }) + '\n', 'utf8')),
     ...errDecoder.push(Buffer.from(JSON.stringify({ type: 'result', subtype: 'error_max_turns', is_error: true, errors: ['Max turns hit'] }) + '\n', 'utf8')),
     ...errDecoder.flush(),
   ]
-  expect(errEvents).toContainEqual({ kind: 'turn.failed', message: 'Max turns hit' })
+  expect(errEvents).toEqual([{ kind: 'turn.failed', message: 'Max turns hit' }])
 })
 
 it('discovers Claude CLI precedence, auth modes, model catalog, and skips Windows cross-mount wrappers on Linux/WSL', async () => {
@@ -467,6 +468,8 @@ it('runs ClaudeAdapter turns via AgentHost, merges tool_use/tool_result, forward
     expect(ackCalls).toEqual(['started'])
 
     const transcript = await gateway.readTranscript(ref)
+    expect(transcript.entries.some(e => e.kind === 'reasoning' && e.text === 'Inspecting workspace files')).toBe(true)
+    expect(transcript.entries.some(e => e.kind === 'message' && e.text === 'Inspecting workspace files')).toBe(false)
     expect(transcript.entries.some(e => e.kind === 'tool' && e.tool?.callId === 'tu-bash-1' && e.tool.status === 'done' && e.tool.output?.includes('clean working tree'))).toBe(true)
 
     const events = await gateway.readEvents(ref, 0, 100)

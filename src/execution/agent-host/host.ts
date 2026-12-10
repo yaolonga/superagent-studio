@@ -510,16 +510,18 @@ export class AgentHost implements ExecutionGateway {
               ...(turnId ? { turnId } : {}),
               tool: legacyTool,
             })
-          } else if (payload.nativeKind === 'reasoning') {
-            entries.push({
-              id: event.eventId,
-              at: event.occurredAt,
-              role: 'assistant',
-              kind: 'reasoning',
-              text: payload.text,
-              ...(turnId ? { turnId } : {}),
-            })
-          } else {
+          } else if (payload.nativeKind === 'reasoning' || payload.nativeKind === 'thinking') {
+            if (payload.text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
+              entries.push({
+                id: event.eventId,
+                at: event.occurredAt,
+                role: 'assistant',
+                kind: 'reasoning',
+                text: payload.text,
+                ...(turnId ? { turnId } : {}),
+              })
+            }
+          } else if (payload.text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()) {
             entries.push({
               id: event.eventId,
               at: event.occurredAt,

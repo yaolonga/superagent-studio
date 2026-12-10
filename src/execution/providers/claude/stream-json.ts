@@ -99,6 +99,8 @@ function mapClaudeToolUse(id: string | undefined, rawName: string, input: Record
   }
 }
 
+const stripZeroWidth = (text: string): string => text.replace(/[\u200B-\u200D\uFEFF]/g, '').trim()
+
 function extractToolResultOutput(content: unknown): string | undefined {
   if (typeof content === 'string') return clampTextOutput(content)
   if (Array.isArray(content)) {
@@ -134,10 +136,12 @@ function parseClaudeRecord(obj: Record<string, unknown>): NormalizedClaudeEvent[
       if (!rawBlock || typeof rawBlock !== 'object') continue
       const block = rawBlock as Record<string, unknown>
       const blockType = typeof block.type === 'string' ? block.type : ''
-      if (blockType === 'thinking' && typeof block.thinking === 'string' && block.thinking.trim()) {
-        out.push({ kind: 'progress', text: block.thinking.trim(), nativeKind: 'thinking' })
-      } else if (blockType === 'text' && typeof block.text === 'string' && block.text.trim()) {
-        out.push({ kind: 'assistant.text', text: block.text.trim(), nativeKind: 'assistant' })
+      if (blockType === 'thinking' && typeof block.thinking === 'string') {
+        const cleaned = stripZeroWidth(block.thinking)
+        if (cleaned) out.push({ kind: 'progress', text: cleaned, nativeKind: 'thinking' })
+      } else if (blockType === 'text' && typeof block.text === 'string') {
+        const cleaned = stripZeroWidth(block.text)
+        if (cleaned) out.push({ kind: 'assistant.text', text: cleaned, nativeKind: 'assistant' })
       } else if (blockType === 'tool_use' && typeof block.name === 'string') {
         const id = typeof block.id === 'string' && block.id ? block.id : undefined
         const input = block.input && typeof block.input === 'object' && !Array.isArray(block.input)
@@ -195,8 +199,9 @@ function parseClaudeRecord(obj: Record<string, unknown>): NormalizedClaudeEvent[
       out.push({ kind: 'turn.failed', message })
       return out
     }
-    if (typeof obj.result === 'string' && obj.result.trim()) {
-      out.push({ kind: 'assistant.text', text: obj.result.trim(), nativeKind: 'result' })
+    if (typeof obj.result === 'string') {
+      const cleanedResult = stripZeroWidth(obj.result)
+      if (cleanedResult) out.push({ kind: 'assistant.text', text: cleanedResult, nativeKind: 'result' })
     }
     out.push({
       kind: 'turn.completed',

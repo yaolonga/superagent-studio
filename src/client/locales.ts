@@ -416,6 +416,7 @@ const TEXT = {
   remoteServerPortHint: ['每个同时运行的 Profile 需使用不同端口（除非接入共享 Hub）。', 'Use a distinct port per concurrent Profile unless sharing a Hub.'],
   remoteServerTokens: ['接入 Token', 'Access tokens'],
   remoteServerTokensHint: ['多个 Token 用空格或逗号分隔；留空则不校验 Token（仅建议本机回环使用）。', 'Space or comma separated Bearer tokens; leave empty to allow unauthenticated loopback tests.'],
+  remoteGenerateToken: ['随机生成', 'Generate'],
   remoteNodesGuide: ['查看远程客户端接入命令示例', 'Remote client launch command example'],
   driverDsh: ['内置 DSH', 'Built-in DSH'],
   driverCodex: ['本地 Codex', 'Local Codex'],

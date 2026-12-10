@@ -262,6 +262,13 @@ function ClaudeSettingsSection({
 
 type RemoteServerFormConfig = { enabled: boolean; host: string; port: string; tokens: string }
 
+function generateRemoteToken(): string {
+  const bytes = new Uint8Array(18)
+  globalThis.crypto.getRandomValues(bytes)
+  const hex = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('')
+  return `dshn_${hex}`
+}
+
 function RemoteNodesSection({
   selectedNodeId,
   selectedDriver,
@@ -308,8 +315,14 @@ function RemoteNodesSection({
             </Field>
           </div>
           <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
-            <Input className="dt-mono" value={remoteServer.tokens} placeholder="my-secret-token" spellCheck={false}
-              onChange={event => onChangeServer({ tokens: event.target.value })} />
+            <div className="dt-row-meta">
+              <Input className="dt-mono" value={remoteServer.tokens} placeholder="my-secret-token" spellCheck={false}
+                onChange={event => onChangeServer({ tokens: event.target.value })} />
+              <Button size="sm" variant="outline" disabled={disabled}
+                onClick={() => onChangeServer({ tokens: generateRemoteToken() })}>
+                {t('remoteGenerateToken')}
+              </Button>
+            </div>
           </Field>
         </>
       )}

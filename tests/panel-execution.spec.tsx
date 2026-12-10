@@ -350,9 +350,15 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   expect(text()).toContain('Patched the failing check')
   expect(text()).not.toContain('DSH worker inspected regression')
 
-  // Switch settings to Codex driver and verify runtime status, model, reasoningEffort, and sandbox fields.
+  // Switch settings to Local node -> Codex driver and verify runtime status, model, reasoningEffort, and sandbox fields.
   await click(zh['tab.settings'])
   await click(find(zh['settingsGroup.execution'], '.dt-settings-link'))
+  expect(text()).toContain(zh.placementEmbedded)
+  expect(text()).toContain(zh.placementLocal)
+  expect(text()).toContain(zh.placementRemote)
+  await click(zh.placementRemote)
+  expect(text()).toContain(zh.remoteNodesEmpty)
+  await click(zh.placementLocal)
   await click(zh.driverCodex)
   expect(text()).toContain(zh.codexRuntime)
   expect(text()).toContain('codex-cli 0.174.0')

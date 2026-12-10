@@ -316,6 +316,31 @@ export function ExecutionSettings() {
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   const editCodex = (next: Partial<typeof value.codex>) => edit({ codex: { ...value.codex, ...next } })
   const editClaude = (next: Partial<typeof value.claude>) => edit({ claude: { ...value.claude, ...next } })
+  const [placementTab, setPlacementTab] = useState<'embedded' | 'local' | 'remote'>(
+    () => saved.driver === 'embedded-dsh' ? 'embedded' : 'local',
+  )
+  const [lastLocalDriver, setLastLocalDriver] = useState<'codex' | 'claude-code'>(
+    () => saved.driver === 'claude-code' ? 'claude-code' : 'codex',
+  )
+  const [remoteGuideOpen, setRemoteGuideOpen] = useState(false)
+  const activePlacement = placementTab === 'remote'
+    ? 'remote'
+    : value.driver === 'embedded-dsh'
+      ? 'embedded'
+      : 'local'
+  const selectPlacement = (next: 'embedded' | 'local' | 'remote') => {
+    setPlacementTab(next)
+    if (next === 'embedded') {
+      edit({ driver: 'embedded-dsh' })
+    } else if (next === 'local') {
+      edit({ driver: value.driver === 'embedded-dsh' ? lastLocalDriver : value.driver })
+    }
+  }
+  const selectLocalDriver = (next: 'codex' | 'claude-code') => {
+    setLastLocalDriver(next)
+    setPlacementTab('local')
+    edit({ driver: next })
+  }
   const prepare = useRef<HTMLTextAreaElement>(null)
   const insert = (key: string) => {
     const field = prepare.current
@@ -328,25 +353,60 @@ export function ExecutionSettings() {
       <Fields disabled={draft.busy}>
         <div className="dt-form dt-block">
           <h2 className="dt-block-title">{t('term.executor')}<InfoTip text={t('executorIntro')} /></h2>
-          <Field label={t('executorDriver')} hint={t('executorDriverHint')}>
+          <Field label={t('executionPlacement')} hint={t('executionPlacementHint')}>
             <SegmentedControl
-              label={t('executorDriver')}
+              label={t('executionPlacement')}
               disabled={draft.busy}
-              value={value.driver}
+              value={activePlacement}
               options={[
-                { value: 'embedded-dsh', label: t('driverDsh') },
-                { value: 'codex', label: t('driverCodex') },
-                { value: 'claude-code', label: t('driverClaude') },
+                { value: 'embedded', label: t('placementEmbedded') },
+                { value: 'local', label: t('placementLocal') },
+                { value: 'remote', label: t('placementRemote') },
               ]}
-              onChange={driver => edit({ driver })}
+              onChange={selectPlacement}
             />
           </Field>
-          {value.driver === 'codex'
-            ? <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />
-            : value.driver === 'claude-code'
-              ? <ClaudeSettingsSection claude={value.claude} disabled={draft.busy} onChange={editClaude} />
-              : <Section title={t('executorModel')} hint={t('executorModelHint')}><ModelField id="dt-worker-model" value={value.model}
-                  onChange={model => edit({ model })} /></Section>}
+          {activePlacement === 'embedded' && (
+            <Section title={t('executorModel')} hint={t('executorModelHint')}>
+              <ModelField id="dt-worker-model" value={value.model} onChange={model => edit({ model })} />
+            </Section>
+          )}
+          {activePlacement === 'local' && (
+            <>
+              <Field label={t('nodeExecutor')} hint={t('nodeExecutorHint')}>
+                <SegmentedControl
+                  label={t('nodeExecutor')}
+                  disabled={draft.busy}
+                  value={value.driver === 'claude-code' ? 'claude-code' : 'codex'}
+                  options={[
+                    { value: 'codex', label: t('driverCodex') },
+                    { value: 'claude-code', label: t('driverClaude') },
+                  ]}
+                  onChange={selectLocalDriver}
+                />
+              </Field>
+              {value.driver === 'claude-code'
+                ? <ClaudeSettingsSection claude={value.claude} disabled={draft.busy} onChange={editClaude} />
+                : <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />}
+            </>
+          )}
+          {activePlacement === 'remote' && (
+            <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
+              <Hint>{t('remoteNodesEmpty')}</Hint>
+              <DisclosureRow
+                icon={<Icon name="external" />}
+                title={t('remoteNodesGuide')}
+                open={remoteGuideOpen}
+                onToggle={() => setRemoteGuideOpen(!remoteGuideOpen)}
+              >
+                <div className="dt-disclosure-body">
+                  <pre className="dt-mono">
+                    {`dsh-agent-host --server wss://<superagent-host>/ws/nodes --node-id gpu-box-01 --token <token>`}
+                  </pre>
+                </div>
+              </DisclosureRow>
+            </Section>
+          )}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

@@ -192,7 +192,12 @@ export class ClaudeAdapter implements AgentAdapter {
   }
 
   async open(openSpec: AgentOpenSpec, services: AgentHostServices, _signal: AbortSignal): Promise<AgentSession> {
-    const opts = (openSpec.runtime.options && typeof openSpec.runtime.options === 'object' && !Array.isArray(openSpec.runtime.options) ? openSpec.runtime.options : {}) as ClaudeRuntimeOptions
+    const runtimeOpts = (openSpec.runtime.options && typeof openSpec.runtime.options === 'object' && !Array.isArray(openSpec.runtime.options) ? openSpec.runtime.options : {}) as ClaudeRuntimeOptions
+    const specOpts = (openSpec.spec.runtimeOptions && typeof openSpec.spec.runtimeOptions === 'object' && !Array.isArray(openSpec.spec.runtimeOptions) ? openSpec.spec.runtimeOptions : {}) as ClaudeRuntimeOptions
+    const opts: ClaudeRuntimeOptions = {
+      ...runtimeOpts,
+      ...(Object.fromEntries(Object.entries(specOpts).filter(([, v]) => v !== undefined && v !== '')) as Partial<ClaudeRuntimeOptions>),
+    }
     const binary = opts.binary?.trim() || openSpec.runtime.installationRef || 'claude'
     const permissionMode: ClaudePermissionMode = opts.permissionMode ?? 'bypassPermissions'
     const model = opts.model?.trim() || ''

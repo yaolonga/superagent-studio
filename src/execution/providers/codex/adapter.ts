@@ -183,7 +183,12 @@ export class CodexAdapter implements AgentAdapter {
   }
 
   async open(openSpec: AgentOpenSpec, services: AgentHostServices, _signal: AbortSignal): Promise<AgentSession> {
-    const opts = (openSpec.runtime.options && typeof openSpec.runtime.options === 'object' && !Array.isArray(openSpec.runtime.options) ? openSpec.runtime.options : {}) as CodexRuntimeOptions
+    const runtimeOpts = (openSpec.runtime.options && typeof openSpec.runtime.options === 'object' && !Array.isArray(openSpec.runtime.options) ? openSpec.runtime.options : {}) as CodexRuntimeOptions
+    const specOpts = (openSpec.spec.runtimeOptions && typeof openSpec.spec.runtimeOptions === 'object' && !Array.isArray(openSpec.spec.runtimeOptions) ? openSpec.spec.runtimeOptions : {}) as CodexRuntimeOptions
+    const opts: CodexRuntimeOptions = {
+      ...runtimeOpts,
+      ...(Object.fromEntries(Object.entries(specOpts).filter(([, v]) => v !== undefined && v !== '')) as Partial<CodexRuntimeOptions>),
+    }
     const binary = opts.binary?.trim() || openSpec.runtime.installationRef || 'codex'
     const sandbox = opts.sandbox ?? 'workspace-write'
     const model = opts.model?.trim() || ''

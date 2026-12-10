@@ -1079,3 +1079,56 @@ process.exit(0)
     store.close()
   }
 })
+
+it('CodexAdapter applies spec.runtimeOptions model, reasoningEffort, and sandbox when runtime.options is empty', async () => {
+  const workDir = join(dir, 'work-spec-opts')
+  mkdirSync(workDir, { recursive: true })
+  const argvLog = join(dir, 'spec-opts-argv.json')
+  const jsFile = join(dir, 'capture-argv-codex.mjs')
+  writeFileSync(jsFile, `
+import { readFileSync, writeFileSync } from 'node:fs'
+readFileSync(0, 'utf8')
+writeFileSync(${JSON.stringify(argvLog)}, JSON.stringify(process.argv.slice(2)), 'utf8')
+process.stdout.write(JSON.stringify({ type: 'thread.started', thread_id: '22222222-3333-4444-8555-666666666666' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.started' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'item.completed', item: { id: 'it-1', type: 'agent_message', text: 'ok' } }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'turn.completed' }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  const binFile = writeFakeWrapper(join(dir, 'capture-argv-codex'), jsFile)
+
+  const adapter = new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) })
+  const emitted: ExecutionEventPayload[] = []
+  const spec = {
+    ...makeSpec('t-spec-opts'),
+    runtimeOptions: { model: 'workbuddy/hy4flash-free', reasoningEffort: 'high', sandbox: 'danger-full-access' },
+  }
+  const session = await adapter.open({
+    ref: makeRef('t-spec-opts', 'att-spec-opts', 1),
+    runtime: { id: 'remote-codex', nodeId: 'win-dev-01', providerId: 'codex', connection: 'exec-jsonl', installationRef: binFile, configRevision: 'r1', options: {} },
+    workspace: { nodeId: 'self', workspaceId: workDir, directory: workDir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+    spec,
+  }, {
+    emit: async ({ payload }) => { emitted.push(payload) },
+    controlCall: async () => { throw new Error('unused') },
+  }, new AbortController().signal)
+
+  try {
+    await session.submit({
+      id: 'turn-spec-opts',
+      mode: 'next-turn',
+      inputs: [{ id: 'i1', ticketSeq: 1, source: 'request', content: [{ kind: 'text', text: 'test' }] }],
+      providedThroughSeq: 1,
+    }, new AbortController().signal)
+
+    await vi.waitFor(() => expect(emitted.some(e => e.kind === 'turn.ended')).toBe(true), { timeout: 5000 })
+    const argv = JSON.parse(readFileSync(argvLog, 'utf8')) as string[]
+    expect(argv).toContain('-m')
+    expect(argv[argv.indexOf('-m') + 1]).toBe('workbuddy/hy4flash-free')
+    expect(argv).toContain('-s')
+    expect(argv[argv.indexOf('-s') + 1]).toBe('danger-full-access')
+    expect(argv).toContain('model_reasoning_effort="high"')
+  } finally {
+    await session.close()
+  }
+})

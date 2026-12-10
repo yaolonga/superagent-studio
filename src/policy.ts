@@ -99,6 +99,13 @@ export const ClaudeOptionsSchema = z.object({
   permissionMode: z.enum(['bypassPermissions', 'acceptEdits', 'dontAsk']).default('bypassPermissions'),
 }).strict()
 
+export const RemoteServerSchema = z.object({
+  enabled: z.boolean().default(false),
+  host: z.string().trim().min(1).default('127.0.0.1'),
+  port: z.number().int().min(1).max(65535).default(19830),
+  tokens: z.array(z.string().trim().min(1)).default([]),
+}).strict()
+
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
 export const ExecutorConfigSchema = z.object({
   model: RoleModelSchema.nullable().default(null),
@@ -114,6 +121,7 @@ export const ExecutorConfigSchema = z.object({
   nodeId: z.string().trim().min(1).optional(),
   codex: CodexOptionsSchema.optional(),
   claude: ClaudeOptionsSchema.optional(),
+  remoteServer: RemoteServerSchema.optional(),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({

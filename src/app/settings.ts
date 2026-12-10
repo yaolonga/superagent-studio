@@ -72,6 +72,8 @@ export interface SettingsHost {
   readonly setup: Pick<Setup, 'configured' | 'checkAccounts' | 'blockCommands' | 'restart'>
   /** Triggers an immediate pass so work newly allowed by a settings save runs right away. */
   requestPass(): void
+  /** Notified when `executor` settings are saved so runtime listeners (such as remote WS) can hot-rebind. */
+  onExecutorSaved?(executor: SettingsValue['executor']): void
 }
 
 /**
@@ -197,6 +199,7 @@ export class Settings {
     const blocked = settings.executor.blockedCommands
     const changed = blocked.join(' ') !== old.executor.blockedCommands.join(' ')
     if (changed) await this.host.setup.blockCommands(blocked)
+    if (block === 'executor') this.host.onExecutorSaved?.(settings.executor)
     // When restarting, the notice stays pending until after the restart; `setup.restart()` defers until this call returns.
     const delivery = restarting ? 'pending' : await sessions.delivery(`settings:${block}`)
     if (restarting) this.host.setup.restart()

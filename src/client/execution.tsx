@@ -260,26 +260,59 @@ function ClaudeSettingsSection({
   </>
 }
 
+type RemoteServerFormConfig = { enabled: boolean; host: string; port: string; tokens: string }
+
 function RemoteNodesSection({
   selectedNodeId,
   selectedDriver,
+  remoteServer,
   disabled,
   onSelectNode,
   onSelectDriver,
+  onChangeServer,
 }: {
   selectedNodeId: string
   selectedDriver: string
+  remoteServer: RemoteServerFormConfig
   disabled: boolean
   onSelectNode: (nodeId: string, defaultProvider?: string) => void
   onSelectDriver: (driver: 'codex' | 'claude-code') => void
+  onChangeServer: (next: Partial<RemoteServerFormConfig>) => void
 }) {
   const { t, call } = usePanel()
   const [guideOpen, setGuideOpen] = useState(false)
   const { data, error, reload } = usePoll(() => call('GET execution/remote-nodes'), [])
   const activeNode = data?.find(n => n.nodeId === selectedNodeId)
   const providers = activeNode?.providers.filter(p => p.providerId === 'codex' || p.providerId === 'claude-code') ?? []
+  const firstToken = remoteServer.tokens.split(/[\s,]+/).find(Boolean) || '<token>'
+  const portText = remoteServer.port.trim() || '19830'
   return (
     <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
+      <Field label={t('remoteServerEnabled')} hint={t('remoteServerEnabledHint')}>
+        <Switch
+          checked={remoteServer.enabled}
+          label={t('remoteServerEnabled')}
+          onChange={enabled => onChangeServer({ enabled })}
+        />
+      </Field>
+      {remoteServer.enabled && (
+        <>
+          <div className="dt-grid2">
+            <Field label={t('remoteServerHost')} hint={t('remoteServerHostHint')}>
+              <Input className="dt-mono" value={remoteServer.host} placeholder="0.0.0.0" spellCheck={false}
+                onChange={event => onChangeServer({ host: event.target.value })} />
+            </Field>
+            <Field label={t('remoteServerPort')} hint={t('remoteServerPortHint')}>
+              <Input type="number" min={1} max={65535} value={remoteServer.port} placeholder="19830"
+                onChange={event => onChangeServer({ port: event.target.value })} />
+            </Field>
+          </div>
+          <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
+            <Input className="dt-mono" value={remoteServer.tokens} placeholder="my-secret-token" spellCheck={false}
+              onChange={event => onChangeServer({ tokens: event.target.value })} />
+          </Field>
+        </>
+      )}
       <LoadState error={error} loading={!data} />
       {data && (data.length ? (
         <>
@@ -335,7 +368,7 @@ function RemoteNodesSection({
       >
         <div className="dt-disclosure-body">
           <pre className="dt-mono">
-            {`node lib/agent-host.js --server ws://<superagent-host>:<port>/ws/nodes --node-id gpu-box-01 --token <token>`}
+            {`node lib/agent-host.js --server ws://127.0.0.1:${portText}/ws/nodes --node-id win-dev-01 --token ${firstToken}`}
           </pre>
         </div>
       </DisclosureRow>
@@ -363,6 +396,12 @@ export function ExecutionSettings() {
       effort: executor.claude?.effort ?? '',
       permissionMode: executor.claude?.permissionMode ?? 'bypassPermissions',
     },
+    remoteServer: {
+      enabled: executor.remoteServer?.enabled ?? false,
+      host: executor.remoteServer?.host ?? '0.0.0.0',
+      port: String(executor.remoteServer?.port ?? 19830),
+      tokens: (executor.remoteServer?.tokens ?? []).join(' '),
+    },
     maxWorkers: String(executor.maxWorkers),
     worktreeTtlDays: String(executor.worktreeTtlDays),
     watchdogMinutes: String(executor.watchdogMinutes),
@@ -381,6 +420,16 @@ export function ExecutionSettings() {
           ? { allowInternalSubagents: value.allowInternalSubagents }
           : {}),
         ...(value.nodeId && value.nodeId !== 'self' ? { nodeId: value.nodeId } : {}),
+        ...(value.remoteServer.enabled || executor.remoteServer !== undefined
+          ? {
+              remoteServer: {
+                enabled: value.remoteServer.enabled,
+                host: value.remoteServer.host.trim() || '0.0.0.0',
+                port: numberOf(value.remoteServer.port),
+                tokens: value.remoteServer.tokens.split(/[\s,]+/).map(t => t.trim()).filter(Boolean),
+              },
+            }
+          : {}),
         watchdogMinutes: numberOf(value.watchdogMinutes),
         worktreeTtlDays: numberOf(value.worktreeTtlDays),
       }
@@ -401,6 +450,7 @@ export function ExecutionSettings() {
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   const editCodex = (next: Partial<typeof value.codex>) => edit({ codex: { ...value.codex, ...next } })
   const editClaude = (next: Partial<typeof value.claude>) => edit({ claude: { ...value.claude, ...next } })
+  const editRemoteServer = (next: Partial<RemoteServerFormConfig>) => edit({ remoteServer: { ...value.remoteServer, ...next } })
   const [placementTab, setPlacementTab] = useState<'embedded' | 'local' | 'remote'>(
     () => saved.driver === 'embedded-dsh' ? 'embedded' : saved.nodeId !== 'self' ? 'remote' : 'local',
   )
@@ -487,9 +537,11 @@ export function ExecutionSettings() {
             <RemoteNodesSection
               selectedNodeId={value.nodeId}
               selectedDriver={value.driver}
+              remoteServer={value.remoteServer}
               disabled={draft.busy}
               onSelectNode={selectRemoteNode}
               onSelectDriver={selectRemoteDriver}
+              onChangeServer={editRemoteServer}
             />
           )}
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>

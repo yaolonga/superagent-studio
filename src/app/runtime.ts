@@ -116,6 +116,7 @@ export class Runtime extends Service implements SourceHost {
   private readonly claudeStatus = new RuntimeStatusCache<ClaudeRuntimeStatus>(() =>
     discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
   readonly remoteRegistry: RemoteNodeRegistry
+  private remoteWsServer?: { server: RemoteWsServer; key: string }
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -166,7 +167,8 @@ export class Runtime extends Service implements SourceHost {
         workerPolicy: createDshWorkerPolicy() })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
       this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
-        sourceHost: this, setup, requestPass: () => { this.passes.request() } })
+        sourceHost: this, setup, requestPass: () => { this.passes.request() },
+        onExecutorSaved: () => { void this.syncRemoteWsServer() } })
       const workerHealth = board.claim('worker')
       let dshDriver: EmbeddedDshDriver
       let hostedDriver: HostedAgentDriver
@@ -419,21 +421,40 @@ export class Runtime extends Service implements SourceHost {
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
   codexRuntime(refresh = false): Promise<CodexRuntimeStatus> { return this.codexStatus.get(refresh) }
   claudeRuntime(refresh = false): Promise<ClaudeRuntimeStatus> { return this.claudeStatus.get(refresh) }
+  private async syncRemoteWsServer(): Promise<void> {
+    const cfg = this.store.settings().executor.remoteServer
+    const envPort = Number(process.env.REMOTE_WS_PORT ?? process.env.DSH_SUPERAGENT_REMOTE_WS_PORT)
+    const enabled = cfg?.enabled ?? (Number.isInteger(envPort) && envPort > 0)
+    const host = cfg?.host || process.env.REMOTE_WS_HOST || process.env.DSH_SUPERAGENT_REMOTE_WS_HOST || '127.0.0.1'
+    const port = cfg?.port ?? envPort
+    const rawTokens = cfg?.tokens ?? (process.env.REMOTE_WS_TOKENS ?? process.env.DSH_SUPERAGENT_REMOTE_TOKENS ?? '')
+      .split(/[\s,]+/).map(t => t.trim()).filter(Boolean)
+    const desiredKey = enabled && Number.isInteger(port) && port > 0 ? JSON.stringify({ host, port, rawTokens }) : ''
+    if (this.remoteWsServer?.key === desiredKey) return
+    if (this.remoteWsServer) {
+      const prev = this.remoteWsServer.server
+      this.remoteWsServer = undefined
+      await prev.stop().catch(() => {})
+    }
+    if (!desiredKey || this.closingFlag) return
+    const wsServer = new RemoteWsServer({
+      host,
+      port,
+      ...(rawTokens.length ? { authTokens: rawTokens } : {}),
+      registry: this.remoteRegistry,
+    })
+    this.remoteWsServer = { server: wsServer, key: desiredKey }
+    await wsServer.start().catch(error => {
+      this.ctx.logger.warn('remote ws server failed to start: %s', String(error))
+      if (this.remoteWsServer?.server === wsServer) this.remoteWsServer = undefined
+    })
+  }
+
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
-    const remoteWsPort = Number(process.env.DSH_SUPERAGENT_REMOTE_WS_PORT)
-    if (Number.isInteger(remoteWsPort) && remoteWsPort > 0) {
-      const authTokens = (process.env.DSH_SUPERAGENT_REMOTE_TOKENS ?? '').split(',').map(t => t.trim()).filter(Boolean)
-      const wsServer = new RemoteWsServer({
-        host: process.env.DSH_SUPERAGENT_REMOTE_WS_HOST || '127.0.0.1',
-        port: remoteWsPort,
-        ...(authTokens.length ? { authTokens } : {}),
-        registry: this.remoteRegistry,
-      })
-      void wsServer.start().catch(error => this.ctx.logger.warn('remote ws server failed to start: %s', String(error)))
-      this.disposers.push(() => { void wsServer.stop() })
-    }
+    this.disposers.push(() => { void this.remoteWsServer?.server.stop() })
+    void this.syncRemoteWsServer()
     void this.codexRuntime(true).catch(() => {})
     void this.claudeRuntime(true).catch(() => {})
     if (!await this.setup.run(this.store.settings())) {

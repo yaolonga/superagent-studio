@@ -185,7 +185,7 @@ export class DefaultTargetResolver implements TargetResolver {
         effectiveConfigDigest,
         requirements,
         negotiated: negotiation.negotiated,
-        budget: this.config.defaultBudget ?? { maxTurnMs: 600_000 },
+        budget: this.config.defaultBudget ?? { maxTurnMs: 3_600_000 },
       },
     }
   }

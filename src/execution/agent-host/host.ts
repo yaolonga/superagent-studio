@@ -303,7 +303,9 @@ export class AgentHost implements ExecutionGateway {
 
     const binding = this.config.resolveBinding(ref, spec.tools.bindingId) ?? spec.tools
     const services = this.servicesFor(ref, binding)
-    const turnTimeoutSignal = AbortSignal.any([AbortSignal.timeout(spec.budget.maxTurnMs), this.shutdownAbort.signal])
+    const turnTimeoutSignal = spec.budget.maxTurnMs > 0
+      ? AbortSignal.any([AbortSignal.timeout(spec.budget.maxTurnMs), this.shutdownAbort.signal])
+      : this.shutdownAbort.signal
     try {
       const session = await adapter.open({ ref, runtime, workspace: spec.workspace, spec }, services, turnTimeoutSignal)
       if (this.closed || !this.config.ledger.isCurrentAttempt(ref)) {
@@ -367,7 +369,10 @@ export class AgentHost implements ExecutionGateway {
         inputIds: turn.inputs.map(i => i.id),
       })
     }
-    const receipt = await active.session.submit(turn, AbortSignal.timeout(active.spec.budget.maxTurnMs))
+    const submitSignal = active.spec.budget.maxTurnMs > 0
+      ? AbortSignal.any([AbortSignal.timeout(active.spec.budget.maxTurnMs), this.shutdownAbort.signal])
+      : this.shutdownAbort.signal
+    const receipt = await active.session.submit(turn, submitSignal)
     for (const input of turn.inputs) {
       this.config.ledger.recordInput(ref.scope.ticketId, input.id, input.ticketSeq, turn.id, receipt.evidence, receipt.nativeMessageIds?.[0])
     }

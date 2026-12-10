@@ -327,7 +327,7 @@ function generateRemoteToken(): string {
 function RemoteNodesSection({
   nodes,
   nodesError,
-  reloadNodes,
+  refreshNodes,
   selectedNodeId,
   selectedDriver,
   codex,
@@ -349,11 +349,25 @@ function RemoteNodesSection({
     platform: string
     arch: string
     agentHostVersion: string
+    stateDir?: string
     status: 'online' | 'offline'
     lastSeenAt: string
     providers: readonly {
       providerId: string
       adapterVersion: string
+      binaryPath?: string
+      source?: 'env-override' | 'system-path' | 'default-install' | 'none'
+      homeDir?: string
+      defaultModel?: string
+      defaultEffort?: string
+      models?: readonly {
+        slug: string
+        displayName?: string
+        defaultReasoningLevel?: string
+        supportedReasoningLevels?: readonly string[]
+        defaultEffortLevel?: string
+        supportedEffortLevels?: readonly string[]
+      }[]
       probe: {
         runtimeId: string
         state: 'available' | 'missing' | 'incompatible' | 'misconfigured' | 'unknown'
@@ -369,7 +383,7 @@ function RemoteNodesSection({
     }[]
   }[] | undefined
   nodesError: Error | undefined
-  reloadNodes: () => Promise<void>
+  refreshNodes: () => Promise<void>
   selectedNodeId: string
   selectedDriver: string
   codex: CodexFormConfig
@@ -386,13 +400,8 @@ function RemoteNodesSection({
 }) {
   const { t, call } = usePanel()
   const [guideOpen, setGuideOpen] = useState(false)
+  const [expandedNodes, setExpandedNodes] = useState<Record<string, boolean>>({})
   const { data: nics } = usePoll(() => call('GET execution/network-interfaces'), [])
-  const activeNode = nodes?.find(n => n.nodeId === selectedNodeId)
-  const providers = activeNode?.providers.filter(p => p.providerId === 'codex' || p.providerId === 'claude-code') ?? []
-  const activeProviderId = providers.some(p => p.providerId === selectedDriver)
-    ? (selectedDriver as 'codex' | 'claude-code')
-    : ((providers[0]?.providerId as 'codex' | 'claude-code' | undefined) ?? (selectedDriver === 'claude-code' ? 'claude-code' : 'codex'))
-  const activeProvider = providers.find(p => p.providerId === activeProviderId)
   const firstToken = remoteServer.tokens.split(/[\s,]+/).find(Boolean) || '<token>'
   const portText = remoteServer.port.trim() || '19830'
   const modeUnsaved = remoteServer.enabled !== savedEnabled || (remoteServer.enabled && remoteServer.mode !== savedMode)
@@ -401,6 +410,14 @@ function RemoteNodesSection({
     { address: '127.0.0.1', label: '127.0.0.1 (Loopback)', family: 'IPv4' as const },
   ]
   const hasSavedHost = nicOptions.some(o => o.address === remoteServer.host)
+  const isExpanded = (nodeId: string) => expandedNodes[nodeId] ?? (selectedNodeId === nodeId)
+  const toggleNode = (nodeId: string, defaultProvider?: string) => {
+    const nextOpen = !isExpanded(nodeId)
+    setExpandedNodes(prev => ({ ...prev, [nodeId]: nextOpen }))
+    if (nextOpen || selectedNodeId !== nodeId) {
+      onSelectNode(nodeId, defaultProvider)
+    }
+  }
   return (
     <div className="dt-form">
       <div className="dt-form dt-block">
@@ -512,7 +529,7 @@ function RemoteNodesSection({
       <div className="dt-form dt-block">
         <div className="dt-subhead">
           <span className="dt-section-title">{t('remoteNodesListTitle')}</span>
-          <Button size="sm" variant="outline" onClick={() => { void reloadNodes() }}>{t('codexRecheck')}</Button>
+          <Button size="sm" variant="outline" onClick={() => { void refreshNodes() }}>{t('codexRecheck')}</Button>
         </div>
         {modeUnsaved && <Hint>{t('remoteModeUnsavedHint')}</Hint>}
         <LoadState error={nodesError} loading={!nodes} />
@@ -520,82 +537,118 @@ function RemoteNodesSection({
           <div className="dt-form">
             {nodes.map(node => {
               const selected = selectedNodeId === node.nodeId
+              const open = isExpanded(node.nodeId)
+              const providers = node.providers.filter(p => p.providerId === 'codex' || p.providerId === 'claude-code')
+              const activeProviderId = providers.some(p => p.providerId === selectedDriver)
+                ? (selectedDriver as 'codex' | 'claude-code')
+                : ((providers[0]?.providerId as 'codex' | 'claude-code' | undefined) ?? (selectedDriver === 'claude-code' ? 'claude-code' : 'codex'))
+              const activeProvider = providers.find(p => p.providerId === activeProviderId)
+              const authText = activeProvider
+                ? t(`${activeProviderId === 'claude-code' ? 'claudeAuth' : 'codexAuth'}.${activeProvider.probe.authentication}`)
+                : ''
               return (
                 <div key={node.nodeId} className={`dt-ws-card${selected ? ' dt-ws-card-active' : ''}`}>
-                  <button
-                    type="button"
-                    className="dt-ws-card-btn"
-                    disabled={disabled}
-                    onClick={() => onSelectNode(node.nodeId, node.providers[0]?.providerId)}
-                  >
-                    <div className="dt-row-meta">
-                      <strong className="dt-mono">{node.nodeId}</strong>
-                      <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
-                        {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
-                      </Tag>
-                      {node.providers.map(p => (
-                        <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
-                          {p.providerId}
+                  <DisclosureRow
+                    icon={<Icon name="external" />}
+                    title={
+                      <span className="dt-row-meta">
+                        <strong className="dt-mono">{node.nodeId}</strong>
+                        <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
+                          {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
                         </Tag>
-                      ))}
+                        <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
+                        {node.providers.map(p => (
+                          <Tag key={p.providerId} tone={p.probe.state === 'available' ? 'success' : 'warning'}>
+                            {p.providerId}
+                          </Tag>
+                        ))}
+                      </span>
+                    }
+                    open={open}
+                    onToggle={() => toggleNode(node.nodeId, node.providers[0]?.providerId)}
+                  >
+                    <div className="dt-disclosure-body">
+                      <KeyValues rows={[
+                        [t('remoteNodeHostLabel'), <span className="dt-mono">{node.hostname} ({node.platform}/{node.arch})</span>],
+                        ...node.stateDir ? [[t('remoteNodeStateDirLabel'), <span className="dt-mono">{node.stateDir}</span>] as [string, ReactNode]] : [],
+                        [t('remoteNodeVersionLabel'), <span className="dt-mono">v{node.agentHostVersion}</span>],
+                        [t('remoteNodeIncarnationLabel'), <span className="dt-mono">{node.nodeIncarnation}</span>],
+                      ]} />
+                      {providers.length > 0 && (
+                        <Field label={t('nodeExecutor')} hint={t('nodeExecutorHint')}>
+                          <SegmentedControl
+                            label={t('nodeExecutor')}
+                            disabled={disabled}
+                            value={activeProviderId}
+                            options={providers.map(p => ({
+                              value: p.providerId as 'codex' | 'claude-code',
+                              label: p.providerId === 'claude-code' ? 'Claude Code' : 'Codex',
+                            }))}
+                            onChange={nextDriver => {
+                              onSelectNode(node.nodeId, nextDriver)
+                              onSelectDriver(nextDriver)
+                            }}
+                          />
+                        </Field>
+                      )}
+                      {activeProvider && (
+                        <KeyValues rows={[
+                          [t('codexState.available'), <Tag tone={activeProvider.probe.state === 'available' ? 'success' : 'warning'}>
+                            {activeProvider.probe.state === 'available' ? t('codexState.available') : activeProvider.probe.state}
+                          </Tag>],
+                          ...activeProvider.source
+                            ? [[t('codexSourceLabel'), t(`codexSource.${activeProvider.source}`)] as [string, ReactNode]]
+                            : [],
+                          ...activeProvider.binaryPath
+                            ? [[t('codexPathLabel'), <span className="dt-mono">{activeProvider.binaryPath}</span>] as [string, ReactNode]]
+                            : [],
+                          ...activeProvider.homeDir
+                            ? [[t('remoteNodeHomeLabel'), <span className="dt-mono">{activeProvider.homeDir}</span>] as [string, ReactNode]]
+                            : [],
+                          ...activeProvider.probe.binaryVersion
+                            ? [[t('codexVersionLabel'), <span className="dt-mono">{activeProvider.probe.binaryVersion}</span>] as [string, ReactNode]]
+                            : [],
+                          [t('codexAuthLabel'), authText],
+                          [t('remoteNodeCapsLabel'), <span className="dt-mono">
+                            {[
+                              `images:${activeProvider.probe.capabilities.images.join(',') || 'none'}`,
+                              `subagents:${activeProvider.probe.capabilities.subagents}`,
+                              `cancel:${activeProvider.probe.capabilities.cancellation}`,
+                            ].join(' · ')}
+                          </span>],
+                        ]} />
+                      )}
+                      {activeProviderId === 'claude-code'
+                        ? (
+                          <ClaudeOptionsFields
+                            claude={claude}
+                            disabled={disabled}
+                            models={activeProvider?.models}
+                            defaultModel={activeProvider?.defaultModel}
+                            defaultEffortFromRuntime={activeProvider?.defaultEffort}
+                            onChange={onChangeClaude}
+                          />
+                        )
+                        : (
+                          <CodexOptionsFields
+                            codex={codex}
+                            disabled={disabled}
+                            models={activeProvider?.models}
+                            defaultModel={activeProvider?.defaultModel}
+                            onChange={onChangeCodex}
+                          />
+                        )}
                     </div>
-                    <div className="dt-row-meta">
-                      <span>{node.hostname} · {node.platform}/{node.arch}</span>
-                      <span>v{node.agentHostVersion}</span>
-                      <span className="dt-mono">{node.nodeIncarnation}</span>
-                    </div>
-                  </button>
+                  </DisclosureRow>
                 </div>
               )
             })}
-            {!activeNode && <Hint>{t('remoteNodePickHint')}</Hint>}
+            {!nodes.some(n => n.nodeId === selectedNodeId) && <Hint>{t('remoteNodePickHint')}</Hint>}
           </div>
         ) : (
           <Hint>{t('remoteNodesEmpty')}</Hint>
         ))}
       </div>
-
-      {activeNode && (
-        <div className="dt-form dt-block">
-          <Section title={t('remoteNodeSelectedTitle', { node: activeNode.nodeId })}>
-            {providers.length > 0 && (
-              <Field label={t('nodeExecutor')} hint={t('nodeExecutorHint')}>
-                <SegmentedControl
-                  label={t('nodeExecutor')}
-                  disabled={disabled}
-                  value={activeProviderId}
-                  options={providers.map(p => ({
-                    value: p.providerId as 'codex' | 'claude-code',
-                    label: p.providerId === 'claude-code' ? 'Claude Code' : 'Codex',
-                  }))}
-                  onChange={onSelectDriver}
-                />
-              </Field>
-            )}
-            {activeProvider && (
-              <KeyValues rows={[
-                [t('codexState.available'), <Tag tone={activeProvider.probe.state === 'available' ? 'success' : 'warning'}>
-                  {activeProvider.probe.state === 'available' ? t('codexState.available') : activeProvider.probe.state}
-                </Tag>],
-                ...activeProvider.probe.binaryVersion
-                  ? [[t('codexVersionLabel'), <span className="dt-mono">{activeProvider.probe.binaryVersion}</span>] as [string, ReactNode]]
-                  : [],
-                [t('codexAuthLabel'), t(`codexAuth.${activeProvider.probe.authentication}`)],
-                [t('remoteNodeCapsLabel'), <span className="dt-mono">
-                  {[
-                    `images:${activeProvider.probe.capabilities.images.join(',') || 'none'}`,
-                    `subagents:${activeProvider.probe.capabilities.subagents}`,
-                    `cancel:${activeProvider.probe.capabilities.cancellation}`,
-                  ].join(' · ')}
-                </span>],
-              ]} />
-            )}
-            {activeProviderId === 'claude-code'
-              ? <ClaudeOptionsFields claude={claude} disabled={disabled} onChange={onChangeClaude} />
-              : <CodexOptionsFields codex={codex} disabled={disabled} onChange={onChangeCodex} />}
-          </Section>
-        </div>
-      )}
     </div>
   )
 }
@@ -603,7 +656,15 @@ function RemoteNodesSection({
 export function ExecutionSettings() {
   const { t, call } = usePanel()
   const { blocks, environment, sources } = useSettings().settings
-  const { data: remoteNodes, error: remoteNodesError, reload: reloadRemoteNodes } = usePoll(() => call('GET execution/remote-nodes'), [])
+  const [remoteRefreshTick, setRemoteRefreshTick] = useState(0)
+  const { data: remoteNodes, error: remoteNodesError, reload: reloadRemoteNodes } = usePoll(
+    () => call('GET execution/remote-nodes', remoteRefreshTick > 0 ? { query: { refresh: '1' } } : undefined),
+    [remoteRefreshTick],
+  )
+  const refreshRemoteNodes = async () => {
+    setRemoteRefreshTick(n => n + 1)
+    await reloadRemoteNodes()
+  }
   // Keep raw user text (such as separators between blocked commands) in the draft and parse only on save.
   const executor = blocks.executor.value
   const saved = {
@@ -785,7 +846,7 @@ export function ExecutionSettings() {
             <RemoteNodesSection
               nodes={remoteNodes}
               nodesError={remoteNodesError}
-              reloadNodes={reloadRemoteNodes}
+              refreshNodes={refreshRemoteNodes}
               selectedNodeId={value.nodeId}
               selectedDriver={value.driver}
               codex={value.codex}

@@ -24,6 +24,7 @@ export interface RemoteHostBridgeConfig {
   readonly platform: string
   readonly arch: string
   readonly agentHostVersion: string
+  readonly stateDir?: string
   readonly gateway: ExecutionGateway
   readonly probeRuntime: (params: RuntimeProbeParams) => Promise<RemoteProviderSnapshot[]> | RemoteProviderSnapshot[]
   readonly listActiveAttempts?: () => RemoteAttemptSummary[]
@@ -80,6 +81,7 @@ export class RemoteHostBridge {
       platform: this.config.platform,
       arch: this.config.arch,
       agentHostVersion: this.config.agentHostVersion,
+      ...(this.config.stateDir ? { stateDir: this.config.stateDir } : {}),
       providers,
       activeAttempts: this.config.listActiveAttempts?.() ?? [],
     }

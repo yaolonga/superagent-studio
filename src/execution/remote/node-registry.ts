@@ -86,6 +86,7 @@ export class RemoteNodeRegistry {
         platform: params.platform,
         arch: params.arch,
         agentHostVersion: params.agentHostVersion,
+        ...(params.stateDir ? { stateDir: params.stateDir } : {}),
         status: 'online',
         connectedAt: now,
         lastSeenAt: now,
@@ -171,6 +172,23 @@ export class RemoteNodeRegistry {
 
   getPeer(nodeId: string): JsonRpcPeer | undefined {
     return this.peers.get(nodeId)
+  }
+
+  /** Refreshes `providers` on an online node via `runtime.probe` RPC and updates the registry snapshot. */
+  async refreshAllNodes(): Promise<RemoteNodeRecord[]> {
+    const refreshes = [...this.peers.entries()].map(async ([nodeId, peer]) => {
+      try {
+        const providers = await peer.request<{ refresh: boolean }, RemoteNodeRecord['providers']>('runtime.probe', { refresh: true }, 10_000)
+        const existing = this.nodes.get(nodeId)
+        if (existing) {
+          this.nodes.set(nodeId, { ...existing, providers, lastSeenAt: nowIso() })
+        }
+      } catch {
+        // Keep existing cached snapshot when probe fails or times out
+      }
+    })
+    await Promise.allSettled(refreshes)
+    return this.listNodes()
   }
 
   private touch(nodeId: string): void {

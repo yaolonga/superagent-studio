@@ -62,9 +62,25 @@ export type JsonRpcResponse<TResult = unknown> =
 
 export type JsonRpcMessage = JsonRpcRequest | JsonRpcNotification | JsonRpcResponse
 
+export interface RemoteModelOption {
+  slug: string
+  displayName?: string
+  description?: string
+  defaultReasoningLevel?: string
+  supportedReasoningLevels?: readonly string[]
+  defaultEffortLevel?: string
+  supportedEffortLevels?: readonly string[]
+}
+
 export interface RemoteProviderSnapshot {
   providerId: string
   adapterVersion: string
+  binaryPath?: string
+  source?: 'env-override' | 'system-path' | 'default-install' | 'none'
+  homeDir?: string
+  defaultModel?: string
+  defaultEffort?: string
+  models?: RemoteModelOption[]
   probe: RuntimeProbe
 }
 
@@ -84,6 +100,7 @@ export interface NodeHelloParams {
   platform: string
   arch: string
   agentHostVersion: string
+  stateDir?: string
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
 }
@@ -160,6 +177,7 @@ export interface RemoteNodeRecord {
   platform: string
   arch: string
   agentHostVersion: string
+  stateDir?: string
   status: 'online' | 'offline'
   connectedAt: Timestamp
   lastSeenAt: Timestamp

@@ -48,7 +48,7 @@ export interface Api {
   'GET workspaces': { response: WorkspacesView }
   'GET execution/codex-runtime': { query?: { refresh?: string }; response: CodexRuntimeStatus }
   'GET execution/claude-runtime': { query?: { refresh?: string }; response: ClaudeRuntimeStatus }
-  'GET execution/remote-nodes': { response: RemoteNodeRecord[] }
+  'GET execution/remote-nodes': { query?: { refresh?: string }; response: RemoteNodeRecord[] }
   'GET execution/network-interfaces': { response: NetworkInterfaceOption[] }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }

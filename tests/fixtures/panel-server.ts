@@ -373,7 +373,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     ],
     checkedAt: '2026-12-09T00:00:00Z',
   } },
-  'GET execution/remote-nodes': { answer: () => server.remoteNodes ?? [] },
+  'GET execution/remote-nodes': { query: ['refresh'], answer: () => server.remoteNodes ?? [] },
   'GET execution/network-interfaces': { answer: () => server.networkInterfaces ?? [
     { address: '0.0.0.0', label: '0.0.0.0 (All interfaces)', family: 'any' },
     { address: '127.0.0.1', label: '127.0.0.1 (Loopback)', family: 'IPv4' },

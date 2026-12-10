@@ -7,7 +7,7 @@
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, readFileSync } from 'node:fs'
 import { arch, hostname, homedir, platform } from 'node:os'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { DefaultAgentRegistry } from '../agent-host/agent-registry.ts'
@@ -45,15 +45,16 @@ const DEFAULT_RECONNECT_DELAYS = [1000, 2000, 5000, 10_000, 30_000] as const
 
 /** Starts the standalone remote `AgentHost` daemon and connects to all configured server endpoints. */
 export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promise<RunningRemoteAgentHost> {
-  mkdirSync(config.stateDir, { recursive: true })
-  const db = new DatabaseSync(join(config.stateDir, 'agent-host.sqlite'))
+  const resolvedStateDir = resolve(config.stateDir)
+  mkdirSync(resolvedStateDir, { recursive: true })
+  const db = new DatabaseSync(join(resolvedStateDir, 'agent-host.sqlite'))
   const ledger = new ExecutionLedgerStore(db)
   const registry = new DefaultAgentRegistry()
   const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
   const agentHostVersion = config.agentHostVersion ?? '0.2.0'
 
   const adapterHost = {
-    stateDir: config.stateDir,
+    stateDir: resolvedStateDir,
     toolsForTicket: () => [],
     environmentForTicket: () => ({}),
   }
@@ -107,24 +108,37 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
 
   const probeRuntime = async (): Promise<RemoteProviderSnapshot[]> => {
     const [codex, claude] = await Promise.all([
-      discoverCodexRuntime({ stateDir: config.stateDir }),
-      discoverClaudeRuntime({ stateDir: config.stateDir }),
+      discoverCodexRuntime({ stateDir: resolvedStateDir }),
+      discoverClaudeRuntime({ stateDir: resolvedStateDir }),
     ])
     const snapshots: RemoteProviderSnapshot[] = []
     if (codex.state === 'available' && codex.binaryPath) {
       const rt = resolveRuntime('codex-default', { target: { providerId: 'codex' } })!
+      const probe = await codexAdapter.probe({ ...rt, installationRef: codex.binaryPath }, new AbortController().signal)
       snapshots.push({
         providerId: 'codex',
         adapterVersion: codexAdapter.describe().adapterVersion,
-        probe: await codexAdapter.probe({ ...rt, installationRef: codex.binaryPath }, new AbortController().signal),
+        binaryPath: codex.binaryPath,
+        source: codex.source,
+        ...(codex.codexHome ? { homeDir: codex.codexHome } : {}),
+        ...(codex.defaultModel ? { defaultModel: codex.defaultModel } : {}),
+        ...(codex.models?.length ? { models: codex.models.map(m => ({ ...m, ...(m.supportedReasoningLevels ? { supportedReasoningLevels: [...m.supportedReasoningLevels] } : {}) })) } : {}),
+        probe: { ...probe, authentication: codex.authentication },
       })
     }
     if (claude.state === 'available' && claude.binaryPath) {
       const rt = resolveRuntime('claude-default', { target: { providerId: 'claude-code' } })!
+      const probe = await claudeAdapter.probe({ ...rt, installationRef: claude.binaryPath }, new AbortController().signal)
       snapshots.push({
         providerId: 'claude-code',
         adapterVersion: claudeAdapter.describe().adapterVersion,
-        probe: await claudeAdapter.probe({ ...rt, installationRef: claude.binaryPath }, new AbortController().signal),
+        binaryPath: claude.binaryPath,
+        source: claude.source,
+        ...(claude.claudeHome ? { homeDir: claude.claudeHome } : {}),
+        ...(claude.defaultModel ? { defaultModel: claude.defaultModel } : {}),
+        ...(claude.defaultEffort ? { defaultEffort: claude.defaultEffort } : {}),
+        ...(claude.models?.length ? { models: claude.models.map(m => ({ ...m, ...(m.supportedEffortLevels ? { supportedEffortLevels: [...m.supportedEffortLevels] } : {}) })) } : {}),
+        probe: { ...probe, authentication: claude.authentication },
       })
     }
     return snapshots
@@ -151,6 +165,7 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
           platform: platform(),
           arch: arch(),
           agentHostVersion,
+          stateDir: resolvedStateDir,
           gateway,
           probeRuntime,
         })

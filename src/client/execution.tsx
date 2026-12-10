@@ -315,14 +315,23 @@ function RemoteNodesSection({
             </Field>
           </div>
           <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
-            <div className="dt-row-meta">
-              <Input className="dt-mono" value={remoteServer.tokens} placeholder="my-secret-token" spellCheck={false}
-                onChange={event => onChangeServer({ tokens: event.target.value })} />
-              <Button size="sm" variant="outline" disabled={disabled}
-                onClick={() => onChangeServer({ tokens: generateRemoteToken() })}>
-                {t('remoteGenerateToken')}
-              </Button>
-            </div>
+            <Input
+              className="dt-mono"
+              value={remoteServer.tokens}
+              placeholder="my-secret-token"
+              spellCheck={false}
+              onChange={event => onChangeServer({ tokens: event.target.value })}
+              suffix={
+                <button
+                  type="button"
+                  className="dt-input-action"
+                  disabled={disabled}
+                  onClick={() => onChangeServer({ tokens: generateRemoteToken() })}
+                >
+                  {t('remoteGenerateToken')}
+                </button>
+              }
+            />
           </Field>
         </>
       )}

@@ -124,9 +124,9 @@ export function SegmentedControl<V extends string>({ options, value, onChange, l
   </div>
 }
 
-export function Input({ icon, className, ...rest }: { icon?: ReactNode; className?: string } & InputHTMLAttributes<HTMLInputElement>) {
+export function Input({ icon, suffix, className, ...rest }: { icon?: ReactNode; suffix?: ReactNode; className?: string } & InputHTMLAttributes<HTMLInputElement>) {
   return <span className={cx('dt-input', className)}>{icon !== undefined && <span
-    className="dt-input-icon">{icon}</span>}<input {...rest} /></span>
+    className="dt-input-icon">{icon}</span>}<input {...rest} />{suffix}</span>
 }
 
 export function Switch({ checked, onChange, label,

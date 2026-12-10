@@ -220,6 +220,9 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-input { box-sizing: border-box; display: inline-flex; align-items: center; gap: 6px; height: 32px; min-width: 0; padding: 0 8px; border: 0.5px solid var(--dsw-alias-border-l4); border-radius: 8px; background: var(--dsw-alias-bg-layer-1); }
 .dt-input:focus-within { border-color: var(--dsw-alias-brand-primary); }
 .dt-input-icon { display: inline-flex; width: 16px; height: 16px; align-items: center; justify-content: center; color: var(--dsw-alias-label-tertiary); }
+.dt-input-action { flex: 0 0 auto; height: 22px; padding: 0 8px; border: 0; border-left: 0.5px solid var(--dsw-alias-border-l4); background: transparent; color: var(--dsw-alias-label-secondary); font: inherit; font-size: 12px; line-height: 22px; cursor: pointer; white-space: nowrap; }
+.dt-input-action:hover:not(:disabled) { color: var(--dsw-alias-label-primary); }
+.dt-input-action:disabled { opacity: 0.4; cursor: not-allowed; }
 .dt-input input { flex: 1; min-width: 0; border: none; outline: none; background: transparent; font: inherit; font-size: 14px; line-height: 22px; color: var(--dsw-alias-label-primary); }
 .dt-input input::placeholder { color: var(--dsw-alias-label-dimmed); }
 .dt-input input::-webkit-search-cancel-button { -webkit-appearance: none; appearance: none; }

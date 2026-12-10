@@ -447,10 +447,12 @@ export class Runtime extends Service implements SourceHost {
       const prev = this.remoteWsServer.server
       this.remoteWsServer = undefined
       await prev.stop().catch(() => {})
+      this.remoteRegistry.clear()
     }
     if (this.remoteWsClient) {
       this.remoteWsClient.stop()
       this.remoteWsClient = undefined
+      this.remoteRegistry.clear()
     }
     if (!desiredKey || this.closingFlag) return
 

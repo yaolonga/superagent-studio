@@ -184,4 +184,9 @@ export class RemoteNodeRegistry {
     for (const peer of this.peers.values()) peer.close(1000, 'Registry shutdown')
     this.peers.clear()
   }
+
+  clear(): void {
+    this.closeAll()
+    this.nodes.clear()
+  }
 }

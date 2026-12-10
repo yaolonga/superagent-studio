@@ -120,6 +120,7 @@ export const ExecutorConfigSchema = z.object({
   allowInternalSubagents: z.boolean().optional(),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
+  turnTimeoutMinutes: z.number().int().min(0).max(1440).optional(),
   driver: z.string().trim().min(1).optional(),
   nodeId: z.string().trim().min(1).optional(),
   codex: CodexOptionsSchema.optional(),

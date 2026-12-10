@@ -194,7 +194,7 @@ export class CodexAdapter implements AgentAdapter {
       openSpec.ref,
       schemas,
       (request, callSignal) => services.controlCall(request, callSignal),
-      openSpec.spec.budget.maxTurnMs,
+      openSpec.spec.budget.maxTurnMs > 0 ? openSpec.spec.budget.maxTurnMs : 600_000,
     )
 
     let conversation: ConversationRef | undefined = openSpec.spec.continuity.kind === 'resume'

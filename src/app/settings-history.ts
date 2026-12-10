@@ -10,7 +10,7 @@ type SourceSettings = SettingsVersion['settings']['sources'][string]
 export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction' | 'ruleEnabled' | 'ruleDisabled' | 'ruleRemoved'
   | 'sourceEnabled' | 'sourceDisabled' | 'sourceField' | 'sourceRowsAdded' | 'sourceRowsRemoved' | 'sourceRowsChanged' | 'sourceAdmission'
   | 'mode' | 'timeout' | 'evalModel' | 'executorModel' | 'maxWorkers' | 'paused' | 'resumed' | 'executionDirectory' | 'prepareCommand'
-  | 'blockedCommands' | 'sourceSecret' | 'reviewGate' | 'allowInternalSubagents' | 'watchdogMinutes' | 'worktreeTtlDays'
+  | 'blockedCommands' | 'sourceSecret' | 'reviewGate' | 'allowInternalSubagents' | 'watchdogMinutes' | 'turnTimeoutMinutes' | 'worktreeTtlDays'
 /** A single settings diff entry rendered by the panel using `change.<code>` and field labels from the Source listing. */
 export interface SettingsChange {
   code: SettingsChangeCode; items?: string[]; from?: string | number | boolean; to?: string | number | boolean; name?: string; source?: string
@@ -79,6 +79,9 @@ function settingsChanges(before: SettingsVersion['settings'], after: SettingsVer
   const subBefore = before.executor.allowInternalSubagents ?? true
   const subAfter = after.executor.allowInternalSubagents ?? true
   if (subBefore !== subAfter) changes.push({ code: 'allowInternalSubagents', from: subBefore, to: subAfter })
+  const timeoutBefore = before.executor.turnTimeoutMinutes ?? 60
+  const timeoutAfter = after.executor.turnTimeoutMinutes ?? 60
+  if (timeoutBefore !== timeoutAfter) changes.push({ code: 'turnTimeoutMinutes', from: timeoutBefore, to: timeoutAfter })
   for (const id of new Set([...Object.keys(before.sources), ...Object.keys(after.sources)])) changes.push(...sourceChanges(id, before.sources[id], after.sources[id], sources))
   return changes
 }

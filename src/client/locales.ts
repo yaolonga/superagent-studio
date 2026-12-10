@@ -528,6 +528,8 @@ const TEXT = {
   allowInternalSubagentsHint: ['默认开启。关闭后将禁止 Claude Code 调用内部子代理，且拒绝无法受控限制子代理的执行器。', 'Enabled by default. Disabling denies internal subagent spawning in Claude Code and rejects uncontrolled providers.'],
   watchdogMinutes: ['Watchdog 巡检间隔（分钟）', 'Watchdog patrol interval (minutes)'],
   watchdogMinutesHint: ['定期检查卡死工单、超时待验收和长期未答的提问；签名无变化不唤醒总管。填 0 关闭。', 'Checks for stalled workers, overdue reviews, and unanswered questions; silent when unchanged. 0 disables.'],
+  turnTimeoutMinutes: ['单轮执行超时（分钟）', 'Turn timeout (minutes)'],
+  turnTimeoutMinutesHint: ['单轮执行（含模型思考与工具调用）的最大等待时长，默认 60 分钟；填 0 表示不限制。', 'Maximum duration for a single turn including thinking and tool calls (default 60). 0 disables the limit.'],
   worktreeTtlDays: ['已结单工作区保留天数', 'Ended worktree retention (days)'],
   worktreeTtlDaysHint: ['已结束工单的 worktree 目录超过该天数后自动清理，保留工单记录与 Devlog 记忆；填 0 关闭。', 'Removes ended ticket worktrees older than this many days while keeping ticket history and devlog. 0 disables.'],
   reviewPendingLabel: ['等待验收：', 'Pending review: '],

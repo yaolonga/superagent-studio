@@ -169,6 +169,16 @@ export class DefaultTargetResolver implements TargetResolver {
       blockedCommands: settings.executor.blockedCommands,
     })
 
+    const envTimeoutRaw = process.env.DSH_SUPERAGENT_TURN_TIMEOUT_MINUTES?.trim()
+    const envTimeoutMinutes = envTimeoutRaw !== undefined && envTimeoutRaw !== '' && /^\d+$/.test(envTimeoutRaw)
+      ? Number(envTimeoutRaw)
+      : undefined
+    const maxTurnMs = settings.executor.turnTimeoutMinutes !== undefined
+      ? settings.executor.turnTimeoutMinutes * 60_000
+      : envTimeoutMinutes !== undefined
+        ? envTimeoutMinutes * 60_000
+        : (this.config.defaultBudget?.maxTurnMs ?? 3_600_000)
+
     return {
       ok: true,
       plan: {
@@ -185,7 +195,7 @@ export class DefaultTargetResolver implements TargetResolver {
         effectiveConfigDigest,
         requirements,
         negotiated: negotiation.negotiated,
-        budget: this.config.defaultBudget ?? { maxTurnMs: 3_600_000 },
+        budget: { maxTurnMs },
       },
     }
   }

@@ -699,6 +699,7 @@ export function ExecutionSettings() {
     maxWorkers: String(executor.maxWorkers),
     worktreeTtlDays: String(executor.worktreeTtlDays),
     watchdogMinutes: String(executor.watchdogMinutes),
+    turnTimeoutMinutes: String(executor.turnTimeoutMinutes ?? 60),
     blockedCommands: executor.blockedCommands.join(' '),
   }
   const draft = useBlockDraft('executor', saved, blocks.executor.revision,
@@ -728,6 +729,9 @@ export function ExecutionSettings() {
             }
           : {}),
         watchdogMinutes: numberOf(value.watchdogMinutes),
+        ...(numberOf(value.turnTimeoutMinutes) !== 60 || executor.turnTimeoutMinutes !== undefined
+          ? { turnTimeoutMinutes: numberOf(value.turnTimeoutMinutes) }
+          : {}),
         worktreeTtlDays: numberOf(value.worktreeTtlDays),
       }
       if (value.driver === 'codex') {
@@ -880,6 +884,10 @@ export function ExecutionSettings() {
           <Field label={t('watchdogMinutes')} hint={t('watchdogMinutesHint')}>
             <Input type="number" min={0} max={1440} required value={value.watchdogMinutes}
               onChange={event => edit({ watchdogMinutes: event.target.value })} />
+          </Field>
+          <Field label={t('turnTimeoutMinutes')} hint={t('turnTimeoutMinutesHint')}>
+            <Input type="number" min={0} max={1440} required value={value.turnTimeoutMinutes}
+              onChange={event => edit({ turnTimeoutMinutes: event.target.value })} />
           </Field>
           <Field label={t('worktreeTtlDays')} hint={t('worktreeTtlDaysHint')}>
             <Input type="number" min={0} max={365} required value={value.worktreeTtlDays}

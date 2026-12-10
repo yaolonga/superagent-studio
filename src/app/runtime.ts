@@ -32,6 +32,7 @@ import { DefaultAgentRegistry } from '../execution/agent-host/agent-registry.ts'
 import { AgentHost, LocalExecutionGateway } from '../execution/agent-host/host.ts'
 import { ControlToolService } from '../execution/agent-host/tool-service.ts'
 import { discoverCodexRuntime, type CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
+import { RuntimeStatusCache } from '../execution/providers/shared/discovery.ts'
 import { discoverClaudeRuntime, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
@@ -107,10 +108,10 @@ export class Runtime extends Service implements SourceHost {
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
   private quiet = 0
   private recovering?: Promise<void>
-  private cachedCodexRuntime?: CodexRuntimeStatus
-  private codexProbeInFlight?: Promise<CodexRuntimeStatus>
-  private cachedClaudeRuntime?: ClaudeRuntimeStatus
-  private claudeProbeInFlight?: Promise<ClaudeRuntimeStatus>
+  private readonly codexStatus = new RuntimeStatusCache<CodexRuntimeStatus>(() =>
+    discoverCodexRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
+  private readonly claudeStatus = new RuntimeStatusCache<ClaudeRuntimeStatus>(() =>
+    discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -260,13 +261,13 @@ export class Runtime extends Service implements SourceHost {
         resolveRuntime: (runtimeId, spec) => localProviders.resolveRuntime(spec.target.providerId, runtimeId, store.settings(), {
           stateDir: machine.stateDir,
           cachedBinaryPath: providerId => {
-            if (providerId === 'codex') return runtime.cachedCodexRuntime?.state === 'available' ? runtime.cachedCodexRuntime.binaryPath : undefined
-            if (providerId === 'claude-code') return runtime.cachedClaudeRuntime?.state === 'available' ? runtime.cachedClaudeRuntime.binaryPath : undefined
+            if (providerId === 'codex') return runtime.codexStatus.cached?.state === 'available' ? runtime.codexStatus.cached.binaryPath : undefined
+            if (providerId === 'claude-code') return runtime.claudeStatus.cached?.state === 'available' ? runtime.claudeStatus.cached.binaryPath : undefined
             return undefined
           },
           refreshRuntime: providerId => {
-            if (providerId === 'codex' && runtime.cachedCodexRuntime && runtime.cachedCodexRuntime.state !== 'available') void runtime.codexRuntime(true).catch(() => {})
-            if (providerId === 'claude-code' && runtime.cachedClaudeRuntime && runtime.cachedClaudeRuntime.state !== 'available') void runtime.claudeRuntime(true).catch(() => {})
+            if (providerId === 'codex' && runtime.codexStatus.cached && runtime.codexStatus.cached.state !== 'available') void runtime.codexRuntime(true).catch(() => {})
+            if (providerId === 'claude-code' && runtime.claudeStatus.cached && runtime.claudeStatus.cached.state !== 'available') void runtime.claudeRuntime(true).catch(() => {})
           },
         }),
         resolveBinding: (_ref, bindingId) => hostedDriver.getBinding(bindingId.replace(/^bind-/, '')),
@@ -386,24 +387,8 @@ export class Runtime extends Service implements SourceHost {
   private closing(): boolean { return this.closingFlag }
   /** Hold evaluation, dispatch, and outbound delivery while paused or awaiting setup; sources still record incoming triggers. */
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
-  async codexRuntime(refresh = false): Promise<CodexRuntimeStatus> {
-    if (!refresh && this.cachedCodexRuntime) return this.cachedCodexRuntime
-    if (!this.codexProbeInFlight || refresh) {
-      this.codexProbeInFlight = discoverCodexRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime })
-        .then(status => { this.cachedCodexRuntime = status; return status })
-        .finally(() => { this.codexProbeInFlight = undefined })
-    }
-    return this.codexProbeInFlight
-  }
-  async claudeRuntime(refresh = false): Promise<ClaudeRuntimeStatus> {
-    if (!refresh && this.cachedClaudeRuntime) return this.cachedClaudeRuntime
-    if (!this.claudeProbeInFlight || refresh) {
-      this.claudeProbeInFlight = discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime })
-        .then(status => { this.cachedClaudeRuntime = status; return status })
-        .finally(() => { this.claudeProbeInFlight = undefined })
-    }
-    return this.claudeProbeInFlight
-  }
+  codexRuntime(refresh = false): Promise<CodexRuntimeStatus> { return this.codexStatus.get(refresh) }
+  claudeRuntime(refresh = false): Promise<ClaudeRuntimeStatus> { return this.claudeStatus.get(refresh) }
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))

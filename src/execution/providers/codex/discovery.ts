@@ -13,8 +13,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join, resolve } from 'node:path'
-import { execCliCommand } from '../../agent-host/process-tree.ts'
 import { resolveCliCandidates, type CliCandidate, type CliRuntimeSource } from '../shared/cli-candidates.ts'
+import { defaultCliExecProbe, type CliExecProbe, type CliRuntimeStatusBase } from '../shared/discovery.ts'
 
 export const CODEX_ENV_BIN = 'DSH_SUPERAGENT_CODEX_BIN'
 export const CODEX_ALT_ENV_BIN = 'CODEX_BIN'
@@ -30,17 +30,11 @@ export interface CodexModelOption {
   readonly supportedReasoningLevels?: readonly string[]
 }
 
-export interface CodexRuntimeStatus {
-  readonly state: 'available' | 'missing' | 'misconfigured'
+export interface CodexRuntimeStatus extends CliRuntimeStatusBase {
   readonly source: CodexRuntimeSource
-  readonly binaryPath?: string
-  readonly binaryVersion?: string
-  readonly authentication: 'known-valid' | 'required' | 'unknown'
   readonly codexHome?: string
   readonly defaultModel?: string
   readonly models?: readonly CodexModelOption[]
-  readonly detail?: string
-  readonly checkedAt: string
 }
 
 export type CodexCandidate = CliCandidate
@@ -193,7 +187,7 @@ export async function discoverCodexRuntime(options: {
   platform?: NodeJS.Platform
   execPath?: string
   signal?: AbortSignal
-  execProbe?: (binaryPath: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string }>
+  execProbe?: CliExecProbe
 }): Promise<CodexRuntimeStatus> {
   const env = options.env ?? process.env
   const homeDir = options.homeDir ?? homedir()
@@ -203,13 +197,7 @@ export async function discoverCodexRuntime(options: {
   const catalog = discoverCodexCatalog(codexHome)
   const checkedAt = new Date().toISOString()
 
-  const runProbe = options.execProbe ?? (async (binaryPath: string, args: string[], signal?: AbortSignal) => {
-    const { stdout } = await execCliCommand(binaryPath, args, {
-      timeout: 8000,
-      ...(signal ? { signal } : {}),
-    })
-    return { stdout }
-  })
+  const runProbe = options.execProbe ?? defaultCliExecProbe()
 
   const candidates = resolveCodexCandidates({
     env,

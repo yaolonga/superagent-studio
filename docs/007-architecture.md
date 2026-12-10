@@ -402,6 +402,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/providers/claude/stream-json.ts` | `ClaudeStreamJsonDecoder` normalizer for `system:init`, `thinking`, `text`, `tool_use`/`tool_result`, and `result` events |
 | `src/execution/providers/shared/canonical-digest.ts` | Deterministic canonical JSON hashing shared across `TargetResolver`, `LocalProviderCatalog`, and `AgentHost` (`R17`) |
 | `src/execution/providers/shared/cli-candidates.ts` | Shared OS-native CLI candidate lookup across env override, native `PATH`, and default install directories |
+| `src/execution/providers/shared/discovery.ts` | Shared local CLI discovery vocabulary (`CliRuntimeStatusBase`), default `--version` probe, and `RuntimeStatusCache` with a shared in-flight probe |
 | `src/execution/providers/shared/jsonl-stream.ts` | Shared streaming UTF-8/CRLF JSONL line parser and bounded output formatting helpers |
 | `src/execution/providers/shared/turn-prompt.ts` | Shared external-agent prompt envelope and non-zero exit failure formatter |
 | `src/infra/base-branch.ts` | Base branch resolution helpers across repository providers |

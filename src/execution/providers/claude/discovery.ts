@@ -12,8 +12,8 @@
 import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { execCliCommand } from '../../agent-host/process-tree.ts'
 import { resolveCliCandidates, type CliCandidate, type CliRuntimeSource } from '../shared/cli-candidates.ts'
+import { defaultCliExecProbe, type CliExecProbe, type CliRuntimeStatusBase } from '../shared/discovery.ts'
 
 export const CLAUDE_ENV_BIN = 'DSH_SUPERAGENT_CLAUDE_BIN'
 export const CLAUDE_ALT_ENV_BIN = 'CLAUDE_BIN'
@@ -30,18 +30,12 @@ export interface ClaudeModelOption {
   readonly supportedEffortLevels?: readonly string[]
 }
 
-export interface ClaudeRuntimeStatus {
-  readonly state: 'available' | 'missing' | 'misconfigured'
+export interface ClaudeRuntimeStatus extends CliRuntimeStatusBase {
   readonly source: ClaudeRuntimeSource
-  readonly binaryPath?: string
-  readonly binaryVersion?: string
-  readonly authentication: 'known-valid' | 'required' | 'unknown'
   readonly claudeHome?: string
   readonly defaultModel?: string
   readonly defaultEffort?: string
   readonly models?: readonly ClaudeModelOption[]
-  readonly detail?: string
-  readonly checkedAt: string
 }
 
 export const DEFAULT_CLAUDE_MODELS: readonly ClaudeModelOption[] = [
@@ -189,7 +183,7 @@ export async function discoverClaudeRuntime(options: {
   platform?: NodeJS.Platform
   execPath?: string
   signal?: AbortSignal
-  execProbe?: (binaryPath: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string }>
+  execProbe?: CliExecProbe
 }): Promise<ClaudeRuntimeStatus> {
   const checkedAt = new Date().toISOString()
   const env = options.env ?? process.env
@@ -199,16 +193,9 @@ export async function discoverClaudeRuntime(options: {
   const catalog = discoverClaudeCatalog(claudeHome)
   const candidates = resolveClaudeCandidates(options)
 
-  const runProbe = options.execProbe ?? (async (binaryPath: string, args: string[], signal?: AbortSignal) => {
-    const { stdout } = await execCliCommand(binaryPath, args, {
-      timeout: 8000,
-      ...(signal ? { signal } : {}),
-      env: {
-        ...env,
-        ...(claudeHomeOverride(env) ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
-      },
-    })
-    return { stdout }
+  const runProbe = options.execProbe ?? defaultCliExecProbe({
+    ...env,
+    ...(claudeHomeOverride(env) ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
   })
 
   if (!candidates.length) {

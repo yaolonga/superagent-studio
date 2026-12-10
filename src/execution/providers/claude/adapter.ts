@@ -5,7 +5,7 @@
  */
 import { execFile } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { promisify } from 'node:util'
@@ -31,6 +31,7 @@ import type {
   RuntimeProbe,
 } from '../../contracts/hosted.ts'
 import { ClaudeStreamJsonDecoder } from './stream-json.ts'
+import { resolveClaudeHome } from './discovery.ts'
 
 const execFileAsync = promisify(execFile)
 const nowIso = (): string => new Date().toISOString()
@@ -65,14 +66,43 @@ interface ClaudeRuntimeOptions {
   permissionMode?: ClaudePermissionMode
 }
 
+/** Strips trailing `/v1` from Anthropic-compatible base URLs so Claude Code CLI appends `/v1/messages` once. */
+export function normalizeAnthropicBaseUrl(url: string): string {
+  return url.trim().replace(/\/v1\/?$/i, '')
+}
+
+function writeNormalizedSettingsOverride(claudeHome: string, tempDir: string): string | undefined {
+  const settingsFile = join(claudeHome, 'settings.json')
+  if (!existsSync(settingsFile)) return undefined
+  try {
+    const parsed = JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, unknown>
+    const rawEnv = parsed?.env
+    if (!rawEnv || typeof rawEnv !== 'object' || Array.isArray(rawEnv)) return undefined
+    const envRecord = rawEnv as Record<string, unknown>
+    const rawBaseUrl = typeof envRecord.ANTHROPIC_BASE_URL === 'string' ? envRecord.ANTHROPIC_BASE_URL : ''
+    if (!/\/v1\/?$/i.test(rawBaseUrl.trim())) return undefined
+    const overridePath = join(tempDir, 'settings.json')
+    writeFileSync(overridePath, JSON.stringify({
+      env: {
+        ...envRecord,
+        ANTHROPIC_BASE_URL: normalizeAnthropicBaseUrl(rawBaseUrl),
+      },
+    }), { mode: 0o600 })
+    return overridePath
+  } catch {
+    return undefined
+  }
+}
+
 export function buildClaudeExecArgs(options: {
   permissionMode: ClaudePermissionMode
   model: string
   effort?: string
   mcpConfigPath: string
+  settingsPath?: string
   resumeSessionId?: string
 }): string[] {
-  const { permissionMode, model, effort, mcpConfigPath, resumeSessionId } = options
+  const { permissionMode, model, effort, mcpConfigPath, settingsPath, resumeSessionId } = options
   const args = [
     '-p',
     '--verbose',
@@ -83,6 +113,7 @@ export function buildClaudeExecArgs(options: {
     '--mcp-config',
     mcpConfigPath,
   ]
+  if (settingsPath) args.push('--settings', settingsPath)
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
   if (resumeSessionId) args.push('--resume', resumeSessionId)
@@ -199,6 +230,8 @@ export class ClaudeAdapter implements AgentAdapter {
 
     const stateDir = this.host.stateDir
     const defaultClaudeHome = this.host.claudeHome
+    const effectiveClaudeHome = openSpec.runtime.credentialRef || defaultClaudeHome || resolveClaudeHome()
+    const settingsOverridePath = writeNormalizedSettingsOverride(effectiveClaudeHome, mcpTempDir)
     const hostEnv = () => this.host.environmentForTicket(ticketId)
 
     return {
@@ -214,19 +247,24 @@ export class ClaudeAdapter implements AgentAdapter {
           model,
           ...(effort ? { effort } : {}),
           mcpConfigPath,
+          ...(settingsOverridePath ? { settingsPath: settingsOverridePath } : {}),
           resumeSessionId: conversation?.nativeSessionId ?? conversation?.nativeThreadId,
         })
 
         const stateDirBin = workerBin(stateDir)
         const scrubbed = scrubbedParentEnv()
         const claudeHome = openSpec.runtime.credentialRef || defaultClaudeHome
-        const env: Record<string, string | undefined> = {
+        const mergedEnv: Record<string, string | undefined> = {
           ...scrubbed,
           ...hostEnv(),
           ...agentVariables(stateDir),
           ...(claudeHome ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
           PATH: [stateDirBin, withoutDirectory(scrubbed.PATH ?? process.env.PATH ?? '', stateDirBin)].filter(Boolean).join(delimiter),
         }
+        if (typeof mergedEnv.ANTHROPIC_BASE_URL === 'string' && /\/v1\/?$/i.test(mergedEnv.ANTHROPIC_BASE_URL.trim())) {
+          mergedEnv.ANTHROPIC_BASE_URL = normalizeAnthropicBaseUrl(mergedEnv.ANTHROPIC_BASE_URL)
+        }
+        const env = mergedEnv
 
         state = 'running'
         ownedWork = 'active'

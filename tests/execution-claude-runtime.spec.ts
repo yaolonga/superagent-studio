@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { ClaudeStreamJsonDecoder } from '../src/execution/providers/claude/stream-json.ts'
-import { CLAUDE_CAPABILITIES, ClaudeAdapter, buildClaudeExecArgs } from '../src/execution/providers/claude/adapter.ts'
+import { CLAUDE_CAPABILITIES, ClaudeAdapter, buildClaudeExecArgs, normalizeAnthropicBaseUrl } from '../src/execution/providers/claude/adapter.ts'
 import {
   claudeHomeOverride,
   detectClaudeAuth,
@@ -826,6 +826,112 @@ process.exit(1)
   }
 })
 
+it('normalizes trailing /v1 in ANTHROPIC_BASE_URL via temp --settings override and env when settings.json appends /v1', async () => {
+  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425/v1')).toBe('http://10.1.102.48:3425')
+  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425/v1/')).toBe('http://10.1.102.48:3425')
+  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425')).toBe('http://10.1.102.48:3425')
+  expect(buildClaudeExecArgs({
+    permissionMode: 'bypassPermissions',
+    model: 'sonnet',
+    mcpConfigPath: '/tmp/mcp.json',
+    settingsPath: '/tmp/settings.json',
+  })).toContain('--settings')
+
+  const claudeHome = join(dir, 'claude-home-v1')
+  mkdirSync(claudeHome, { recursive: true })
+  writeFileSync(join(claudeHome, 'settings.json'), JSON.stringify({
+    env: {
+      ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425/v1',
+      ANTHROPIC_AUTH_TOKEN: 'tok-test',
+    },
+  }), 'utf8')
+
+  const jsFile = join(dir, 'fake-claude-settings.mjs')
+  const binFile = join(dir, 'fake-claude-settings.sh')
+  const outLog = join(dir, 'settings-override-log.json')
+  writeFileSync(jsFile, `
+import { readFileSync, writeFileSync } from 'node:fs'
+readFileSync(0, 'utf8')
+const args = process.argv.slice(2)
+const idx = args.indexOf('--settings')
+const override = idx >= 0 && args[idx + 1] ? JSON.parse(readFileSync(args[idx + 1], 'utf8')) : null
+writeFileSync(${JSON.stringify(outLog)}, JSON.stringify({ args, override, envBaseUrl: process.env.ANTHROPIC_BASE_URL ?? null }))
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-norm' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'sess-norm', result: 'ok' }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+
+  const store = new Store(join(dir, 'norm.sqlite'))
+  const registry = new DefaultAgentRegistry()
+  registry.register(new ClaudeAdapter({
+    stateDir: dir,
+    claudeHome,
+    toolsForTicket: () => [],
+    environmentForTicket: () => ({ ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425/v1/' }),
+  }))
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { github: { deployment: { github: { login: 'bot' } } } } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'nonexistent-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({
+      id,
+      nodeId: 'self',
+      providerId: 'claude-code',
+      connection: 'exec-jsonl',
+      installationRef: binFile,
+      configRevision: 'rev-norm',
+      options: { binary: binFile, model: 'workbuddy/hy4flash-free', permissionMode: 'bypassPermissions' },
+    }),
+    resolveBinding: id => ({ bindingId: id.runId, toolNames: [], schemaRevision: 'v1' }),
+  })
+  const gateway = new LocalExecutionGateway(host)
+  store.tickets.save(makeTicket('t-norm'))
+  const nums = store.execution.nextAttemptNumbers('t-norm')
+  const ref = makeRef('t-norm', 'att-norm', nums.fence, nums.attemptNumber)
+  store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target: makeSpec('t-norm').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-norm' })
+
+  try {
+    await gateway.dispatch({
+      version: 1,
+      commandId: 'cmd-norm',
+      ordinal: 1,
+      ref,
+      issuedAt: '2026-01-01T00:00:00Z',
+      kind: 'start',
+      spec: makeSpec('t-norm'),
+      initialTurn: { id: 'turn-norm', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+    })
+    await vi.waitFor(async () => {
+      const obs = await gateway.inspect(ref)
+      expect(obs?.state).toBe('idle')
+    }, { timeout: 10_000 })
+
+    const captured = JSON.parse(readFileSync(outLog, 'utf8'))
+    expect(captured.args).toContain('--settings')
+    expect(captured.override).toEqual({
+      env: {
+        ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425',
+        ANTHROPIC_AUTH_TOKEN: 'tok-test',
+      },
+    })
+    expect(captured.envBaseUrl).toBe('http://10.1.102.48:3425')
+  } finally {
+    await host.shutdown()
+    store.close()
+  }
+})
+
 it('settles a running assignment whose terminal attempt already recorded turn.ended(failed) before host restart', async () => {
   const store = new Store(join(dir, 'resume-terminal.sqlite'))
   const board = new HealthBoard()
@@ -957,6 +1063,112 @@ it('settles a running assignment whose terminal attempt already recorded turn.en
     ac.abort()
     await effects.drain()
     await driver.shutdown()
+    await host.shutdown()
+    store.close()
+  }
+})
+
+it('normalizes trailing /v1 in ANTHROPIC_BASE_URL via temp --settings override and env when settings.json appends /v1', async () => {
+  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425/v1')).toBe('http://10.1.102.48:3425')
+  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425/v1/')).toBe('http://10.1.102.48:3425')
+  expect(normalizeAnthropicBaseUrl('http://10.1.102.48:3425')).toBe('http://10.1.102.48:3425')
+  expect(buildClaudeExecArgs({
+    permissionMode: 'bypassPermissions',
+    model: 'sonnet',
+    mcpConfigPath: '/tmp/mcp.json',
+    settingsPath: '/tmp/settings.json',
+  })).toContain('--settings')
+
+  const claudeHome = join(dir, 'claude-home-v1')
+  mkdirSync(claudeHome, { recursive: true })
+  writeFileSync(join(claudeHome, 'settings.json'), JSON.stringify({
+    env: {
+      ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425/v1',
+      ANTHROPIC_AUTH_TOKEN: 'tok-test',
+    },
+  }), 'utf8')
+
+  const jsFile = join(dir, 'fake-claude-settings.mjs')
+  const binFile = join(dir, 'fake-claude-settings.sh')
+  const outLog = join(dir, 'settings-override-log.json')
+  writeFileSync(jsFile, `
+import { readFileSync, writeFileSync } from 'node:fs'
+readFileSync(0, 'utf8')
+const args = process.argv.slice(2)
+const idx = args.indexOf('--settings')
+const override = idx >= 0 && args[idx + 1] ? JSON.parse(readFileSync(args[idx + 1], 'utf8')) : null
+writeFileSync(${JSON.stringify(outLog)}, JSON.stringify({ args, override, envBaseUrl: process.env.ANTHROPIC_BASE_URL ?? null }))
+process.stdout.write(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'sess-norm' }) + '\\n')
+process.stdout.write(JSON.stringify({ type: 'result', subtype: 'success', is_error: false, session_id: 'sess-norm', result: 'ok' }) + '\\n')
+process.exit(0)
+`, 'utf8')
+  writeFileSync(binFile, `#!/bin/sh\nexec "${process.execPath}" "${jsFile}" "$@"\n`, 'utf8')
+  chmodSync(binFile, 0o755)
+
+  const store = new Store(join(dir, 'norm.sqlite'))
+  const registry = new DefaultAgentRegistry()
+  registry.register(new ClaudeAdapter({
+    stateDir: dir,
+    claudeHome,
+    toolsForTicket: () => [],
+    environmentForTicket: () => ({ ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425/v1/' }),
+  }))
+  const toolService = new ControlToolService({
+    store,
+    ledger: store.execution,
+    executorToolsHost: { github: { deployment: { github: { login: 'bot' } } } } as never,
+    stateDir: dir,
+    skillEnvFile: join(dir, 'nonexistent-skill-env.json'),
+    subprocess: { spawn: () => { throw new Error('unused') } },
+    lifetime: new AbortController().signal,
+  })
+  const host = new AgentHost({
+    ledger: store.execution,
+    registry,
+    toolService,
+    resolveRuntime: id => ({
+      id,
+      nodeId: 'self',
+      providerId: 'claude-code',
+      connection: 'exec-jsonl',
+      installationRef: binFile,
+      configRevision: 'rev-norm',
+      options: { binary: binFile, model: 'workbuddy/hy4flash-free', permissionMode: 'bypassPermissions' },
+    }),
+    resolveBinding: id => ({ bindingId: id.runId, toolNames: [], schemaRevision: 'v1' }),
+  })
+  const gateway = new LocalExecutionGateway(host)
+  store.tickets.save(makeTicket('t-norm'))
+  const nums = store.execution.nextAttemptNumbers('t-norm')
+  const ref = makeRef('t-norm', 'att-norm', nums.fence, nums.attemptNumber)
+  store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target: makeSpec('t-norm').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-norm' })
+
+  try {
+    await gateway.dispatch({
+      version: 1,
+      commandId: 'cmd-norm',
+      ordinal: 1,
+      ref,
+      issuedAt: '2026-01-01T00:00:00Z',
+      kind: 'start',
+      spec: makeSpec('t-norm'),
+      initialTurn: { id: 'turn-norm', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+    })
+    await vi.waitFor(async () => {
+      const obs = await gateway.inspect(ref)
+      expect(obs?.state).toBe('idle')
+    }, { timeout: 10_000 })
+
+    const captured = JSON.parse(readFileSync(outLog, 'utf8'))
+    expect(captured.args).toContain('--settings')
+    expect(captured.override).toEqual({
+      env: {
+        ANTHROPIC_BASE_URL: 'http://10.1.102.48:3425',
+        ANTHROPIC_AUTH_TOKEN: 'tok-test',
+      },
+    })
+    expect(captured.envBaseUrl).toBe('http://10.1.102.48:3425')
+  } finally {
     await host.shutdown()
     store.close()
   }

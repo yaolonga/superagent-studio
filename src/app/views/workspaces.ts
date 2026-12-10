@@ -76,14 +76,26 @@ export function workspacesView(
 
     if (executor.kind === 'hosted-agent') {
       const attempts = store.execution.listAttemptsForTicket(ticket.id).slice().reverse()
+      const newestAttemptId = attempts[0]?.attemptId
+      const assignmentsById = new Map(ticket.assignments.map(a => [a.id, a]))
       for (const attempt of attempts) {
         const exitMessage = attempt.observation.exit?.error?.message
+        const asg = assignmentsById.get(attempt.scope.assignmentId)
+        const isCurrent = attempt.attemptId === newestAttemptId
+        let state = attempt.observation.state
+        if (state === 'running' || state === 'starting') {
+          if (!liveTicket(ticket)) {
+            state = 'terminal'
+          } else if (!isCurrent || asg?.state === 'ended') {
+            state = attempt.observation.exit ? 'terminal' : 'idle'
+          }
+        }
         sessions.push({
           id: attempt.attemptId,
           kind: 'hosted-attempt',
           attemptNumber: attempt.attemptNumber,
           assignmentId: attempt.scope.assignmentId,
-          state: attempt.observation.state,
+          state,
           nativeThreadId: attempt.observation.conversation?.nativeThreadId ?? '',
           createdAt: attempt.createdAt,
           ...(exitMessage ? { exitReason: exitMessage } : {}),

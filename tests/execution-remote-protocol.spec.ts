@@ -1,4 +1,5 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -23,7 +24,7 @@ import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from '..
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
 import { RoutedExecutionGateway } from '../src/execution/remote/routed-gateway.ts'
-import { startRemoteAgentHost } from '../src/execution/remote/cli.ts'
+import { ensureRemoteWorkspace, startRemoteAgentHost } from '../src/execution/remote/cli.ts'
 import { connectWebSocketTransport, RemoteWsServer } from '../src/execution/remote/ws-transport.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { Store } from '../src/app/store.ts'
@@ -521,5 +522,70 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     expect(obsLocal.nodeIncarnation).toBe('local-1')
     expect(localInspect).toHaveBeenCalledTimes(1)
     bridge.close()
+  })
+
+  it('initializes remote workspace from shared bare mirror fetched and branched from baseBranch', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'dsh-remote-wt-'))
+    dirs.push(root)
+    const remoteBare = join(root, 'remote.git')
+    const seedDir = join(root, 'seed')
+    const stateDir = join(root, 'agent-state')
+
+    execFileSync('git', ['init', '--bare', remoteBare])
+    execFileSync('git', ['clone', remoteBare, seedDir])
+    execFileSync('git', ['-C', seedDir, 'config', 'user.email', 'test@example.com'])
+    execFileSync('git', ['-C', seedDir, 'config', 'user.name', 'Test'])
+    execFileSync('git', ['-C', seedDir, 'checkout', '-b', 'master'])
+    writeFileSync(join(seedDir, 'README.md'), 'master v1\n')
+    execFileSync('git', ['-C', seedDir, 'add', 'README.md'])
+    execFileSync('git', ['-C', seedDir, 'commit', '-m', 'init master'])
+    execFileSync('git', ['-C', seedDir, 'push', '-u', 'origin', 'master'])
+
+    execFileSync('git', ['-C', seedDir, 'checkout', '-b', 'dev'])
+    writeFileSync(join(seedDir, 'README.md'), 'dev v1\n')
+    execFileSync('git', ['-C', seedDir, 'add', 'README.md'])
+    execFileSync('git', ['-C', seedDir, 'commit', '-m', 'init dev'])
+    execFileSync('git', ['-C', seedDir, 'push', '-u', 'origin', 'dev'])
+    execFileSync('git', ['-C', remoteBare, 'symbolic-ref', 'HEAD', 'refs/heads/master'])
+
+    const ref1: AttemptRef = {
+      scope: { profileId: 'default', ticketId: 'ticket-111111', assignmentId: 'asg-1' },
+      runId: 'run-1',
+      attemptId: 'att-1',
+      attemptNumber: 1,
+      fence: 1,
+    }
+    const wt1 = await ensureRemoteWorkspace(
+      stateDir,
+      ref1,
+      '/control/work/feat-a-111111',
+      { providerId: 'gitea', site: root, repository: 'remote.git' },
+      'dev',
+    )
+    expect(readFileSync(join(wt1, 'README.md'), 'utf8')).toBe('dev v1\n')
+    expect(execFileSync('git', ['-C', wt1, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toBe('ticket/feat-a-111111')
+
+    // Push a new commit to dev and verify a second ticket fetches it cleanly
+    writeFileSync(join(seedDir, 'README.md'), 'dev v2\n')
+    execFileSync('git', ['-C', seedDir, 'add', 'README.md'])
+    execFileSync('git', ['-C', seedDir, 'commit', '-m', 'update dev'])
+    execFileSync('git', ['-C', seedDir, 'push', 'origin', 'dev'])
+
+    const ref2: AttemptRef = {
+      scope: { profileId: 'default', ticketId: 'ticket-222222', assignmentId: 'asg-2' },
+      runId: 'run-2',
+      attemptId: 'att-2',
+      attemptNumber: 1,
+      fence: 1,
+    }
+    const wt2 = await ensureRemoteWorkspace(
+      stateDir,
+      ref2,
+      '/control/work/feat-b-222222',
+      { providerId: 'gitea', site: root, repository: 'remote.git' },
+      'dev',
+    )
+    expect(readFileSync(join(wt2, 'README.md'), 'utf8')).toBe('dev v2\n')
+    expect(execFileSync('git', ['-C', wt2, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toBe('ticket/feat-b-222222')
   })
 })

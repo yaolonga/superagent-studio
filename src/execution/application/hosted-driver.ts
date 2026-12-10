@@ -19,6 +19,7 @@ import type { AcceptedOutcome } from './execution-service.ts'
 import { withWorkspaceLock } from './cleanup.ts'
 import { ExecutionLedgerStore } from './ledger.ts'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
+import { resolveBaseBranch } from '../../infra/base-branch.ts'
 import { DefaultTargetResolver, canonicalDigest, type ResolvedTargetPlan, type TargetResolver } from './target-resolver.ts'
 import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
 import { buildInitialHostedTurnInputs, buildPromptContextUpdate, formatHostedInputs } from './hosted/inputs.ts'
@@ -51,7 +52,7 @@ export interface HostedAgentDriverHost {
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
   readonly health: HealthEntry
   readonly machine: Pick<Machine, 'stateDir'>
-  readonly deployment?: Pick<Deployment, 'provider' | 'repository' | 'gitea'>
+  readonly deployment?: Pick<Deployment, 'provider' | 'repository' | 'gitea' | 'baseBranch'>
   readonly lifetime: AbortSignal
   readonly sessions: Pick<Sessions, 'relay' | 'promptVersion' | 'mayRead'>
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
@@ -513,6 +514,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         : { kind: 'new', conversationKey: `conv-${ticketId}` }
 
       const repoOrigin = executionRepository(this.host.deployment)
+      const baseBranch = resolveBaseBranch(this.host.deployment?.baseBranch)
       const spec: StartSpec = {
         target: plan.target,
         effectiveConfigDigest: plan.effectiveConfigDigest,
@@ -521,6 +523,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
           nodeId: 'self',
           workspaceId: dir,
           directory: dir,
+          ...(baseBranch ? { branch: baseBranch } : {}),
           repository: repoOrigin ? { providerId: repoOrigin.provider, site: repoOrigin.baseUrl ?? 'github.com', repository: repoOrigin.repository } : null,
           verifiedAt: nowIso(),
         },

@@ -5,10 +5,10 @@
  * and bridges `AgentHost` with automatic exponential-backoff reconnection.
  */
 import { execFile } from 'node:child_process'
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { arch, hostname, homedir, platform } from 'node:os'
-import { basename, join, resolve } from 'node:path'
+import { basename, dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -58,28 +58,86 @@ const DEFAULT_RECONNECT_DELAYS = [1000, 2000, 5000, 10_000, 30_000] as const
 const execFileAsync = promisify(execFile)
 
 function buildCloneUrl(repo: RepositoryIdentity): string {
+  if (/^(?:file:\/\/|\/|[A-Za-z]:[\\/])/.test(repo.site)) {
+    const base = repo.site.replace(/[\\/]+$/, '')
+    return repo.repository ? `${base}/${repo.repository.replace(/^\/+/, '')}` : base
+  }
   const base = repo.site.startsWith('http://') || repo.site.startsWith('https://')
     ? repo.site.replace(/\/+$/, '')
     : `https://${repo.site.replace(/\/+$/, '')}`
   return `${base}/${repo.repository.replace(/^\/+/, '')}.git`
 }
 
-async function ensureRemoteWorkspace(
+const mirrorLocks = new Map<string, Promise<void>>()
+
+async function withMirrorLock<T>(mirrorDir: string, fn: () => Promise<T>): Promise<T> {
+  const prev = mirrorLocks.get(mirrorDir) ?? Promise.resolve()
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  const tail = prev.then(() => gate, () => gate)
+  mirrorLocks.set(mirrorDir, tail)
+  await prev.catch(() => {})
+  try {
+    return await fn()
+  } finally {
+    release()
+    if (mirrorLocks.get(mirrorDir) === tail) mirrorLocks.delete(mirrorDir)
+  }
+}
+
+async function gitOk(args: string[]): Promise<boolean> {
+  try {
+    await execFileAsync('git', args, { windowsHide: true, timeout: 30_000 })
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** Initializes an isolated remote ticket worktree from a shared bare mirror, fetched and branched from `baseBranch`. */
+export async function ensureRemoteWorkspace(
   stateDir: string,
   ref: AttemptRef,
   controlDir: string,
   repository: RepositoryIdentity | null,
+  baseBranch?: string,
 ): Promise<string> {
   const folder = basename(controlDir.replace(/\\/g, '/')) || `ticket-${ref.scope.ticketId.slice(0, 12)}`
   const workDir = join(stateDir, 'work', ref.scope.profileId, folder)
-  if (!existsSync(workDir)) {
-    mkdirSync(join(stateDir, 'work', ref.scope.profileId), { recursive: true })
-    if (repository) {
-      await execFileAsync('git', ['clone', '--depth=50', buildCloneUrl(repository), workDir], { windowsHide: true, timeout: 120_000 })
-    } else {
-      mkdirSync(workDir, { recursive: true })
-    }
+  if (existsSync(workDir)) return workDir
+
+  mkdirSync(join(stateDir, 'work', ref.scope.profileId), { recursive: true })
+  if (!repository) {
+    mkdirSync(workDir, { recursive: true })
+    return workDir
   }
+
+  const cloneUrl = buildCloneUrl(repository)
+  const repoSlug = `${repository.providerId}-${createHash('sha256').update(cloneUrl).digest('hex').slice(0, 12)}.git`
+  const mirrorDir = join(stateDir, 'repos', ref.scope.profileId, repoSlug)
+
+  await withMirrorLock(mirrorDir, async () => {
+    if (existsSync(workDir)) return
+    if (!existsSync(join(mirrorDir, 'HEAD'))) {
+      mkdirSync(dirname(mirrorDir), { recursive: true })
+      await execFileAsync('git', ['clone', '--bare', cloneUrl, mirrorDir], { windowsHide: true, timeout: 120_000 })
+      await execFileAsync('git', ['-C', mirrorDir, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], { windowsHide: true, timeout: 30_000 })
+    }
+    await execFileAsync('git', ['-C', mirrorDir, 'fetch', '--prune', 'origin'], { windowsHide: true, timeout: 120_000 })
+    await gitOk(['-C', mirrorDir, 'worktree', 'prune'])
+
+    const cleanBase = baseBranch?.trim()
+    let startPoint = 'HEAD'
+    if (cleanBase && await gitOk(['-C', mirrorDir, 'rev-parse', '--verify', `refs/remotes/origin/${cleanBase}`])) {
+      startPoint = `refs/remotes/origin/${cleanBase}`
+    } else if (await gitOk(['-C', mirrorDir, 'rev-parse', '--verify', 'refs/remotes/origin/HEAD'])) {
+      startPoint = 'refs/remotes/origin/HEAD'
+    }
+
+    const branchName = `ticket/${folder}`
+    await execFileAsync('git', ['-C', mirrorDir, 'worktree', 'add', '-B', branchName, workDir, startPoint], { windowsHide: true, timeout: 120_000 })
+  })
+
   return workDir
 }
 
@@ -302,6 +360,7 @@ export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promi
                 command.ref,
                 command.spec.workspace.directory,
                 command.spec.workspace.repository,
+                command.spec.workspace.branch,
               )
               const initialTurn = await localizeTurnArtifacts(bridge, command.ref, workDir, command.initialTurn)
               return localGateway.dispatch({

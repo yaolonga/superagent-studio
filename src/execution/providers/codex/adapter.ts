@@ -118,12 +118,12 @@ function buildCodexExecArgs(options: {
   return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, '-']
 }
 
-function formatCodexExitFailure(turnFailedMessage: string | undefined, stderrText: string, exitCode: number | null): string {
+function formatCodexExitFailure(turnFailedMessage: string | undefined, stderrText: string, exitCode: number | null, spawnError?: string): string {
   if (turnFailedMessage) return turnFailedMessage
   const lines = stderrText.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
   const nonNoise = lines.filter(l => !/^WARNING:\s+failed to clean up stale arg0 temp dirs:/i.test(l))
   const detail = (nonNoise.length ? nonNoise : lines).join('\n').slice(-1500)
-  const exitLabel = `codex exited with ${exitCode ?? 'signal'}`
+  const exitLabel = spawnError ? `codex spawn failed: ${spawnError}` : `codex exited with ${exitCode ?? 'signal'}`
   return detail ? `${exitLabel}: ${detail}` : exitLabel
 }
 
@@ -376,7 +376,7 @@ export class CodexAdapter implements AgentAdapter {
         }
         turnSignal.addEventListener('abort', onAbort, { once: true })
 
-        const exitPromise = proc.exited.then(async ({ exitCode }) => {
+        const exitPromise = proc.exited.then(async ({ exitCode, spawnError }) => {
           if (turnTimer) clearTimeout(turnTimer)
           turnSignal.removeEventListener('abort', onAbort)
           if (closed) return
@@ -399,7 +399,7 @@ export class CodexAdapter implements AgentAdapter {
           const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
           const failureError = unconfirmedOwned
             ? { code: 'OWNED_WORK_UNKNOWN', message: 'Codex exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
-            : { code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode), phase: 'observe' as const, retryable: true }
+            : { code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode, spawnError), phase: 'observe' as const, retryable: true }
           await services.emit({
             localEventId: randomUUID(),
             payload: {

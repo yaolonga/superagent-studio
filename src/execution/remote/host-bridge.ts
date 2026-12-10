@@ -5,6 +5,7 @@
 import type { ControlRequest, ControlResponse, ExecutionGateway } from '../contracts/hosted.ts'
 import {
   REMOTE_PROTOCOL_VERSION,
+  type ArtifactFetchResult,
   type ControlToHostRequests,
   type EventsBatchNotification,
   type HostToControlRequests,
@@ -93,6 +94,10 @@ export class RemoteHostBridge {
 
   controlCall(request: ControlRequest, timeoutMs = 60_000): Promise<ControlResponse> {
     return this.peer.request('control.call', request, timeoutMs)
+  }
+
+  fetchArtifact(ref: import('../contracts/hosted.ts').AttemptRef, path: string, timeoutMs = 30_000): Promise<ArtifactFetchResult> {
+    return this.peer.request('artifact.fetch', { ref, path }, timeoutMs)
   }
 
   pushEvents(batch: EventsBatchNotification): void {

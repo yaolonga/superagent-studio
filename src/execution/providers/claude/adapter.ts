@@ -452,7 +452,7 @@ export class ClaudeAdapter implements AgentAdapter {
         }
         turnSignal.addEventListener('abort', onAbort, { once: true })
 
-        const exitPromise = proc.exited.then(async ({ exitCode }) => {
+        const exitPromise = proc.exited.then(async ({ exitCode, spawnError }) => {
           if (turnTimer) clearTimeout(turnTimer)
           turnSignal.removeEventListener('abort', onAbort)
           if (closed) return
@@ -475,7 +475,7 @@ export class ClaudeAdapter implements AgentAdapter {
           const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
           const failureError = unconfirmedOwned
             ? { code: 'OWNED_WORK_UNKNOWN', message: 'Claude Code exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
-            : { code: timedOut ? 'CLAUDE_TURN_TIMEOUT' : 'CLAUDE_TURN_FAILED', message: formatCliExitFailure('claude', turnFailedMessage, stderrText, exitCode), phase: 'observe' as const, retryable: true }
+            : { code: timedOut ? 'CLAUDE_TURN_TIMEOUT' : 'CLAUDE_TURN_FAILED', message: formatCliExitFailure('claude', turnFailedMessage, stderrText, exitCode, [], spawnError), phase: 'observe' as const, retryable: true }
           await services.emit({
             localEventId: randomUUID(),
             payload: {

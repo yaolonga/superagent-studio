@@ -83,6 +83,7 @@ export function formatCliExitFailure(
   stderrText: string,
   exitCode: number | null,
   noisePatterns: readonly RegExp[] = [],
+  spawnError?: string,
 ): string {
   if (turnFailedMessage) return turnFailedMessage
   const lines = stderrText.split(/\r?\n/).map(l => l.trim()).filter(Boolean)
@@ -90,6 +91,6 @@ export function formatCliExitFailure(
     ? lines.filter(l => !noisePatterns.some(pattern => pattern.test(l)))
     : lines
   const detail = (nonNoise.length ? nonNoise : lines).join('\n').slice(-1500)
-  const exitLabel = `${cliName} exited with ${exitCode ?? 'signal'}`
+  const exitLabel = spawnError ? `${cliName} spawn failed: ${spawnError}` : `${cliName} exited with ${exitCode ?? 'signal'}`
   return detail ? `${exitLabel}: ${detail}` : exitLabel
 }

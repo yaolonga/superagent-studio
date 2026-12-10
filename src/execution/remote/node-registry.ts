@@ -7,6 +7,8 @@ import type { ControlRequest, ControlResponse } from '../contracts/hosted.ts'
 import {
   REMOTE_ERROR_CODES,
   REMOTE_PROTOCOL_VERSION,
+  type ArtifactFetchParams,
+  type ArtifactFetchResult,
   type EventsBatchNotification,
   type NodeHelloParams,
   type NodeHelloResult,
@@ -21,6 +23,7 @@ export interface RemoteNodeRegistryConfig {
   readonly heartbeatTimeoutMs?: number
   readonly authorizeNode?: (params: NodeHelloParams) => boolean
   readonly onControlCall?: (nodeId: string, request: ControlRequest) => Promise<ControlResponse>
+  readonly onArtifactFetch?: (nodeId: string, params: ArtifactFetchParams) => Promise<ArtifactFetchResult>
   readonly onEventsBatch?: (nodeId: string, batch: EventsBatchNotification) => void
   readonly onNodeIncarnationChanged?: (nodeId: string, previousIncarnation: string, nextIncarnation: string) => void
 }
@@ -132,6 +135,30 @@ export class RemoteNodeRegistry {
         }
       }
       return this.config.onControlCall(boundNodeId, request)
+    })
+
+    peer.onRequest<ArtifactFetchParams, ArtifactFetchResult>('artifact.fetch', async params => {
+      if (!boundNodeId) {
+        throw new JsonRpcRemoteError({
+          code: REMOTE_ERROR_CODES.HANDSHAKE_REQUIRED,
+          message: 'Handshake (node.hello) required before artifact.fetch',
+          data: {
+            code: 'HANDSHAKE_REQUIRED',
+            message: 'Handshake (node.hello) required before artifact.fetch',
+            phase: 'input',
+            retryable: false,
+          },
+        })
+      }
+      this.touch(boundNodeId)
+      if (!this.config.onArtifactFetch) {
+        throw new JsonRpcRemoteError({
+          code: REMOTE_ERROR_CODES.INTERNAL_ERROR,
+          message: 'No artifact.fetch handler registered',
+          data: { code: 'ARTIFACT_UNAVAILABLE', message: 'No artifact.fetch handler registered', phase: 'input', retryable: false },
+        })
+      }
+      return this.config.onArtifactFetch(boundNodeId, params)
     })
 
     peer.onNotification<EventsBatchNotification>('events.batch', batch => {

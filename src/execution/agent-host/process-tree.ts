@@ -215,7 +215,7 @@ export async function execCliCommand(
 export interface ManagedProcess {
   readonly pid: number | undefined
   readonly child: ChildProcess
-  readonly exited: Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>
+  readonly exited: Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; spawnError?: string }>
   isRunning(): boolean
   terminate(graceMs?: number): Promise<'confirmed-stopped' | 'unknown'>
 }
@@ -286,8 +286,8 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
   child.stdout?.on('data', chunk => { options.onStdoutChunk?.(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
   child.stderr?.on('data', chunk => { options.onStderrChunk?.(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)) })
 
-  const exited = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null }>(resolve => {
-    const finish = (code: number | null, signal: NodeJS.Signals | null, forcedClose = false) => {
+  const exited = new Promise<{ exitCode: number | null; signal: NodeJS.Signals | null; spawnError?: string }>(resolve => {
+    const finish = (code: number | null, signal: NodeJS.Signals | null, forcedClose = false, spawnError?: string) => {
       if (closeTimer) {
         clearTimeout(closeTimer)
         closeTimer = undefined
@@ -299,9 +299,9 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
       }
       if (settled) return
       settled = true
-      resolve({ exitCode: code, signal })
+      resolve({ exitCode: code, signal, ...(spawnError ? { spawnError } : {}) })
     }
-    child.once('error', () => finish(null, null))
+    child.once('error', err => finish(null, null, false, err instanceof Error ? err.message : String(err)))
     child.once('close', (code, signal) => finish(code, signal))
     // If a grandchild inherited stdout/stderr and keeps the pipe open after the direct child exits,
     // unblock `exited` after a brief drain window so turn completion can reap the process group.

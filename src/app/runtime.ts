@@ -1,4 +1,6 @@
 /** Application composition root and lifecycle manager for dsh-superagent. */
+import { existsSync, readFileSync } from 'node:fs'
+import { basename, resolve } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -303,6 +305,21 @@ export class Runtime extends Service implements SourceHost {
           } finally {
             this.lifetime.removeEventListener('abort', onAbort)
           }
+        },
+        onArtifactFetch: async (_nodeId, params) => {
+          const ticket = store.tickets.get(params.ref.scope.ticketId)
+          const ticketWorkDir = ticket?.execution?.directory
+          const requested = resolve(params.path)
+          const allowedRoots = [
+            ...(ticketWorkDir ? [resolve(ticketWorkDir, '.dsh-attachments')] : []),
+            resolve(machine.stateDir),
+          ]
+          const isAllowed = allowedRoots.some(root => requested === root || requested.startsWith(`${root}/`) || requested.startsWith(`${root}\\`))
+          if (!isAllowed || !existsSync(requested)) {
+            throw new Error(`Artifact path is missing or outside allowed workspace roots: ${params.path}`)
+          }
+          const contentBase64 = readFileSync(requested).toString('base64')
+          return { fileName: basename(requested), contentBase64 }
         },
       })
       const gateway = new RoutedExecutionGateway(localGateway, this.remoteRegistry, store.execution)

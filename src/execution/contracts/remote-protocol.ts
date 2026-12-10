@@ -150,10 +150,21 @@ export interface ControlToHostRequests {
   'runtime.probe': { params: RuntimeProbeParams; result: RemoteProviderSnapshot[] }
 }
 
+export interface ArtifactFetchParams {
+  ref: AttemptRef
+  path: string
+}
+
+export interface ArtifactFetchResult {
+  fileName: string
+  contentBase64: string
+}
+
 /** Host -> Control JSON-RPC requests. */
 export interface HostToControlRequests {
   'node.hello': { params: NodeHelloParams; result: NodeHelloResult }
   'control.call': { params: ControlRequest; result: ControlResponse }
+  'artifact.fetch': { params: ArtifactFetchParams; result: ArtifactFetchResult }
 }
 
 export interface RemoteNotifications {

@@ -164,7 +164,22 @@ export class HostedAttemptWatcher {
         syncObservedInputsRead(this.deps, ticketId, page.events)
 
         for (const ev of page.events) {
-          if (ev.payload.kind === 'turn.started' && !expectedTurnId) {
+          if (ev.payload.kind === 'attempt.started') {
+            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
+            if (cur && cur.observation.nodeIncarnation === 'remote') {
+              this.deps.store.execution.updateAttemptObservation(ref.attemptId, {
+                ...cur.observation,
+                state: 'running',
+                lastEventSeq: Math.max(cur.observation.lastEventSeq, ev.seq),
+                conversation: ev.payload.conversation,
+              })
+            }
+          } else if (ev.payload.kind === 'attempt.status') {
+            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
+            if (cur && cur.observation.nodeIncarnation === 'remote') {
+              this.deps.store.execution.updateAttemptObservation(ref.attemptId, ev.payload.observation)
+            }
+          } else if (ev.payload.kind === 'turn.started' && !expectedTurnId) {
             finished = false
             failedMsg = undefined
             candidateText = ''
@@ -177,11 +192,26 @@ export class HostedAttemptWatcher {
               finished = true
               if (ev.payload.status === 'failed') failedMsg = ev.payload.error?.message || 'Hosted execution turn failed'
             }
+            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
+            if (cur && cur.observation.nodeIncarnation === 'remote') {
+              this.deps.store.execution.updateAttemptObservation(ref.attemptId, {
+                ...cur.observation,
+                state: 'idle',
+                lastEventSeq: Math.max(cur.observation.lastEventSeq, ev.seq),
+                ...(ev.payload.status === 'failed'
+                  ? { exit: { kind: 'failure', at: ev.occurredAt, error: ev.payload.error } }
+                  : {}),
+              })
+            }
           } else if (ev.payload.kind === 'attempt.terminal') {
             finished = true
             const exit = ev.payload.observation.exit
             if (exit?.kind === 'failure') {
               failedMsg = exit.error?.message || `Hosted attempt failed (${exit.error?.code ?? 'UNKNOWN'})`
+            }
+            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
+            if (cur && cur.observation.nodeIncarnation === 'remote') {
+              this.deps.store.execution.updateAttemptObservation(ref.attemptId, ev.payload.observation)
             }
           }
         }

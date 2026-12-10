@@ -57,7 +57,11 @@ export function ticketExecutorMeta(store: Pick<Store, 'execution'>, ticketId: st
   }
 }
 
-export function workspacesView(store: Pick<Store, 'tickets' | 'execution'>, workerRef: (ticketId: string) => string): WorkspacesView {
+export function workspacesView(
+  store: Pick<Store, 'tickets' | 'execution'>,
+  workerRef: (ticketId: string) => string,
+  remoteStateDir?: (nodeId: string) => string | undefined,
+): WorkspacesView {
   const tickets = store.tickets.list()
     .filter(ticket => !!ticket.execution?.directory)
     .sort(newestFirst)
@@ -103,10 +107,24 @@ export function workspacesView(store: Pick<Store, 'tickets' | 'execution'>, work
       }
     }
 
+    const latestRun = store.execution.listRunsForTicket(ticket.id).at(-1)
+    let displayDir = ticket.execution?.directory ?? ''
+    if (latestRun?.target.placement === 'remote' && latestRun.target.nodeId) {
+      const nodeState = remoteStateDir?.(latestRun.target.nodeId)
+      const folder = ticket.execution?.name || `ticket-${ticket.id.slice(0, 12)}`
+      if (nodeState) {
+        const sep = nodeState.includes('\\') ? '\\' : '/'
+        const base = nodeState.replace(/[\\/]+$/, '')
+        displayDir = `[${latestRun.target.nodeId}] ${base}${sep}work${sep}${latestRun.scope.profileId}${sep}${folder}`
+      } else {
+        displayDir = `[${latestRun.target.nodeId}] ${displayDir}`
+      }
+    }
+
     items.push({
       ticketId: ticket.id,
       ticketTitle: ticket.title,
-      directory: ticket.execution?.directory ?? '',
+      directory: displayDir,
       worktreeName: ticket.execution?.name ?? '',
       state: liveTicket(ticket) ? 'open' : 'ended',
       ...stage,

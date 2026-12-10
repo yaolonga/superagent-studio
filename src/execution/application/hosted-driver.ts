@@ -581,6 +581,25 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         throw new Error(receipt.error.message)
       }
 
+      if (plan.target.placement === 'remote' && !ledger.getAttempt(ref.attemptId)) {
+        ledger.saveAttempt(
+          {
+            ...ref,
+            nodeIncarnation: 'remote',
+            createdAt: nowIso(),
+            adapterVersion: '1.0.0',
+            observation: {
+              ref,
+              nodeIncarnation: 'remote',
+              state: 'starting',
+              lastEventSeq: 0,
+              ownedWork: 'active',
+            },
+          },
+          spec,
+        )
+      }
+
       if (latest.assignments.find(a => a.id === assignmentId)?.state === 'pending') {
         this.host.engine.assignmentStarted(ticketId, assignmentId)
       }

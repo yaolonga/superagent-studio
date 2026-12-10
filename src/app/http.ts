@@ -233,7 +233,11 @@ function routes(runtime: HttpHost): Routes {
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
     'GET tickets/:id/transcript': ({ params, query }) =>
       runtime.executor.readAttemptTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.attemptId || undefined, query.cursor),
-    'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
+    'GET workspaces': async () => {
+      const nodes = await runtime.remoteNodes?.(false)
+      const byId = new Map((nodes ?? []).map(n => [n.nodeId, n.stateDir]))
+      return workspacesView(runtime.store, id => runtime.executor.workerRef(id), nodeId => byId.get(nodeId))
+    },
     'GET execution/codex-runtime': ({ query }) => runtime.codexRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/claude-runtime': ({ query }) => runtime.claudeRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/remote-nodes': ({ query }) => runtime.remoteNodes?.(query.refresh === '1' || query.refresh === 'true') ?? [],

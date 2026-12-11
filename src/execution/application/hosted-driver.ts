@@ -240,13 +240,12 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     commandId: string
   }): Promise<void> {
     const attempt = this.host.store.execution.getAttempt(payload.attemptId)
-    if (!attempt) {
-      this.cancellingTickets.delete(payload.ticketId)
-      this.runningTickets.delete(payload.ticketId)
-      this.host.slots.free(payload.ticketId)
-      return
+    const ownsTicketCleanup = () => {
+      const latest = this.host.store.execution.listAttemptsForTicket(payload.ticketId).at(-1)
+      return !latest || latest.attemptId === payload.attemptId
     }
     try {
+      if (!attempt) return
       if (attempt.observation.state !== 'terminal') {
         const receipt = await this.host.gateway.dispatch({
           version: 1,
@@ -263,9 +262,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         }
       }
       const obs = await this.host.gateway.inspect(attempt)
-      if (obs.ownedWork === 'unknown') {
+      if (obs.ownedWork === 'unknown' && ownsTicketCleanup()) {
         const current = this.host.store.tickets.get(payload.ticketId)
-        if (current && liveTicket(current)) {
+        if (current && liveTicket(current) && latestAssignment(current)?.id === payload.assignmentId) {
           this.host.engine.report(payload.ticketId, {
             state: 'failed',
             summary: `Cancellation could not confirm worker processes stopped for ${attempt.attemptId} (ownedWork: unknown): ${payload.reason}.`,
@@ -273,10 +272,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         }
       }
     } finally {
-      this.watcher.abortTicket(payload.ticketId)
-      this.cancellingTickets.delete(payload.ticketId)
-      this.runningTickets.delete(payload.ticketId)
-      this.host.slots.free(payload.ticketId)
+      // A durable cancel can finish or be replayed after a newer attempt takes over this ticket.
+      if (ownsTicketCleanup()) {
+        this.watcher.abortTicket(payload.ticketId)
+        this.cancellingTickets.delete(payload.ticketId)
+        this.runningTickets.delete(payload.ticketId)
+        this.host.slots.free(payload.ticketId)
+      }
     }
   }
 

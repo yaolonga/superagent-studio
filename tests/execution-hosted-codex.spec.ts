@@ -975,7 +975,7 @@ if (!isResume) {
   }
 })
 
-it('HostedAgentDriver watcher survives transient gateway.readEvents errors and still settles when remote node recovers', async () => {
+it.each([false, true])('HostedAgentDriver survives an event-read disconnect with stale cancellation replay=%s', async staleCancellation => {
   const store = new Store(join(dir, 'orchestrator-watcher-offline.sqlite'))
   const workDir = join(dir, 'work-watcher-offline')
   mkdirSync(workDir, { recursive: true })
@@ -1039,9 +1039,15 @@ process.exit(0)
     resolveBinding: (_ref, bindingId) => ({ bindingId, toolNames: [], schemaRevision: 'v1' }),
   })
   const innerGateway = new LocalExecutionGateway(host)
+  const oldAttempt = { ...makeRef(ticket.id, 'old-attempt', 1), scope: { profileId: 'default', ticketId: ticket.id, assignmentId: 'old-assignment' } }
+  if (staleCancellation) store.execution.saveAttempt({ ...oldAttempt, nodeIncarnation: 'remote', adapterVersion: '1', createdAt: ticket.createdAt,
+    observation: { ref: oldAttempt, nodeIncarnation: 'remote', state: 'idle', lastEventSeq: 0, ownedWork: 'confirmed-stopped' } })
   let readCalls = 0
   const flakyGateway: ExecutionGateway = {
-    dispatch: cmd => innerGateway.dispatch(cmd),
+    dispatch: async cmd => cmd.kind === 'cancel' && cmd.ref.attemptId === oldAttempt.attemptId
+      ? { commandId: cmd.commandId, ref: cmd.ref, requestDigest: 'conflict', state: 'rejected',
+          error: { code: 'COMMAND_CONFLICT', message: 'Old cancel command conflict', phase: 'stop', retryable: false } }
+      : innerGateway.dispatch(cmd),
     inspect: ref => innerGateway.inspect(ref),
     readEvents: async (ref, afterSeq, limit) => {
       readCalls += 1
@@ -1069,6 +1075,12 @@ process.exit(0)
 
   try {
     driver.start(ticket, ticket.assignments[0]!)
+    if (staleCancellation) {
+      await vi.waitFor(() => expect(readCalls).toBe(1))
+      await expect(handlers.get('hosted-cancel')!({ ticketId: ticket.id, assignmentId: oldAttempt.scope.assignmentId,
+        attemptId: oldAttempt.attemptId, reason: 'Old cancellation', commandId: 'cancel:old-attempt' }, 'old-attempt')).rejects.toThrow('Old cancel command conflict')
+      expect(driver.isTicketRunning(ticket.id)).toBe(true)
+    }
     await vi.waitFor(() => {
       expect(reports).toHaveLength(1)
       expect(reports[0]!.state).toBe('waiting')

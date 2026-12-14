@@ -59,7 +59,10 @@ export function formatExternalAgentTurnPrompt(spec: AgentOpenSpec['spec'], turn:
     if (spec.brief.acceptanceCriteria.length) {
       parts.push(`## Acceptance Criteria\n${spec.brief.acceptanceCriteria.map(c => `- ${c}`).join('\n')}`)
     }
-    parts.push('## Sandbox & Tools Note\nUse `dsh_worker` MCP tools (`orchestrator_read`, `orchestrator_ack`, `orchestrator_report`, `skill_env`, `run_skill_command`, etc.) for ticket coordination and skill credentials. Never inspect host state/credential directories directly. Do not leave background servers or processes running (such as `vite`, `mvn spring-boot:run`, `node`, or `java`): always stop any temporary test or screenshot servers before finishing.')
+    const tools = spec.target.placement === 'remote'
+      ? 'Use your native shell and tools inside the current execution-node worktree for Git, tests and previews. Use only the advertised `dsh_worker` MCP tools for Ticket coordination, input acknowledgement and reporting.'
+      : 'Use `dsh_worker` MCP tools (`orchestrator_read`, `orchestrator_ack`, `orchestrator_report`, `skill_env`, `run_skill_command`, etc.) for ticket coordination and skill credentials.'
+    parts.push(`## Sandbox & Tools Note\n${tools} Never inspect host state/credential directories directly. Do not leave background servers or processes running (such as \`vite\`, \`mvn spring-boot:run\`, \`node\`, or \`java\`): always stop any temporary test or screenshot servers before finishing.`)
   } else if (turn.contextUpdate) {
     parts.push(`[Prompt update revision ${turn.contextUpdate.prompt.revision}]`)
     for (const block of turn.contextUpdate.prompt.content) {
@@ -69,7 +72,7 @@ export function formatExternalAgentTurnPrompt(spec: AgentOpenSpec['spec'], turn:
   if (turn.inputs.length) {
     parts.push('## Inputs')
     for (const input of turn.inputs) {
-      const text = input.content.map(c => c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`).join('\n')
+      const text = input.content.map(c => c.kind === 'text' ? c.text : c.kind === 'resource' ? `[resource:${c.uri}]` : `[${c.kind}:${c.path}]`).join('\n')
       parts.push(`[${input.source} #${input.ticketSeq} (${input.id})]\n${text}`)
     }
   }

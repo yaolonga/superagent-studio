@@ -15,8 +15,8 @@ export interface EffectPayloads {
   launch: { ticketId: string; assignmentId: string }
   /** Hand a ticket's waiting Inputs to its running Assignment; the key is the Ticket ID. */
   delivery: { ticketId: string }
-  /** Launch a hosted external agent Assignment; the key is the Assignment ID. */
-  'hosted-launch': { ticketId: string; assignmentId: string }
+  /** Only a wake or a scheduled retry may replace an existing Attempt, and only the specified one. */
+  'hosted-launch': { ticketId: string; assignmentId: string; replaceAttemptId?: string }
   /** Hand waiting Inputs to a hosted external agent Assignment; the key is the Ticket ID. */
   'hosted-delivery': { ticketId: string }
   /** Cancel a hosted external agent Attempt durably across restarts; the key is the Attempt ID. */

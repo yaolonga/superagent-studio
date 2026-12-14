@@ -433,7 +433,10 @@ function TranscriptViewer({
   const exitNote = formatSessionExitReason(t, session?.exitReason, workspace)
 
   const kvRows: [string, ReactNode][] = [
-    [t('workspaceDirectory'), <CopyValue value={workspace.directory} label={t('workspaceCopyPath')} />],
+    ...(workspace.nodeId ? [[t('workspaceNode'), workspace.nodeId] as [string, ReactNode]] : []),
+    [t('workspaceDirectory'), workspace.directory
+      ? <CopyValue value={workspace.directory} label={t('workspaceCopyPath')} />
+      : t('workspaceDirectoryUnknown')],
     ...(session?.nativeThreadId
       ? [[t('workspaceNativeThread'), <CopyValue value={session.nativeThreadId} label={t('workspaceCopyThread')} />] as [string, ReactNode]]
       : []),
@@ -573,7 +576,7 @@ export function WorkspacesPage({
                     <Tag tone="neutral">{executorLabel(t, ws.executor)}</Tag>
                     <When at={ws.updatedAt} />
                   </div>
-                  <div className="dt-hint dt-mono dt-ellipsis" title={ws.directory}>{ws.directory}</div>
+                  <div className="dt-hint dt-mono dt-ellipsis" title={ws.directory}>{ws.directory || t('workspaceDirectoryUnknown')}</div>
                 </button>
                 <div className="dt-ws-sessions">
                   {ws.sessions.length === 0 ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : (() => {

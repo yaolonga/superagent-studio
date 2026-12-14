@@ -74,7 +74,7 @@ export interface ExecutionDriver<TTicket, TAssignment, TAccepted> {
   deliver(ticket: TTicket, assignment: TAssignment): void
   stop(ticket: TTicket, assignment: TAssignment, reason: string): void
   install(): void
-  resume(): void
+  resume(): void | Promise<void>
   activeCount(): number
   shutdown(): Promise<void>
   dispose(): void

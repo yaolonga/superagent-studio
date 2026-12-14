@@ -83,9 +83,14 @@ export interface RuntimeProbe {
 }
 
 export interface ExecutionScope {
+  /** Empty when a legacy record's Profile ownership cannot be reconstructed. */
   profileId: string
   ticketId: string
   assignmentId: string
+  /** Stable control-plane owner; absent on legacy records and never inferred at read time. */
+  controllerId?: string
+  /** Owning execution host; absent on legacy records and never inferred at read time. */
+  nodeId?: string
 }
 
 export interface RunRef {
@@ -98,6 +103,20 @@ export interface AttemptRef extends RunRef {
   attemptId: string
   attemptNumber: number
   fence: number
+}
+
+/** Strip local metadata, observations and the start specification before sending a reference. */
+export function attemptReference({ scope, runId, attemptId, attemptNumber, fence }: AttemptRef): AttemptRef {
+  return { scope, runId, attemptId, attemptNumber, fence }
+}
+
+export function sameAttemptRef(left: AttemptRef, right: AttemptRef): boolean {
+  return !!left?.scope && !!right?.scope
+    && left.runId === right.runId && left.attemptId === right.attemptId
+    && left.attemptNumber === right.attemptNumber && left.fence === right.fence
+    && left.scope.profileId === right.scope.profileId && left.scope.controllerId === right.scope.controllerId
+    && left.scope.nodeId === right.scope.nodeId && left.scope.ticketId === right.scope.ticketId
+    && left.scope.assignmentId === right.scope.assignmentId
 }
 
 export interface ConversationRef {
@@ -133,6 +152,7 @@ export type ContentBlock =
   | { kind: 'text'; text: string }
   | { kind: 'resource'; uri: string }
   | { kind: 'image'; path: string }
+  | { kind: 'file'; path: string }
 
 export interface ExecutionInput {
   id: string
@@ -183,6 +203,8 @@ export interface AttemptObservation {
   nodeIncarnation: string
   state: 'starting' | 'running' | 'idle' | 'stopping' | 'terminal' | 'unknown'
   lastEventSeq: number
+  /** Display metadata reported by the AgentHost after preparing its worktree. */
+  workspaceDirectory?: string
   conversation?: ConversationRef
   ownedWork: 'active' | 'confirmed-stopped' | 'unknown'
   exit?: { kind: 'success' | 'failure' | 'cancelled'; at: Timestamp; error?: ExecutionError }
@@ -259,6 +281,13 @@ export type CommandReceipt = {
   | { state: 'durably-accepted'; recordedAt: Timestamp }
   | { state: 'rejected'; error: ExecutionError }
 )
+
+/** An RPC returning an unrelated or malformed response gives no proof of acceptance or rejection. */
+export function matchesCommandReceipt(receipt: CommandReceipt, commandId: string, ref: AttemptRef): boolean {
+  return receipt?.commandId === commandId && sameAttemptRef(receipt.ref, ref)
+    && (receipt.state === 'durably-accepted' || (receipt.state === 'rejected'
+      && typeof receipt.error?.code === 'string' && typeof receipt.error.message === 'string'))
+}
 
 export interface InputReceipt {
   turnId: string
@@ -376,6 +405,7 @@ export type ControlCompletionReceipt = { callId: string } & (
 
 export interface ToolService {
   invoke(context: WorkerCallContext, binding: ToolBinding, call: WorkerControlCall, signal: AbortSignal): Promise<ControlResponse>
+  revokeAttempt(attemptId: string): void
 }
 
 export interface AgentHostServices {

@@ -7,7 +7,7 @@ import { latestAssignment, liveTicket, runningAssignment, type AssessmentOutcome
 import type { Context } from '@deepseek-ai/cordis'
 import type { Deployment, Machine } from '../../deployment.ts'
 import type { Store } from '../../app/store.ts'
-import { Later, type Effects } from '../../app/effects.ts'
+import { Later, type EffectPayloads, type Effects } from '../../app/effects.ts'
 import { ticketExecution } from './ticket-execution.ts'
 import type { DevlogStore } from '../../app/devlog.ts'
 import { type Variable } from '../../app/execution-environment.ts'
@@ -22,10 +22,15 @@ import { executionMatchesDeployment, executionRepository } from './repository-or
 import { resolveBaseBranch } from '../../infra/base-branch.ts'
 import { DefaultTargetResolver, canonicalDigest, type ResolvedTargetPlan, type TargetResolver } from './target-resolver.ts'
 import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
-import { buildInitialHostedTurnInputs, buildPromptContextUpdate, formatHostedInputs } from './hosted/inputs.ts'
+import { buildInitialHostedTurnInputs, buildPromptContextUpdate, composeHostedContext, formatHostedInputs } from './hosted/inputs.ts'
 import { createHostedReaders, readAttemptTranscriptPage } from './hosted/transcript-reader.ts'
 import { resumeHostedTickets } from './hosted/recovery.ts'
-import { HostedAttemptWatcher } from './hosted/watcher.ts'
+import { needsWorkspaceCheck, reconcileWorkspaceWriters } from './hosted/workspace-recovery.ts'
+import { HostedAttemptWatcher, settleHostedOutcome } from './hosted/watcher.ts'
+import { confirmObservedStart, dispatchRemoteStart, pendingRemoteStart, RemoteStartDispatchError } from './hosted/remote-start-command.ts'
+import { sendRemoteSubmit, stageRemoteSubmit, type SubmitCommand } from './hosted/remote-submit-command.ts'
+import { attemptReference, matchesCommandReceipt, sameAttemptRef } from '../contracts/hosted.ts'
+import { permanent, structuredExecutionError } from './transient-error.ts'
 import type { WorkerSlots } from './slots.ts'
 import type { ExecutionDriver, ExecutionReadPort, LegacyExecutionResourcePort, TranscriptPage } from '../contracts/index.ts'
 import type {
@@ -33,6 +38,8 @@ import type {
   AttemptRef,
   ExecutionGateway,
   ExecutionRun,
+  ExecutionCommand,
+  AttemptObservation,
   ExecutionTarget,
   ExecutionTurn,
   StartSpec,
@@ -43,15 +50,25 @@ import type {
 const nowIso = (): string => new Date().toISOString()
 const digestOf = canonicalDigest
 
+/** Raised when a stale hosted worker cannot be confirmed stopped before starting a replacement. */
+class StopUnconfirmedError extends Error {
+  constructor(message: string, readonly observation: AttemptObservation) {
+    super(message)
+    this.name = 'StopUnconfirmedError'
+  }
+}
+
 export interface HostedAgentDriverHost {
   readonly context: Context
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report' | 'assignmentInterrupted'>
-  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'atomic' | 'afterCommit' | 'execution' | 'get' | 'set'> & {
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'atomic' | 'afterCommit' | 'execution' | 'get' | 'set' | 'delete'> & {
     readonly devlog?: Pick<DevlogStore, 'recall' | 'activeDecisions'>
   }
-  readonly effects: Pick<Effects, 'enqueue' | 'handle'>
+  readonly effects: Pick<Effects, 'enqueue' | 'handle'> & Partial<Pick<Effects, 'pending'>>
   readonly health: HealthEntry
-  readonly machine: Pick<Machine, 'stateDir'>
+  readonly machine: Pick<Machine, 'stateDir' | 'profileId'>
+  /** Stable control-plane identity persisted with each new Run. */
+  readonly controllerId?: string
   readonly deployment?: Pick<Deployment, 'provider' | 'repository' | 'gitea' | 'baseBranch'>
   readonly lifetime: AbortSignal
   readonly sessions: Pick<Sessions, 'relay' | 'promptVersion' | 'mayRead'>
@@ -60,8 +77,8 @@ export interface HostedAgentDriverHost {
   readonly gateway: ExecutionGateway
   readonly registry?: Pick<AgentRegistry, 'list'>
   readonly targetResolver?: TargetResolver
-  readonly toolNamesForTicket: (ticket: Ticket) => string[]
-  readonly toolSchemasForTicket?: (ticket: Ticket) => ToolSchemaDescriptor[]
+  readonly toolNamesForTicket: (ticket: Ticket, remote?: boolean) => string[]
+  readonly toolSchemasForTicket?: (ticket: Ticket, remote?: boolean) => ToolSchemaDescriptor[]
   readonly transientBackoffMs?: number
   resolveAttachments?(ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal): Promise<Array<{ kind: 'image' | 'file'; path: string; name: string }>>
   closing(): boolean
@@ -78,7 +95,6 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   readonly legacyReader: LegacyExecutionResourcePort
   private readonly runningTickets = new Set<string>()
   private readonly cancellingTickets = new Set<string>()
-  private readonly bindingsByAttempt = new Map<string, ToolBinding>()
   private readonly promptRevisions = new Map<string, string>()
   private readonly targetResolver: TargetResolver
   private readonly watcher: HostedAttemptWatcher
@@ -97,11 +113,15 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       runningTickets: this.runningTickets,
       closing: () => host.closing(),
       paused: () => host.paused(),
+      onStartObserved: ref => {
+        if (host.store.execution.getAttempt(ref.attemptId)?.nodeIncarnation === 'remote') confirmObservedStart(host.store, host.engine, ref)
+      },
       onError: error => host.context.logger?.warn('hosted-watcher error: %s', String(error)),
     })
 
     host.effects.handle('hosted-launch', payload => this.launchQueued(payload), {
-      limit: () => host.paused() ? 0 : host.slots.launches(),
+      // An ambiguous remote start retains its slot. Its durable replay must still run at full capacity.
+      limit: () => host.paused() ? 0 : Math.max(1, host.slots.launches()),
       retry: [5000, 300_000],
     })
     host.effects.handle('hosted-delivery', payload => this.deliverQueued(payload.ticketId), {
@@ -124,7 +144,16 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   }
 
   getBinding(attemptId: string): ToolBinding | undefined {
-    return this.bindingsByAttempt.get(attemptId)
+    const ledger = this.host.store.execution
+    const attempt = ledger.getAttempt(attemptId)
+    if (!attempt?.startSpec || !ledger.isCurrentAttempt(attempt)) return undefined
+    const { scope, startSpec } = attempt
+    if (this.cancellingTickets.has(scope.ticketId) || this.host.effects.pending?.('hosted-cancel', attemptId)
+      || ledger.getRunByAssignment(scope.assignmentId)?.currentAttemptId !== attemptId) return undefined
+    const ticket = this.host.store.tickets.get(scope.ticketId)
+    if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== scope.assignmentId || latestAssignment(ticket)?.state === 'ended') return undefined
+    // The persisted start spec is the original upper bound. The tool service also rechecks current permissions per call.
+    return startSpec.tools
   }
 
   /** Reads transcript entries for a specific hosted execution attempt belonging to `ticketId`. */
@@ -144,6 +173,33 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     return { ...ticket, execution: { ...execution, ...(repositoryOrigin ? { repositoryOrigin } : {}) } }
   }
 
+  /**
+   * Builds the scope for a newly-created Run/Attempt. Legacy local callers may
+   * omit profileId and therefore retain an empty scope value; remote dispatch
+   * must identify its configured Profile before a command is queued.
+   *
+   * Identity values are copied from the active configuration and resolved target.
+   * Legacy local callers may omit the Profile or controller identity; remote
+   * execution requires all three owner fields and never infers them from defaults.
+   */
+  private scopeFor(ticketId: string, assignmentId: string, target: ExecutionTarget): ExecutionRun['scope'] {
+    const profileId = this.host.machine.profileId?.trim() ?? ''
+    const controllerId = this.host.controllerId?.trim() ?? ''
+    const nodeId = target.nodeId.trim()
+    if (target.placement === 'remote') {
+      if (!profileId) throw new Error('REMOTE_PROFILE_ID_REQUIRED: machine.profileId must be configured before remote dispatch')
+      if (!controllerId) throw new Error('REMOTE_CONTROLLER_ID_REQUIRED: a stable controller identity is required before remote dispatch')
+      if (!nodeId || nodeId === 'self') throw new Error('REMOTE_NODE_ID_REQUIRED: a concrete remote node identity is required before dispatch')
+    }
+    return {
+      profileId,
+      ticketId,
+      assignmentId,
+      ...(controllerId ? { controllerId } : {}),
+      ...(nodeId ? { nodeId } : {}),
+    }
+  }
+
   start(ticket: Ticket, assignment: Assignment): void {
     const ledger: ExecutionLedgerStore = this.host.store.execution
     if (!ledger.getRunByAssignment(assignment.id)) {
@@ -156,9 +212,16 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         }
         return
       }
+      let scope: ExecutionRun['scope']
+      try {
+        scope = this.scopeFor(ticket.id, assignment.id, resolved.plan.target)
+      } catch (error) {
+        if (liveTicket(ticket)) this.host.engine.report(ticket.id, { state: 'failed', summary: error instanceof Error ? error.message : String(error) })
+        return
+      }
       ledger.saveRun({
         runId: `run-${randomUUID().slice(0, 12)}`,
-        scope: { profileId: 'default', ticketId: ticket.id, assignmentId: assignment.id },
+        scope,
         target: resolved.plan.target,
         createdAt: nowIso(),
         configDigest: resolved.plan.effectiveConfigDigest,
@@ -172,16 +235,6 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     this.host.effects.enqueue('hosted-delivery', ticket.id, { ticketId: ticket.id })
   }
 
-  private unconfirmedWorkspaceAttempt(ticketId: string) {
-    return this.host.store.execution.listAttemptsForTicket(ticketId)
-      .find(a => a.observation.ownedWork === 'unknown')
-  }
-
-  private activeWorkspaceAttempt(ticketId: string) {
-    return this.host.store.execution.listAttemptsForTicket(ticketId)
-      .find(a => a.observation.state === 'starting' || a.observation.state === 'running' || a.observation.state === 'stopping')
-  }
-
   private syncRecoveredActiveAttempt(ticketId: string, assignmentId: string, attempt: AttemptRef): void {
     const ticket = this.host.store.tickets.get(ticketId)
     const asg = ticket?.assignments.find(a => a.id === assignmentId)
@@ -190,16 +243,26 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const events = this.host.store.execution.readAllEvents(attempt)
       const userInputIds = events.flatMap(e => e.payload.kind === 'user.input' ? e.payload.inputIds : [])
         .filter((id): id is string => typeof id === 'string' && id.length > 0)
-      const candidateIds = userInputIds.length
-        ? userInputIds
-        : ticket.inputs.filter(i => ticket.undelivered.includes(i.id)).map(i => i.id)
+      const command = this.host.store.execution.getCommandRecord(`start:${attempt.attemptId}`)?.command
+      const candidateIds = command?.kind === 'start' && sameAttemptRef(command.ref, attempt)
+        ? command.initialTurn.inputs.map(input => input.id) : userInputIds
       const deliveredIds = candidateIds.filter(id => ticket.undelivered.includes(id))
       if (deliveredIds.length) {
         this.host.engine.inputsDelivered(ticketId, assignmentId, deliveredIds)
       }
     }
     this.runningTickets.add(ticketId)
-    this.startWatcher(attempt, assignmentId, 0)
+    this.watcher.watch(attemptReference(attempt), assignmentId, 0, undefined, true)
+  }
+
+  private cancelPendingCommands(attempt: AttemptRef, reason: string): void {
+    const ledger = this.host.store.execution
+    const start = ledger.getCommandRecord(`start:${attempt.attemptId}`)
+    for (const record of [start, ledger.pendingSubmit(attempt.attemptId)]) {
+      if (record?.command && sameAttemptRef(record.command.ref, attempt) && ['accepted', 'executing', 'unknown'].includes(record.status)) {
+        ledger.failCommand(record.commandId, { code: 'ATTEMPT_CANCELLED', phase: 'stop', message: reason, retryable: false })
+      }
+    }
   }
 
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
@@ -210,6 +273,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
       : this.host.store.execution.listAttemptsForTicket(ticket.id).at(-1)
 
+    if (attempt?.nodeIncarnation === 'remote') this.cancelPendingCommands(attempt, reason)
     if (attempt && attempt.observation.state !== 'terminal') {
       this.cancellingTickets.add(ticket.id)
       this.host.effects.enqueue('hosted-cancel', attempt.attemptId, {
@@ -244,36 +308,51 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const latest = this.host.store.execution.listAttemptsForTicket(payload.ticketId).at(-1)
       return !latest || latest.attemptId === payload.attemptId
     }
+    let canReleaseSlot = !attempt
     try {
-      if (!attempt) return
-      if (attempt.observation.state !== 'terminal') {
-        const receipt = await this.host.gateway.dispatch({
-          version: 1,
-          commandId: payload.commandId,
-          ordinal: 9999,
-          ref: attempt,
-          issuedAt: nowIso(),
-          kind: 'cancel',
-          reason: payload.reason,
-          deadline: new Date(Date.now() + 10_000).toISOString(),
-        })
-        if (receipt.state === 'rejected' && receipt.error.code !== 'ATTEMPT_CANCELLED' && receipt.error.code !== 'STALE_FENCE') {
-          throw new Error(receipt.error.message)
-        }
+      if (attempt) {
+        const obs = attempt.observation.state === 'terminal' && attempt.observation.ownedWork === 'confirmed-stopped'
+          ? attempt.observation
+          : await this.cancelAndConfirm(attempt, payload.commandId, payload.reason)
+        canReleaseSlot = obs.state === 'terminal' && obs.ownedWork === 'confirmed-stopped'
+        if (!canReleaseSlot) throw new Error(`Cancellation did not confirm stopped work for ${attempt.attemptId}`)
       }
-      const obs = await this.host.gateway.inspect(attempt)
-      if (obs.ownedWork === 'unknown' && ownsTicketCleanup()) {
-        const current = this.host.store.tickets.get(payload.ticketId)
-        if (current && liveTicket(current) && latestAssignment(current)?.id === payload.assignmentId) {
-          this.host.engine.report(payload.ticketId, {
-            state: 'failed',
-            summary: `Cancellation could not confirm worker processes stopped for ${attempt.attemptId} (ownedWork: unknown): ${payload.reason}.`,
-          })
+    } catch (error) {
+      const failure = structuredExecutionError(error)
+      if (attempt && (error instanceof StopUnconfirmedError || failure?.retryable === false || permanent(error))) {
+        const currentObservation = this.host.store.execution.getAttempt(attempt.attemptId)?.observation ?? attempt.observation
+        if (error instanceof StopUnconfirmedError || currentObservation.ownedWork !== 'confirmed-stopped') {
+          this.host.store.execution.updateAttemptObservation(attempt.attemptId, error instanceof StopUnconfirmedError
+            ? error.observation : { ...currentObservation, ownedWork: 'unknown' })
         }
+        const detail = failure ? `${failure.code}: ${failure.message}` : String(error)
+        this.host.sessions.relay(`hosted-cancel:${payload.attemptId}:unconfirmed`, JSON.stringify({
+          kind: 'hosted_cancellation_unconfirmed', ticket_id: payload.ticketId, attempt_id: payload.attemptId,
+          detail, note: '需要核对远程节点的占用或修复授权。确认停止前，系统保留工作区保护。',
+        }))
+        if (ownsTicketCleanup()) {
+          const current = this.host.store.tickets.get(payload.ticketId)
+          if (current && liveTicket(current) && latestAssignment(current)?.id === payload.assignmentId) {
+            this.host.engine.report(payload.ticketId, {
+              state: 'failed',
+              summary: `${payload.reason}; cancellation could not confirm worker processes stopped for ${payload.attemptId}: ${detail}`,
+            })
+          }
+        }
+        canReleaseSlot = true
+      } else {
+        this.host.sessions.relay(`hosted-cancel:${payload.attemptId}:unconfirmed`, JSON.stringify({
+          kind: 'hosted_cancellation_unconfirmed',
+          ticket_id: payload.ticketId,
+          attempt_id: payload.attemptId,
+          detail: error instanceof Error ? error.message : String(error),
+          note: '系统会保留取消任务和工作区保护，并继续重试；确认停止前不会启动另一个写入任务。',
+        }))
+        throw error
       }
     } finally {
-      // A durable cancel can finish or be replayed after a newer attempt takes over this ticket.
-      if (ownsTicketCleanup()) {
+      // A pending durable cancel keeps the ticket and workspace fenced until stop is confirmed.
+      if (canReleaseSlot && ownsTicketCleanup()) {
         this.watcher.abortTicket(payload.ticketId)
         this.cancellingTickets.delete(payload.ticketId)
         this.runningTickets.delete(payload.ticketId)
@@ -282,10 +361,52 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     }
   }
 
+  private async cancelAndConfirm(
+    attempt: AttemptRef,
+    commandId: string,
+    reason: string,
+  ): Promise<AttemptObservation> {
+    const receipt = await this.host.gateway.dispatch({
+      version: 1,
+      commandId,
+      ordinal: 9999,
+      ref: attemptReference(attempt),
+      issuedAt: nowIso(),
+      kind: 'cancel',
+      reason,
+      deadline: new Date(Date.now() + 10_000).toISOString(),
+    })
+    if (!matchesCommandReceipt(receipt, commandId, attempt)) {
+      throw new Error('Cancellation acknowledgement does not match the requested command')
+    }
+    if (receipt.state === 'rejected' && receipt.error.code !== 'ATTEMPT_CANCELLED' && receipt.error.code !== 'STALE_FENCE') {
+      throw Object.assign(new Error(receipt.error.message), { executionError: receipt.error })
+    }
+
+    const deadline = Date.now() + 10_000
+    let last: AttemptObservation | undefined
+    while (Date.now() < deadline) {
+      last = await this.host.gateway.inspect(attemptReference(attempt))
+      if (!sameAttemptRef(attempt, last.ref)) throw new Error('Cancellation observation does not match the requested attempt')
+      if (last.state === 'terminal' && last.ownedWork === 'confirmed-stopped') {
+        this.host.store.execution.updateAttemptObservation(attempt.attemptId, last)
+        return last
+      }
+      if (last.state === 'terminal' && last.ownedWork === 'unknown') {
+        throw new StopUnconfirmedError(`remote state is terminal but ownedWork remains unknown (${attempt.attemptId})`, last)
+      }
+      await new Promise(resolve => {
+        const timer = setTimeout(resolve, 250)
+        timer.unref?.()
+      })
+    }
+    throw new Error(`Timed out waiting for cancellation of ${attempt.attemptId}; last state=${last?.state ?? 'unavailable'}, ownedWork=${last?.ownedWork ?? 'unknown'}`)
+  }
+
   install(): void {}
 
-  resume(): void {
-    resumeHostedTickets({
+  async resume(): Promise<void> {
+    await resumeHostedTickets({
       engine: this.host.engine,
       store: this.host.store,
       effects: this.host.effects,
@@ -296,11 +417,11 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       cancellingTickets: this.cancellingTickets,
       closing: () => this.host.closing(),
       start: (ticket, assignment) => this.start(ticket, assignment),
+      restoreRetry: attempt => this.watcher.restoreRetry(attempt),
       startWatcher: (attempt, assignmentId, startAfterSeq, expectedTurnId, recovering) =>
-        this.watcher.watch(attempt, assignmentId, startAfterSeq, expectedTurnId, recovering),
-      activeWorkspaceAttempt: ticketId => this.activeWorkspaceAttempt(ticketId),
-      unconfirmedWorkspaceAttempt: ticketId => this.unconfirmedWorkspaceAttempt(ticketId),
+        this.watcher.watch(attemptReference(attempt), assignmentId, startAfterSeq, expectedTurnId, recovering),
       syncRecoveredActiveAttempt: (ticketId, assignmentId, attempt) => this.syncRecoveredActiveAttempt(ticketId, assignmentId, attempt),
+      onError: (ticketId, error) => this.host.context.logger?.error('hosted recovery failed for ticket %s: %s', ticketId, String(error)),
     })
   }
 
@@ -321,10 +442,12 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     for (const ticketId of ticketIds) {
       const ticket = this.host.store.tickets.get(ticketId)
       const assignment = ticket && runningAssignment(ticket)
+      if (assignment) this.watcher.clearAssignmentRetry(assignment.id)
       const run = assignment ? this.host.store.execution.getRunByAssignment(assignment.id) : undefined
       const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
         : this.host.store.execution.listAttemptsForTicket(ticketId).at(-1)
-      if (!attempt || attempt.observation.state === 'terminal') {
+      if (attempt?.nodeIncarnation === 'remote') this.cancelPendingCommands(attempt, 'Cancelled all active workers')
+      if (!attempt || (attempt.observation.state === 'terminal' && attempt.observation.ownedWork === 'confirmed-stopped')) {
         this.cancellingTickets.delete(ticketId)
         this.runningTickets.delete(ticketId)
         this.host.slots.free(ticketId)
@@ -332,23 +455,33 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       }
       this.cancellingTickets.add(ticketId)
       dispatches.push((async () => {
+        let confirmed = false
         try {
-          await this.host.gateway.dispatch({
-            version: 1,
-            commandId: `cancel:${attempt.attemptId}`,
-            ordinal: 9999,
-            ref: attempt,
-            issuedAt: nowIso(),
-            kind: 'cancel',
-            reason: 'Cancelled all active workers',
-            deadline: new Date(Date.now() + 10_000).toISOString(),
-          })
-          const obs = await this.host.gateway.inspect(attempt)
+          const obs = await this.cancelAndConfirm(attempt, `cancel:${attempt.attemptId}`, 'Cancelled all active workers')
+          confirmed = obs.state === 'terminal' && obs.ownedWork === 'confirmed-stopped'
           return { ticketId, ownedWork: obs.ownedWork }
+        } catch (error) {
+          this.host.sessions.relay(`hosted-cancel:${attempt.attemptId}:unconfirmed`, JSON.stringify({
+            kind: 'hosted_cancellation_unconfirmed',
+            ticket_id: ticketId,
+            attempt_id: attempt.attemptId,
+            detail: error instanceof Error ? error.message : String(error),
+            note: '宿主正在关闭；取消命令已保留到持久队列，确认停止前不会创建新的工作区写入任务。',
+          }))
+          this.host.effects.enqueue('hosted-cancel', attempt.attemptId, {
+            ticketId,
+            assignmentId: assignment?.id ?? attempt.scope.assignmentId,
+            attemptId: attempt.attemptId,
+            reason: 'Cancelled all active workers',
+            commandId: `cancel:${attempt.attemptId}`,
+          })
+          return { ticketId, ownedWork: 'unknown' }
         } finally {
-          this.cancellingTickets.delete(ticketId)
-          this.runningTickets.delete(ticketId)
-          this.host.slots.free(ticketId)
+          if (confirmed) {
+            this.cancellingTickets.delete(ticketId)
+            this.runningTickets.delete(ticketId)
+            this.host.slots.free(ticketId)
+          }
         }
       })())
     }
@@ -372,12 +505,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const settings = this.host.store.settings()
     const version = this.host.prompts.current()
     const promptRevision = String(version.revision)
-    const promptText = this.host.prompts.compose(version.config, 'worker', this.host.environment(ticket))
-    const skills = this.host.prompts.skills(version.config).map(([name, content]) => ({
-      name,
-      revision: promptRevision,
-      content: [{ kind: 'text' as const, text: content }],
-    }))
+    const route = ticket.executionRoute?.kind === 'hosted-agent' ? ticket.executionRoute : undefined
+    const nodeId = route?.nodeId ?? settings.executor.nodeId?.trim()
+    const remote = priorTarget ? priorTarget.placement === 'remote' : !!nodeId && nodeId !== 'self'
+    const { promptBody: promptText, skills } = composeHostedContext(this.host, ticket, version, remote)
     const promptDigest = digestOf(promptText)
     const skillsDigest = digestOf(skills)
     const resolved = this.targetResolver.resolve({
@@ -386,75 +517,113 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       promptRevision,
       promptDigest,
       skillsDigest,
+      ...(route?.providerId && route.nodeId ? { targetOverride: { id: route.targetId, providerId: route.providerId, nodeId: route.nodeId } } : {}),
       ...(priorTarget ? { priorTarget } : {}),
     })
     if (!resolved.ok) return { ok: false, error: resolved.error }
     return { ok: true, plan: resolved.plan, promptRevision, promptText, promptDigest, skills }
   }
 
-  private async launchQueued({ ticketId, assignmentId }: { ticketId: string; assignmentId: string }): Promise<void> {
+  private async launchQueued({ ticketId, assignmentId, replaceAttemptId }: EffectPayloads['hosted-launch']): Promise<void> {
     if (this.host.closing()) return
     if (this.host.paused()) throw new Later('Processing is paused')
     const ticket = this.host.store.tickets.get(ticketId)
-    if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== assignmentId) return
+    const assignment = ticket && latestAssignment(ticket)
+    if (!ticket || !liveTicket(ticket) || assignment?.id !== assignmentId || assignment.state === 'ended') return
+    if (assignment.state === 'pending' && assignment.report?.state === 'failed') return
     const origin = this.host.store.triggers.get(ticket.origin.triggerId)
     if (!executionMatchesDeployment(ticket, origin, this.host.deployment)) {
       this.host.engine.report(ticketId, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
       return
     }
+    if (this.cancellingTickets.has(ticketId)) {
+      throw new Later('Previous cancellation is still settling')
+    }
+    const ledger: ExecutionLedgerStore = this.host.store.execution
+    const savedRun = ledger.getRunByAssignment(assignmentId)
+    if (savedRun?.target.placement === 'remote') {
+      if (!this.matchesRemoteOwner(savedRun)) {
+        this.host.engine.report(ticketId, {
+          state: 'failed',
+          summary: `REMOTE_SCOPE_IDENTITY_INCOMPLETE: refusing remote execution with missing or changed Profile/controller/node ownership (run ${savedRun.runId})`,
+        })
+        return
+      }
+      if (savedRun.currentAttemptId && ledger.pendingSubmit(savedRun.currentAttemptId)) {
+        throw new Later('Waiting for remote input acknowledgement')
+      }
+    }
+    const attempts = ledger.listAttemptsForTicket(ticketId)
+    const currentAttempt = attempts.find(a => a.attemptId === savedRun?.currentAttemptId)
+    if (currentAttempt?.observation.exit?.error?.code === 'STOP_MANUALLY_CONFIRMED'
+      || (currentAttempt?.cancelled && currentAttempt.observation.ownedWork === 'confirmed-stopped')) {
+      if (assignment.report?.state !== 'failed') this.host.engine.report(ticketId, {
+        state: 'failed', summary: 'The previous attempt was stopped. Retry the Ticket to start a new Assignment.',
+      })
+      return
+    }
+    if (attempts.some(a => this.host.effects.pending?.('hosted-cancel', a.attemptId))) {
+      throw new Later('Previous workspace cancellation is still settling')
+    }
+    const replay = pendingRemoteStart(ledger, assignmentId, savedRun?.currentAttemptId)
+    // A queued launch can outlive its acknowledgement or even a completed turn. Only an explicit
+    // retry/wake of the current Attempt can create another one. Ambiguous starts keep their own ID.
+    if (!replay && replaceAttemptId !== savedRun?.currentAttemptId && currentAttempt?.observation.ownedWork !== 'unknown') return
+    const writers = attempts.filter(a => needsWorkspaceCheck(a)
+      && !(a.attemptId === replay?.attemptId && a.observation.state !== 'terminal' && a.observation.ownedWork === 'active'))
+    if (writers.length) {
+      const current = () => {
+        const fresh = this.host.store.tickets.get(ticketId)
+        const owner = fresh && latestAssignment(fresh)
+        return !this.host.closing() && !!fresh && liveTicket(fresh) && owner?.id === assignmentId && owner.state !== 'ended'
+          && !this.cancellingTickets.has(ticketId) && !attempts.some(a => this.host.effects.pending?.('hosted-cancel', a.attemptId))
+          && ledger.getRunByAssignment(assignmentId)?.currentAttemptId === savedRun?.currentAttemptId
+          && ledger.listAttemptsForTicket(ticketId).at(-1)?.attemptId === attempts.at(-1)?.attemptId
+      }
+      const decision = await reconcileWorkspaceWriters(this.host.store, this.host.gateway, writers, savedRun?.currentAttemptId, current)
+      if (!current() || decision.kind === 'stale') return
+      if (this.host.paused()) throw new Later('Processing is paused')
+      if (decision.kind === 'blocked') {
+        this.host.engine.report(ticketId, { state: 'failed', summary: decision.message })
+        return
+      }
+      if (decision.kind === 'reattach') {
+        this.syncRecoveredActiveAttempt(ticketId, assignmentId, decision.attempt)
+        return
+      }
+    }
+    const pendingStart = replay && ledger.getCommandRecord(replay.commandId)
+    if (pendingStart && pendingStart.command?.kind === 'start' && ['accepted', 'unknown'].includes(pendingStart.status)) {
+      try {
+        this.scopeFor(ticketId, assignmentId, pendingStart.command.spec.target)
+      } catch (error) {
+        this.host.engine.report(ticketId, { state: 'failed', summary: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      await this.dispatchRemoteStartCommand(ticket, assignmentId, pendingStart.command)
+      return
+    }
+    if (savedRun?.currentAttemptId && replaceAttemptId !== savedRun.currentAttemptId) return
+    if (this.host.slots.launches() <= 0 && !this.runningTickets.has(ticketId)) throw new Later('No worker slot is free')
     const dir = ticket.execution?.directory
     if (!dir) {
       this.host.engine.report(ticketId, { state: 'failed', summary: 'Ticket has no execution directory' })
       return
     }
-    if (this.cancellingTickets.has(ticketId)) {
-      throw new Later('Previous cancellation is still settling')
-    }
-    const unconfirmed = this.unconfirmedWorkspaceAttempt(ticketId)
-    if (unconfirmed) {
-      this.host.engine.report(ticketId, {
-        state: 'failed',
-        summary: `Previous attempt ${unconfirmed.attemptId} has unconfirmed background work (ownedWork: unknown); refusing concurrent workspace launch.`,
-      })
-      return
-    }
-    const existingActive = this.activeWorkspaceAttempt(ticketId)
-    if (existingActive) {
-      const rec = await this.host.gateway.reconcile(existingActive)
-      if (this.host.closing()) return
-      if (rec.disposition === 'still-running') {
-        if (existingActive.scope.assignmentId === assignmentId) {
-          this.syncRecoveredActiveAttempt(ticketId, assignmentId, existingActive)
-        } else {
-          this.host.engine.report(ticketId, {
-            state: 'failed',
-            summary: `Active attempt ${existingActive.attemptId} is still running in workspace; refusing concurrent workspace writer.`,
-          })
-        }
-        return
-      }
-      if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
-        this.host.engine.report(ticketId, {
-          state: 'failed',
-          summary: `Previous attempt ${existingActive.attemptId} is orphaned with unconfirmed stop status; refusing concurrent workspace launch.`,
-        })
-        return
-      }
-    }
-
     const fromPerson = ticket.inputs.some(i => i.kind === 'text' || (i.kind === 'trigger' && i.human && !i.context))
     this.host.slots.reserve(ticketId, fromPerson ? 'person' : 'launch')
     this.runningTickets.add(ticketId)
 
     try {
-      await withWorkspaceLock(dir, async () => {
-        await ensureWorkspace({
+      const remoteStart = savedRun?.target.placement === 'remote'
+      if (!remoteStart) {
+        await withWorkspaceLock(dir, () => ensureWorkspace({
           context: this.host.context,
           store: this.host.store,
           lifetime: this.host.lifetime,
           environment: t => this.host.environment(t),
-        }, ticket)
-      })
+        }, ticket))
+      }
 
       if (this.host.closing()) return
       const latest = this.host.store.tickets.get(ticketId)
@@ -465,11 +634,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       }
       if (this.host.paused()) throw new Later('Processing is paused')
 
-      const ledger: ExecutionLedgerStore = this.host.store.execution
       let run: ExecutionRun | undefined = ledger.getRunByAssignment(assignmentId)
       const priorRun = ledger.listRunsForTicket(ticketId).at(-1)
       const existingConversation = run?.conversation ?? priorRun?.conversation
-      const pinnedTarget = existingConversation?.nativeThreadId ? (run?.target ?? priorRun?.target) : undefined
+      const pinnedTarget = run?.target ?? (existingConversation?.nativeThreadId ? priorRun?.target : undefined)
       const resolved = this.resolvePlan(latest, pinnedTarget)
       if (!resolved.ok) {
         this.runningTickets.delete(ticketId)
@@ -477,10 +645,18 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         return
       }
       const { plan, promptRevision, promptText, promptDigest, skills } = resolved
+      let newScope: ExecutionRun['scope'] | undefined
+      try {
+        newScope = this.scopeFor(ticketId, assignmentId, plan.target)
+      } catch (error) {
+        this.runningTickets.delete(ticketId)
+        this.host.engine.report(ticketId, { state: 'failed', summary: error instanceof Error ? error.message : String(error) })
+        return
+      }
       if (!run) {
         run = {
           runId: `run-${randomUUID().slice(0, 12)}`,
-          scope: { profileId: 'default', ticketId, assignmentId },
+          scope: newScope!,
           target: plan.target,
           createdAt: nowIso(),
           configDigest: plan.effectiveConfigDigest,
@@ -494,24 +670,22 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
       const { attemptNumber, fence } = ledger.nextAttemptNumbers(ticketId)
       const ref: AttemptRef = {
-        scope: { profileId: 'default', ticketId, assignmentId },
+        scope: run.scope,
         runId: run.runId,
         attemptId: `att-${randomUUID().slice(0, 12)}`,
         attemptNumber,
         fence,
       }
 
-      const toolSchemas = this.host.toolSchemasForTicket?.(latest)
-      const toolNames = toolSchemas ? toolSchemas.map(s => s.name) : this.host.toolNamesForTicket(latest)
+      const remote = plan.target.placement === 'remote'
+      const toolSchemas = this.host.toolSchemasForTicket?.(latest, remote)
+      const toolNames = toolSchemas ? toolSchemas.map(s => s.name) : this.host.toolNamesForTicket(latest, remote)
       const binding: ToolBinding = {
         bindingId: `bind-${ref.attemptId}`,
         toolNames,
         schemaRevision: 'v1',
         ...(toolSchemas ? { toolSchemas: toolSchemas.map(s => ({ ...s })) } : {}),
       }
-      this.bindingsByAttempt.set(ref.attemptId, binding)
-      this.promptRevisions.set(ref.attemptId, promptRevision)
-
       const continuity: StartSpec['continuity'] = run.conversation?.nativeThreadId
         ? { kind: 'resume', conversation: run.conversation }
         : { kind: 'new', conversationKey: `conv-${ticketId}` }
@@ -560,6 +734,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         continuityKind: continuity.kind,
       })
       if (this.host.closing()) return
+      // Resolving source links and staging attachments can outlive stop/retry. Until saveAttempt, stop has no ref to cancel.
+      const current = this.host.store.tickets.get(ticketId)
+      const owner = current && latestAssignment(current)
+      if (!current || !liveTicket(current) || owner?.id !== assignmentId || owner.state === 'ended'
+        || this.cancellingTickets.has(ticketId) || !this.runningTickets.has(ticketId)
+        || ledger.getRunByAssignment(assignmentId)?.currentAttemptId !== run.currentAttemptId) return
+      if (this.host.paused()) throw new Later('Processing is paused')
       const initialTurn: ExecutionTurn = {
         id: `turn-${randomUUID().slice(0, 8)}`,
         mode: 'next-turn',
@@ -576,7 +757,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         return
       }
 
-      const receipt = await this.host.gateway.dispatch({
+      const startCommand = {
         version: 1,
         commandId: `start:${ref.attemptId}`,
         ordinal: ledger.nextCommandOrdinal(ref.attemptId),
@@ -585,29 +766,30 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         kind: 'start',
         spec,
         initialTurn,
-      })
+      } as const
+
+      if (plan.target.placement === 'remote') {
+        ledger.saveAttempt({
+          ...ref,
+          nodeIncarnation: 'remote',
+          createdAt: nowIso(),
+          adapterVersion: 'remote-pending',
+          observation: {
+            ref,
+            nodeIncarnation: 'remote',
+            state: 'starting',
+            lastEventSeq: 0,
+            ownedWork: 'active',
+          },
+        }, spec)
+        await this.dispatchRemoteStartCommand(latest, assignmentId, startCommand)
+        return
+      }
+
+      const receipt = await this.host.gateway.dispatch(startCommand)
 
       if (receipt.state === 'rejected') {
         throw new Error(receipt.error.message)
-      }
-
-      if (plan.target.placement === 'remote' && !ledger.getAttempt(ref.attemptId)) {
-        ledger.saveAttempt(
-          {
-            ...ref,
-            nodeIncarnation: 'remote',
-            createdAt: nowIso(),
-            adapterVersion: '1.0.0',
-            observation: {
-              ref,
-              nodeIncarnation: 'remote',
-              state: 'starting',
-              lastEventSeq: 0,
-              ownedWork: 'active',
-            },
-          },
-          spec,
-        )
       }
 
       if (latest.assignments.find(a => a.id === assignmentId)?.state === 'pending') {
@@ -618,8 +800,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       }
       this.startWatcher(ref, assignmentId, 0, initialTurn.id)
     } catch (error) {
+      if (error instanceof RemoteStartDispatchError && error.ownershipUnknown) {
+        if (error.retryable) throw error
+        return
+      }
       this.runningTickets.delete(ticketId)
       if (error instanceof Later) throw error
+      if (error instanceof RemoteStartDispatchError && error.retryable) throw error
       if (this.host.closing()) return
       const ticketNow = this.host.store.tickets.get(ticketId)
       if (ticketNow && liveTicket(ticketNow) && latestAssignment(ticketNow)?.id === assignmentId) {
@@ -630,27 +817,191 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     }
   }
 
+  private async dispatchRemoteStartCommand(
+    ticket: Ticket,
+    assignmentId: string,
+    command: Extract<ExecutionCommand, { kind: 'start' }>,
+  ): Promise<void> {
+    const ticketId = ticket.id
+    const canHandle = () => !this.host.closing() && !this.cancellingTickets.has(ticketId)
+      && !this.host.effects.pending?.('hosted-cancel', command.ref.attemptId)
+      && this.host.store.execution.isCurrentFence(command.ref)
+      && this.host.store.execution.getCommandRecord(command.commandId)?.error?.code !== 'ATTEMPT_CANCELLED'
+    // A response can be lost even when the watcher receives the entire first turn before the retry fires.
+    const observedCompletion = () => {
+      const obs = this.host.store.execution.getAttempt(command.ref.attemptId)?.observation
+      return !!obs && obs.lastEventSeq > 0 && (obs.state === 'idle' || obs.state === 'terminal')
+    }
+    if (observedCompletion()) {
+      confirmObservedStart(this.host.store, this.host.engine, command.ref)
+      return
+    }
+    const fromPerson = ticket.inputs.some(i => i.kind === 'text' || (i.kind === 'trigger' && i.human && !i.context))
+    if (!this.runningTickets.has(ticketId)) {
+      this.host.slots.reserve(ticketId, fromPerson ? 'person' : 'launch')
+      this.runningTickets.add(ticketId)
+    }
+    try {
+      await dispatchRemoteStart(this.host.store.execution, this.host.gateway, command)
+      if (!canHandle()) return
+      const latest = this.host.store.tickets.get(ticketId)
+      if (!latest || !liveTicket(latest) || latestAssignment(latest)?.id !== assignmentId || observedCompletion()) return
+      if (latestAssignment(latest)?.state === 'pending') this.host.engine.assignmentStarted(ticketId, assignmentId)
+      const inputIds = command.initialTurn.inputs.map(input => input.id)
+        .filter(id => latest.undelivered.includes(id))
+      if (inputIds.length) this.host.engine.inputsDelivered(ticketId, assignmentId, inputIds)
+      this.startWatcher(command.ref, assignmentId, 0, command.initialTurn.id)
+    } catch (error) {
+      if (!(error instanceof RemoteStartDispatchError)) throw error
+      if (!canHandle()) return
+      if (error.ownershipUnknown && observedCompletion()) {
+        confirmObservedStart(this.host.store, this.host.engine, command.ref)
+        return
+      }
+      const latest = this.host.store.tickets.get(ticketId)
+      if (error.ownershipUnknown && latest && liveTicket(latest) && latestAssignment(latest)?.id === assignmentId) {
+        if (latestAssignment(latest)?.state === 'pending') this.host.engine.assignmentStarted(ticketId, assignmentId)
+        this.startWatcher(command.ref, assignmentId, 0, command.initialTurn.id)
+        this.host.sessions.relay(`hosted-remote:${command.ref.attemptId}:dispatch-unknown`, JSON.stringify({
+          kind: 'hosted_execution_dispatch_unknown',
+          ticket_id: ticketId,
+          attempt_id: command.ref.attemptId,
+          detail: '远端启动命令的响应未能确认。系统会用同一命令编号重试并继续对账，避免重复启动工作区写入任务。',
+        }))
+        if (error.retryable) throw error
+        return
+      }
+      if (error.retryable) throw error
+      this.watcher.abortTicket(ticketId)
+      this.runningTickets.delete(ticketId)
+      if (latest && liveTicket(latest) && latestAssignment(latest)?.id === assignmentId) {
+        this.host.engine.report(ticketId, { state: 'failed', summary: error.message })
+      }
+    } finally {
+      this.host.slots.free(ticketId)
+    }
+  }
+
+  private matchesRemoteOwner(run: ExecutionRun): boolean {
+    const { profileId, controllerId, nodeId } = run.scope
+    return !!profileId && !!controllerId && !!nodeId && nodeId !== 'self'
+      && profileId === this.host.machine.profileId?.trim() && controllerId === this.host.controllerId?.trim()
+      && nodeId === run.target.nodeId
+  }
+
+  private async forwardSubmit(command: SubmitCommand, current: () => boolean): Promise<void> {
+    const { ref, turn, commandId } = command
+    const { ticketId, assignmentId } = ref.scope
+    const { store, gateway, engine } = this.host
+    const ledger = store.execution
+    const retry = commandId.startsWith('retry:')
+    const outcome = await sendRemoteSubmit(gateway, command)
+    if (!current() || ledger.pendingSubmit(ref.attemptId)?.commandId !== commandId) return
+    if (outcome.state === 'unknown') {
+      const first = ledger.getCommandRecord(commandId)?.status === 'accepted'
+      ledger.markCommandUnknown(commandId, outcome.error)
+      if (first && retry) {
+        this.host.sessions.relay(`hosted-remote:${commandId}:unknown`, JSON.stringify({
+          kind: 'hosted_execution_dispatch_unknown', ticket_id: ticketId, attempt_id: ref.attemptId,
+          detail: '远端尚未确认本次自动重试，系统将用原命令继续核对。',
+        }))
+      } else if (first) engine.deliveryFailed(ticketId, assignmentId, '远端尚未确认收到消息，系统将重试同一条命令。')
+      throw new Error(`Remote input acknowledgement pending (${outcome.error.code})`)
+    }
+    if (outcome.state === 'rejected') {
+      store.atomic(() => {
+        const previous = ledger.getAttempt(ref.attemptId)!.observation
+        const ambiguous = ledger.getCommandRecord(commandId)?.status === 'unknown'
+        ledger.updateAttemptObservation(ref.attemptId, ambiguous
+          ? { ...previous, state: 'unknown', ownedWork: 'unknown' }
+          : { ...previous, state: 'idle', ownedWork: 'confirmed-stopped' })
+        ledger.failCommand(commandId, outcome.error)
+        if (retry) {
+          this.watcher.clearAssignmentRetry(assignmentId)
+          settleHostedOutcome(this.host, ticketId, assignmentId, { state: 'failed', summary: outcome.error.message })
+        } else engine.deliveryFailed(ticketId, assignmentId, outcome.error.message)
+      })
+      this.runningTickets.delete(ticketId)
+      return
+    }
+    const obs = ledger.getAttempt(ref.attemptId)!.observation
+    store.atomic(() => {
+      const { exit: _exit, ...previous } = obs
+      ledger.updateAttemptObservation(ref.attemptId, { ...previous, state: 'starting', ownedWork: 'active' })
+      if (!retry) engine.inputsDelivered(ticketId, assignmentId, turn.inputs.map(input => input.id))
+      ledger.settleCommand(commandId)
+    })
+    if (turn.contextUpdate) this.promptRevisions.set(ref.attemptId, turn.contextUpdate.prompt.revision)
+    this.startWatcher(ref, assignmentId, obs.lastEventSeq, turn.id)
+  }
+
   private async deliverQueued(ticketId: string): Promise<void> {
     if (this.host.closing()) return
     const ticket = this.host.store.tickets.get(ticketId)
     const assignment = ticket && runningAssignment(ticket)
-    if (!ticket || !liveTicket(ticket) || !assignment || !ticket.undelivered.length) return
+    if (!ticket || !liveTicket(ticket) || !assignment) return
 
-    const run = this.host.store.execution.getRunByAssignment(assignment.id)
-    const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId) : undefined
-    if (!attempt) return
+    // The node can report idle before the previous turn's last event reaches us. Serialize at the
+    // controller as well: a turn needs its own watcher before its input can leave the pending queue.
+    const busy = () => this.runningTickets.has(ticketId) || this.cancellingTickets.has(ticketId) || this.watcher.isObserving(ticketId)
+    const ledger = this.host.store.execution
+    const run = ledger.getRunByAssignment(assignment.id)
+    const attempt = run?.currentAttemptId ? ledger.getAttempt(run.currentAttemptId) : undefined
+    if (!run || !attempt) return
+    const remote = run.target.placement === 'remote'
+    const pendingSubmit = remote ? ledger.pendingSubmit(attempt.attemptId)?.command : undefined
+    if (!pendingSubmit && !ticket.undelivered.length) return
 
-    const obs = await this.host.gateway.inspect(attempt)
+    const current = () => {
+      const fresh = this.host.store.tickets.get(ticketId)
+      return !this.host.closing() && !!fresh && liveTicket(fresh) && runningAssignment(fresh)?.id === assignment.id
+        && ledger.getRunByAssignment(assignment.id)?.currentAttemptId === attempt.attemptId && ledger.isCurrentFence(attempt)
+        && !this.cancellingTickets.has(ticketId) && !this.host.effects.pending?.('hosted-cancel', attempt.attemptId)
+    }
+    if (!current()) return
+    const origin = this.host.store.triggers.get(ticket.origin.triggerId)
+    if (remote && (!this.matchesRemoteOwner(run) || digestOf(run.scope) !== digestOf(attempt.scope)
+      || !executionMatchesDeployment(ticket, origin, this.host.deployment))) {
+      const message = 'Remote controller, Profile, node or repository no longer matches the original assignment'
+      if (pendingSubmit) {
+        ledger.failCommand(pendingSubmit.commandId, { code: 'REMOTE_OWNER_CHANGED', phase: 'input', message, retryable: false })
+        ledger.updateAttemptObservation(attempt.attemptId, { ...attempt.observation, ownedWork: 'unknown' })
+        this.runningTickets.delete(ticketId)
+      }
+      this.host.engine.deliveryFailed(ticketId, assignment.id, message)
+      return
+    }
+    if (pendingSubmit?.kind === 'submit') {
+      if (this.host.paused() || this.watcher.isObserving(ticketId)) throw new Later('Waiting to reconcile input delivery')
+      this.runningTickets.add(ticketId)
+      return this.forwardSubmit(pendingSubmit, current)
+    }
+    if (busy()) throw new Later('Waiting for the previous turn to settle')
+    if (remote && attempt.observation.ownedWork === 'unknown'
+      && ledger.getCommandRecord(`start:${attempt.attemptId}`)?.status === 'failed') {
+      this.host.engine.deliveryFailed(ticketId, assignment.id, 'Remote start could not be confirmed. Verify the original worker and retry the Ticket.')
+      return
+    }
+
+    // An idle ledger entry can outlive its agent-host process. Only a live session accepts submit.
+    const { ref, observation: obs, disposition } = await this.host.gateway.reconcile(attemptReference(attempt))
+    if (!current()) return
+    if (!sameAttemptRef(ref, attempt) || !sameAttemptRef(obs.ref, attempt) || obs.exit?.error?.code === 'STOP_MANUALLY_CONFIRMED') {
+      this.host.engine.deliveryFailed(ticketId, assignment.id, 'Cannot continue this execution. Verify the original node and retry the Ticket.')
+      return
+    }
+    if (busy()) throw new Later('Waiting for the previous turn to settle')
+    if (disposition === 'unknown' && attempt.nodeIncarnation === 'remote') throw new Later('Waiting for the remote session to reconnect')
     if (obs.state === 'starting' || obs.state === 'running' || obs.state === 'stopping') {
       // Wait for current turn to finish before submitting next-turn resume!
       throw new Later(`Hosted agent turn (${attempt.attemptId}) is still running; queued inputs wait for next-turn`)
     }
-    if (obs.ownedWork === 'unknown') {
+    if (obs.ownedWork === 'unknown' || disposition === 'orphaned') {
       this.host.engine.deliveryFailed(ticketId, assignment.id, `Attempt ${attempt.attemptId} has unconfirmed workspace work (ownedWork: unknown)`)
       return
     }
-    if (obs.state === 'terminal' || !obs.conversation?.nativeThreadId) {
-      this.start(ticket, assignment)
+    if (disposition === 'native-resumable' || disposition === 'needs-context-rebuild' || obs.state === 'terminal' || !obs.conversation?.nativeThreadId) {
+      this.host.effects.enqueue('hosted-launch', assignment.id, { ticketId, assignmentId: assignment.id, replaceAttemptId: attempt.attemptId })
       return
     }
 
@@ -662,7 +1013,8 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
     try {
       const turnInputs = await formatHostedInputs(this.host, ticket, pending)
-      if (this.host.closing()) return
+      if (!current() || this.cancellingTickets.has(ticketId)) return
+      if (this.host.paused()) throw new Later('Processing is paused')
       const imgCheck = attempt.startSpec
         ? validateTurnImages(turnInputs, attempt.startSpec.negotiated, attempt.startSpec.target.providerId, 'next-turn')
         : { ok: true as const, imagePaths: [] }
@@ -676,7 +1028,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         return
       }
       const knownRevision = this.promptRevisions.get(attempt.attemptId) ?? attempt.startSpec?.brief.prompt.revision
-      const promptChange = buildPromptContextUpdate(this.host, ticket, knownRevision)
+      const promptChange = buildPromptContextUpdate(this.host, ticket, knownRevision, run?.target.placement === 'remote')
       const turn: ExecutionTurn = {
         id: `turn-${randomUUID().slice(0, 8)}`,
         mode: 'next-turn',
@@ -684,15 +1036,27 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         providedThroughSeq: turnInputs.at(-1)?.ticketSeq ?? 0,
         ...(promptChange ? { contextUpdate: promptChange.update } : {}),
       }
-      const receipt = await this.host.gateway.dispatch({
+      const command: SubmitCommand = {
         version: 1,
         commandId: `submit:${attempt.attemptId}:${turn.id}`,
         ordinal: this.host.store.execution.nextCommandOrdinal(attempt.attemptId),
-        ref: attempt,
+        ref: attemptReference(attempt),
         issuedAt: nowIso(),
         kind: 'submit',
         turn,
-      })
+      }
+      if (remote) {
+        const rejected = stageRemoteSubmit(this.host.store, command, obs.lastEventSeq)
+        if (rejected) {
+          this.runningTickets.delete(ticketId)
+          this.host.engine.deliveryFailed(ticketId, assignment.id, rejected.message)
+          return
+        }
+        await this.forwardSubmit(command, current)
+        return
+      }
+      const receipt = await this.host.gateway.dispatch(command)
+      if (!current() || this.cancellingTickets.has(ticketId)) return
       if (receipt.state === 'rejected') {
         this.runningTickets.delete(ticketId)
         this.host.engine.deliveryFailed(ticketId, assignment.id, receipt.error.message)
@@ -702,7 +1066,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       this.host.engine.inputsDelivered(ticketId, assignment.id, pending.map(i => i.id))
       this.startWatcher(attempt, assignment.id, obs.lastEventSeq, turn.id)
     } catch (error) {
-      this.runningTickets.delete(ticketId)
+      if (!remote || !ledger.pendingSubmit(attempt.attemptId)) this.runningTickets.delete(ticketId)
       throw error
     } finally {
       this.host.slots.free(ticketId)

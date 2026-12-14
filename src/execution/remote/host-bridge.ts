@@ -9,14 +9,20 @@ import {
   type ControlToHostRequests,
   type EventsBatchNotification,
   type HostToControlRequests,
+  type NodeBoundNotification,
   type NodeHelloParams,
   type NodeHelloResult,
+  type NodeLifecycleResult,
   type RemoteAttemptSummary,
   type RemoteProviderSnapshot,
   type RemoteTransport,
   type RuntimeProbeParams,
 } from '../contracts/remote-protocol.ts'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
+import { ARTIFACT_UPLOAD_VERSION } from './artifacts/protocol.ts'
+import { ArtifactSender } from './artifacts/sender.ts'
+import { ArtifactDownloader } from './artifacts/downloader.ts'
+import type { ArtifactStore } from './artifacts/store.ts'
 
 export interface RemoteHostBridgeConfig {
   readonly nodeId: string
@@ -25,10 +31,13 @@ export interface RemoteHostBridgeConfig {
   readonly platform: string
   readonly arch: string
   readonly agentHostVersion: string
+  readonly directBindingVersion?: 1
   readonly stateDir?: string
   readonly gateway: ExecutionGateway
+  readonly artifactInbox?: ArtifactStore
   readonly probeRuntime: (params: RuntimeProbeParams) => Promise<RemoteProviderSnapshot[]> | RemoteProviderSnapshot[]
   readonly listActiveAttempts?: () => RemoteAttemptSummary[]
+  readonly lifecycle?: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult> | NodeLifecycleResult
 }
 
 /**
@@ -37,9 +46,13 @@ export interface RemoteHostBridgeConfig {
  */
 export class RemoteHostBridge {
   readonly peer: JsonRpcPeer
+  artifacts?: ArtifactSender
+  downloads?: ArtifactDownloader
+  private heartbeatTimer?: ReturnType<typeof setInterval>
 
-  constructor(transport: RemoteTransport, private readonly config: RemoteHostBridgeConfig) {
+  constructor(private readonly transport: RemoteTransport, private readonly config: RemoteHostBridgeConfig) {
     this.peer = new JsonRpcPeer(transport)
+    transport.onClose(() => this.stopHeartbeat())
 
     this.peer.onRequest<ControlToHostRequests['gateway.dispatch']['params'], ControlToHostRequests['gateway.dispatch']['result']>(
       'gateway.dispatch',
@@ -69,10 +82,16 @@ export class RemoteHostBridge {
       'runtime.probe',
       params => this.config.probeRuntime(params),
     )
+    this.peer.onRequest<{ action: 'start' | 'restart' | 'stop'; requestId: string }, NodeLifecycleResult>(
+      'node.lifecycle',
+      ({ action }) => this.config.lifecycle?.(action) ?? {
+        accepted: false, action, state: 'unavailable', message: 'AgentHost lifecycle supervisor is not configured',
+      },
+    )
   }
 
-  async connectHandshake(): Promise<NodeHelloResult> {
-    const providers = await this.config.probeRuntime({ refresh: true })
+  async connectHandshake(snapshot?: RemoteProviderSnapshot[]): Promise<NodeHelloResult> {
+    const providers = snapshot ?? await this.config.probeRuntime({ refresh: true })
     const params: NodeHelloParams = {
       protocolVersion: REMOTE_PROTOCOL_VERSION,
       minSupportedVersion: REMOTE_PROTOCOL_VERSION,
@@ -82,22 +101,51 @@ export class RemoteHostBridge {
       platform: this.config.platform,
       arch: this.config.arch,
       agentHostVersion: this.config.agentHostVersion,
+      ...(this.config.directBindingVersion ? { directBindingVersion: this.config.directBindingVersion } : {}),
       ...(this.config.stateDir ? { stateDir: this.config.stateDir } : {}),
       providers,
+      ...(this.transport.binary && this.config.artifactInbox ? { artifactDownloadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
+      ...(this.transport.binary ? { artifactUploadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
       activeAttempts: this.config.listActiveAttempts?.() ?? [],
     }
-    return this.peer.request<HostToControlRequests['node.hello']['params'], HostToControlRequests['node.hello']['result']>(
+    const result = await this.peer.request<HostToControlRequests['node.hello']['params'], HostToControlRequests['node.hello']['result']>(
       'node.hello',
       params,
     )
+    if (result.accepted) {
+      if (result.owner && result.artifactUploadVersion === ARTIFACT_UPLOAD_VERSION && this.transport.binary) {
+        this.artifacts = new ArtifactSender(this.peer, this.transport.binary)
+      }
+      if (result.owner && result.artifactDownloadVersion === ARTIFACT_UPLOAD_VERSION && this.transport.binary && this.config.artifactInbox) {
+        this.downloads = new ArtifactDownloader(this.peer, this.transport, this.config.artifactInbox)
+      }
+      this.stopHeartbeat()
+      this.heartbeatTimer = setInterval(() => {
+        try {
+          this.peer.notify('heartbeat', { sentAt: new Date().toISOString() })
+        } catch {
+          this.close(1011, 'Heartbeat send failed')
+        }
+      }, result.heartbeatIntervalMs)
+      this.heartbeatTimer.unref?.()
+    }
+    return result
   }
 
-  controlCall(request: ControlRequest, timeoutMs = 60_000): Promise<ControlResponse> {
-    return this.peer.request('control.call', request, timeoutMs)
+  /** Publish readiness on the same transport that received the owner, after installing its callback route. */
+  confirmBinding(controlPlaneIncarnation: string): void {
+    const { nodeId, nodeIncarnation, directBindingVersion } = this.config
+    this.peer.notify<NodeBoundNotification>(directBindingVersion ? 'node.bound' : 'hub.bound', {
+      nodeId, nodeIncarnation, controlPlaneIncarnation,
+    })
   }
 
-  fetchArtifact(ref: import('../contracts/hosted.ts').AttemptRef, path: string, timeoutMs = 30_000): Promise<ArtifactFetchResult> {
-    return this.peer.request('artifact.fetch', { ref, path }, timeoutMs)
+  controlCall(request: ControlRequest, timeoutMs = 60_000, signal?: AbortSignal): Promise<ControlResponse> {
+    return this.peer.request('control.call', request, timeoutMs, signal)
+  }
+
+  fetchArtifact(ref: import('../contracts/hosted.ts').AttemptRef, path: string, timeoutMs = 30_000, signal?: AbortSignal): Promise<ArtifactFetchResult> {
+    return this.peer.request('artifact.fetch', { ref, path }, timeoutMs, signal)
   }
 
   pushEvents(batch: EventsBatchNotification): void {
@@ -105,6 +153,13 @@ export class RemoteHostBridge {
   }
 
   close(code?: number, reason?: string): void {
+    this.stopHeartbeat()
     this.peer.close(code, reason)
+  }
+
+  private stopHeartbeat(): void {
+    if (!this.heartbeatTimer) return
+    clearInterval(this.heartbeatTimer)
+    this.heartbeatTimer = undefined
   }
 }

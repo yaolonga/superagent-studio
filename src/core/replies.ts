@@ -1,7 +1,7 @@
 /** The Engine's messages to Channels, each by the rule that allows it. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { latestAssignment, liveTicket, ticketOutcome, waitsForPerson } from './model.ts'
+import { canDeliverResult, latestAssignment, liveTicket, reviewBlocksResult, waitsForPerson } from './model.ts'
 import type { ChannelRef, Ticket, Trigger } from './model.ts'
 import type { ReplyStatus } from './ports.ts'
 import { EnginePart } from './part.ts'
@@ -16,7 +16,7 @@ import type { OutboundInteraction } from './interaction/model.ts'
  */
 export type ReplyRequest =
   | { purpose: 'acknowledgement'; ticketId: string; triggerId: string; text: string }
-  | { purpose: 'answer' | 'result' | 'attention' | 'blocker'; ticketId?: string; triggerId?: string; question?: string; attentionId?: string; text: string }
+  | { purpose: 'answer' | 'result' | 'attention' | 'blocker'; reportVersion?: string; ticketId?: string; triggerId?: string; question?: string; attentionId?: string; text: string }
 /** A queued message: its id, whether it went out, and whether an earlier request had queued it already. */
 export interface Reply { id: string; status: ReplyStatus; reused: boolean }
 
@@ -68,13 +68,21 @@ export class Replies extends EnginePart {
     const trigger = request.triggerId ? this.repo.triggers.get(request.triggerId) : undefined
     if (request.triggerId && !trigger) throw new UserError('unknownTrigger')
     const ticket = request.ticketId ? this.require(request.ticketId)
-      : trigger ? this.repo.tickets.list().find(item => this.reaches(item, trigger)) : undefined
-    if (request.purpose === 'result') {
-      if (ticket?.review?.state === 'pending') throw new UserError('reviewPending')
-      const outcome = ticket && ticketOutcome(ticket)
-      const reported = !!ticket && liveTicket(ticket) && latestAssignment(ticket)?.report?.state === 'ready'
-      const ready = outcome === 'merged' || outcome === 'completed' || outcome === 'dropped' || reported
-      if (!ticket || !ready) throw new UserError('notReady')
+      : trigger ? this.ticketForTrigger(trigger, request) : undefined
+    if (request.purpose === 'answer' && !trigger?.human) throw new UserError('notQuestion')
+    const current = ticket && latestAssignment(ticket)?.report
+    const readyAnswer = request.purpose === 'answer' && !!trigger && current?.answerTo === trigger.id
+    const report = request.purpose === 'result' || readyAnswer ? current : undefined
+    const delivering = request.purpose === 'result' || readyAnswer
+    if (request.reportVersion !== undefined && (delivering || request.purpose === 'answer') && request.reportVersion !== report?.version) {
+      throw new UserError('reviewVersionStale')
+    }
+    if (delivering) {
+      if (!ticket) throw new UserError('notReady')
+      if (ticket.review?.state === 'rejected') throw new UserError('reviewRejected')
+      if (reviewBlocksResult(ticket)) throw new UserError('reviewPending')
+      if (!canDeliverResult(ticket)) throw new UserError('notReady')
+      if (report?.version && !request.reportVersion) throw new UserError('reviewVersionStale')
     }
     const pending = ticket ? pendingAttentions(ticket) : []
     let blockerId: string | undefined
@@ -92,10 +100,11 @@ export class Replies extends EnginePart {
     // Attention replies must match the ticket's currently open question text.
     if (request.purpose === 'attention' && (!attention || attention.question !== request.question
       || (!request.attentionId && pending.filter(item => item.question === request.question).length > 1))) throw new UserError('notAttention')
-    if (request.purpose === 'answer' && !trigger?.human) throw new UserError('notQuestion')
-    const id = attention ? key('attention-reply', attention.id) : blockerId ?? key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
+    const reportId = report?.version && ticket ? readyAnswer ? key('report-answer', ticket.id, report.version, trigger!.id)
+      : key('result-reply', ticket.id, report.version) : undefined
+    const id = attention ? key('attention-reply', attention.id) : blockerId ?? reportId ?? key('reply', trigger?.id ?? ticket?.id ?? '', request.text)
     const existing = this.options.outbox.status(id)
-    const ready = !ticket || !trigger || ticket.answers?.includes(trigger.id)
+    const ready = !ticket || !trigger || readyAnswer || ticket.answers?.includes(trigger.id)
     if (request.purpose === 'answer' && !ready && !existing) throw new UserError('noAnswer')
     const asker = attention?.triggerId ? this.repo.triggers.get(attention.triggerId) : undefined
     const channel = request.purpose === 'answer' ? trigger!.channel : asker?.channel ?? (ticket ? this.sourceChannel(ticket) : undefined)
@@ -103,16 +112,34 @@ export class Replies extends EnginePart {
     const interaction: OutboundInteraction | undefined = ticket && attention?.options?.length && attention.assignmentId && attention.policyVersion
       ? { ticketId: ticket.id, attentionId: attention.id, assignmentId: attention.assignmentId, policyVersion: attention.policyVersion,
         question: attention.question, options: attention.options.map(option => ({ ...option })) } : undefined
-    // Preserve the first queued blocker message per (ticket, assignment, reportAt) so repeated wakes cannot spam the thread.
-    if (!blockerId || !existing) {
+    // First wording wins, even if a later transport retry would fail validation or requeue attachments.
+    if ((!blockerId && !reportId) || !existing) {
       this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
-        ...(interaction ? { interaction } : {}) })
+        ...(interaction ? { interaction } : {}), ...(report?.version ? { reportVersion: report.version } : {}),
+        ...(report?.version && !report.artifactIds?.length ? { localMarkdown: true } : {}) })
+      // Evidence belongs only on the ticket's result channel, never on a questioner's channel.
+      if (request.purpose === 'result' && ticket && report?.version) for (const artifactId of report.artifactIds ?? []) {
+        this.options.outbox.send({ id: key('artifact-reply', id, artifactId), channel, text: '', kind: 'reply', ticketId: ticket.id,
+          artifact: { id: artifactId, parentId: id, reportVersion: report.version } })
+      }
     }
     if (request.purpose === 'answer' && ticket && trigger && ticket.answers?.includes(trigger.id)) {
       ticket.answers = ticket.answers.filter(item => item !== trigger.id)
       this.repo.tickets.save(ticket)
     }
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
+  }
+  /** A newer ticket may follow the question only for context. A versioned answer names the reporting ticket. */
+  private ticketForTrigger(trigger: Trigger, request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Ticket | undefined {
+    const tickets = this.repo.tickets.list()
+    if (request.reportVersion && (request.purpose === 'result' || request.purpose === 'answer')) {
+      return tickets.find(ticket => latestAssignment(ticket)?.report?.version === request.reportVersion && this.reaches(ticket, trigger))
+    }
+    if (request.purpose === 'answer') {
+      const owner = tickets.find(ticket => ticket.answers?.includes(trigger.id) && this.reaches(ticket, trigger))
+      if (owner) return owner
+    }
+    return tickets.find(ticket => this.reaches(ticket, trigger))
   }
   /** The conversation a ticket started in: its origin Trigger's Channel, else its first Channel. */
   private sourceChannel(ticket: Ticket): ChannelRef | undefined { return this.source(ticket)?.channel ?? ticket.channels[0] }

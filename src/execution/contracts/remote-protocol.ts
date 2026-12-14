@@ -32,6 +32,7 @@ export const REMOTE_ERROR_CODES = {
   WORKSPACE_LOCKED_UNKNOWN: -32008,
   UNSUPPORTED_CAPABILITY: -32009,
   REQUEST_TIMEOUT: -32010,
+  ARTIFACT_TOO_LARGE: -32011,
   INTERNAL_ERROR: -32603,
 } as const
 
@@ -100,6 +101,10 @@ export interface NodeHelloParams {
   platform: string
   arch: string
   agentHostVersion: string
+  /** Direct AgentHost sends node.bound only after the controller and Profile have been pinned. */
+  directBindingVersion?: 1
+  artifactUploadVersion?: number
+  artifactDownloadVersion?: number
   stateDir?: string
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
@@ -113,6 +118,10 @@ export type NodeHelloResult =
       serverTime: Timestamp
       heartbeatIntervalMs: number
       heartbeatTimeoutMs: number
+      artifactUploadVersion?: number
+      artifactDownloadVersion?: number
+      /** Stable owner of this direct connection, independent of process incarnation. */
+      owner?: { controllerId: string; profileId: string }
     }
   | {
       accepted: false
@@ -122,6 +131,13 @@ export type NodeHelloResult =
 export interface RuntimeProbeParams {
   providerId?: string
   refresh?: boolean
+}
+
+export interface NodeLifecycleResult {
+  accepted: boolean
+  action: 'start' | 'restart' | 'stop'
+  state: 'running' | 'restarting' | 'stopping' | 'unavailable'
+  message?: string
 }
 
 export interface EventsBatchNotification {
@@ -137,6 +153,12 @@ export interface EventsAckNotification {
 
 export interface HeartbeatNotification {
   sentAt: Timestamp
+}
+
+export interface NodeBoundNotification {
+  nodeId: string
+  nodeIncarnation: string
+  controlPlaneIncarnation: string
 }
 
 /** Control -> Host JSON-RPC requests. */
@@ -168,15 +190,24 @@ export interface HostToControlRequests {
 }
 
 export interface RemoteNotifications {
+  'node.bound': NodeBoundNotification
+  'hub.bound': NodeBoundNotification
   'events.batch': EventsBatchNotification
   'events.ack': EventsAckNotification
   heartbeat: HeartbeatNotification
 }
 
-/** Transport abstraction over WebSocket or in-memory loopback channels carrying serialized JSON-RPC 2.0 frames. */
+export const REMOTE_BINARY_MESSAGE_LIMIT = 256 * 1024
+
+/** Transport abstraction over WebSocket or in-memory loopback channels carrying JSON-RPC and optional binary messages. */
 export interface RemoteTransport {
   send(message: JsonRpcMessage): void
   onMessage(handler: (message: JsonRpcMessage) => void): () => void
+  /** Wire capability only; callers must negotiate and authorize each file transfer separately. */
+  readonly binary?: {
+    trySend(bytes: Uint8Array): boolean
+    onMessage(handler: (bytes: Uint8Array) => void): () => void
+  }
   onClose(handler: (code?: number, reason?: string) => void): () => void
   close(code?: number, reason?: string): void
 }

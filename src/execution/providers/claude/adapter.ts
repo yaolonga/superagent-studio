@@ -10,7 +10,7 @@ import { delimiter, join } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
-import { execCliCommand, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
+import { execCliCommand, requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
 import { extractTurnImagePaths, formatCliExitFailure, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
 import type {
@@ -191,7 +191,9 @@ export class ClaudeAdapter implements AgentAdapter {
     }
   }
 
-  async open(openSpec: AgentOpenSpec, services: AgentHostServices, _signal: AbortSignal): Promise<AgentSession> {
+  async open(openSpec: AgentOpenSpec, services: AgentHostServices, signal: AbortSignal): Promise<AgentSession> {
+    signal.throwIfAborted()
+    requireWorkerProcessTree()
     const runtimeOpts = (openSpec.runtime.options && typeof openSpec.runtime.options === 'object' && !Array.isArray(openSpec.runtime.options) ? openSpec.runtime.options : {}) as ClaudeRuntimeOptions
     const specOpts = (openSpec.spec.runtimeOptions && typeof openSpec.spec.runtimeOptions === 'object' && !Array.isArray(openSpec.spec.runtimeOptions) ? openSpec.spec.runtimeOptions : {}) as ClaudeRuntimeOptions
     const opts: ClaudeRuntimeOptions = {
@@ -204,12 +206,15 @@ export class ClaudeAdapter implements AgentAdapter {
     const effort = opts.effort?.trim() || ''
 
     const ticketId = openSpec.ref.scope.ticketId
-    const schemas = this.host.toolsForTicket(ticketId)
+    const schemas = openSpec.spec.tools.toolSchemas?.map(schema => ({
+      ...schema, parameters: (schema.parameters ?? {}) as Record<string, unknown>,
+    })) ?? this.host.toolsForTicket(ticketId)
     const bridge: McpBridgeHandle = await startMcpBridge(
       openSpec.ref,
       schemas,
       (request, callSignal) => services.controlCall(request, callSignal),
       openSpec.spec.budget.maxTurnMs > 0 ? openSpec.spec.budget.maxTurnMs : 600_000,
+      signal,
     )
 
     const mcpTempDir = mkdtempSync(join(tmpdir(), 'dsh-claude-mcp-'))
@@ -332,6 +337,7 @@ export class ClaudeAdapter implements AgentAdapter {
         const decoder = new ClaudeStreamJsonDecoder()
         let latestCandidateText = ''
         let turnFailedMessage: string | undefined
+        let turnFailedCode: string | undefined
         let timedOut = false
         let consumedEmitted = false
         let threadEmitted = false
@@ -430,6 +436,7 @@ export class ClaudeAdapter implements AgentAdapter {
             }
           } else if (ev.kind === 'turn.failed') {
             turnFailedMessage = ev.message
+            turnFailedCode = ev.code
           } else if (ev.kind === 'warning') {
             await services.emit({ localEventId: randomUUID(), payload: { kind: 'warning', error: ev.error } })
           }
@@ -480,7 +487,13 @@ export class ClaudeAdapter implements AgentAdapter {
           const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
           const failureError = unconfirmedOwned
             ? { code: 'OWNED_WORK_UNKNOWN', message: 'Claude Code exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
-            : { code: timedOut ? 'CLAUDE_TURN_TIMEOUT' : 'CLAUDE_TURN_FAILED', message: formatCliExitFailure('claude', turnFailedMessage, stderrText, exitCode, [], spawnError), phase: 'observe' as const, retryable: true }
+            : {
+                code: timedOut ? 'CLAUDE_TURN_TIMEOUT' : 'CLAUDE_TURN_FAILED',
+                message: formatCliExitFailure('claude', turnFailedMessage, stderrText, exitCode, [], spawnError),
+                phase: 'observe' as const,
+                retryable: true,
+                ...(turnFailedCode ? { providerCode: turnFailedCode } : {}),
+              }
           await services.emit({
             localEventId: randomUUID(),
             payload: {

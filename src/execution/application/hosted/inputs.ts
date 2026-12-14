@@ -21,6 +21,22 @@ export interface HostedInputDeps {
   repliedTo(trigger: Trigger): Trigger | undefined
 }
 
+/** Remote Workers receive Ticket policy and team skills, with no control-plane executable or workspace paths. */
+export function composeHostedContext(
+  deps: Pick<HostedInputDeps, 'prompts' | 'environment'>,
+  ticket: Ticket,
+  version: ReturnType<Prompts['current']>,
+  remote: boolean,
+) {
+  const variables = deps.environment(ticket).filter(variable => !remote || (variable.owner === 'executor' && variable.key !== 'DSH_SUPERAGENT_DIR'))
+  const promptBody = deps.prompts.compose(version.config, 'worker', variables)
+  const sources = remote ? Object.entries(version.config.skills ?? {}) : deps.prompts.skills(version.config)
+  const skills = sources.map(([name, content]) => ({
+    name, revision: String(version.revision), content: [{ kind: 'text' as const, text: content }],
+  }))
+  return { promptBody, skills }
+}
+
 /** Converts domain `TicketInput` items into bounded, multimodal `ExecutionInput` records. */
 export async function formatHostedInputs(
   deps: Pick<HostedInputDeps, 'store' | 'resolveAttachments' | 'sourceLink' | 'repliedTo'>,
@@ -33,7 +49,7 @@ export async function formatHostedInputs(
   for (let i = 0; i < inputs.length; i++) {
     const item = inputs[i]!
     let text = item.kind === 'text' ? item.text : item.kind === 'note' ? `Orchestrator note: ${item.text}` : undefined
-    const images: string[] = []
+    const attachments: Array<{ kind: 'image' | 'file'; path: string }> = []
     const attachmentLines: string[] = []
     if (item.kind === 'trigger') {
       const trigger = deps.store.triggers.get(item.triggerId)
@@ -47,7 +63,7 @@ export async function formatHostedInputs(
           try {
             const attached = await deps.resolveAttachments(ticket, entry, entry.text, workDir, signal)
             for (const att of attached) {
-              if (att.kind === 'image') images.push(att.path)
+              attachments.push({ kind: att.kind, path: att.path })
               attachmentLines.push(`- [${att.kind}] ${att.name}: ${att.path}`)
             }
           } catch {
@@ -71,7 +87,7 @@ export async function formatHostedInputs(
       ...(item.kind === 'trigger' ? { triggerId: item.triggerId } : {}),
       content: [
         { kind: 'text', text: fullText },
-        ...images.map(path => ({ kind: 'image' as const, path })),
+        ...attachments,
       ],
     })
   }
@@ -158,20 +174,16 @@ export function buildPromptContextUpdate(
   deps: Pick<HostedInputDeps, 'prompts' | 'environment'>,
   ticket: Ticket,
   knownRevision: string | undefined,
+  remote = false,
 ): { revision: string; update: ExecutionTurn['contextUpdate'] } | undefined {
   const currentPrompt = deps.prompts.current()
   const revision = String(currentPrompt.revision)
   if (knownRevision === undefined || knownRevision === revision) return undefined
-  const promptBody = deps.prompts.compose(currentPrompt.config, 'worker', deps.environment(ticket))
+  const { promptBody, skills } = composeHostedContext(deps, ticket, currentPrompt, remote)
   const prompt: ExecutionBrief['prompt'] = {
     revision,
     digest: canonicalDigest(promptBody),
     content: [{ kind: 'text', text: promptBody }],
   }
-  const skills: ExecutionBrief['skills'] = deps.prompts.skills(currentPrompt.config).map(([name, content]) => ({
-    name,
-    revision,
-    content: [{ kind: 'text', text: content }],
-  }))
   return { revision, update: { prompt, skills } }
 }

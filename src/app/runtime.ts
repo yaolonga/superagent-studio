@@ -1,6 +1,6 @@
 /** Application composition root and lifecycle manager for dsh-superagent. */
-import { existsSync, readFileSync } from 'node:fs'
-import { basename, resolve } from 'node:path'
+import { stat, readFile } from 'node:fs/promises'
+import { basename } from 'node:path'
 import { Service, type Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
@@ -72,6 +72,13 @@ import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
 import { skillEnvTools } from './tools/skill-env.ts'
 import { answerFromSource } from './interaction/source-answer.ts'
+import { HubDiscoveryClient, type HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
+import { remoteConnectionFlags } from '../execution/remote/connection-config.ts'
+import { authorizeRuntimeExecutionGateway, withRuntimeRemoteAuthorization } from './remote-execution-authorization.ts'
+import { resolveRemoteInboundAttachment } from './remote-artifact-path.ts'
+import { ArtifactStore } from '../execution/remote/artifacts/store.ts'
+import { artifactError, publishArtifactSchema } from '../execution/remote/artifacts/protocol.ts'
+import { authorizeRuntimeRemoteExecution } from './remote-execution-authorization.ts'
 
 // Source plugins interact with dsh-superagent exclusively through the `SourceHost` service interface.
 declare module '@deepseek-ai/cordis' { interface Context { orchestrator: SourceHost } }
@@ -84,6 +91,7 @@ const now = (): string => new Date().toISOString()
  */
 export class Runtime extends Service implements SourceHost {
   readonly store: Store
+  readonly artifacts: ArtifactStore
   readonly setup: Setup
   readonly prompts: Prompts
   readonly effects: Effects
@@ -118,8 +126,11 @@ export class Runtime extends Service implements SourceHost {
   private readonly claudeStatus = new RuntimeStatusCache<ClaudeRuntimeStatus>(() =>
     discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
   readonly remoteRegistry: RemoteNodeRegistry
+  private remoteSync: Promise<void> = Promise.resolve()
   private remoteWsServer?: { server: RemoteWsServer; key: string }
   private remoteWsClient?: { key: string; stop: () => void }
+  private hubDiscovery?: HubDiscoveryClient
+  private hubDiscoveryKey?: string
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -132,6 +143,7 @@ export class Runtime extends Service implements SourceHost {
     try {
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report)
+      const artifacts = this.artifacts = new ArtifactStore(store.db, join(machine.stateDir, 'remote-artifacts'))
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
@@ -153,7 +165,7 @@ export class Runtime extends Service implements SourceHost {
       const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime }
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
-      const resources: ResourceHost = { store, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
+      const resources: ResourceHost = { store, artifacts, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
         promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize,
         dingtalkPageSize: () => dingtalkSettings(sources).readPageSize, sourceLink: link,
@@ -283,46 +295,101 @@ export class Runtime extends Service implements SourceHost {
       })
       const localGateway = new LocalExecutionGateway(agentHost)
       this.remoteRegistry = new RemoteNodeRegistry({
-        onControlCall: async (_nodeId, request) => {
-          const binding = hostedDriver.getBinding(request.ref.attemptId)
-          if (!binding) {
-            return {
-              callId: request.callId,
-              state: 'denied',
-              error: { code: 'BINDING_NOT_FOUND', message: `No active tool binding for attempt ${request.ref.attemptId}`, phase: 'tool', retryable: false },
+        ...(machine.profileId ? { owner: { controllerId: this.masterId, profileId: machine.profileId } } : {}),
+        onControlCall: async (nodeId, request, requestSignal) => {
+          return withRuntimeRemoteAuthorization({
+            controllerId: this.masterId,
+            nodeId,
+            profileId: machine.profileId,
+            attempt: store.execution.getAttempt(request.ref.attemptId),
+            ref: request.ref,
+            action: 'callback',
+          }, async () => {
+            const binding = hostedDriver.getBinding(request.ref.attemptId)
+            if (!binding) {
+              return {
+                callId: request.callId,
+                state: 'denied',
+                error: { code: 'BINDING_NOT_FOUND', message: `No active tool binding for attempt ${request.ref.attemptId}`, phase: 'tool', retryable: false },
+              }
             }
-          }
-          const controller = new AbortController()
-          const onAbort = () => controller.abort()
-          this.lifetime.addEventListener('abort', onAbort, { once: true })
-          try {
-            return await controlToolService.invoke(
-              { kind: 'agent-host', ref: request.ref, bindingId: binding.bindingId, deadline: request.deadline },
-              binding,
-              request,
-              controller.signal,
-            )
-          } finally {
-            this.lifetime.removeEventListener('abort', onAbort)
-          }
+            const controller = new AbortController()
+            const onAbort = () => controller.abort()
+            const onRequestAbort = () => controller.abort(requestSignal.reason)
+            this.lifetime.addEventListener('abort', onAbort, { once: true })
+            requestSignal.addEventListener('abort', onRequestAbort, { once: true })
+            if (this.lifetime.aborted) onAbort()
+            if (requestSignal.aborted) onRequestAbort()
+            try {
+              return await controlToolService.invoke(
+                { kind: 'agent-host', ref: request.ref, bindingId: binding.bindingId, deadline: request.deadline },
+                binding,
+                request,
+                controller.signal,
+              )
+            } finally {
+              this.lifetime.removeEventListener('abort', onAbort)
+              requestSignal.removeEventListener('abort', onRequestAbort)
+            }
+          }, decision => ({
+            callId: request.callId,
+            state: 'denied',
+            error: { code: decision.code, message: decision.message, phase: 'tool', retryable: false },
+          }))
         },
-        onArtifactFetch: async (_nodeId, params) => {
-          const ticket = store.tickets.get(params.ref.scope.ticketId)
-          const ticketWorkDir = ticket?.execution?.directory
-          const requested = resolve(params.path)
-          const allowedRoots = [
-            ...(ticketWorkDir ? [resolve(ticketWorkDir, '.dsh-attachments')] : []),
-            resolve(machine.stateDir),
-          ]
-          const isAllowed = allowedRoots.some(root => requested === root || requested.startsWith(`${root}/`) || requested.startsWith(`${root}\\`))
-          if (!isAllowed || !existsSync(requested)) {
-            throw new Error(`Artifact path is missing or outside allowed workspace roots: ${params.path}`)
+        artifactUploads: {
+          store: artifacts,
+          authorize: (nodeId, ref) => {
+            const decision = authorizeRuntimeRemoteExecution({ controllerId: this.masterId, nodeId,
+              profileId: machine.profileId, attempt: store.execution.getAttempt(ref.attemptId), ref, action: 'callback' })
+            if (!decision.allowed) throw artifactError(decision.code, decision.message)
+            const ticket = store.tickets.get(ref.scope.ticketId)
+            const run = store.execution.getRunByAssignment(ref.scope.assignmentId)
+            if (this.lifetime.aborted || run?.currentAttemptId !== ref.attemptId || !ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== ref.scope.assignmentId
+              || latestAssignment(ticket)?.state !== 'running' || !store.execution.isCurrentAttempt(ref)
+              || !executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf()) || !settingsPolicy(store.settings(), sources).revalidate(ticket.mandate)) {
+              throw artifactError('ATTEMPT_INVALID', 'Current execution and mandate must authorize artifact upload')
+            }
+          },
+        },
+        resolveArtifactDownload: (nodeId, params) => {
+          const { ref, path } = params
+          const decision = authorizeRuntimeRemoteExecution({ controllerId: this.masterId, nodeId,
+            profileId: machine.profileId, attempt: store.execution.getAttempt(ref.attemptId), ref, action: 'read' })
+          if (!decision.allowed) throw artifactError(decision.code, decision.message)
+          const ticket = store.tickets.get(ref.scope.ticketId)
+          if (this.lifetime.aborted || !ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== ref.scope.assignmentId
+            || !store.execution.isCurrentAttempt(ref) || !settingsPolicy(store.settings(), sources).revalidate(ticket.mandate)) {
+            throw artifactError('ATTEMPT_INVALID', 'Current execution and mandate must authorize artifact download')
           }
-          const contentBase64 = readFileSync(requested).toString('base64')
-          return { fileName: basename(requested), contentBase64 }
+          return resolveRemoteInboundAttachment(ticket.execution?.directory, path)
+        },
+        onArtifactFetch: async (nodeId, params) => {
+          return withRuntimeRemoteAuthorization({
+            controllerId: this.masterId,
+            nodeId,
+            profileId: machine.profileId,
+            attempt: store.execution.getAttempt(params.ref.attemptId),
+            ref: params.ref,
+            action: 'read',
+          }, async () => {
+            const ticket = store.tickets.get(params.ref.scope.ticketId)
+            const ticketWorkDir = ticket?.execution?.directory
+            const requested = resolveRemoteInboundAttachment(ticketWorkDir, params.path)
+            const file = await stat(requested)
+            if (file.size > 2 * 1024 * 1024) throw artifactError('ARTIFACT_TOO_LARGE', 'Upgrade the node for binary attachment download')
+            const contentBase64 = (await readFile(requested)).toString('base64')
+            return { fileName: basename(requested), contentBase64 }
+          }, decision => { throw new Error(`${decision.code}: ${decision.message}`) })
         },
       })
-      const gateway = new RoutedExecutionGateway(localGateway, this.remoteRegistry, store.execution)
+      const routedGateway = new RoutedExecutionGateway(localGateway, this.remoteRegistry, store.execution)
+      const gateway = authorizeRuntimeExecutionGateway({
+        gateway: routedGateway,
+        ledger: store.execution,
+        controllerId: this.masterId,
+        profileId: machine.profileId,
+      })
       hostedDriver = new HostedAgentDriver({
         context: ctx,
         get engine() { return runtime.engine },
@@ -330,6 +397,7 @@ export class Runtime extends Service implements SourceHost {
         effects,
         health: workerHealth,
         machine,
+        controllerId: this.masterId,
         get deployment() { return deploymentOf() },
         lifetime: this.lifetime,
         sessions,
@@ -337,12 +405,13 @@ export class Runtime extends Service implements SourceHost {
         slots,
         gateway,
         registry: agentRegistry,
-        toolNamesForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => s.name),
-        toolSchemasForTicket: ticket => controlToolService.toolsFor(ticket).schemas.map(s => ({
-          name: s.name,
-          description: s.description,
-          parameters: s.parameters as Record<string, never>,
-        })),
+        toolNamesForTicket: (ticket, remote) => controlToolService.toolsFor(ticket, remote).schemas.map(s => s.name),
+        toolSchemasForTicket: (ticket, remote) => [
+          ...controlToolService.toolsFor(ticket, remote).schemas.map(s => ({
+            name: s.name, description: s.description, parameters: s.parameters as Record<string, never>,
+          })),
+          ...(remote ? [publishArtifactSchema] : []),
+        ],
         resolveAttachments,
         closing: () => this.closing(),
         paused: () => this.paused(),
@@ -355,13 +424,14 @@ export class Runtime extends Service implements SourceHost {
         hosted: hostedDriver,
         settings: () => store.settings(),
         ledger: store.execution,
+        routeOfTicket: ticketId => store.tickets.get(ticketId)?.executionRoute,
         onRecover: () => agentHost.recoverCommands().then(() => undefined),
         onShutdown: () => agentHost.shutdown(),
       })
-      this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects,
+      this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, context: ctx, get deployment() { return setup.deployment }, effects,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
-      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, paused: () => this.paused() })
+      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, paused: () => this.paused() })
       const { assessor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
@@ -444,101 +514,127 @@ export class Runtime extends Service implements SourceHost {
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
   codexRuntime(refresh = false): Promise<CodexRuntimeStatus> { return this.codexStatus.get(refresh) }
   claudeRuntime(refresh = false): Promise<ClaudeRuntimeStatus> { return this.claudeStatus.get(refresh) }
-  private async syncRemoteWsServer(): Promise<void> {
+  private syncRemoteWsServer(): Promise<void> {
+    const operation = this.remoteSync.then(() => this.applyRemoteConnections())
+    this.remoteSync = operation.catch(error => {
+      this.ctx.logger.warn('remote connections failed to synchronize: %s', String(error))
+    })
+    return operation
+  }
+
+  private async applyRemoteConnections(): Promise<void> {
+    if (this.closingFlag) return
     const cfg = this.store.settings().executor.remoteServer
     const envPort = Number(process.env.REMOTE_WS_PORT ?? process.env.DSH_SUPERAGENT_REMOTE_WS_PORT)
-    const enabled = cfg?.enabled ?? (Number.isInteger(envPort) && envPort > 0)
+    const legacyEnabled = cfg?.enabled ?? (Number.isInteger(envPort) && envPort > 0)
     const mode = cfg?.mode ?? 'server'
     const host = cfg?.host || process.env.REMOTE_WS_HOST || process.env.DSH_SUPERAGENT_REMOTE_WS_HOST || '127.0.0.1'
     const port = cfg?.port ?? envPort
     const rawTokens = cfg?.tokens ?? (process.env.REMOTE_WS_TOKENS ?? process.env.DSH_SUPERAGENT_REMOTE_TOKENS ?? '')
-      .split(/[\s,]+/).map(t => t.trim()).filter(Boolean)
+      .split(/[\s,]+/).map(token => token.trim()).filter(Boolean)
+    const nodeCredentials = cfg?.nodeCredentials ?? []
     const endpointUrl = cfg?.endpointUrl?.trim() ?? ''
     const clientToken = cfg?.clientToken?.trim() ?? ''
+    const hub = cfg?.hub
+    const connectionFlags = remoteConnectionFlags({ ...cfg, enabled: legacyEnabled, mode })
+    const listenEnabled = connectionFlags.server
+    const directEnabled = connectionFlags.client
+    const hubEnabled = connectionFlags.hub
+    const serverKey = listenEnabled && Number.isInteger(port) && port > 0
+      ? JSON.stringify({ host, port, rawTokens, nodeCredentials }) : ''
+    const clientKey = directEnabled && endpointUrl ? JSON.stringify({ endpointUrl, clientToken }) : ''
+    const hubKey = hubEnabled && hub?.endpointUrl && hub.token ? JSON.stringify({ endpointUrl: hub.endpointUrl, token: hub.token }) : ''
 
-    const desiredKey = !enabled || this.closingFlag
-      ? ''
-      : mode === 'client'
-        ? (endpointUrl ? JSON.stringify({ mode, endpointUrl, clientToken }) : '')
-        : (Number.isInteger(port) && port > 0 ? JSON.stringify({ mode, host, port, rawTokens }) : '')
+    if (this.closingFlag) return
 
-    if (mode === 'server' && this.remoteWsServer?.key === desiredKey && desiredKey) return
-    if (mode === 'client' && this.remoteWsClient?.key === desiredKey && desiredKey) return
-
-    if (this.remoteWsServer) {
-      const prev = this.remoteWsServer.server
+    if (this.remoteWsServer?.key !== serverKey) {
+      const previous = this.remoteWsServer
       this.remoteWsServer = undefined
-      await prev.stop().catch(() => {})
-      this.remoteRegistry.clear()
+      if (previous) await previous.server.stop().catch(() => {})
+      if (serverKey && !this.closingFlag) {
+        const server = new RemoteWsServer({ host, port, ...(rawTokens.length ? { authTokens: rawTokens } : {}),
+          ...(nodeCredentials.length ? { nodeCredentials } : {}), registry: this.remoteRegistry })
+        this.remoteWsServer = { server, key: serverKey }
+        await server.start().catch(error => {
+          this.ctx.logger.warn('remote ws server failed to start: %s', String(error))
+          if (this.remoteWsServer?.server === server) this.remoteWsServer = undefined
+        })
+      }
     }
-    if (this.remoteWsClient) {
-      this.remoteWsClient.stop()
-      this.remoteWsClient = undefined
-      this.remoteRegistry.clear()
-    }
-    if (!desiredKey || this.closingFlag) return
 
-    if (mode === 'client') {
-      let stopped = false
-      let timer: ReturnType<typeof setTimeout> | undefined
-      let activeTransport: Awaited<ReturnType<typeof connectWebSocketTransport>> | undefined
-      const delays = [1000, 2000, 5000, 10_000, 30_000]
-      const connectLoop = (attempt = 0) => {
-        if (stopped || this.closingFlag) return
-        void (async () => {
-          try {
-            const transport = await connectWebSocketTransport(endpointUrl, clientToken || undefined)
-            if (stopped || this.closingFlag) {
-              transport.close(1000, 'Stopping')
-              return
+    if (this.remoteWsClient?.key !== clientKey) {
+      this.remoteWsClient?.stop()
+      this.remoteWsClient = undefined
+      if (clientKey && !this.closingFlag) {
+        let stopped = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        let activeTransport: Awaited<ReturnType<typeof connectWebSocketTransport>> | undefined
+        const delays = [1000, 2000, 5000, 10_000, 30_000]
+        const schedule = (attempt: number) => {
+          const delay = delays[Math.min(attempt, delays.length - 1)]!
+          timer = setTimeout(() => connectLoop(attempt), delay)
+        }
+        const connectLoop = (attempt = 0) => {
+          if (stopped || this.closingFlag) return
+          void (async () => {
+            try {
+              const transport = await connectWebSocketTransport(endpointUrl, clientToken || undefined)
+              if (stopped || this.closingFlag) return transport.close(1000, 'Stopping')
+              activeTransport = transport
+              transport.onClose(() => {
+                if (activeTransport === transport) activeTransport = undefined
+                if (!stopped && !this.closingFlag) schedule(0)
+              })
+              try { this.remoteRegistry.bindTransport(transport) } catch {
+                transport.close(1011, 'Node binding failed')
+              }
+            } catch {
+              if (!stopped && !this.closingFlag) schedule(attempt + 1)
             }
-            activeTransport = transport
-            this.remoteRegistry.bindTransport(transport)
-            transport.onClose(() => {
-              if (activeTransport === transport) activeTransport = undefined
-              if (!stopped && !this.closingFlag) schedule(0)
-            })
-          } catch {
-            if (!stopped && !this.closingFlag) schedule(attempt + 1)
-          }
-        })()
-      }
-      const schedule = (attempt: number) => {
-        const delay = delays[Math.min(attempt, delays.length - 1)]!
-        timer = setTimeout(() => connectLoop(attempt), delay)
-      }
-      this.remoteWsClient = {
-        key: desiredKey,
-        stop: () => {
+          })()
+        }
+        this.remoteWsClient = { key: clientKey, stop: () => {
           stopped = true
           if (timer) clearTimeout(timer)
           activeTransport?.close(1000, 'Config changed')
-        },
+        } }
+        connectLoop(0)
       }
-      connectLoop(0)
-      return
     }
 
-    const wsServer = new RemoteWsServer({
-      host,
-      port,
-      ...(rawTokens.length ? { authTokens: rawTokens } : {}),
-      registry: this.remoteRegistry,
-    })
-    this.remoteWsServer = { server: wsServer, key: desiredKey }
-    await wsServer.start().catch(error => {
-      this.ctx.logger.warn('remote ws server failed to start: %s', String(error))
-      if (this.remoteWsServer?.server === wsServer) this.remoteWsServer = undefined
-    })
+    if (this.closingFlag) return
+    if (this.hubDiscovery && this.hubDiscoveryKey !== hubKey) {
+      this.hubDiscovery.stop()
+      this.hubDiscovery = undefined
+      this.hubDiscoveryKey = undefined
+    }
+    if (!this.hubDiscovery && hubKey && hub) {
+      const discovery = new HubDiscoveryClient({ endpointUrl: hub.endpointUrl, token: hub.token, registry: this.remoteRegistry })
+      this.hubDiscovery = discovery
+      this.hubDiscoveryKey = hubKey
+      discovery.start()
+    }
+  }
+
+  private async stopRemoteConnections(): Promise<void> {
+    // An in-flight listener start must finish before closing it. Queued config
+    // changes observe closingFlag and cannot create new connection paths.
+    await this.remoteSync
+    const server = this.remoteWsServer?.server
+    this.remoteWsServer = undefined
+    this.remoteWsClient?.stop()
+    this.remoteWsClient = undefined
+    this.hubDiscovery?.stop()
+    this.hubDiscovery = undefined
+    this.hubDiscoveryKey = undefined
+    try { await server?.stop() } catch (error) {
+      this.ctx.logger.warn('remote ws server failed to stop: %s', String(error))
+    } finally { this.remoteRegistry.clear() }
   }
 
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
-    this.disposers.push(() => {
-      void this.remoteWsServer?.server.stop()
-      this.remoteWsClient?.stop()
-    })
     void this.syncRemoteWsServer()
     void this.codexRuntime(true).catch(() => {})
     void this.claudeRuntime(true).catch(() => {})
@@ -552,27 +648,30 @@ export class Runtime extends Service implements SourceHost {
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
-    const recovery = this.executor.recover().finally(() => {
+    const recovery = this.executor.recover().then(async () => {
+      if (!this.closing()) await this.executor.resume()
+    }).finally(() => {
       if (this.recovering === recovery) this.recovering = undefined
     })
     this.recovering = recovery
     await recovery
     if (this.closing()) return
-    this.executor.resume()
     this.passes.start()
     this.effects.start()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
   }
   private httpHost(): HttpHost {
     const runtime = this
-    const { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
-    return { store, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
+    const { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
+    return { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
+      retryArtifact: (ticketId, receiptId) => this.outbox.retryArtifact(ticketId, receiptId),
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
       checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog(),
       codexRuntime: refresh => runtime.codexRuntime(refresh), claudeRuntime: refresh => runtime.claudeRuntime(refresh),
-      remoteNodes: refresh => refresh ? runtime.remoteRegistry.refreshAllNodes() : runtime.remoteRegistry.listNodes() }
+      remoteNodes: refresh => refresh ? runtime.remoteRegistry.refreshAllNodes() : runtime.remoteRegistry.listNodes(),
+      hubNodes: (): HubNodeInventoryItem[] => runtime.hubDiscovery?.listInventory() ?? [] }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }
@@ -590,6 +689,7 @@ export class Runtime extends Service implements SourceHost {
       for (const dispose of this.disposers.reverse()) dispose()
       await this.ctx.sessionPersistence.flush()
     } finally {
+      await this.stopRemoteConnections()
       // Close the database before releasing the directory lock so another process cannot open the database mid-write; a compromised lock may already be released.
       this.setup.restore()
       try { this.store.close() } finally {

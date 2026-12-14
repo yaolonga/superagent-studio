@@ -20,6 +20,8 @@ import type { Sessions } from './sessions.ts'
 import type { Settings } from './settings.ts'
 import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
+import { listReportArtifacts } from './report-artifacts.ts'
+import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
 import type { TextCache } from './cache.ts'
 
 /** Resource descriptors exposed via orchestrator_read, marking which resources worker sessions may also read for their own ticket. */
@@ -35,6 +37,7 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'ticket/<id>/assignment', holds: 'its assignment text', executor: true },
   { name: 'ticket/<id>/assignments', holds: 'its assignments, newest first, with the start of each report', executor: true },
   { name: 'ticket/<id>/inputs', holds: 'its inputs, newest first', executor: true },
+  { name: 'ticket/<id>/artifacts', holds: 'metadata of artifacts attached to the latest report' },
   { name: 'ticket/<id>/result', holds: 'its latest report', executor: true },
   { name: 'ticket/<id>/report/<id>', holds: 'the report of one of its assignments', executor: true },
   { name: 'ticket/<id>/transcript', holds: 'its Executor Session\'s messages, newest first', executor: true },
@@ -72,6 +75,7 @@ export interface ResourceHost {
   feishuPageSize(): number
   dingtalkPageSize?(): number
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
+  readonly artifacts?: ArtifactStore
   readonly execution?: LegacyExecutionResourcePort
 }
 export interface MainResourceHost extends ResourceHost {
@@ -277,6 +281,10 @@ const ROUTES: readonly Route[] = [
         : newestPage(ticket.inputs, read.offset, size, input => inputLine(ticket, input, !!ticketId), resource)
       return { items, next_offset: next_offset ?? null }
     }
+    if (section === 'artifacts' && part === undefined) {
+      main(read)
+      return { report_version: latestReport(ticket)?.version, items: listReportArtifacts(host.artifacts, ticket) }
+    }
     let body: string
     if (section === 'input' && part) {
       // Render the input on demand with its resolved source link, matching either its short key or full input ID.
@@ -300,7 +308,12 @@ const ROUTES: readonly Route[] = [
       body = report.summary
     } else if (part !== undefined) throw new Error('Unknown context resource')
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
-    else if (section === 'result') body = latestReport(ticket)?.summary ?? ''
+    else if (section === 'result') {
+      const report = latestReport(ticket)
+      const page = text(read, report?.summary ?? '')
+      return report?.version ? { ...page, report_version: report.version, ...(report.answerTo ? { answer_to: report.answerTo } : {}),
+        artifact_ids: report.artifactIds ?? [], commit_sha: report.commitSha } : page
+    }
     else if (section === 'transcript') {
       if (!host.execution) throw new Error('Execution transcript reader is unavailable')
       body = await host.execution.readTranscriptIndex(

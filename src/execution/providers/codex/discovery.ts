@@ -66,8 +66,27 @@ export function resolveCodexCandidates(options: {
 }
 
 export function detectCodexAuth(codexHome: string): CodexRuntimeStatus['authentication'] {
+  const hasConfiguredToken = (content: string): boolean => {
+    for (const rawLine of content.split(/\r?\n/)) {
+      const stripped = rawLine.trim()
+      if (!stripped || stripped.startsWith('#')) continue
+      const match = /^experimental_bearer_token\s*=\s*(.+)$/.exec(stripped)
+      if (!match) continue
+      const value = unquoteTomlString(match[1]!.replace(/\s+#.*$/, '').trim())
+      if (value) return true
+    }
+    return false
+  }
+
   try {
-    return existsSync(join(codexHome, 'auth.json')) ? 'known-valid' : 'required'
+    if (existsSync(join(codexHome, 'auth.json'))) return 'known-valid'
+    try {
+      const configPath = join(codexHome, 'config.toml')
+      if (existsSync(configPath) && hasConfiguredToken(readFileSync(configPath, 'utf8'))) {
+        return 'known-valid'
+      }
+    } catch { /* Ignore unreadable config.toml */ }
+    return 'required'
   } catch {
     return 'unknown'
   }

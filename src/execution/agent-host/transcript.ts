@@ -147,7 +147,7 @@ export function projectHostedTranscript(
       }
     } else if (payload.kind === 'result.candidate') {
       const text = payload.content.map(c =>
-        c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`,
+        c.kind === 'text' ? c.text : c.kind === 'resource' ? `[resource:${c.uri}]` : `[${c.kind}:${c.path}]`,
       ).join('\n').trim()
       const lastAssistant = [...entries].reverse().find(e => e.role === 'assistant' && e.kind === 'message' && (!e.turnId || e.turnId === payload.turnId))
       if (text && lastAssistant?.text.trim() !== text) {

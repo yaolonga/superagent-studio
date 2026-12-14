@@ -1044,8 +1044,8 @@ describe('replies', () => {
     expect(h.engine.reply({ purpose: 'attention', ticketId, question: 'Which color?', text: 'Which color?' }).id).toBe(key('attention-reply', attention.id))
     // A question goes where the message that raised it was written.
     expect(h.outbox.at(-1)!.channel).toEqual(asked.channel)
-    h.engine.report(ticketId, { state: 'ready', summary: 'Done' })
-    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done' })).toMatchObject({ status: 'pending' })
+    const reportVersion = h.engine.report(ticketId, { state: 'ready', summary: 'Done' }).assignments.at(-1)!.report!.version
+    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done', reportVersion })).toMatchObject({ status: 'pending' })
     expect(h.outbox.at(-1)!.channel).toEqual(trigger('1').channel)
   })
 })
@@ -1283,10 +1283,10 @@ describe('gaps', () => {
     expect(h.engine.reply({ purpose: 'answer', triggerId: '2', text: 'It reads the config.' })).toMatchObject({ reused: false })
     expect(() => h.engine.reply({ purpose: 'answer', triggerId: '2', text: 'Something else.' })).toThrow(new UserError('noAnswer'))
     expect(() => h.engine.reply({ purpose: 'result', ticketId, text: 'Done' })).toThrow(new UserError('notReady'))
-    h.engine.report(ticketId, { state: 'ready', summary: 'Done' })
+    const reportVersion = h.engine.report(ticketId, { state: 'ready', summary: 'Done' }).assignments.at(-1)!.report!.version
     const sent = h.outbox.length
-    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done' })).toMatchObject({ reused: false })
-    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done' })).toMatchObject({ reused: true })
+    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done', reportVersion })).toMatchObject({ reused: false })
+    expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done', reportVersion })).toMatchObject({ reused: true })
     expect(h.outbox).toHaveLength(sent + 1)
     // A ticket whose PR closed unmerged, or that a person stopped, has no result to send.
     const closed = accepted(h, '5', 't5').ticketId!

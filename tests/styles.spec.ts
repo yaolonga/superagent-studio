@@ -4,7 +4,9 @@ import { expect, it } from 'vitest'
 
 const dir = join(process.cwd(), 'src/client')
 const css = readFileSync(join(dir, 'client.css'), 'utf8')
-const code = readdirSync(dir).filter(name => /\.tsx?$/.test(name)).map(name => readFileSync(join(dir, name), 'utf8')).join('\n')
+const code = readdirSync(dir, { recursive: true, withFileTypes: true })
+  .filter(entry => entry.isFile() && /\.tsx?$/.test(entry.name))
+  .map(entry => readFileSync(join(entry.parentPath, entry.name), 'utf8')).join('\n')
 
 it('styles only classes a component uses', () => {
   // Template literals like `dt-btn-${variant}` match any class with that prefix.

@@ -47,7 +47,12 @@ describe('configuration schema', () => {
     expect({ ...read, promptMaxChars: read.promptMaxChars.get(), admissionContextMaxPages: read.admissionContextMaxPages.get(),
       admissionContextTimeoutMs: read.admissionContextTimeoutMs.get() })
       .toEqual({ stateDir: join(dir, 'state'), promptMaxChars: 100000, admissionContextMaxPages: 10, admissionContextTimeoutMs: 15000,
-        skillEnvFile: join(dir, 'state', 'credentials', 'skill-env.json') })
+        profileId: '', skillEnvFile: join(dir, 'state', 'credentials', 'skill-env.json') })
+    expect(machineOf(Config(minimal({ profileId: 'manager-profile_01' }))).profileId).toBe('manager-profile_01')
+    expect(machineOf(Config(minimal({ profileId: 'default' }))).profileId).toBe('default')
+    expect(() => Config(minimal({ profileId: ' profile-id' }))).toThrow()
+    expect(() => Config(minimal({ profileId: 'profile-id ' }))).toThrow()
+    expect(() => Config(minimal({ profileId: '   ' }))).toThrow()
     expect(() => Config(minimal({ stateDir: 'relative/dir' }))).toThrow()
     expect(() => Config(minimal({ stateDir: '~/dir' }))).toThrow()
     expect(machineOf(Config(minimal({ skillEnvFile: '/etc/skill-env.json' }))).skillEnvFile).toBe('/etc/skill-env.json')

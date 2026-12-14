@@ -1,6 +1,6 @@
-# 011 · 远程执行器 WebSocket 通信协议（Draft）
+# 011 · 远程执行器 WebSocket 通信协议
 
-本文档定义控制面（`dsh-superagent` / `RemoteExecutionGateway`）与远端执行宿主（`RemoteAgentHost`）之间的 WebSocket 通信协议（`protocolVersion: 1`）。
+控制面 `dsh-superagent` 与远端执行宿主 AgentHost 使用执行协议 **v1**。两端也可以连接 Manager，通过 **Hub v2** 注册和配对。两套版本分别协商，Hub 建好通道后仍传输 `node.hello` 和 `gateway.*` 等 v1 业务消息。
 
 协议在语义上完全对齐 [src/execution/contracts/hosted.ts](../src/execution/contracts/hosted.ts) 中已定义的 `ExecutionGateway`、`ExecutionCommand`、`ExecutionEvent`、`RecoveryObservation` 与 `ControlRequest` 契约，目标是让 `HostedAgentDriver` 无需感知执行器位于本机还是远端节点。
 
@@ -19,34 +19,62 @@
                                                 └──────────────────────────────────┘
 ```
 
-### 核心设计原则
-1. **契约同构**：所有命令、事件、对账结果与工具控制请求直接复用 `hosted.ts` 数据模型，不引入第二套状态机。
-2. **双工单连接**：同一条 WebSocket 连接同时承载控制面下行命令（RPC）、远端上行事件推送（Push）以及远端向控制面发起的工具/审批回调（反向 RPC）。
-3. **凭据不离控制面**：IM Bot Token、Gitea/GitHub 高权限凭据及 `ControlToolService` 鉴权策略始终保留在控制面节点。
-4. **保守并发安全**：任何断连、重启或超时导致状态不可确认时，均保持 `ownedWork: 'unknown'`，禁止在同一工作区并发启动第二个写入者。
-5. **推拉结合，断点续传**：正常在线时由远端主动推送事件以保证低延迟；重连或出现序号空洞时通过 `readEvents(afterSeq)` 游标补拉，保证事件不丢、不重、有序。
+控制面保留工单、授权、线程订阅、审查和外部交付。执行端在本机准备工作区、调用智能体、记录执行事件并上传产物。命令、工具回调和产物共用双向业务通道。控制面用 `gateway.readEvents` 按游标读取事件。远端进程结束仍须经过原工单的验收流程。
+
+每次运行以完整 `AttemptRef` 定位。`scope` 包含 `controllerId`、`profileId`、`nodeId`、`ticketId` 和 `assignmentId`，另有 `runId`、`attemptId`、`attemptNumber` 和 `fence`。通道标识与智能体原生会话 ID 均不能替代这些字段。断线后继续使用原归属核对任务，保留工作区保护直到确认旧写入者停止。
 
 ---
 
 ## 2. 连接建立、方向与安全认证
 
-### 2.1 连接拓扑（一期优先模式 B，模式 A 后续扩展）
-协议帧本身不绑定建连方向，按已确认的一期落地策略：
-- **模式 B（一期主推：反向注册 / `dsh-superagent` 为 WS Server）**：
-  - `dsh-superagent` 控制面作为 WebSocket 服务端，暴露注册端点（如 `wss://<control-plane>/ws/nodes`），维护**在线节点注册表与服务发现**。
-  - 远端执行机器上的客户端（`RemoteAgentHost`）主动发起连接并通过 `node.hello` 注册 `nodeId`、节点能力与可用执行器，控制面即可在节点发现列表中动态感知上线/下线并向其派发任务。
-  - 该模式天然穿透 NAT / 办公内网 / WSL，远端执行机器无需暴露公网或内网监听端口。
-  - **多 Server 与多 Profile 兼容**：`RemoteAgentHost` 客户端支持配置多个服务端连接（`servers: [...]`），同时兼容直连单个 `dsh-superagent` Profile 或接入 `manager` / 共享 Node Hub 的统一端口；当同一台远端主机服务多个 Profile 时，本地工作区与 SQLite 账本按 `ref.scope.profileId`（及连接来源）分目录隔离。
-- **模式 A（后续扩展：正向直连）**：控制面作为 WS Client 主动拨号连接远端 WS Server，留待后续版本按同一帧协议接入。
+### 2.1 三种接入方式
 
-> 建连并完成握手后，逻辑角色严格分为 **Control（控制面，即服务端）** 与 **Host（远端执行端，即客户端）**。
+| 拓扑 | SuperAgent 的 `executor.remoteServer` | AgentHost 配置 | 网络方向 |
+| --- | --- | --- | --- |
+| SuperAgent 监听 | `serverEnabled: true`，设置 `host`、`port`、`tokens` 或 `nodeCredentials` | `servers[]` 中设置 `url`、`token` | AgentHost → SuperAgent `/ws/nodes` |
+| AgentHost 监听 | `clientEnabled: true`，设置 `endpointUrl`、`clientToken` | `listen` 中设置 `host`、`port`、`token` | SuperAgent → AgentHost `/ws/nodes` |
+| Manager Hub | `hub.enabled: true`，设置 `hub.endpointUrl` 和 SuperAgent 令牌 | `hub.endpointUrl` 和执行器令牌 | 两端分别主动连接 Manager |
 
-### 2.2 传输安全与鉴权
-1. **传输加密**：生产环境强制使用 `wss://`（TLS 1.2+），或运行在可信 SSH 隧道 / WireGuard 专网内。
-2. **身份认证**：
-   - 建连 HTTP Upgrade 请求头携带 `Authorization: Bearer <node-shared-token>`（或双向 TLS 客户端证书）。
-   - 未通过认证的连接直接返回 HTTP `401 Unauthorized` 拒绝升级。
-3. **节点绑定**：控制面配置中为每个节点绑定唯一的 `nodeId` 与允许运行的 `providerId` 列表；握手阶段校验 `hello.nodeId` 与 Token 归属一致，否则以关闭码 `4003` 断开。
+三种接入开关可并存，业务握手始终由 AgentHost 发起。使用新配置时显式给出 `serverEnabled` 和 `clientEnabled`。如果两个字段均省略，插件按旧的 `enabled`、`mode` 和 `hub.enabled` 决定一种接入方式，旧配置启用 Hub 还需要 `enabled: true`。同一节点已有可用直连时，插件跳过该节点的 Hub 附着。多 Profile 共享一个 AgentHost 建议通过 Hub 实现。直连的每个配置端点只绑定一个归属。
+
+Manager 的「服务器」保存监听地址和端口后，使用页面的「复制启动命令」重启整个 Manager。地址和端口分别按命令行 `--host` / `--port`、环境变量 `HOST` / `PORT`、`config/server.json`、默认 `127.0.0.1:3090` 的顺序生效。端口范围 `1024–65535`。`0.0.0.0` 和 `::` 用于监听，客户端从 Manager 提供的网卡地址中选可达的 IP。`0.0.0.0` 只列 IPv4。跨主机时注意本机和 WSL 的回环地址可能指向不同环境。
+
+### 2.2 凭据与地址
+
+直连服务端和 Manager 接受 Upgrade 的 `Authorization: Bearer <token>` 或 `bearer.<token>` 子协议。内置 WebSocket 客户端发送 `dsh-agent-v1` 和可选的 `bearer.<token>`。凭据不匹配时拒绝升级，返回 HTTP 401。SuperAgent 在回环地址外监听需要配置 Token。若存在 `nodeCredentials`，仅接受其中的凭据，`node.hello` 的 `nodeId` 也必须匹配该凭据绑定的节点。
+
+Hub 分别发放 `executor` 和 `superagent` 两种角色的 Token，独立于 Manager 面板登录。Token 需全局唯一，长度 16–512 个字符，字符须符合 WebSocket 子协议要求。建议随机生成，避免空格、`/` 和 `=`。HTTP 发现请求使用 SuperAgent 角色的 Bearer Token。使用 `ws://` 或 `wss://` 地址，TLS 反向代理应转发根路径 `/ws/execution-hub/` 和 `/api/execution-hub/`，并保留 Upgrade 和子协议头。
+
+### 2.3 Hub v2 注册和通道建立
+
+```mermaid
+sequenceDiagram
+    participant C as SuperAgent
+    participant H as Manager Hub
+    participant A as AgentHost
+    A->>H: /node · hub.register(version=2, nodeId, nodeIncarnation, providers)
+    H-->>A: version=2
+    C->>H: GET /api/execution-hub/nodes
+    H-->>C: nodeConnected, relayVersion=2
+    C->>H: /controller?nodeId=… · hub.ready(version=2)
+    H->>A: hub.attach(channelId, clientId)
+    A->>H: /channel?nodeId=…&channelId=…
+    A->>C: 转发 node.hello(protocolVersion=1)
+    C-->>A: accepted, owner, controlPlaneIncarnation
+    A->>C: 持久化归属后转发 hub.bound
+```
+
+图中三个 WebSocket 路径均以 `/ws/execution-hub` 开头。注册连接 `/node` 负责发现、保活和 `node.lifecycle`。同一凭据重新注册同一节点时旧注册和所属业务通道会断开。其他凭据无法抢占在线同名节点。插件默认每 5 秒发现一次，只有 `relayVersion: 2` 的在线节点才尝试附着。
+
+Manager 为每条 `/controller` 连接分配独立 `channelId`，通过注册连接下发 `hub.attach`。其中 `clientId` 来自已认证的 SuperAgent 客户端。AgentHost 使用同一执行器凭据另建 `/channel`，与该控制面配对。节点离线时升级请求返回 404，通道不匹配或重复配对时返回 409。每个 Profile 可使用同一 SuperAgent 客户端建立独立通道。关闭一个通道不影响其他 Profile。
+
+`nodeConnected` 只表示执行器已向 Manager 注册。`controllerConnected` 可由其他 Profile 的连接产生。插件先保留候选节点，收到 `hub.bound` 并核对 `nodeId`、`nodeIncarnation` 和 `controlPlaneIncarnation` 后，才将节点加入可派发的 Registry 并显示 `connected-here`。还需检查具体 Provider 探测结果和工单路由。
+
+### 2.4 归属、换址和迁移
+
+控制面以持久化的主会话 ID 作为 `controllerId`，`profileId` 取自部署的 `machine.profileId`。Hub 握手和远程派发需要非空的稳定身份。AgentHost 在 `agent-host.sqlite` 中将该二元组固定到一条路由。Hub 路由还包含 Hub 地址和 SuperAgent 客户端 UUID。旧通道和其他归属无法读取或接管当前 Attempt。回调和附件按账本中的归属查找对应连接，离线时不会改投另一个 Profile。
+
+同一客户端 UUID 和归属仅更换 Hub 地址或端口，更新两端地址后重连即可。只记录原始 Hub URL 的旧版绑定可先在原地址完成升级。变更客户端 UUID 或切换直连与 Hub 时，先让该归属的任务结束，停掉执行机上的 AgentHost，保留节点 ID 和状态目录并保存目标配置。使用本机 `routes` 核对旧 `routeId`，再运行 `rebind --from <routeId> --to hub --client <SuperAgent客户端UUID>`，或选择 `--to server:1`、`--to listen`。命令拒绝状态目录占用、旧记录变化、目标冲突和未确认任务。完整操作步骤见 `docs/agent-host.md`。
 
 ---
 
@@ -54,7 +82,7 @@
 
 所有 WebSocket 文本帧均为遵循 **JSON-RPC 2.0** 规范的 UTF-8 JSON（与 MCP Bridge 保持同一协议格式），最大单帧限制默认 `4 MiB`（超限由发送方按分页/分块拆包，否则接收方以 `4009 Message Too Big` 断开）。
 
-协议包含三类标准 JSON-RPC 2.0 消息：
+协议包含请求、响应和通知三类消息。
 
 ### 3.1 请求（Request）
 ```json
@@ -65,12 +93,12 @@
   "params": { }
 }
 ```
-- `id`：调用方生成的唯一请求 ID（字符串或整数），用于关联响应。
-- `method`：RPC 方法名，见第 5、6 节。
-- **调用超时**：由发送方在本地维护（如默认 `30000 ms`，或依据 `ControlRequest.deadline` 计算）；超时后本地返回 `REQUEST_TIMEOUT`（可重试或按未知处理）。
+
+调用方生成唯一的 `id`，用于关联响应。`method` 标识 RPC 方法，见第 5、6 节。默认请求超时为 30 秒，超时后本地返回 `REQUEST_TIMEOUT`。按第 4.2 节处理执行状态。
 
 ### 3.2 响应（Response）
-成功时：
+成功响应通过 `result` 返回结果。
+
 ```json
 {
   "jsonrpc": "2.0",
@@ -78,7 +106,9 @@
   "result": { }
 }
 ```
-失败时：
+
+失败响应通过 `error` 返回错误详情。
+
 ```json
 {
   "jsonrpc": "2.0",
@@ -106,18 +136,20 @@
   "params": { }
 }
 ```
-- 不含 `id` 字段，接收方**不回发 Response**；用于事件流实时推送、节点状态变更通知以及应用层心跳。
+
+通知不含 `id` 字段，接收方不回复。应用层心跳和可选的批量事件通知使用这种消息。
 
 ---
 
 ## 4. 握手、能力协商与心跳保活
 
-### 4.1 握手与节点注册发现（`node.hello`）
-WebSocket 建连后的**第一条业务请求**必须是 `node.hello`（未完成握手前不处理任何业务方法，否则返回 `HANDSHAKE_REQUIRED`）：
-- **方向**：执行端客户端连上后立即主动发送 JSON-RPC Request（`method: "node.hello"`），控制面服务端校验并登记到节点注册表后在 `result` 中返回握手确认。
-- **动态服务发现**：支持两种注册方式——（1）管理员在控制面预配 `nodeId` + Token 后接入；（2）使用全局/项目级注册 Token 接入时，控制面根据 `node.hello` 携带的 `nodeId` 与 `providers` 清单自动完成节点注册与状态上线；节点断线后自动转为 `offline`（保留历史与运行中 Attempt 索引，待重连后恢复）。
+### 4.1 业务握手 `node.hello`
 
-Host 发送 `node.hello` 参数：
+直连建立或 Hub 数据通道配对后，AgentHost 发起 `node.hello`。控制面核对节点身份、协议版本和连接凭据。业务握手可以携带执行器快照和可选的文件传输能力。
+
+两个直连方向都由新版 AgentHost 声明 `directBindingVersion: 1`。执行机保存控制面与 Profile 归属并准备好回调通道后，在原连接上发送 `node.bound`。控制面核对 `nodeId`、`nodeIncarnation`、`controlPlaneIncarnation` 后才发布在线状态并允许派单。25 秒内没有完成握手的连接将关闭。旧节点未声明该能力时仍按 `node.hello` 登记，建议两端同步升级。Hub 通道继续使用第 2.3 节的 `hub.bound`。
+
+以下为 `node.hello` 参数示例。`activeAttempts` 为空不代表工作区无人使用。
 ```json
 {
   "protocolVersion": 1,
@@ -127,7 +159,10 @@ Host 发送 `node.hello` 参数：
   "hostname": "dev-wsl-01",
   "platform": "linux",
   "arch": "x64",
-  "agentHostVersion": "0.1.0",
+  "agentHostVersion": "0.2.0",
+  "directBindingVersion": 1,
+  "artifactUploadVersion": 1,
+  "artifactDownloadVersion": 1,
   "providers": [
     {
       "providerId": "codex",
@@ -141,22 +176,18 @@ Host 发送 `node.hello` 参数：
       }
     }
   ],
-  "activeAttempts": [
-    {
-      "ref": { "scope": { "profileId": "default", "ticketId": "t1", "assignmentId": "a1" }, "runId": "r1", "attemptId": "att-1", "attemptNumber": 1, "fence": 1 },
-      "state": "running",
-      "lastEventSeq": 42,
-      "ownedWork": "active"
-    }
-  ]
+  "activeAttempts": []
 }
 ```
 
-Control 校验版本兼容与 `nodeId` 后返回：
+以下应答包含稳定的归属和本次控制面进程标识。
 ```json
 {
   "accepted": true,
   "negotiatedVersion": 1,
+  "owner": { "controllerId": "orchestrator-a", "profileId": "team-a" },
+  "artifactUploadVersion": 1,
+  "artifactDownloadVersion": 1,
   "controlPlaneIncarnation": "cp-4d91a0",
   "serverTime": "2026-12-10T07:00:00.120Z",
   "heartbeatIntervalMs": 15000,
@@ -165,128 +196,151 @@ Control 校验版本兼容与 `nodeId` 后返回：
 ```
 若版本不兼容，返回 `{ "accepted": false, "error": { "code": "PROTOCOL_INCOMPATIBLE", ... } }` 并关闭连接（关闭码 `4002`）。
 
-### 4.2 `nodeIncarnation` 与重连对账触发
-- `RemoteAgentHost` 每次进程重启必须生成全新的 `nodeIncarnation`。
-- 控制面记录每个 `nodeId` 最近一次观察到的 `nodeIncarnation`：
-  - 若**连接闪断重连且 `nodeIncarnation` 未变**：远端进程仍在运行，控制面针对已活跃 Attempt 按 `lastEventSeq` 补拉缺失事件即可恢复监听。
-  - 若 **`nodeIncarnation` 发生变化**（或 `activeAttempts` 中存在控制面未知的运行态）：控制面立即对相关 Ticket/Attempt 触发 `gateway.reconcile`，根据返回的 `disposition` 与 `ownedWork` 决定接管、重试或报错锁定。
+### 4.2 断线与重启对账
 
-### 4.3 心跳与断线状态
-- 控制面每 `heartbeatIntervalMs`（默认 15s）发送 WebSocket 控制帧 `PING`（或 JSON-RPC Notification `method: "heartbeat"`）。
-- 超过 `heartbeatTimeoutMs`（默认 45s）未收到对端响应或任何帧，判定连接断开：
-  - 控制面将节点状态置为 `disconnected`，开启指数退避重连（`1s -> 2s -> 5s -> 10s -> 30s`）。
-  - 节点离线期间，所有发往该节点的非幂等启动请求快速拒绝（`NODE_UNAVAILABLE`, `retryable: true`）；已运行的 Attempt 不标记为失败，等待重连后 `reconcile`。
+AgentHost 每次启动生成新的 `nodeIncarnation`。网络重连后继续按原 Attempt 的 `lastEventSeq` 补拉事件。进程标识变化说明宿主已重启，仍需核对原命令和工作区。`gateway.reconcile` 读取当前会话和账本，缺少活跃会话句柄时，历史运行记录不能证明进程树已停止。
+
+| 场景 | 命令与工作区处理 |
+| --- | --- |
+| `start` 已发送或可能已被受理，遇到 `REQUEST_TIMEOUT`、`NODE_UNAVAILABLE`、`INTERNAL_ERROR` 或丢失回执 | 控制面将启动命令记为 `unknown`，保留原 `starting` / `ownedWork: active` 和待投递输入。重发复用原命令。收到匹配的受理回执或原 Attempt 的首批有效事件后，仅确认原始输入已投递。重发被明确拒绝时报告失败并保留 `ownedWork: unknown` |
+| `submit` 追加消息或提交自动重试，回执不明 | 持久化原 `commandId`、序号、轮次、输入和事件游标。重启后按原命令重发，后到的订阅消息留到下一轮。取消时封存待重发的启动和追加命令，迟到的回执不能重新激活它们 |
+| 执行出现可重试的临时错误，已确认上一轮停止写入 | 默认等待 15、30、60 秒，最多自动重试三次。控制面重启保留已用次数，按原截止时间继续等待。此上限针对模型或启动失败后的再次执行，丢失回执时重发同一命令不计入其中 |
+| 观察结果归属不符，或事件序号不连续 | 核对完整 Attempt 身份、嵌套观察结果与分页游标。异常时保留原游标重新读取。新消息的已读状态需要 `consumed` 证据，命令受理只能确认已投递 |
+| `reconcile` 离线、RPC 失败或没有本地记录 | 查询结果为 `unknown`，不能推定已停止。`orphaned` 或 `ownedWork: unknown` 时继续保护工作区 |
+| 仍有可用会话 | 继续观察原 Attempt。`idle` 且 `confirmed-stopped` 表示本轮不再写入，后续订阅消息仍按原工单绑定投递 |
+| 取消请求已受理 | 继续 `inspect`，只有 `terminal` 且 `confirmed-stopped` 才确认取消。可重试错误保留取消任务。授权失败或明确无法确认时报告异常并保留工作区保护 |
+| 独立 AgentHost 重启 | 节点独占状态目录后、接收连接前，按节点和归属核查中断命令。已完成的轮次保留结果。无法证明进程已停止时封存旧命令，补发失败事件并保留 `ownedWork: unknown`，不自动重放 |
+| 新派单发现历史写入者 | 控制面向原执行节点逐一对账，核对控制面、Profile、节点、工单、Assignment、Run、Attempt 及 fence。历史占用未明时，仅接受身份一致的 `terminal` 且 `confirmed-stopped` 观察结果。任一旧写入者未核实都阻止新写入 |
+| 人工核实进程树已经停止 | 在原执行机停止宿主后，按 `docs/agent-host.md` 的说明使用 `unconfirmed` 和 `confirm-stopped`。原执行以 `STOP_MANUALLY_CONFIRMED` 失败结束，人工证据只保存在本机，不进入 RPC。重启并对账后，通过重试工单创建新的 Assignment |
+
+RPC 超时只说明调用端未按时收到响应。断连、心跳超时、`accepted` 回执、退出码和设备重启均不能直接作为 `confirmed-stopped` 的证据。也不能据此换节点或重复启动新写入者。
+
+### 4.3 心跳、生命周期与退避
+
+| 连接 | 默认机制 | 失败处理 |
+| --- | --- | --- |
+| Hub WebSocket | Manager 每 20 秒发 Ping | 下一轮仍未收到 Pong 时终止连接 |
+| Hub 注册 | AgentHost 等待 `hub.register` 回复 10 秒。注册后每 15 秒发 `hub.ping`，等待 10 秒 | 关闭注册和该节点的所有数据通道，按 1、2、5、10、30 秒退避重新注册 |
+| Hub 附着 | 插件等待握手 25 秒，Manager 最多保留待配对通道 30 秒 | 关闭对应通道，插件在后续发现周期按退避时间重试，其他通道继续使用 |
+| 执行业务连接 | AgentHost 按 `heartbeatIntervalMs` 默认每 15 秒发送 `heartbeat`。控制面默认按 45 秒阈值周期扫描 | 清理失联连接并标记 `offline`。直连由主动拨号端重连，Hub 通道由插件重新发现并附着 |
+
+`node.lifecycle` 通过 Hub 注册连接发给在线节点。Manager 等待接受回执 10 秒。`start` 只能确认在线节点在运行。`restart` 需核实新进程标识和各 Profile 的通道重新上线。`stop` 后需在执行机本地启动。生命周期指令影响整个节点上的所有 Profile。
 
 ---
 
 ## 5. 控制面下行 RPC（Control → Host）
 
-除 `gateway.*` 外，补充 `runtime.probe` 与 `workspace.*` 用于远端环境发现与工作区准备。
+`gateway.*` 操作执行命令及观察记录。`runtime.probe` 刷新执行器快照。
 
 ### 5.1 `gateway.dispatch`
-发送 `ExecutionCommand`（`start` / `submit` / `cancel`），返回 `CommandReceipt`（`durably-accepted` 或 `rejected`）。
-- **幂等语义**：
-  - Host 以 `(attemptId, commandId)` 为幂等键持久化到远端本地 SQLite Ledger。
-  - 同一 `commandId` 且 `requestDigest` 一致：直接返回原 `CommandReceipt`，不重复执行。
-  - 同一 `commandId` 但 `requestDigest` 不同：拒绝并报错 `COMMAND_CONFLICT`。
-  - `ordinal` 乱序或 `fence` 落后于当前已知最大 `fence`：拒绝并返回 `STALE_FENCE`。
-- **异步语义**：`start` / `submit` 在命令落盘后即可返回 `durably-accepted`，后续执行进度通过事件流回传。
+
+发送 `ExecutionCommand`（`start` / `submit` / `cancel`），返回 `CommandReceipt`（`durably-accepted` 或 `rejected`）。`start` / `submit` 在命令落盘后即可返回 `durably-accepted`，后续执行进度通过事件流回传。
+
+- Host 在 SQLite 账本中使用 `commandId` 作为主键，并核对完整 Attempt 身份。
+- 对相同的 `commandId` 和 `requestDigest`，Host 返回原 `CommandReceipt`。
+- 同一 `commandId` 的载荷摘要发生变化时返回 `COMMAND_CONFLICT`。同一取消意图可复用已记录的取消回执。
+- 非取消命令的 `ordinal` 未递增会触发 `ORDINAL_CONFLICT`。旧 `fence` 触发 `STALE_FENCE`。
 
 ### 5.2 `gateway.inspect`
-- 参数：`{ "ref": AttemptRef }`
-- 返回：`AttemptObservation`（包含 `nodeIncarnation`、`state`、`lastEventSeq`、`ownedWork`、`conversation`、`exit`）。
+
+传入 `{ "ref": AttemptRef }`，返回 `AttemptObservation`，包含 `nodeIncarnation`、`state`、`lastEventSeq`、`ownedWork`、`conversation`、`exit`。
 
 ### 5.3 `gateway.readEvents`
-- 参数：`{ "ref": AttemptRef, "afterSeq": number, "limit": number }`
-- 返回：`EventPage`（`firstAvailableSeq`、`throughSeq`、`hasMore`、`events`）。
-- 用于冷启动、重连断档补拉以及反压兜底。
+
+传入 `{ "ref": AttemptRef, "afterSeq": number, "limit": number }`，返回 `EventPage`，包含 `firstAvailableSeq`、`throughSeq`、`hasMore`、`events`，用于正常读取和重连补拉。
 
 ### 5.4 `gateway.reconcile`
-- 参数：`{ "ref": AttemptRef }`
-- 返回：`RecoveryObservation`（`disposition`、`observation`、`evidence`）。
-- Host 只读检查本地 Ledger 与真实 OS 进程树（PID / Job Object / PGID / 原生会话文件），**不产生副作用**。
+
+传入 `{ "ref": AttemptRef }`，返回 `RecoveryObservation`，包含 `disposition`、`observation`、`evidence`。Host 只读检查活跃会话、适配器提供的恢复证据或本地账本，不在对账时启动进程、提交输入或调用工具。
 
 ### 5.5 `gateway.readTranscript`
-- 参数：`{ "ref": AttemptRef, "cursor"?: string }`
-- 返回：`TranscriptPage`。
-- 说明：若控制面已将 `readEvents` 完整同步到本地账本，也可直接本地投影；保留该 RPC 作为远端直读兜底。
+
+传入 `{ "ref": AttemptRef, "cursor"?: string }`，返回根据远端账本事件和观察记录生成的 `TranscriptPage`。
 
 ### 5.6 `runtime.probe`
-- 参数：`{ "providerId"?: string, "refresh"?: boolean }`
-- 返回：远端节点指定或全部 Provider 的 `RuntimeProbe` 与模型目录（`defaultModel`、`models`），供控制面设置页展示及 `TargetResolver` 校验 `configRevision`。
 
-### 5.7 `workspace.prepare` / `workspace.cleanup`
-- 远端智能体在远端本地磁盘编辑代码，控制面只下发仓库标识（`RepositoryIdentity`）、目标分支/基础提交及 worktree 名称，不传输代码库。
-- 若仓库需要短时效 Git 鉴权（如私有 Gitea HTTP Pull/Push），控制面在 `workspace.prepare` 中下发**仅限当前仓库与当前 Attempt 有效期的短时效凭据**（或由远端 Git credential helper 通过反向 `control.call` 向控制面实时换取），避免将长期 PAT 写入远端节点配置。
+参数类型为 `{ "providerId"?: string, "refresh"?: boolean }`。当前 AgentHost 返回本机探测到的 Provider 快照、`probe` 和可用的模型目录。Hub 的注册快照与当前业务通道刷新的结果可能不同。
+
+### 5.7 `gateway.getCommand` 与工作区准备
+
+`gateway.getCommand` 按 `commandId` 查询该归属的持久化命令。没有可见记录时返回 `null`。`start` 命令受理后，AgentHost 在本机处理工作区准备和附件下载。当前协议未提供独立 `workspace.prepare`、`workspace.cleanup` 或 Git 凭据签发接口。
+
+执行机需具有目标仓库的 Git 访问能力。仓库镜像位于 `repos-by-owner`，工作区位于 `work-by-owner`。两者按控制器和 Profile 的摘要隔离，工作区再按工单分目录。复用旧工作区前校验 Git 公共目录和镜像 `origin`。遇到 `REMOTE_WORKSPACE_ORIGIN_MISMATCH` 时核对目标仓库和镜像。旧版 `work/<profile>/...` 无法确认归属时返回 `REMOTE_WORKSPACE_LEGACY_OWNER_UNKNOWN`，须先核实本机未交付改动。
 
 ---
 
 ## 6. 远端上行请求与事件推送（Host → Control）
 
-### 6.1 实时事件批推送：Notification `method: "events.batch"`
-Host 在 `AgentHost` 落盘事件后，立即打包推送（建议按 50ms 或最多 50 条做微批合并，避免高频流式 delta 刷爆帧队列）：
+### 6.1 事件读取与可选通知 `events.batch`
+
+当前 `HostedAttemptWatcher` 通过 `gateway.readEvents(ref, afterSeq, 100)` 读取本机或远端账本，按 Attempt 的序号推进。传输层支持以下 `events.batch` 通知格式，独立 AgentHost 的默认执行路径仍以拉取为准。
 ```json
 {
   "jsonrpc": "2.0",
   "method": "events.batch",
   "params": {
-    "ref": { "scope": { "profileId": "default", "ticketId": "t1", "assignmentId": "a1" }, "runId": "r1", "attemptId": "att-1", "attemptNumber": 1, "fence": 1 },
+    "ref": { "scope": { "controllerId": "orchestrator-a", "profileId": "team-a", "nodeId": "gpu-box-01", "ticketId": "t1", "assignmentId": "a1" }, "runId": "r1", "attemptId": "att-1", "attemptNumber": 1, "fence": 1 },
     "throughSeq": 45,
     "events": [ ]
   }
 }
 ```
-- 控制面收到后写入本地关联缓存，检查 `seq` 是否连续：
-  - 若连续（`event.seq === expectedSeq`），直接唤醒 `HostedAttemptWatcher`；
-  - 若发现跳号（`event.seq > expectedSeq`），立即调用 `gateway.readEvents(ref, expectedSeq - 1, 200)` 补齐空洞后再推进。
-- 可选确认：控制面定期发送 Notification（`method: "events.ack", params: { attemptId, ackedSeq }`），供远端决定何时允许裁剪旧事件内存缓冲（远端 SQLite 仍保留完整记录直到过期清理）。
 
-### 6.2 工具与审批反向调用：Request `method: "control.call"`
-当远端 CLI（Codex / Claude Code）调用本地 MCP Bridge 暴露的工具（如 `orchestrator_report`、`gitea-api`、`devlog_recall`、`skill_env`）或触发审批请求时：
-1. 远端 MCP Bridge 阻塞等待 `RemoteAgentHost`。
+连接中断后依靠原游标继续读取。事件排序依赖 `seq`。当前实现没有依赖 `events.ack` 裁剪远端账本的流程。
+
+### 6.2 工具与审批反向调用 `control.call`
+
+远端 CLI（Codex / Claude Code）通过本机 MCP Bridge 调用授权的控制面工具，例如 `orchestrator_report`。下列步骤描述常规控制面调用，`publish_artifact` 的文件传输见第 6.3 节。
+
+1. 远端 MCP Bridge 将请求交给 AgentHost。
 2. `RemoteAgentHost` 封装 `ControlRequest`（带 `callId`、`ref`、`turnId?`、`deadline`）通过 JSON-RPC Request（`method: "control.call"`）发往控制面。
-3. 控制面路由给 `ControlToolService.invoke(...)` 执行：
-   - 校验 `ref.attemptId` 与 `ref.fence` 是否仍为当前有效代次；
-   - 校验 `ToolBinding` 白名单与 Guard 策略；
-   - 按 `callId` 去重，避免网络重传导致重复上报（如重复发送 IM 消息或重复绑定 PR）。
+3. 控制面核对当前 Attempt、`fence`、`ToolBinding` 和 Guard 策略，按 `callId` 去重后执行授权操作。
 4. 控制面通过 JSON-RPC Response 在 `result` 中返回 `ControlResponse`（`ok` / `denied` / `error` / `cancelled` / `unknown`）。
 
-**超时与断线行为**：
-- `control.call` 携带明确的 `deadline`（例如 60s）；超时或断线时，Host 向远端 CLI 返回可判定的拒绝/失败结果，不无限挂起远端进程；若控制面已完成副作用但回包丢失，重连重试同一 `callId` 时由控制面返回幂等去重结果。
+`control.call` 携带 `deadline`。远端等待控制面回复的默认超时为 60 秒。超时或断线时，Host 向远端 CLI 返回错误。若控制面已完成调用但回包丢失，重连时应按同一 `callId` 核对已记录结果。
 
-### 6.3 附件/图片同步：Request `method: "artifact.fetch"`
-当用户通过钉钉/飞书/GitHub 发送图片或附件时，控制面先把文件缓存在控制面本地工作目录或对象缓存，并在 `ExecutionTurn.inputs` 中附带摘要与资源引用（如 `uri: "control://attachments/<attId>/<name>"`）。
-- 远端 `RemoteAgentHost` 在执行 `start` / `submit` 前，发现输入包含未缓存的远端附件引用时，通过 JSON-RPC Request（`method: "artifact.fetch", params: { ref, attachmentId, offset, limit }`）分块拉取到远端工作区隔离目录，再将其本地路径喂给远端 CLI（如 Codex `--image` 或 Claude `stream-json` base64 块）。
-- 避免将附件整包塞入 `gateway.dispatch` 命令帧，防止触发 WebSocket 帧大小限制或阻塞事件循环。
+### 6.3 二进制产物与入站附件
+
+`node.hello` 中独立协商 `artifactUploadVersion: 1` 和 `artifactDownloadVersion: 1`。文件复用当前 WebSocket。JSON-RPC 处理授权、协商和确认，二进制消息只传一个数据块。每条二进制消息最多 256 KiB。块头依次为 ASCII `DSH`、一字节版本、16 字节传输 UUID、8 字节大端偏移，再接数据。
+
+- 远端 Worker 通过节点本地工具 `publish_artifact` 提交 worktree 内的相对路径。节点计算 SHA-256 和确定性上传键。`artifact.begin` 返回上传 ID 和已经持久化的字节偏移。每写一块后用 `artifact.checkpoint` 确认，接收端先同步文件，再提交 SQLite 检查点。`artifact.finish` 检查大小、摘要和当前 Attempt 授权，成功才返回 `artifactId`。重新连接或重复发布同一文件版本时复用原有检查点。
+- `artifact.status`、`artifact.pause`、`artifact.resume`、`artifact.cancel` 接受上传 ID。实际连接和完整 Attempt 引用共同约束这些操作。每条连接同时只发送一个待确认的块。接收目录按部署隔离，当前单件上限 512 MiB，部署总量上限 4 GiB，单节点在该 Profile 下的未完成上传上限 1 GiB。新的传输申请会触发过期暂存清理。
+- `artifact.fetchBinary` 在节点主动申请入站附件后沿反方向使用相同的分块协议，节点只接收当前申请的传输。控制面校验当前 Attempt 和工单入站附件目录，落盘位置由节点决定。此版本申请仍使用控制面入站路径作为定位字段，后续可升级为稳定的附件 ID。旧节点继续使用 `artifact.fetch`，其内联 Base64 限 2 MiB。
+- `orchestrator_report` 的 `artifact_ids` 只接受当前 Attempt 已完成的产物。主 Session 通过 `ticket/<id>/artifacts` 发现产物，并使用 `orchestrator_artifact_image` 将选中图片作为 Session 附件读取。审批提交准确的 `report_version`。已批准的结构化附件由控制面 Outbox 发送，正文和各附件独立记录，节点离线后仍可投递。
+- 纯文本 `ready` 与含附件报告都按版本交付。`orchestrator_reply` 发送 `result` 或本次报告 `answer_to` 对应的 `answer` 时，须携带同一 `report_version` 并通过该版本的验收。结果发往工单来源，答疑发往原提问处，结构化附件只跟随结果。每个版本的首次正文为准，新版本可使用相同文案。排队后报告更新或停止时，尚未发送的旧消息记为 `reportSuperseded`。独立答疑和无版本的历史报告沿用原有调用方式。
 
 ---
 
 ## 7. 标准错误码映射
 
-协议统一使用 `ExecutionError` 结构，关键错误码约定如下：
+业务错误使用 `ExecutionError` 结构。JSON-RPC 数字错误码与 `error.data.code` 按各自的协议层解读。
 
 | 错误码 | `phase` | `retryable` | 触发场景与处理语义 |
 |---|---|---|---|
 | `PROTOCOL_INCOMPATIBLE` | `configuration` | `false` | 握手协议版本不匹配，拒绝建连 |
-| `UNAUTHORIZED` | `configuration` | `false` | Token / 证书校验失败 |
+| `UNAUTHORIZED` | `configuration` / `start` / `input` / `observe` / `stop` | `false` | 节点、归属或 Attempt 引用不匹配。HTTP 凭据失败在升级前返回 401 |
 | `NODE_UNAVAILABLE` | `start` / `input` | `true` | 目标节点未连接或心跳超时 |
-| `REQUEST_TIMEOUT` | `observe` / `tool` | `true` | RPC 超时，需按情况走 `reconcile` 或重试 |
+| `REQUEST_TIMEOUT` | `observe` | `true` | RPC 结果不明，保留原有工作区保护，按原命令核对或重试 |
 | `STALE_FENCE` | `start` / `input` / `tool` | `false` | 携带过期 `fence`，已被新 Attempt 取代 |
 | `COMMAND_CONFLICT` | `start` / `input` | `false` | 同一 `commandId` 对应不同 `requestDigest` |
 | `ATTEMPT_CANCELLED` | `input` / `stop` | `false` | Attempt 已处于取消或终态 |
-| `WORKSPACE_LOCKED_UNKNOWN` | `start` | `false` | 上一 Attempt 的 `ownedWork === 'unknown'`，拒绝双写 |
-| `UNSUPPORTED_CAPABILITY` | `configuration` / `start` | `false` | 节点能力或 `configRevision` 与 `TargetResolver` 不一致 |
+| `REMOTE_PROFILE_ID_REQUIRED` | `configuration` | `false` | Hub 握手缺少稳定的归属信息 |
+| `CAPABILITY_UNSUPPORTED` | `configuration` | `false` | 适配器能力无法满足任务要求 |
 
 ---
 
-## 8. 流控、容错与可观测性
+## 8. 流控、升级与联调
 
-1. **背压与大输出保护**：
-   - 单条进度文本或工具输出超过单帧限制（如超过 `256 KiB`）时，远端在入库与推送前按尾截断并标注 `[truncated]`，完整日志留在远端工作区供按需读取。
-   - 控制面未决 `control.call` 并发数按 Ticket 上限限制，防止恶意循环工具调用耗尽控制面资源。
-2. **时钟偏差容忍**：
-   - 事件排序完全依赖单调递增的 `seq`，**不依赖跨机器物理时钟**；`deadline` 检查允许小幅时钟漂移或优先使用相对 `timeoutMs` 与控制面 `serverTime` 校准偏移。
-3. **测试与演进策略（推荐落地顺序）**：
-   - **Phase 1（契约与回环）**：在 `src/execution/contracts/remote-protocol.ts` 定义帧与消息类型，用内存/Loopback WebSocket 实现 `RemoteExecutionGateway` 与 `RemoteAgentHost` 服务端，先用现有的 `HostedAgentDriver` 集成测试套件全量跑通。
-   - **Phase 2（WSL 跨进程联调）**：将 `RemoteAgentHost` 作为独立 Node Daemon 在 WSL 中启动，验证真实断网重连、`nodeIncarnation` 变更对账、工具回调与图片拉取。
-   - **Phase 3（节点管理面板）**：在设置页增加远端节点管理（连接配置、在线状态、远端 RuntimeProbe 与可用模型目录同步）。
+Hub 通道按连接转发 JSON-RPC 和二进制消息，未配对时没有业务离线队列。单消息上限为 4 MiB。转发时目标缓冲区与新消息合计超过 4 MiB，Hub 会关闭来源连接。文件按第 6.3 节的检查点恢复。命令由执行账本核对，Hub 不保存重放记录。
+
+升级到 Hub v2 时，同步更新 Manager、每个运行中的 Profile 实际加载的插件和执行机上的 AgentHost。先让旧任务结算，在原启动终端停止旧版进程。旧版共享 `agent-host.pid` 的进程无法由新版配置级控制通道识别。保留原 `stateDir` 和节点身份。重启三端后确认 Manager 当前监听、节点注册、每个 Profile 的 `connected-here` 状态和 Provider 探测结果。旧版仅支持单通道的中继需要一起升级。
+
+在原型仓库运行以下测试，验证直连、Hub 握手、归属迁移和启动超时处理。Windows 上创建临时 Git 镜像可能超过默认 5 秒。
+
+```sh
+pnpm exec vitest run tests/execution-remote-protocol.spec.ts tests/execution-hub-client.spec.ts tests/execution-agent-host-routes.spec.ts tests/execution-remote-start.spec.ts --testTimeout=30000
+```
+
+在 Manager 仓库运行 `npm test -- tests/execution-hub-integration.test.ts`。测试默认从同级 `dsh-superagent-prototype-verify` 读取插件源码，其他目录可设置 `DSH_SUPERAGENT_SOURCE` 指向原型根目录。使用支持 `node:sqlite` 的 Node，例如 22.20。源码或 SQLite 不可用时该用例会跳过。设置 `DSH_HUB_TEST_IDLE=1` 可额外观察 32 秒空闲注册连接。
+
+跨仓联调使用真实回环 WebSocket 和内存账本。两个 Profile 共用一个客户端和节点，验证各自取消回执、反向工具调用、单通道断开与重连、节点进程代次变化、客户端冲突和撤销。测试使用模拟命令处理与生命周期回执，无需调用实际智能体。跨机器部署时另行核对真实网卡地址和代理转发。

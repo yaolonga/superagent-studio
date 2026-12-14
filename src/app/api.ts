@@ -2,6 +2,7 @@
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { TranscriptPage } from '../execution/contracts/index.ts'
 import type { RemoteNodeRecord } from '../execution/contracts/remote-protocol.ts'
+import type { HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
 import type { CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
 import type { ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import type { PromptConfig, Prompts } from './prompts.ts'
@@ -49,10 +50,12 @@ export interface Api {
   'GET execution/codex-runtime': { query?: { refresh?: string }; response: CodexRuntimeStatus }
   'GET execution/claude-runtime': { query?: { refresh?: string }; response: ClaudeRuntimeStatus }
   'GET execution/remote-nodes': { query?: { refresh?: string }; response: RemoteNodeRecord[] }
+  'GET execution/hub-nodes': { response: HubNodeInventoryItem[] }
   'GET execution/network-interfaces': { response: NetworkInterfaceOption[] }
   'POST tickets/:id/retry': { response: { retried: true } }
   'POST tickets/:id/stop': { response: { stopped: true } }
-  'POST tickets/:id/review': { body: { decision: 'approve' | 'reject'; note?: string }; response: { reviewed: true } }
+  'POST tickets/:id/review': { body: { decision: 'approve' | 'reject'; note?: string; reportVersion?: string }; response: { reviewed: true } }
+  'POST tickets/:id/artifact-deliveries/:receipt/retry': { response: { retried: boolean } }
   'POST executor/pause': { body: { paused: boolean }; response: { paused: boolean } }
   'PUT settings/:block': { body: { value: unknown; revision: number }; response: { revision: number; restarting: boolean } }
   'GET policy/history': { response: HistoryView }

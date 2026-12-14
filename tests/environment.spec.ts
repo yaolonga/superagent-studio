@@ -79,6 +79,10 @@ describe('agent git configuration', () => {
     const helper = join(workerBin(dir), 'git-credential-forge')
     const query = async (value: string, operation = 'get') => {
       const request = exec('sh', [helper, operation])
+      // The read-only helper exits immediately for `store`, possibly before the parent writes its input.
+      if (operation === 'store') request.child.stdin?.once('error', (error: NodeJS.ErrnoException) => {
+        if (error.code !== 'EPIPE') throw error
+      })
       request.child.stdin?.end(value + '\n\n')
       return (await request).stdout
     }

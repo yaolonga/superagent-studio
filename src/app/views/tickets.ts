@@ -81,9 +81,10 @@ export function ticketDetail(host: ViewHost, id: string) {
   return { ...ticketRow(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
     basis: basisFacts(ticket.mandate.basis, view.rule), paused: store.settings().paused,
     channels: ticket.channels.map(channel => channelLink(view, channel)),
+    ...(ticket.executionRoute ? { executionRoute: ticket.executionRoute } : {}),
     decision: decision ? decisionView(view, decision) : undefined,
     // Every started Assignment ran in the ticket's one worker Session. A running assignment whose worker reported a non-progress state has finished its turn unless a human response resumed the ticket.
-    assignments: ticket.assignments.map(assignment => ({ ...assignment, ...assignment.startedAt ? { ref: view.workerRef?.(ticket.id) ?? '' } : {},
+    assignments: ticket.assignments.map(({ readyReports: _readyReports, ...assignment }) => ({ ...assignment, ...assignment.startedAt ? { ref: view.workerRef?.(ticket.id) ?? '' } : {},
       ...assignment.state === 'running' && assignment.report && assignment.report.state !== 'progress' && stage !== 'working'
         ? { turnEndedAt: assignment.report.at } : {} })),
     inputs: ticket.inputs.slice().reverse().map(input),

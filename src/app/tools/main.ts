@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { z } from 'zod'
-import { UserError, followupOwners, key, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
+import { UserError, followupOwners, key, latestReport, reasonText, type Decision, type DecisionKind, type EngineForMainSession, type EngineForPeople }
   from '../../core/index.ts'
 import { IM_WORDS, NOTE_WORDS, wordCount } from '../../infra/text.ts'
 import { AssessmentSchema, EvalReadSchema, WorktreeNameSchema, type MasterAssessor } from '../assessment.ts'
@@ -12,6 +12,8 @@ import { readResource, type MainResourceHost, type ResourceHost } from '../resou
 import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
+import { routeNaturalLanguageTarget, hasMatchingRouteRule } from '../../execution/application/route-policy.ts'
+import { attachReportImage, reportArtifact } from '../report-artifacts.ts'
 import { devlogTools } from './devlog.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
@@ -89,7 +91,7 @@ type Routed = { decision?: DecisionKind; reason: string; ticketId?: string | und
  * Carry out one routing decision as its Engine command, in a transaction of its own. `decided` holds the Triggers that this
  * call's earlier items decided, with their batches.
  */
-function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string, string>): Routed | { refused: string } {
+async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string, string>): Promise<Routed | { refused: string }> {
   const note = item.note ? { note: item.note } : {}
   // A Trigger an earlier item decided went with that item's Decision, also as a member of its batch.
   // A stop of it for another ticket is the Engine's to judge.
@@ -99,8 +101,16 @@ function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string
     case 'accept': {
       const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const criteria = item.acceptance_criteria?.length ? { acceptanceCriteria: item.acceptance_criteria } : {}
+      const settings = host.store.settings()
+      const trigger = host.store.triggers.get(item.trigger_id)
+      const source = trigger?.source
+      const routeTicket = { channels: source ? [{ source }] : [], mandate: { strength: 'explicit' } }
+      const selectedTargetId = settings.executor.routing && !hasMatchingRouteRule(routeTicket, settings) &&
+        settings.executor.routing.targets.some(target => target.strategy.kind === 'natural-language')
+        ? await routeNaturalLanguageTarget(host.context, settings, item.title!, item.title!, trigger?.text ?? item.title!)
+        : undefined
       const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
-        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, ...criteria })
+        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...(selectedTargetId ? { routeTargetId: selectedTargetId } : {}), ...note, ...criteria })
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }
       if (decision.id === before) {
@@ -134,23 +144,24 @@ function routeTool(host: MainToolsHost): Tool {
     schema: z.object({ decisions: z.array(RouteItemSchema).min(1).max(20) }).strict(),
     execute: async ({ decisions }) => {
       const decided = new Map<string, string>()
-      const results = decisions.map(item => {
+      const results = []
+      for (const item of decisions) {
         const head = { trigger_id: item.trigger_id, kind: item.kind }
         const problem = invalid(item)
-        if (problem) return { ...head, refused: problem }
+        if (problem) { results.push({ ...head, refused: problem }); continue }
         try {
-          const result = route(host, item, decided)
-          if ('refused' in result) return { ...head, ...result }
+          const result = await route(host, item, decided)
+          if ('refused' in result) { results.push({ ...head, ...result }); continue }
           for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
           const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
-          return { ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
-            ...(ticket ? { ticket: ticketCard(ticket) } : {}) }
+          results.push({ ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
+            ...(ticket ? { ticket: ticketCard(ticket) } : {}) })
         } catch (error) {
-          if (error instanceof UserError) return { ...head, refused: error.message }
+          if (error instanceof UserError) { results.push({ ...head, refused: error.message }); continue }
           host.context.logger.warn('dsh-superagent could not route trigger %s: %s', item.trigger_id, String(error))
-          return { ...head, refused: `Not recorded: ${error instanceof Error ? error.message : String(error)}; retry this item` }
+          results.push({ ...head, refused: `Not recorded: ${error instanceof Error ? error.message : String(error)}; retry this item` })
         }
-      })
+      }
       host.requestPass()
       return { results }
     },
@@ -192,15 +203,33 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       },
     }),
     tool({
+      name: 'orchestrator_artifact_image',
+      description: 'Inspect a published image from the exact current report. Read ticket/<id>/artifacts first.',
+      schema: z.object({ ticket_id: z.string(), report_version: z.string(), artifact_id: z.string().uuid() }).strict(),
+      execute: async (args, signal) => {
+        const ticket = host.store.tickets.get(args.ticket_id)
+        if (!ticket || latestReport(ticket)?.version !== args.report_version) throw new UserError('reviewVersionStale')
+        const artifact = reportArtifact(host.resources.artifacts, ticket, args.artifact_id)
+        if (!artifact) throw new Error('Artifact does not belong to the current report')
+        const image = await attachReportImage(agent, artifact, signal)
+        const current = host.store.tickets.get(ticket.id)
+        if (!current || latestReport(current)?.version !== args.report_version) throw new UserError('reviewVersionStale')
+        return { artifact_id: artifact.artifactId, image }
+      },
+    }),
+    tool({
       name: 'orchestrator_ticket_review',
       description: 'Approve or reject a worker\'s ready report at the review gate before replying to the source or ending the ticket.',
       schema: z.object({
         ticket_id: z.string(),
         decision: z.enum(['approve', 'reject']),
+        report_version: z.string().optional().describe('Exact report_version from ticket/<id>/result; required for versioned reports.'),
         note: z.string().trim().max(2000).optional().describe('Required when rejecting; describes what the worker must fix.'),
       }).strict(),
       execute: async args => {
-        host.engine.reviewTicket(args.ticket_id, args.decision, args.note)
+        const ticket = host.store.tickets.get(args.ticket_id)
+        if (ticket && latestReport(ticket)?.version !== args.report_version) throw new UserError('reviewVersionStale')
+        host.engine.reviewTicket(args.ticket_id, args.decision, args.note, args.report_version)
         return routed(host, {
           reason: args.decision === 'approve' ? 'Approved at the review gate' : 'Rejected at the review gate; sent feedback to the worker',
           ticketId: args.ticket_id,
@@ -247,8 +276,9 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       description: `Send an answer to a human question, a ready result, attention requiring human action, or a blocker notice, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message; purpose=blocker needs an open ticket with a blocked or failed report (or failed input delivery) and no pending attention question. IM limit: ${IM_WORDS} words.`,
       schema: z.object({
         trigger_id: z.string().optional().describe('The original human question, for an answer only.'),
-        ticket_id: z.string().optional(),
+        ticket_id: z.string().optional().describe('Use the reporting ticket_id for a worker result or answer, especially when multiple tickets follow this thread.'),
         purpose: z.enum(['answer', 'result', 'attention', 'blocker']),
+        report_version: z.string().min(1).optional().describe('Copy the exact report_version from the ready report or ticket/<id>/result for both result and its answer_to reply, including text-only reports. Omit for independent answers and unversioned reports.'),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),
         attention_id: z.string().optional().describe('With purpose=attention: exact id of the pending question; required to distinguish several independent questions.'),
         text: z.string().min(1).max(20000),
@@ -256,7 +286,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       execute: async args => {
         const reply = host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),
           ...(args.ticket_id ? { ticketId: args.ticket_id } : {}), ...(args.human_action ? { question: args.human_action } : {}),
-          ...(args.attention_id ? { attentionId: args.attention_id } : {}) })
+          ...(args.attention_id ? { attentionId: args.attention_id } : {}), ...(args.report_version ? { reportVersion: args.report_version } : {}) })
         await host.sendReplies()
         return { status: host.store.replyStatus(reply.id) ?? reply.status }
       },

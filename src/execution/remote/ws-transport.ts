@@ -4,37 +4,38 @@
  * - Client side (`connectWebSocketTransport`) wrapping Node 22+ built-in `WebSocket`.
  */
 import { createHash } from 'node:crypto'
+import { isIP } from 'node:net'
 import { createServer, type IncomingMessage, type Server } from 'node:http'
 import type { Duplex } from 'node:stream'
-import type { JsonRpcMessage, RemoteTransport } from '../contracts/remote-protocol.ts'
+import { REMOTE_BINARY_MESSAGE_LIMIT, type JsonRpcMessage, type RemoteTransport } from '../contracts/remote-protocol.ts'
 import type { RemoteNodeRegistry } from './node-registry.ts'
 
 const WS_GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11'
 const MAX_FRAME_BYTES = 4 * 1024 * 1024
+const MAX_BINARY_QUEUE_BYTES = 1024 * 1024
 
-function encodeServerTextFrame(payload: string): Buffer {
-  const data = Buffer.from(payload, 'utf8')
+function encodeServerDataFrame(opcode: 1 | 2, data: Uint8Array): Buffer {
   const len = data.length
   if (len < 126) {
     const out = Buffer.allocUnsafe(2 + len)
-    out[0] = 0x81
+    out[0] = 0x80 | opcode
     out[1] = len
-    data.copy(out, 2)
+    out.set(data, 2)
     return out
   }
   if (len < 65536) {
     const out = Buffer.allocUnsafe(4 + len)
-    out[0] = 0x81
+    out[0] = 0x80 | opcode
     out[1] = 126
     out.writeUInt16BE(len, 2)
-    data.copy(out, 4)
+    out.set(data, 4)
     return out
   }
   const out = Buffer.allocUnsafe(10 + len)
-  out[0] = 0x81
+  out[0] = 0x80 | opcode
   out[1] = 127
   out.writeBigUInt64BE(BigInt(len), 2)
-  data.copy(out, 10)
+  out.set(data, 10)
   return out
 }
 
@@ -55,11 +56,9 @@ function extractBearerToken(req: IncomingMessage): { token?: string; subprotocol
   if (typeof proto === 'string') {
     const parts = proto.split(',').map(p => p.trim())
     const bearer = parts.find(p => p.startsWith('bearer.'))
-    if (bearer) {
-      return {
-        token: bearer.slice('bearer.'.length),
-        subprotocol: parts.includes('dsh-agent-v1') ? 'dsh-agent-v1' : undefined,
-      }
+    return {
+      token: bearer?.slice('bearer.'.length),
+      subprotocol: parts.includes('dsh-agent-v1') ? 'dsh-agent-v1' : undefined,
     }
   }
   return {}
@@ -68,10 +67,13 @@ function extractBearerToken(req: IncomingMessage): { token?: string; subprotocol
 /** Wraps an upgraded RFC 6455 `Duplex` socket as a `RemoteTransport`. */
 export function createServerSocketTransport(socket: Duplex, initialHead: Buffer = Buffer.alloc(0)): RemoteTransport {
   const msgListeners = new Set<(m: JsonRpcMessage) => void>()
+  const binaryListeners = new Set<(bytes: Uint8Array) => void>()
   const closeListeners = new Set<(code?: number, reason?: string) => void>()
   let closed = false
   let buffer: Buffer = initialHead.length ? Buffer.from(initialHead) : Buffer.alloc(0)
   let fragmented: Buffer[] = []
+  let fragmentOpcode: 1 | 2 | undefined
+  let messageBytes = 0
 
   const closeOnce = (code = 1000, reason = '') => {
     if (closed) return
@@ -95,6 +97,16 @@ export function createServerSocketTransport(socket: Duplex, initialHead: Buffer 
       const fin = (b0 & 0x80) !== 0
       const opcode = b0 & 0x0f
       const masked = (b1 & 0x80) !== 0
+      if (!masked || (b0 & 0x70) !== 0 || ![0, 1, 2, 8, 9, 10].includes(opcode)
+        || (opcode >= 8 && (!fin || (b1 & 0x7f) > 125))) {
+        closeOnce(1002, 'Invalid frame')
+        return
+      }
+      const dataOpcode = opcode === 0 ? fragmentOpcode : opcode
+      if ((!opcode && !fragmentOpcode) || ((opcode === 1 || opcode === 2) && fragmentOpcode)) {
+        closeOnce(1002, 'Invalid continuation')
+        return
+      }
       let payloadLen = b1 & 0x7f
       let offset = 2
       if (payloadLen === 126) {
@@ -111,7 +123,7 @@ export function createServerSocketTransport(socket: Duplex, initialHead: Buffer 
         payloadLen = Number(bigLen)
         offset = 10
       }
-      if (payloadLen > MAX_FRAME_BYTES) {
+      if (opcode < 8 && messageBytes + payloadLen > (dataOpcode === 2 ? REMOTE_BINARY_MESSAGE_LIMIT : MAX_FRAME_BYTES)) {
         closeOnce(4009, 'Message Too Big')
         return
       }
@@ -138,13 +150,27 @@ export function createServerSocketTransport(socket: Duplex, initialHead: Buffer 
         continue
       }
       if (opcode === 0x0a) continue
-      if (opcode === 0x01 || opcode === 0x00) {
-        fragmented.push(payload)
-        if (!fin) continue
-        const text = Buffer.concat(fragmented).toString('utf8')
+      if (dataOpcode === 1 || dataOpcode === 2) {
+        if (!fin) {
+          fragmentOpcode = dataOpcode
+          if (payload.length) fragmented.push(payload)
+          messageBytes += payload.length
+          continue
+        }
+        const data = fragmented.length ? Buffer.concat([...fragmented, payload], messageBytes + payload.length) : payload
         fragmented = []
+        fragmentOpcode = undefined
+        messageBytes = 0
+        if (dataOpcode === 2) {
+          if (!binaryListeners.size) {
+            closeOnce(1003, 'Binary messages are not enabled')
+            return
+          }
+          for (const fn of binaryListeners) fn(data)
+          continue
+        }
         try {
-          const parsed = JSON.parse(text) as JsonRpcMessage
+          const parsed = JSON.parse(data.toString('utf8')) as JsonRpcMessage
           for (const fn of msgListeners) fn(parsed)
         } catch {
           closeOnce(1007, 'Invalid JSON payload')
@@ -178,11 +204,24 @@ export function createServerSocketTransport(socket: Duplex, initialHead: Buffer 
       if (Buffer.byteLength(raw, 'utf8') > MAX_FRAME_BYTES) {
         throw new Error('Outgoing frame exceeds 4 MiB limit')
       }
-      socket.write(encodeServerTextFrame(raw))
+      socket.write(encodeServerDataFrame(1, Buffer.from(raw, 'utf8')))
     },
     onMessage(handler) {
       msgListeners.add(handler)
       return () => { msgListeners.delete(handler) }
+    },
+    binary: {
+      trySend(bytes) {
+        if (closed || socket.destroyed) throw new Error('WebSocket transport is closed')
+        if (bytes.byteLength > REMOTE_BINARY_MESSAGE_LIMIT) throw new Error('Binary message exceeds 256 KiB limit')
+        if (socket.writableLength + bytes.byteLength + 10 > MAX_BINARY_QUEUE_BYTES) return false
+        socket.write(encodeServerDataFrame(2, bytes))
+        return true
+      },
+      onMessage(handler) {
+        binaryListeners.add(handler)
+        return () => { binaryListeners.delete(handler) }
+      },
     },
     onClose(handler) {
       closeListeners.add(handler)
@@ -199,7 +238,11 @@ export interface RemoteWsServerOptions {
   readonly port: number
   readonly path?: string
   readonly authTokens?: readonly string[]
-  readonly registry: RemoteNodeRegistry
+  /** When configured, only these node-bound credentials are accepted on this listener. */
+  readonly nodeCredentials?: readonly { nodeId: string; token: string }[]
+  readonly registry?: RemoteNodeRegistry
+  /** Handle an authenticated peer as a transport without assuming that this server is the controller. */
+  readonly onTransport?: (transport: RemoteTransport, authorizedNodeId?: string) => void
 }
 
 /**
@@ -210,10 +253,16 @@ export class RemoteWsServer {
   private readonly server: Server
   private readonly path: string
   private readonly tokens?: Set<string>
+  private readonly nodesByToken?: Map<string, string>
+  private readonly acceptedTransports = new Set<RemoteTransport>()
+  private stopping = false
 
   constructor(private readonly options: RemoteWsServerOptions) {
     this.path = options.path ?? '/ws/nodes'
     this.tokens = options.authTokens?.length ? new Set(options.authTokens) : undefined
+    this.nodesByToken = options.nodeCredentials?.length
+      ? new Map(options.nodeCredentials.map(({ nodeId, token }) => [token, nodeId]))
+      : undefined
     this.server = createServer((_req, res) => {
       res.writeHead(426, { 'content-type': 'text/plain' })
       res.end('WebSocket upgrade required')
@@ -222,13 +271,18 @@ export class RemoteWsServer {
   }
 
   private handleUpgrade(req: IncomingMessage, socket: Duplex, head: Buffer): void {
+    if (this.stopping) {
+      socket.end('HTTP/1.1 503 Service Unavailable\r\n\r\n')
+      return
+    }
     const url = new URL(req.url ?? '/', 'http://localhost')
     if (url.pathname !== this.path) {
       socket.end('HTTP/1.1 404 Not Found\r\n\r\n')
       return
     }
     const { token, subprotocol } = extractBearerToken(req)
-    if (this.tokens && (!token || !this.tokens.has(token))) {
+    const authorizedNodeId = token ? this.nodesByToken?.get(token) : undefined
+    if (this.nodesByToken ? !authorizedNodeId : this.tokens && (!token || !this.tokens.has(token))) {
       socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
       return
     }
@@ -249,17 +303,28 @@ export class RemoteWsServer {
     ]
     socket.write(headers.join('\r\n'))
     const transport = createServerSocketTransport(socket, head)
-    this.options.registry.bindTransport(transport)
+    this.acceptedTransports.add(transport)
+    transport.onClose(() => this.acceptedTransports.delete(transport))
+    if (this.options.onTransport) this.options.onTransport(transport, authorizedNodeId)
+    else if (this.options.registry) this.options.registry.bindTransport(transport, authorizedNodeId)
+    else transport.close(1011, 'No WebSocket peer handler configured')
   }
 
   async start(): Promise<{ port: number; host: string }> {
+    this.stopping = false
+    const requestedHost = this.options.host?.trim() ?? '127.0.0.1'
+    const host = requestedHost.toLowerCase() === 'localhost' ? '127.0.0.1' : requestedHost.replace(/^\[|\]$/g, '')
+    const hasCredentials = !!(this.options.authTokens?.length || this.options.nodeCredentials?.length)
+    if (!hasCredentials && !isLoopbackHost(host)) {
+      throw new Error('REMOTE_AUTH_REQUIRED: configure a token or node-bound credential before listening outside loopback')
+    }
     return new Promise((resolve, reject) => {
       this.server.once('error', reject)
-      this.server.listen(this.options.port, this.options.host ?? '127.0.0.1', () => {
+      this.server.listen(this.options.port, host, () => {
         this.server.removeListener('error', reject)
         const addr = this.server.address()
         if (!addr || typeof addr === 'string') {
-          resolve({ port: this.options.port, host: this.options.host ?? '127.0.0.1' })
+          resolve({ port: this.options.port, host })
           return
         }
         resolve({ port: addr.port, host: addr.address })
@@ -268,26 +333,47 @@ export class RemoteWsServer {
   }
 
   async stop(): Promise<void> {
-    this.options.registry.closeAll()
+    this.stopping = true
+    // Close only transports accepted by this listener. Other connection paths share
+    // the registry and must remain alive when this listener is reconfigured.
+    for (const transport of this.acceptedTransports) transport.close(1001, 'WebSocket server stopping')
+    this.acceptedTransports.clear()
     await new Promise<void>(resolve => this.server.close(() => resolve()))
   }
 }
 
+function isLoopbackHost(host: string): boolean {
+  const version = isIP(host)
+  return version === 4 ? host.startsWith('127.') : version === 6 && host === '::1'
+}
+
 /** Connects a client `RemoteTransport` to a WebSocket server using Node 22+ built-in `WebSocket`. */
-export function connectWebSocketTransport(url: string, token?: string): Promise<RemoteTransport> {
+export function connectWebSocketTransport(url: string, token?: string, openTimeoutMs = 10_000): Promise<RemoteTransport> {
   const protocols = token ? ['dsh-agent-v1', `bearer.${token}`] : ['dsh-agent-v1']
   const ws = new WebSocket(url, protocols)
+  ws.binaryType = 'arraybuffer'
   const msgListeners = new Set<(m: JsonRpcMessage) => void>()
+  const binaryListeners = new Set<(bytes: Uint8Array) => void>()
   const closeListeners = new Set<(code?: number, reason?: string) => void>()
   let closed = false
 
   ws.addEventListener('message', event => {
+    if (closed) return
+    if (event.data instanceof ArrayBuffer) {
+      if (!binaryListeners.size || event.data.byteLength > REMOTE_BINARY_MESSAGE_LIMIT) {
+        ws.close(4009, 'Unexpected binary message')
+        return
+      }
+      const bytes = new Uint8Array(event.data)
+      for (const fn of binaryListeners) fn(bytes)
+      return
+    }
     try {
       const raw = typeof event.data === 'string' ? event.data : String(event.data)
       const parsed = JSON.parse(raw) as JsonRpcMessage
       for (const fn of msgListeners) fn(parsed)
     } catch {
-      ws.close(1007, 'Invalid JSON')
+      transport.close(4007, 'Invalid JSON')
     }
   })
 
@@ -308,6 +394,19 @@ export function connectWebSocketTransport(url: string, token?: string): Promise<
       msgListeners.add(handler)
       return () => { msgListeners.delete(handler) }
     },
+    binary: {
+      trySend(bytes) {
+        if (closed || ws.readyState !== WebSocket.OPEN) throw new Error('Client WebSocket is not open')
+        if (bytes.byteLength > REMOTE_BINARY_MESSAGE_LIMIT) throw new Error('Binary message exceeds 256 KiB limit')
+        if (ws.bufferedAmount + bytes.byteLength + 14 > MAX_BINARY_QUEUE_BYTES) return false
+        ws.send(Uint8Array.from(bytes))
+        return true
+      },
+      onMessage(handler) {
+        binaryListeners.add(handler)
+        return () => { binaryListeners.delete(handler) }
+      },
+    },
     onClose(handler) {
       closeListeners.add(handler)
       return () => { closeListeners.delete(handler) }
@@ -315,12 +414,19 @@ export function connectWebSocketTransport(url: string, token?: string): Promise<
     close(code, reason) {
       if (closed) return
       closed = true
-      try { ws.close(code ?? 1000, reason) } catch { /* ignore */ }
+      const wireCode = !code || code === 1000 ? 1000 : code >= 3000 && code <= 4999 ? code : 4011
+      ws.close(wireCode, reason && Buffer.byteLength(reason) <= 123 ? reason : undefined)
       for (const fn of closeListeners) fn(code, reason)
     },
   }
 
   return new Promise((resolve, reject) => {
+    const deadline = setTimeout(() => {
+      cleanup()
+      transport.close(4008, 'WebSocket open timeout')
+      reject(new Error('WebSocket connection timed out'))
+    }, openTimeoutMs)
+    deadline.unref?.()
     const onOpen = () => {
       cleanup()
       resolve(transport)
@@ -334,6 +440,7 @@ export function connectWebSocketTransport(url: string, token?: string): Promise<
       reject(new Error(`WebSocket closed before open (${event.code}): ${event.reason || url}`))
     }
     const cleanup = () => {
+      clearTimeout(deadline)
       ws.removeEventListener('open', onOpen)
       ws.removeEventListener('error', onError)
       ws.removeEventListener('close', onClose)

@@ -7,6 +7,7 @@ import { usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
 import { actorName, localized, readableMarkers, reasonLabel, threadSource, valueLabel, when } from './text.ts'
+import { ReportArtifacts } from './ticket/artifacts.tsx'
 import { TicketQuestions } from './ticket/questions.tsx'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
   StageMark, When } from './widgets.tsx'
@@ -109,7 +110,8 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
 export function TicketPage({ id }: { id: string }) {
   const { t, call, navigate } = usePanel()
   const { data, error, reload } = usePoll(() => call('GET tickets/:id', { id }), [id])
-  const [rejectNote, setRejectNote] = useState('')
+  const [rejection, setRejection] = useState<{ version?: string; note: string }>({ note: '' })
+  const rejectNote = rejection.version === data?.reportVersion ? rejection.note : ''
   const after = async (request: Promise<unknown>) => { await request; await reload() }
   if (!data) return <><PageHead
     title={t('term.ticket')} />{error instanceof ApiError && error.missing ? <Hint>{t('ticketNotFound')}</Hint> : <LoadState
@@ -132,9 +134,9 @@ export function TicketPage({ id }: { id: string }) {
       {data.actions.retry && <ConfirmButton variant="outline" icon="refresh" label={t('retry')} title={t('retryTitle')}
         message={t('retryConfirm', { title: data.title })}
         onConfirm={() => after(call('POST tickets/:id/retry', { id }))} />}
-      {data.actions.review && <ConfirmButton variant="outline" icon="review" label={t('reviewApprove')} title={t('reviewApproveTitle')}
+      {data.actions.review && <ConfirmButton key={data.reportVersion} variant="outline" icon="review" label={t('reviewApprove')} title={t('reviewApproveTitle')}
         message={t('reviewApproveConfirm', { title: data.title })}
-        onConfirm={() => after(call('POST tickets/:id/review', { id, body: { decision: 'approve' } }))} />}
+        onConfirm={() => after(call('POST tickets/:id/review', { id, body: { decision: 'approve', reportVersion: data.reportVersion } }))} />}
       {data.executor.kind !== 'hosted-agent' && data.sessionId && (
         <SessionButton variant="outline" sessionId={data.sessionId} label={t('openBuiltinSession')} />
       )}
@@ -150,10 +152,13 @@ export function TicketPage({ id }: { id: string }) {
       <StageMark state={status.dot} icon={status.icon} label={status.label} />
       <LabelValue label={t('ticketMandateLabel')} value={valueLabel(t, 'strength', data.mandate.strength)} />
       <LabelValue label={t('ticketActorLabel')} value={`${valueLabel(t, 'source', data.mandate.actor.source)} · ${actor}`} />
+      {data.executionRoute && <LabelValue label={t('executionRouteTarget')}
+        value={`${data.executionRoute.targetId} · ${t(`executionRouteSelectedBy.${data.executionRoute.selectedBy}`)}`} />}
       <LabelValue label={t('ticketUpdatedLabel')} value={when(data.updatedAt, t('lang'))} />
     </div>
     {ended && <Hint>{ended}</Hint>}
     <TicketQuestions ticket={data} />
+    {data.reportVersion && !!data.artifacts?.length && <ReportArtifacts ticket={data.id} version={data.reportVersion} items={data.artifacts} deliveries={data.artifactDeliveries ?? []} reload={reload} />}
     {/* Ordinary progress stays in the Session/Channels; only a report that halted work (blocked/failed) is shown here. */}
     {data.actions.retry && data.summary && <p className={`dt-banner${failed ? ' dt-danger' : ''}${failedText ? ' dt-mono' : ''}`}>
       <span className="dt-banner-label">{t(failed ? 'failedPrefix' : 'blockedPrefix')}</span>{data.summary}
@@ -165,14 +170,14 @@ export function TicketPage({ id }: { id: string }) {
       <span className="dt-banner-label">{t(data.review.state === 'pending' ? 'reviewPendingLabel'
         : data.review.state === 'approved' ? 'reviewApprovedLabel' : 'reviewRejectedLabel')}</span>
       {data.review.note ?? data.summary}
-      {data.actions.review && <form className="dt-banner-actions" onSubmit={event => {
+      {data.actions.review && !data.ended && <form className="dt-banner-actions" onSubmit={event => {
         event.preventDefault()
         if (!rejectNote.trim()) return
-        void after(call('POST tickets/:id/review', { id, body: { decision: 'reject', note: rejectNote.trim() } }))
-          .then(() => { setRejectNote('') })
+        void after(call('POST tickets/:id/review', { id, body: { decision: 'reject', note: rejectNote.trim(), reportVersion: data.reportVersion } }))
+          .then(() => { setRejection({ note: '' }) })
       }}>
         <Input value={rejectNote} placeholder={t('reviewRejectPlaceholder')}
-          onChange={event => setRejectNote(event.target.value)} />
+          onChange={event => setRejection({ version: data.reportVersion, note: event.target.value })} />
         <Button type="submit" variant="outline" disabled={!rejectNote.trim()}>{t('reviewReject')}</Button>
       </form>}
     </div>}

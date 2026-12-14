@@ -517,12 +517,19 @@ describe('a worker whose work runs in the background', () => {
     await vi.waitFor(() => expect(held()).toBe(true))
     idle(one.sessionId)
     await vi.waitFor(() => expect(h.subagents.service.drainChildren).toHaveBeenCalled())
-    session.resolve()
-    await new Promise(resolve => setTimeout(resolve, 20))
-    drain.resolve()
-    // The message reaches the worker after the stop's cancel, which would have dropped it.
     const message = expect.objectContaining({ sessionId: one.sessionId, text: expect.stringContaining('按钮再大一点') })
-    await vi.waitFor(() => expect(h.deliveries).toHaveBeenCalledWith(message), { timeout: 5000 })
+    session.resolve()
+    try {
+      await h.runtime.idle()
+      expect(h.deliveries).not.toHaveBeenCalledWith(message)
+      expect(h.runtime.store.tickets.get(one.ticket.id)!.undelivered).toHaveLength(1)
+    } finally { drain.resolve() }
+    // Advance to the delivery retry without waiting for the next two-second scheduler tick.
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2000 })
+    try { await h.runtime.pump(); await h.runtime.idle() } finally { vi.useRealTimers() }
+    // The message reaches the worker once, after the stop's cancel, which would have dropped it.
+    expect(h.deliveries).toHaveBeenCalledWith(message)
+    expect(h.deliveries.mock.calls.filter(([call]) => call.sessionId === one.sessionId && call.text.includes('按钮再大一点'))).toHaveLength(1)
     const delivered = h.deliveries.mock.calls.findIndex(([call]) => call.sessionId === one.sessionId && call.text.includes('按钮再大一点'))
     expect(h.deliveries.mock.invocationCallOrder[delivered]).toBeGreaterThan(agent.cancel.mock.invocationCallOrder.at(-1)!)
   })

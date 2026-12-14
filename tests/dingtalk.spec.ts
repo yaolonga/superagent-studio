@@ -353,7 +353,7 @@ describe('DingTalk source', () => {
     expect(sendCount).toBe(1)
   })
 
-  it('extracts local Markdown images, uploads via media/upload, and sends sampleImageMsg', async () => {
+  it.each([false, true])('extracts local Markdown images and sends sampleImageMsg (versioned text %s)', async versioned => {
     const dir = await mkdtemp(join(tmpdir(), 'dt-img-'))
     try {
       const imgPath = join(dir, 'shot.png')
@@ -380,7 +380,8 @@ describe('DingTalk source', () => {
       }
 
       const status = await sendDingTalkMessage({
-        id: 'out_img_1',
+        id: `out_img_${versioned}`,
+        ...(versioned ? { reportVersion: 'text-version', localMarkdown: true as const } : {}),
         kind: 'reply',
         text: `Summary ready.\n![首页截图](${imgPath})`,
         channel: { source: 'dingtalk', thread: 'dingtalk:cid1:m1', address: { conversationId: 'cid1', conversationType: '2', senderId: 'u1' } },

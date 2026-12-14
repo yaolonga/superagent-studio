@@ -3,6 +3,7 @@
  * dispatch, inspect, readEvents, reconcile, and transcript reads over JSON-RPC 2.0.
  */
 import type { TranscriptPage } from '../contracts/index.ts'
+import { attemptReference, sameAttemptRef } from '../contracts/hosted.ts'
 import type {
   AttemptObservation,
   AttemptRef,
@@ -16,6 +17,22 @@ import type {
 import { REMOTE_ERROR_CODES, type ControlToHostRequests, type RemoteProviderSnapshot, type RuntimeProbeParams } from '../contracts/remote-protocol.ts'
 import { JsonRpcRemoteError } from './json-rpc-peer.ts'
 import type { RemoteNodeRegistry } from './node-registry.ts'
+
+function invalidResponse(message: string): never {
+  throw new JsonRpcRemoteError({
+    code: REMOTE_ERROR_CODES.PROTOCOL_INCOMPATIBLE,
+    message,
+    data: { code: 'INVALID_REMOTE_RESPONSE', message, phase: 'observe', retryable: true },
+  })
+}
+
+function checkObservation(ref: AttemptRef, observation: AttemptObservation): void {
+  if (!sameAttemptRef(ref, observation?.ref) || !Number.isSafeInteger(observation.lastEventSeq) || observation.lastEventSeq < 0
+    || !['starting', 'running', 'idle', 'stopping', 'terminal', 'unknown'].includes(observation.state)
+    || !['active', 'confirmed-stopped', 'unknown'].includes(observation.ownedWork)) {
+    invalidResponse('Remote observation is invalid or belongs to a different attempt')
+  }
+}
 
 /**
  * Implements `ExecutionGateway` for a remote `nodeId` by dispatching JSON-RPC 2.0 requests
@@ -81,12 +98,33 @@ export class RemoteExecutionGateway implements ExecutionGateway {
     }
   }
 
-  inspect(ref: AttemptRef): Promise<AttemptObservation> {
-    return this.peerOrThrow().request('gateway.inspect', { ref }, this.requestTimeoutMs)
+  async inspect(ref: AttemptRef): Promise<AttemptObservation> {
+    const observation: AttemptObservation = await this.peerOrThrow().request('gateway.inspect', { ref: attemptReference(ref) }, this.requestTimeoutMs)
+    checkObservation(ref, observation)
+    return observation
   }
 
-  readEvents(ref: AttemptRef, afterSeq: number, limit: number): Promise<EventPage> {
-    return this.peerOrThrow().request('gateway.readEvents', { ref, afterSeq, limit }, this.requestTimeoutMs)
+  async readEvents(ref: AttemptRef, afterSeq: number, limit: number): Promise<EventPage> {
+    const page: EventPage = await this.peerOrThrow().request('gateway.readEvents', { ref: attemptReference(ref), afterSeq, limit }, this.requestTimeoutMs)
+    // The watcher advances its cursor before projecting events. Reject the whole page on any mismatch.
+    if (!sameAttemptRef(ref, page?.ref) || !Array.isArray(page.events) || typeof page.hasMore !== 'boolean'
+      || (page.hasMore && !page.events.length) || !Number.isSafeInteger(page.firstAvailableSeq)
+      || page.firstAvailableSeq < 0 || page.firstAvailableSeq > afterSeq + 1) {
+      invalidResponse('Remote event page is invalid or belongs to a different attempt')
+    }
+    let cursor = afterSeq
+    for (const event of page.events) {
+      if (!sameAttemptRef(ref, event?.ref) || event.version !== 1 || typeof event.payload?.kind !== 'string'
+        || !Number.isSafeInteger(event.seq) || event.seq !== cursor + 1) {
+        invalidResponse('Remote event is invalid, out of order or belongs to a different attempt')
+      }
+      if (event.payload.kind === 'attempt.status' || event.payload.kind === 'attempt.terminal') {
+        checkObservation(ref, event.payload.observation)
+      }
+      cursor = event.seq
+    }
+    if (page.throughSeq !== cursor) invalidResponse('Remote event page cursor does not match its events')
+    return page
   }
 
   async reconcile(ref: AttemptRef): Promise<RecoveryObservation> {

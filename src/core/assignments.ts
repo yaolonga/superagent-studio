@@ -1,4 +1,5 @@
 /** What the Executor and its workers report about the Assignments that run tickets. */
+import { randomUUID } from 'node:crypto'
 import { UserError } from './errors.ts'
 import { latestAssignment, latestReport, liveTicket, runningAssignment } from './model.ts'
 import type { ReportState, Ticket } from './model.ts'
@@ -12,6 +13,8 @@ import type { AttentionOption, AttentionQuestion } from './interaction/model.ts'
 export interface WorkerReport {
   state: ReportState
   summary: string
+  artifactIds?: string[]
+  commitSha?: string
   /** Open question for a person: a string asks it, `null` clears an open one, and `undefined` keeps the current one. */
   question?: string | null
   /** Finite choices for `question`; omission means an open text question. */
@@ -75,7 +78,7 @@ export class Assignments extends EnginePart {
     if (!changed) return
     this.repo.tickets.save(ticket)
     const done = this.tickets.followsDone(ticket)
-    if (done && latestReport(ticket)?.state === 'ready' && ticket.review?.state !== 'pending' && !this.tickets.unfinished(ticket, done.at)) {
+    if (done && latestReport(ticket)?.state === 'ready' && !this.tickets.unfinished(ticket, done.at)) {
       this.tickets.end(ticketId, 'executor', done.outcome, done.at)
     }
   }
@@ -141,16 +144,26 @@ export class Assignments extends EnginePart {
     setAttentions(ticket, pending)
     // A replaced or cleared attention question withdraws any pending unsent reply for the previous question from the outbox.
     for (const item of previous) if (!pending.some(current => current.id === item.id)) this.replies.withdrawAttention(item.id)
-    assignment.report = { state: report.state, summary: report.summary, at }
+    const version = report.state === 'ready' ? randomUUID() : undefined
+    assignment.report = { state: report.state, summary: report.summary, at,
+      ...(version ? { version } : {}), ...(version && report.answers ? { answerTo: report.answers } : {}),
+      ...(report.artifactIds?.length ? { artifactIds: [...report.artifactIds] } : {}),
+      ...(report.commitSha ? { commitSha: report.commitSha } : {}) }
+    if (version) (assignment.readyReports ??= []).push(assignment.report)
     ticket.updatedAt = at
-    if (report.answers && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
-    if (report.answers) this.takeUp(ticketId, report.answers)
+    if (report.answers) {
+      // A ready answer supersedes any outstanding independent answer to this question only.
+      if (version && ticket.answers?.includes(report.answers)) ticket.answers = ticket.answers.filter(id => id !== report.answers)
+      if (!version && !ticket.answers?.includes(report.answers)) ticket.answers = [...ticket.answers ?? [], report.answers]
+      this.takeUp(ticketId, report.answers)
+    }
     if (report.state === 'blocked' || report.state === 'failed') ticket.undelivered = ticket.undelivered.filter(id => !automatic(ticket.inputs.find(input => input.id === id)))
     if (report.state === 'ready' && this.options.policy().reviewGate) {
-      ticket.review = { state: 'pending', at }
+      ticket.review = { state: 'pending', at, reportVersion: version }
       this.repo.tickets.save(ticket)
       return this.require(ticketId)
     }
+    if (report.state === 'ready' || report.state === 'dropped') delete ticket.review
     if (report.state !== 'ready' && report.state !== 'progress' && ticket.review?.state === 'pending') delete ticket.review
     this.repo.tickets.save(ticket)
     // A ticket that follows Threads ends with them: a ready report ends it only once followsDone holds, with that outcome.

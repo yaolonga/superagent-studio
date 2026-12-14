@@ -8,10 +8,11 @@ import { spawnProcessTree } from '../src/execution/agent-host/process-tree.ts'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
-import { syncObservedInputsRead } from '../src/execution/application/hosted/watcher.ts'
+import { HostedAttemptWatcher, syncObservedInputsRead } from '../src/execution/application/hosted/watcher.ts'
+import { transient } from '../src/execution/application/transient-error.ts'
 import { DefaultTargetResolver, canonicalDigest, negotiateCapabilities } from '../src/execution/application/target-resolver.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
-import { CODEX_CAPABILITIES } from '../src/execution/providers/codex/adapter.ts'
+import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
 import { CLAUDE_CAPABILITIES } from '../src/execution/providers/claude/adapter.ts'
 import { LocalProviderCatalog, createBuiltinLocalProviderCatalog } from '../src/execution/providers/registry.ts'
 import { Effects } from '../src/app/effects.ts'
@@ -21,6 +22,7 @@ import { Store } from '../src/app/store.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type {
   AgentAdapter,
+  AgentHostServices,
   AgentOpenSpec,
   AgentSession,
   AttemptRef,
@@ -413,6 +415,318 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
       await host.shutdown()
       await freshHost.shutdown()
     } finally {
+      store.close()
+    }
+  })
+
+  it('cancels and closes a session when the initial turn fails instead of recording a false stopped state', async () => {
+    const store = new Store(join(dir, 'initial-turn-failure.sqlite'))
+    const ref = makeRef('t-initial-turn-failure', 'att-initial-turn-failure')
+    const target = { id: 'local-mock', placement: 'local' as const, nodeId: 'self', providerId: 'mock', runtimeId: 'mock-1', configRevision: 'c1' }
+    const spec: StartSpec = {
+      target,
+      effectiveConfigDigest: 'c1',
+      workspace: { nodeId: 'self', workspaceId: dir, directory: dir, repository: null, verifiedAt: new Date().toISOString() },
+      brief: { title: 'test', assignment: 'test assignment', acceptanceCriteria: [], mandate: { digest: 'm1', policyVersion: '1', strength: 'explicit', scope: 'repo' }, prompt: { revision: '1', digest: 'p1', content: [] }, skills: [] },
+      requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: true },
+      negotiated: CODEX_CAPABILITIES,
+      tools: { bindingId: 'b1', toolNames: [], schemaRevision: 'v1' },
+      budget: { maxTurnMs: 5000 },
+      continuity: { kind: 'new', conversationKey: 'conv-initial-turn-failure' },
+    }
+    store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target, createdAt: new Date().toISOString(), configDigest: 'c1' })
+    const cancel = vi.fn(async () => ({ ref, nodeIncarnation: 'self', state: 'terminal' as const, ownedWork: 'confirmed-stopped' as const, lastEventSeq: 0 }))
+    const close = vi.fn(async () => {})
+    const adapter: AgentAdapter = {
+      describe: () => ({ id: 'mock', title: 'Mock', adapterVersion: '1', configSchemaVersion: 1, configSchema: {}, connections: ['acp'], capabilities: CODEX_CAPABILITIES }),
+      probe: async runtime => ({ runtimeId: runtime.id, state: 'available', adapterVersion: '1', configDigest: runtime.configRevision, authentication: 'known-valid', capabilities: CODEX_CAPABILITIES, checkedAt: new Date().toISOString() }),
+      open: async () => ({
+        submit: async () => { throw Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) },
+        cancel,
+        inspect: async () => ({ ref, nodeIncarnation: 'self', state: 'running', ownedWork: 'active', lastEventSeq: 0 }),
+        close,
+      }),
+    }
+    const registry = new DefaultAgentRegistry()
+    registry.register(adapter)
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService: { invoke: async () => ({ callId: 'x', state: 'ok', result: {} }), revokeAttempt: () => {} },
+      resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'mock', connection: 'acp', installationRef: 'mock', configRevision: 'c1', options: {} }),
+      resolveBinding: () => undefined,
+    })
+    try {
+      const receipt = host.accept({
+        version: 1,
+        commandId: 'start:att-initial-turn-failure',
+        ordinal: 1,
+        ref,
+        issuedAt: new Date().toISOString(),
+        kind: 'start',
+        spec,
+        initialTurn: { id: 'turn-1', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      })
+      expect(receipt.state).toBe('durably-accepted')
+      await vi.waitFor(async () => expect(await host.getCommand(receipt.commandId)).toMatchObject({ status: 'failed', error: { code: 'START_FAILED' } }))
+      expect(cancel).toHaveBeenCalledOnce()
+      expect(close).toHaveBeenCalledOnce()
+      const events = await host.readEvents(ref, 0, 10)
+      expect(events.events.at(-1)?.payload).toMatchObject({
+        kind: 'attempt.terminal',
+        observation: { state: 'terminal', ownedWork: 'confirmed-stopped', exit: { kind: 'failure', error: { retryable: true } } },
+      })
+    } finally {
+      await host.shutdown()
+      store.close()
+    }
+  })
+
+  it('acknowledges remote-style commands before preparation and never starts a cancelled command after preparation', async () => {
+    const store = new Store(join(dir, 'accepted-before-prepare.sqlite'))
+    let openCalls = 0
+    let releasePreparation!: () => void
+    let preparationStarted!: () => void
+    const preparationGate = new Promise<void>(resolve => { releasePreparation = resolve })
+    const preparationSeen = new Promise<void>(resolve => { preparationStarted = resolve })
+    const mockAdapter: AgentAdapter = {
+      describe: () => ({ id: 'mock', title: 'Mock', adapterVersion: '1', configSchemaVersion: 1, configSchema: {}, connections: ['acp'] }),
+      probe: async rt => ({ runtimeId: rt.id, state: 'available', adapterVersion: '1', configDigest: rt.configRevision, authentication: 'known-valid', capabilities: CODEX_CAPABILITIES, checkedAt: '' }),
+      open: async openSpec => {
+        openCalls++
+        return {
+          submit: async turn => ({ turnId: turn.id, inputIds: [], evidence: 'consumed', at: '' }),
+          cancel: async () => ({ ref: openSpec.ref, nodeIncarnation: 'self', state: 'terminal', ownedWork: 'confirmed-stopped', lastEventSeq: 0 }),
+          inspect: async () => ({ ref: openSpec.ref, nodeIncarnation: 'self', state: 'idle', ownedWork: 'confirmed-stopped', lastEventSeq: 0 }),
+          close: async () => {},
+        }
+      },
+    }
+    const registry = new DefaultAgentRegistry()
+    registry.register(mockAdapter)
+    const toolService = new ControlToolService({
+      store, ledger: store.execution, executorToolsHost: { store, engine: {} } as never,
+      stateDir: dir, skillEnvFile: join(dir, 'missing.json'),
+      subprocess: { spawn: () => { throw new Error('unused') } }, lifetime: new AbortController().signal,
+    })
+    const spec: StartSpec = {
+      target: { id: 'local-mock', placement: 'local', nodeId: 'self', providerId: 'mock', runtimeId: 'local-mock', configRevision: 'c1' },
+      effectiveConfigDigest: 'c1',
+      workspace: { nodeId: 'self', workspaceId: dir, directory: dir, repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+      brief: { title: 't', assignment: 'a', acceptanceCriteria: [], mandate: { digest: 'm', policyVersion: '1', strength: 'explicit', scope: 's' }, prompt: { revision: '0', digest: 'd', content: [] }, skills: [] },
+      requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: true },
+      negotiated: CODEX_CAPABILITIES,
+      tools: { bindingId: 'b1', toolNames: [], schemaRevision: 'v1' },
+      budget: { maxTurnMs: 5000 },
+      continuity: { kind: 'new', conversationKey: 'conv-accepted-before-prepare' },
+    }
+    const ref = makeRef('t-accepted-before-prepare', 'att-accepted-before-prepare')
+    store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target: spec.target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService,
+      resolveRuntime: id => ({ id, nodeId: 'self', providerId: 'mock', connection: 'acp', installationRef: 'x', configRevision: 'c1', options: {} }),
+      resolveBinding: () => undefined,
+      prepareCommand: async command => {
+        if (command.ref.attemptId === ref.attemptId && command.kind === 'start') {
+          preparationStarted()
+          await preparationGate
+        }
+        return command
+      },
+    })
+    try {
+      const start: ExecutionCommand = {
+        version: 1, commandId: 'start:att-accepted-before-prepare', ordinal: 1, ref, issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start', spec, initialTurn: { id: 'turn-1', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      }
+      const receipt = host.accept(start)
+      expect(receipt.state).toBe('durably-accepted')
+      await preparationSeen
+      expect(await host.getCommand(start.commandId)).toMatchObject({ status: 'executing' })
+
+      host.accept({
+        version: 1, commandId: 'cancel:att-accepted-before-prepare', ordinal: 2, ref, issuedAt: '2026-01-01T00:00:01Z',
+        kind: 'cancel', reason: 'operator cancelled during repository preparation', deadline: new Date(Date.now() + 5000).toISOString(),
+      })
+      await vi.waitFor(async () => expect(await host.getCommand('cancel:att-accepted-before-prepare')).toMatchObject({ status: 'settled' }))
+      releasePreparation()
+      await vi.waitFor(async () => expect(await host.getCommand(start.commandId)).toMatchObject({ status: 'settled' }))
+      expect(openCalls).toBe(0)
+      expect(store.execution.getAttempt(ref.attemptId)?.observation.exit?.kind).toBe('cancelled')
+    } finally {
+      releasePreparation()
+      await host.shutdown()
+      store.close()
+    }
+  })
+
+  it('turns remote command preparation failures into terminal events instead of silent watcher hangs', async () => {
+    const store = new Store(join(dir, 'prepare-failure.sqlite'))
+    const ref = makeRef('t-prepare-failure', 'att-prepare-failure')
+    const target = { id: 'remote-codex', placement: 'remote' as const, nodeId: 'node-1', providerId: 'codex', runtimeId: 'codex-1', configRevision: 'c1' }
+    store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+    const registry = new DefaultAgentRegistry()
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService: { invoke: async () => ({ callId: 'x', state: 'ok', result: {} }), revokeAttempt: () => {} },
+      resolveRuntime: () => undefined,
+      resolveBinding: () => undefined,
+      nodeIncarnation: 'node-1',
+      prepareCommand: async () => { throw new Error('repository fetch timed out') },
+    })
+    try {
+      const receipt = host.accept({
+        version: 1,
+        commandId: 'start:att-prepare-failure',
+        ordinal: 1,
+        ref,
+        issuedAt: '2026-01-01T00:00:00Z',
+        kind: 'start',
+        spec: {
+          target,
+          effectiveConfigDigest: 'c1',
+          workspace: { nodeId: 'node-1', workspaceId: '/w/t-prepare-failure', directory: '/w/t-prepare-failure', repository: null, verifiedAt: '2026-01-01T00:00:00Z' },
+          brief: { title: 't', assignment: 'a', acceptanceCriteria: [], mandate: { digest: 'm', policyVersion: '1', strength: 'explicit', scope: 's' }, prompt: { revision: '0', digest: 'd', content: [] }, skills: [] },
+          requirements: { inputMode: 'next-turn', resume: 'native-session', requireConsumedEvidence: false, requireImages: false, requireOwnedCancellation: true, allowInternalSubagents: true },
+          negotiated: CODEX_CAPABILITIES,
+          tools: { bindingId: 'b1', toolNames: [], schemaRevision: 'v1' },
+          budget: { maxTurnMs: 5000 },
+          continuity: { kind: 'new', conversationKey: 'conv-prepare-failure' },
+        },
+        initialTurn: { id: 'turn-1', mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+      })
+      expect(receipt.state).toBe('durably-accepted')
+      await vi.waitFor(async () => expect(await host.getCommand(receipt.commandId)).toMatchObject({ status: 'failed', error: { code: 'COMMAND_PREPARATION_FAILED' } }))
+      const events = await host.readEvents(ref, 0, 10)
+      expect(events.events.at(-1)?.payload).toMatchObject({
+        kind: 'attempt.terminal',
+        observation: { state: 'terminal', ownedWork: 'confirmed-stopped', exit: { error: { code: 'COMMAND_PREPARATION_FAILED', message: 'repository fetch timed out' } } },
+      })
+    } finally {
+      await host.shutdown()
+      store.close()
+    }
+  })
+
+  it('turns a lost remote AgentSession into a terminal, observable failure and retries only when ownership is known stopped', async () => {
+    const store = new Store(join(dir, 'missing-agent-session.sqlite'))
+    const registry = new DefaultAgentRegistry()
+    const host = new AgentHost({
+      ledger: store.execution,
+      registry,
+      toolService: { invoke: async () => ({ callId: 'x', state: 'ok', result: {} }), revokeAttempt: () => {} },
+      resolveRuntime: () => undefined,
+      resolveBinding: () => undefined,
+      nodeIncarnation: 'node-1',
+    })
+    const cases = [
+      { ticketId: 't-session-stopped', state: 'idle' as const, ownedWork: 'confirmed-stopped' as const, retryable: true },
+      { ticketId: 't-session-unknown', state: 'running' as const, ownedWork: 'active' as const, retryable: false },
+    ]
+    try {
+      for (const item of cases) {
+        const ref = makeRef(item.ticketId, `att-${item.ticketId}`)
+        const target = { id: 'remote-codex', placement: 'remote' as const, nodeId: 'node-1', providerId: 'codex', runtimeId: 'codex-1', configRevision: 'c1' }
+        store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+        store.execution.saveAttempt({
+          ...ref,
+          nodeIncarnation: 'node-1',
+          createdAt: '2026-01-01T00:00:00Z',
+          adapterVersion: 'codex-cli',
+          observation: {
+            ref,
+            nodeIncarnation: 'node-1',
+            state: item.state,
+            ownedWork: item.ownedWork,
+            lastEventSeq: 0,
+            conversation: { key: `conv-${item.ticketId}`, providerId: 'codex', nodeId: 'node-1', runtimeId: 'codex-1', continuity: 'native-session', nativeThreadId: `thread-${item.ticketId}` },
+          },
+        })
+
+        const receipt = host.accept({
+          version: 1,
+          commandId: `submit:${item.ticketId}`,
+          ordinal: 2,
+          ref,
+          issuedAt: '2026-01-01T00:00:02Z',
+          kind: 'submit',
+          turn: { id: `turn-${item.ticketId}`, mode: 'next-turn', inputs: [], providedThroughSeq: 0 },
+        })
+        expect(receipt.state).toBe('durably-accepted')
+        await vi.waitFor(async () => expect(await host.getCommand(receipt.commandId)).toMatchObject({
+          status: 'failed', error: { code: 'SESSION_NOT_OPEN' },
+        }))
+
+        const events = await host.readEvents(ref, 0, 10)
+        expect(events.events.map(event => event.payload.kind)).toContain('turn.ended')
+        expect(events.events.at(-1)?.payload).toMatchObject({
+          kind: 'attempt.terminal',
+          observation: {
+            state: 'terminal',
+            ownedWork: item.retryable ? 'confirmed-stopped' : 'unknown',
+            exit: { error: { code: 'SESSION_NOT_OPEN', retryable: item.retryable } },
+          },
+        })
+      }
+    } finally {
+      await host.shutdown()
+      store.close()
+    }
+  })
+
+  it('retries transient provider failures but reports authentication, permission, and exhausted-quota failures', () => {
+    expect(transient({ code: 'CODEX_TURN_FAILED', providerCode: 'rate_limit_exceeded', message: 'Rate limit reached; retry later' })).toBe(true)
+    expect(transient({ code: 'CODEX_TURN_FAILED', providerCode: 'authentication_error', message: '401 invalid API key' })).toBe(false)
+    expect(transient({ status: 429, message: 'Monthly quota exceeded' })).toBe(false)
+    expect(transient({ code: 'REMOTE_WORKSPACE_INVALID', message: 'Permission denied' })).toBe(false)
+    expect(transient('repository fetch timed out')).toBe(true)
+  })
+
+  it('reports repeated remote event-read failures as unknown while keeping the Assignment active', async () => {
+    const store = new Store(join(dir, 'remote-watcher-outage.sqlite'))
+    const ticket = makeTicket('t-remote-watcher', { assignments: [{ id: 'asg-t-remote-watcher', state: 'running', createdAt: '2026-01-01T00:00:00Z', startedAt: '2026-01-01T00:00:01Z' }] })
+    store.tickets.save(ticket)
+    const ref = makeRef(ticket.id, 'att-remote-watcher')
+    const target = { id: 'remote-codex', placement: 'remote' as const, nodeId: 'node-1', providerId: 'codex', runtimeId: 'codex-1', configRevision: 'c1' }
+    store.execution.saveRun({ runId: ref.runId, scope: ref.scope, target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'c1' })
+    store.execution.saveAttempt({
+      ...ref,
+      nodeIncarnation: 'remote',
+      createdAt: '2026-01-01T00:00:00Z',
+      adapterVersion: '1',
+      observation: { ref, nodeIncarnation: 'remote', state: 'running', lastEventSeq: 0, ownedWork: 'active' },
+    })
+    const relays: Array<{ id: string; text: string }> = []
+    const turnEnded = vi.fn()
+    const lifetime = new AbortController()
+    const watcher = new HostedAttemptWatcher({
+      engine: { inputsRead: () => {}, turnEnded, report: () => ticket },
+      store,
+      effects: { enqueue: () => {} },
+      lifetime: lifetime.signal,
+      sessions: { relay: (id, text) => relays.push({ id, text }) },
+      slots: new WorkerSlots(() => [], () => 2),
+      gateway: {
+        dispatch: async () => { throw new Error('unused') },
+        inspect: async () => { throw new Error('unused') },
+        readEvents: async () => { throw new Error('Remote node offline') },
+      },
+      runningTickets: new Set([ticket.id]),
+      closing: () => false,
+      paused: () => false,
+    })
+    try {
+      watcher.watch(ref, ticket.assignments[0]!.id, 0)
+      await vi.waitFor(() => expect(relays).toHaveLength(1), { timeout: 5000 })
+      expect(JSON.parse(relays[0]!.text)).toMatchObject({ kind: 'hosted_execution_unavailable', ticket_id: ticket.id, attempt_id: ref.attemptId })
+      expect(store.tickets.get(ticket.id)?.assignments.at(-1)?.state).toBe('running')
+      expect(turnEnded).not.toHaveBeenCalled()
+    } finally {
+      watcher.abortTicket(ticket.id)
+      lifetime.abort()
       store.close()
     }
   })
@@ -1218,6 +1532,10 @@ process.exit(0)
       const prevDisable = process.env.DSH_DISABLE_WIN_JOB
       process.env.DSH_DISABLE_WIN_JOB = '1'
       try {
+        const adapter = new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) })
+        await expect(adapter.open({} as AgentOpenSpec, {} as AgentHostServices, new AbortController().signal)).rejects.toMatchObject({
+          executionError: { code: 'WORKER_PROCESS_SUPERVISION_UNAVAILABLE', retryable: false },
+        })
         const conservativeProc = spawnProcessTree({
           command: process.execPath,
           args: ['-e', 'process.exit(0)'],

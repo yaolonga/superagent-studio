@@ -101,6 +101,10 @@ export class SourceRegistry implements SourceScope {
       ? { ...message, text: choiceText(message.interaction.question, message.interaction.options) } : message
     return kind.channel.send({ commands }, outbound)
   }
+  async sendArtifact(message: OutboundMessage, artifact: import('../core/ports.ts').OutboundArtifact, commands: Commands) {
+    const sender = this.kinds.get(message.channel.source)?.channel?.sendArtifact
+    return sender ? sender({ commands }, message, artifact) : { state: 'unsupported' as const }
+  }
   link(channel: ChannelRef, links: ChannelLinks): ChannelLink {
     const link = this.kinds.get(channel.source)?.channel?.link(channel.address, links)
     return link ?? { url: '', label: { zh: channel.source, en: channel.source } }

@@ -10,25 +10,44 @@ import {
   type ArtifactFetchParams,
   type ArtifactFetchResult,
   type EventsBatchNotification,
+  type NodeBoundNotification,
   type NodeHelloParams,
   type NodeHelloResult,
   type RemoteNodeRecord,
   type RemoteTransport,
 } from '../contracts/remote-protocol.ts'
 import { JsonRpcPeer, JsonRpcRemoteError } from './json-rpc-peer.ts'
+import { bindArtifactReceiver } from './artifacts/receiver.ts'
+import { ARTIFACT_UPLOAD_VERSION, artifactError, type ArtifactDownloadRequest } from './artifacts/protocol.ts'
+import { ArtifactSender, prepareArtifactFile } from './artifacts/sender.ts'
+import type { ArtifactStore } from './artifacts/store.ts'
+import type { AttemptRef } from '../contracts/hosted.ts'
 
 export interface RemoteNodeRegistryConfig {
   readonly controlPlaneIncarnation?: string
+  readonly owner?: { controllerId: string; profileId: string }
   readonly heartbeatIntervalMs?: number
   readonly heartbeatTimeoutMs?: number
+  /** Maximum decoded bytes returned by inline Base64 artifact.fetch. Must stay within the 4 MiB WebSocket frame budget. Defaults to 2 MiB. */
+  readonly maxArtifactBytes?: number
   readonly authorizeNode?: (params: NodeHelloParams) => boolean
-  readonly onControlCall?: (nodeId: string, request: ControlRequest) => Promise<ControlResponse>
-  readonly onArtifactFetch?: (nodeId: string, params: ArtifactFetchParams) => Promise<ArtifactFetchResult>
+  readonly onControlCall?: (nodeId: string, request: ControlRequest, signal: AbortSignal) => Promise<ControlResponse>
+  readonly artifactUploads?: { store: ArtifactStore; authorize: (nodeId: string, ref: AttemptRef) => void }
+  readonly resolveArtifactDownload?: (nodeId: string, params: ArtifactDownloadRequest) => string
+  readonly onArtifactFetch?: (nodeId: string, params: ArtifactFetchParams, signal: AbortSignal) => Promise<ArtifactFetchResult>
   readonly onEventsBatch?: (nodeId: string, batch: EventsBatchNotification) => void
   readonly onNodeIncarnationChanged?: (nodeId: string, previousIncarnation: string, nextIncarnation: string) => void
 }
 
 const nowIso = (): string => new Date().toISOString()
+const MAX_INLINE_ARTIFACT_BYTES = 2 * 1024 * 1024
+const DEFAULT_MAX_ARTIFACT_BYTES = MAX_INLINE_ARTIFACT_BYTES
+
+function decodedBase64Bytes(value: string): number | undefined {
+  if (value.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return undefined
+  const padding = value.endsWith('==') ? 2 : value.endsWith('=') ? 1 : 0
+  return value.length / 4 * 3 - padding
+}
 
 /**
  * Control-plane service discovery registry tracking online/offline remote nodes,
@@ -37,18 +56,103 @@ const nowIso = (): string => new Date().toISOString()
 export class RemoteNodeRegistry {
   private readonly nodes = new Map<string, RemoteNodeRecord>()
   private readonly peers = new Map<string, JsonRpcPeer>()
+  private readonly pendingPeers = new Set<JsonRpcPeer>()
   private readonly incarnation: string
+  private readonly heartbeatSweep: ReturnType<typeof setInterval>
 
   constructor(private readonly config: RemoteNodeRegistryConfig = {}) {
+    const artifactLimit = config.maxArtifactBytes ?? DEFAULT_MAX_ARTIFACT_BYTES
+    if (!Number.isSafeInteger(artifactLimit) || artifactLimit < 0 || artifactLimit > MAX_INLINE_ARTIFACT_BYTES) {
+      throw new RangeError(`maxArtifactBytes must be a non-negative safe integer no greater than ${MAX_INLINE_ARTIFACT_BYTES}`)
+    }
     this.incarnation = config.controlPlaneIncarnation ?? `cp-${randomUUID().slice(0, 8)}`
+    const timeoutMs = config.heartbeatTimeoutMs ?? 45_000
+    this.heartbeatSweep = setInterval(() => {
+      const cutoff = Date.now() - timeoutMs
+      for (const [nodeId, node] of this.nodes) {
+        if (node.status === 'online' && Date.parse(node.lastSeenAt) <= cutoff) {
+          this.peers.get(nodeId)?.close(4008, 'Heartbeat timeout')
+        }
+      }
+    }, Math.max(1000, Math.min(timeoutMs / 3, 15_000)))
+    this.heartbeatSweep.unref?.()
   }
 
   /** Binds an authenticated transport to the registry and awaits its `node.hello` handshake. */
-  bindTransport(transport: RemoteTransport): JsonRpcPeer {
+  bindTransport(transport: RemoteTransport, authorizedNodeId?: string, onHubReady?: () => void): JsonRpcPeer {
     const peer = new JsonRpcPeer(transport)
+    // Heartbeats cover registered nodes only. Hub connections have their own deadline through hub.bound.
+    const helloDeadline = onHubReady ? undefined : setTimeout(() => peer.close(4008, 'Node handshake timeout'), 25_000)
+    helloDeadline?.unref?.()
+    this.pendingPeers.add(peer)
+    const finishHandshake = () => {
+      clearTimeout(helloDeadline)
+      this.pendingPeers.delete(peer)
+    }
+    let pending: RemoteNodeRecord | undefined
     let boundNodeId: string | undefined
+    let boundNodeIncarnation: string | undefined
+    let artifactNegotiated = false
+    let downloadNegotiated = false
+    const sender = this.config.resolveArtifactDownload && transport.binary ? new ArtifactSender(peer, transport.binary) : undefined
+    let connected = true
+    const uploads = this.config.artifactUploads
+    if (uploads && transport.binary) {
+      bindArtifactReceiver(peer, transport.binary, uploads.store, (ref, requestKey) => {
+        if (requestKey !== undefined) throw artifactError('ARTIFACT_INVALID', 'Unexpected download request key on upload')
+        if (!connected || !boundNodeId || !artifactNegotiated || this.peers.get(boundNodeId) !== peer) {
+          throw artifactError('ARTIFACT_CONNECTION_REQUIRED', 'Upload requires the current negotiated connection', true)
+        }
+        uploads.authorize(boundNodeId, ref)
+      })
+    }
 
+    const register = (record: RemoteNodeRecord) => {
+      finishHandshake()
+      const previous = this.nodes.get(record.nodeId)
+      const prevPeer = this.peers.get(record.nodeId)
+      if (prevPeer && prevPeer !== peer) prevPeer.close(4001, 'Superseded by new connection')
+      this.nodes.set(record.nodeId, record)
+      this.peers.set(record.nodeId, peer)
+      if (previous && previous.nodeIncarnation !== record.nodeIncarnation) {
+        this.config.onNodeIncarnationChanged?.(record.nodeId, previous.nodeIncarnation, record.nodeIncarnation)
+      }
+    }
+    peer.onNotification<NodeBoundNotification>(onHubReady ? 'hub.bound' : 'node.bound', proof => {
+      if (!connected || !pending || proof?.nodeId !== pending.nodeId || proof.nodeIncarnation !== pending.nodeIncarnation
+        || proof.controlPlaneIncarnation !== this.incarnation || (onHubReady && this.peers.has(pending.nodeId))) {
+        peer.close(4003, 'Invalid channel confirmation')
+        return
+      }
+      register({ ...pending, lastSeenAt: nowIso() })
+      pending = undefined
+      onHubReady?.()
+    })
     peer.onRequest<NodeHelloParams, NodeHelloResult>('node.hello', params => {
+      const needsBinding = !!onHubReady || params.directBindingVersion === 1
+      if (needsBinding && (!this.config.owner?.profileId.trim() || !this.config.owner.controllerId.trim())) {
+        return { accepted: false, error: { code: 'REMOTE_PROFILE_ID_REQUIRED', phase: 'configuration',
+          message: 'Binding requires a stable controller and Profile identity', retryable: false } }
+      }
+      if (!params.nodeId?.trim() || !params.nodeIncarnation?.trim()) {
+        return {
+          accepted: false,
+          error: { code: 'INVALID_NODE_IDENTITY', message: 'nodeId and nodeIncarnation must be non-empty', phase: 'configuration', retryable: false },
+        }
+      }
+      if (boundNodeId && (pending || needsBinding || params.nodeId !== boundNodeId || params.nodeIncarnation !== boundNodeIncarnation)) {
+        const result: NodeHelloResult = {
+          accepted: false,
+          error: {
+            code: 'CONNECTION_IDENTITY_CHANGED',
+            message: 'A transport connection cannot change its nodeId or nodeIncarnation after handshake',
+            phase: 'configuration',
+            retryable: false,
+          },
+        }
+        setTimeout(() => peer.close(4003, 'Connection identity changed'), 20)
+        return result
+      }
       if (params.minSupportedVersion > REMOTE_PROTOCOL_VERSION || params.protocolVersion < REMOTE_PROTOCOL_VERSION) {
         const result: NodeHelloResult = {
           accepted: false,
@@ -62,7 +166,8 @@ export class RemoteNodeRegistry {
         setTimeout(() => peer.close(4002, 'Protocol incompatible'), 20)
         return result
       }
-      if (this.config.authorizeNode && !this.config.authorizeNode(params)) {
+      if ((authorizedNodeId !== undefined && params.nodeId !== authorizedNodeId)
+        || (this.config.authorizeNode && !this.config.authorizeNode(params))) {
         const result: NodeHelloResult = {
           accepted: false,
           error: {
@@ -76,11 +181,10 @@ export class RemoteNodeRegistry {
         return result
       }
 
-      const previous = this.nodes.get(params.nodeId)
-      const prevPeer = this.peers.get(params.nodeId)
-      if (prevPeer && prevPeer !== peer) prevPeer.close(4001, 'Superseded by new connection')
-
+      artifactNegotiated = !!(uploads && transport.binary && this.config.owner && params.artifactUploadVersion === ARTIFACT_UPLOAD_VERSION)
+      downloadNegotiated = !!(sender && this.config.owner && params.artifactDownloadVersion === ARTIFACT_UPLOAD_VERSION)
       boundNodeId = params.nodeId
+      boundNodeIncarnation = params.nodeIncarnation
       const now = nowIso()
       const record: RemoteNodeRecord = {
         nodeId: params.nodeId,
@@ -96,24 +200,24 @@ export class RemoteNodeRegistry {
         providers: params.providers,
         activeAttempts: params.activeAttempts,
       }
-      this.nodes.set(params.nodeId, record)
-      this.peers.set(params.nodeId, peer)
-
-      if (previous && previous.nodeIncarnation !== params.nodeIncarnation) {
-        this.config.onNodeIncarnationChanged?.(params.nodeId, previous.nodeIncarnation, params.nodeIncarnation)
-      }
+      // Until the AgentHost confirms it has pinned this route, it must not receive any gateway calls.
+      if (needsBinding) pending = record
+      else register(record)
 
       return {
         accepted: true,
         negotiatedVersion: REMOTE_PROTOCOL_VERSION,
         controlPlaneIncarnation: this.incarnation,
         serverTime: now,
+        ...(artifactNegotiated ? { artifactUploadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
+        ...(downloadNegotiated ? { artifactDownloadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
         heartbeatIntervalMs: this.config.heartbeatIntervalMs ?? 15_000,
         heartbeatTimeoutMs: this.config.heartbeatTimeoutMs ?? 45_000,
+        ...(this.config.owner ? { owner: this.config.owner } : {}),
       }
     })
 
-    peer.onRequest<ControlRequest, ControlResponse>('control.call', async request => {
+    peer.onRequest<ControlRequest, ControlResponse>('control.call', async (request, signal) => {
       if (!boundNodeId) {
         throw new JsonRpcRemoteError({
           code: REMOTE_ERROR_CODES.HANDSHAKE_REQUIRED,
@@ -126,6 +230,13 @@ export class RemoteNodeRegistry {
           },
         })
       }
+      if (!connected || this.peers.get(boundNodeId) !== peer) {
+        throw new JsonRpcRemoteError({
+          code: REMOTE_ERROR_CODES.NODE_UNAVAILABLE,
+          message: 'Remote transport is no longer the current connection',
+          data: { code: 'NODE_UNAVAILABLE', message: 'Remote transport is no longer the current connection', phase: 'observe', retryable: true },
+        })
+      }
       this.touch(boundNodeId)
       if (!this.config.onControlCall) {
         return {
@@ -134,10 +245,28 @@ export class RemoteNodeRegistry {
           error: { code: 'TOOL_SERVICE_UNAVAILABLE', message: 'No control tool handler registered', phase: 'tool', retryable: true },
         }
       }
-      return this.config.onControlCall(boundNodeId, request)
+      return this.config.onControlCall(boundNodeId, request, signal)
     })
 
-    peer.onRequest<ArtifactFetchParams, ArtifactFetchResult>('artifact.fetch', async params => {
+    peer.onRequest('artifact.fetchBinary', async (params: ArtifactDownloadRequest, signal) => {
+      const node = boundNodeId
+      const resolvePath = this.config.resolveArtifactDownload
+      if (!connected || !node || this.peers.get(node) !== peer || !downloadNegotiated || !sender || !resolvePath) {
+        throw artifactError('ARTIFACT_CONNECTION_REQUIRED', 'Download requires the current negotiated connection', true)
+      }
+      if (!params?.ref?.scope || typeof params.path !== 'string' || !/^[a-f0-9]{64}$/.test(params.transferKey)) {
+        throw artifactError('ARTIFACT_INVALID', 'Invalid download request')
+      }
+      const path = resolvePath(node, params)
+      const source = await prepareArtifactFile(params.ref, path, path, undefined, signal, params.transferKey)
+      const authorize = () => {
+        if (!connected || this.peers.get(node) !== peer) throw artifactError('NODE_UNAVAILABLE', 'Download disconnected', true)
+        resolvePath(node, params)
+      }
+      return sender.upload(source, signal, authorize)
+    })
+
+    peer.onRequest<ArtifactFetchParams, ArtifactFetchResult>('artifact.fetch', async (params, signal) => {
       if (!boundNodeId) {
         throw new JsonRpcRemoteError({
           code: REMOTE_ERROR_CODES.HANDSHAKE_REQUIRED,
@@ -150,6 +279,13 @@ export class RemoteNodeRegistry {
           },
         })
       }
+      if (!connected || this.peers.get(boundNodeId) !== peer) {
+        throw new JsonRpcRemoteError({
+          code: REMOTE_ERROR_CODES.NODE_UNAVAILABLE,
+          message: 'Remote transport is no longer the current connection',
+          data: { code: 'NODE_UNAVAILABLE', message: 'Remote transport is no longer the current connection', phase: 'observe', retryable: true },
+        })
+      }
       this.touch(boundNodeId)
       if (!this.config.onArtifactFetch) {
         throw new JsonRpcRemoteError({
@@ -158,20 +294,39 @@ export class RemoteNodeRegistry {
           data: { code: 'ARTIFACT_UNAVAILABLE', message: 'No artifact.fetch handler registered', phase: 'input', retryable: false },
         })
       }
-      return this.config.onArtifactFetch(boundNodeId, params)
+      const result = await this.config.onArtifactFetch(boundNodeId, params, signal)
+      const byteLength = typeof result?.contentBase64 === 'string' ? decodedBase64Bytes(result.contentBase64) : undefined
+      const maxBytes = this.config.maxArtifactBytes ?? DEFAULT_MAX_ARTIFACT_BYTES
+      if (!result || typeof result.fileName !== 'string' || !result.fileName || /[\\/\0]/.test(result.fileName) || result.fileName === '.' || result.fileName === '..' || byteLength === undefined) {
+        throw new JsonRpcRemoteError({
+          code: REMOTE_ERROR_CODES.INTERNAL_ERROR,
+          message: 'Artifact fetch handler returned an invalid inline artifact',
+          data: { code: 'INVALID_ARTIFACT', message: 'Artifact fetch handler returned an invalid inline artifact', phase: 'input', retryable: false },
+        })
+      }
+      if (byteLength > maxBytes) {
+        throw new JsonRpcRemoteError({
+          code: REMOTE_ERROR_CODES.ARTIFACT_TOO_LARGE,
+          message: `Artifact exceeds the inline transfer limit of ${maxBytes} bytes`,
+          data: { code: 'ARTIFACT_TOO_LARGE', message: `Artifact exceeds the inline transfer limit of ${maxBytes} bytes`, phase: 'input', retryable: false },
+        })
+      }
+      return result
     })
 
     peer.onNotification<EventsBatchNotification>('events.batch', batch => {
-      if (!boundNodeId) return
+      if (!connected || !boundNodeId || this.peers.get(boundNodeId) !== peer) return
       this.touch(boundNodeId)
       this.config.onEventsBatch?.(boundNodeId, batch)
     })
 
     peer.onNotification('heartbeat', () => {
-      if (boundNodeId) this.touch(boundNodeId)
+      if (boundNodeId && this.peers.get(boundNodeId) === peer) this.touch(boundNodeId)
     })
 
     transport.onClose(() => {
+      finishHandshake()
+      connected = false
       if (!boundNodeId) return
       if (this.peers.get(boundNodeId) === peer) {
         this.peers.delete(boundNodeId)
@@ -207,7 +362,7 @@ export class RemoteNodeRegistry {
       try {
         const providers = await peer.request<{ refresh: boolean }, RemoteNodeRecord['providers']>('runtime.probe', { refresh: true }, 10_000)
         const existing = this.nodes.get(nodeId)
-        if (existing) {
+        if (existing && this.peers.get(nodeId) === peer) {
           this.nodes.set(nodeId, { ...existing, providers, lastSeenAt: nowIso() })
         }
       } catch {
@@ -226,6 +381,9 @@ export class RemoteNodeRegistry {
   }
 
   closeAll(): void {
+    clearInterval(this.heartbeatSweep)
+    for (const peer of this.pendingPeers) peer.close(1000, 'Registry shutdown')
+    this.pendingPeers.clear()
     for (const peer of this.peers.values()) peer.close(1000, 'Registry shutdown')
     this.peers.clear()
   }

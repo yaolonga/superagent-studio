@@ -101,6 +101,7 @@ export interface PanelServer {
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   claudeRuntime?: ApiResponse<'GET execution/claude-runtime'>
   remoteNodes?: ApiResponse<'GET execution/remote-nodes'>
+  hubNodes?: ApiResponse<'GET execution/hub-nodes'>
   networkInterfaces?: ApiResponse<'GET execution/network-interfaces'>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
@@ -374,6 +375,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     checkedAt: '2026-12-09T00:00:00Z',
   } },
   'GET execution/remote-nodes': { query: ['refresh'], answer: () => server.remoteNodes ?? [] },
+  'GET execution/hub-nodes': { answer: () => server.hubNodes ?? [] },
   'GET execution/network-interfaces': { answer: () => server.networkInterfaces ?? [
     { address: '0.0.0.0', label: '0.0.0.0 (All interfaces)', family: 'any' },
     { address: '127.0.0.1', label: '127.0.0.1 (Loopback)', family: 'IPv4' },
@@ -390,6 +392,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     return { stopped: true }
   } },
   'POST tickets/:id/review': { body: true, answer: () => ({ reviewed: true }) },
+  'POST tickets/:id/artifact-deliveries/:receipt/retry': { answer: () => ({ retried: true }) },
   'POST executor/pause': { body: true, answer: ({ body }) => {
     server.settings = { ...server.settings, paused: body.paused }
     server.revisions.pause = (server.revisions.pause ?? 0) + 1

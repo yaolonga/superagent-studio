@@ -216,6 +216,17 @@ export type AssignmentState = 'pending' | 'running' | 'ended'
  */
 export type ReportState = 'progress' | 'waiting' | 'ready' | 'blocked' | 'failed' | 'dropped'
 /** Binding between a ticket and one executor instance. */
+export interface AssignmentReport {
+  state: ReportState
+  summary: string
+  at: string
+  version?: string
+  /** Question answered by this ready version. Its answer follows the same review decision. */
+  answerTo?: string
+  artifactIds?: string[]
+  commitSha?: string
+}
+
 export interface Assignment {
   id: string
   state: AssignmentState
@@ -223,7 +234,9 @@ export interface Assignment {
   startedAt?: string
   endedAt?: string
   endedReason?: string
-  report?: { state: ReportState; summary: string; at: string }
+  report?: AssignmentReport
+  /** Immutable ready reports and their evidence, including ones replaced by rework. */
+  readyReports?: AssignmentReport[]
   /** When Inputs last reached the worker; one at or after `report.at` means the worker has been busy with Inputs since that report. */
   deliveredAt?: string
   /**
@@ -278,7 +291,17 @@ export interface Attention {
   key?: string; options?: AttentionOption[]; assignmentId?: string; policyVersion?: string
 }
 /** Orchestrator review gate record for a worker's `ready` report. */
-export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string }
+export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string; reportVersion?: string }
+/** Profile-scoped execution target frozen for this Ticket; separate from its Mandate and authorization. */
+export interface TicketExecutionRoute {
+  targetId: string
+  kind: 'embedded-dsh' | 'hosted-agent'
+  providerId?: string
+  nodeId?: string
+  policyVersion: string
+  selectedBy: 'rule' | 'default' | 'policy' | 'legacy'
+  ruleId?: string
+}
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
 export interface Ticket {
   id: string
@@ -297,6 +320,7 @@ export interface Ticket {
   attentionRevision?: number
   /** Orchestrator review gate state for the latest `ready` report. */
   review?: TicketReview
+  reportReviews?: TicketReview[]
   /** Optional structured acceptance criteria set when accepting the ticket. */
   acceptanceCriteria?: string[]
   assignments: Assignment[]
@@ -309,7 +333,7 @@ export interface Ticket {
    * `Tickets.unfinished`), and then its next `ready` or `dropped` report ends it.
    */
   follows?: Follow[]
-  /** People's questions the worker answered, whose answers the main Session may send. */
+  /** Independent answers awaiting delivery. Ready answers live on the versioned report. */
   answers?: string[]
   createdAt: string
   updatedAt: string
@@ -317,6 +341,8 @@ export interface Ticket {
   origin: { triggerId: string; triggerIds: string[] }
   /** What its Executor chose: its short name, directory and assignment text. */
   execution?: Execution
+  /** Immutable first-dispatch choice; follow-up Inputs and later Assignments stay with this target unless explicitly migrated. */
+  executionRoute?: TicketExecutionRoute
   /** The latest failed delivery of an Input to its worker (with `since` tracking the start of consecutive failures), until a delivery succeeds. */
   delivery?: { error: string; at: string; since?: string }
 }
@@ -354,6 +380,31 @@ export function reached(ticket: Ticket, trigger: Trigger, thread: (key: string) 
 export const latestAssignment = (ticket: Ticket): Assignment | undefined => ticket.assignments.at(-1)
 /** The latest report any of a ticket's Assignments made, which is what the ticket last said. */
 export const latestReport = (ticket: Pick<Ticket, 'assignments'>): Assignment['report'] => ticket.assignments.findLast(assignment => assignment.report)?.report
+/** One decision per ready report, whether or not it includes artifacts. */
+export function canReviewReport(ticket: Ticket): boolean {
+  const report = latestAssignment(ticket)?.report
+  return liveTicket(ticket) && report?.state === 'ready'
+    && (!ticket.review || (ticket.review.state === 'pending' && ticket.review.reportVersion === report.version))
+}
+/** Earlier releases ended some tickets on PR close before the panel could approve their report. */
+export function canApproveClosedReport(ticket: Ticket): boolean {
+  const report = latestAssignment(ticket)?.report
+  return ticket.ended?.by === 'executor' && (ticket.ended.outcome === 'merged' || ticket.ended.outcome === 'closed')
+    && report?.state === 'ready' && !!report.version && ticket.review?.state === 'pending' && ticket.review.reportVersion === report.version
+}
+/** A follow closing and a result being sent must respect the same review decision. */
+export function reviewBlocksResult(ticket: Ticket): boolean {
+  const review = ticket.review
+  return !!review && (review.state !== 'approved' || review.reportVersion !== latestAssignment(ticket)?.report?.version)
+}
+/** Check again at delivery time in case a newer report or a stop overtook the queued message. */
+export function canDeliverResult(ticket: Ticket): boolean {
+  if (reviewBlocksResult(ticket)) return false
+  const outcome = ticketOutcome(ticket)
+  const ready = latestAssignment(ticket)?.report?.state === 'ready'
+  return outcome === 'merged' || outcome === 'completed' || outcome === 'dropped'
+    || (ready && (liveTicket(ticket) || (outcome === 'closed' && ticket.review?.state === 'approved')))
+}
 /**
  * Until when a ticket's worker had a turn to read what reached it: its latest report, but a progress report when `progress`
  * is false, or the end of its latest turn, whichever is later.

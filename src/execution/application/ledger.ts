@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { attemptReference, sameAttemptRef } from '../contracts/hosted.ts'
 import type {
   AttemptObservation,
   AttemptRef,
@@ -29,6 +30,14 @@ import type {
 
 const nowIso = (): string => new Date().toISOString()
 
+/** Different control planes can assign identical Ticket and Input IDs to the same host. */
+function inputOwner(owner: string | AttemptRef): string {
+  if (typeof owner === 'string') return owner
+  const { controllerId, profileId, nodeId, ticketId } = owner.scope
+  return nodeId && nodeId !== 'self' && controllerId && profileId
+    ? JSON.stringify([controllerId, profileId, nodeId, ticketId]) : ticketId
+}
+
 function canonicalize(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonicalize)
   if (value && typeof value === 'object') {
@@ -39,6 +48,20 @@ function canonicalize(value: unknown): unknown {
     return out
   }
   return value
+}
+
+/** A cancel command ID is idempotent for the same Attempt; its reason is first-writer diagnostic text. */
+function isSameCancellationIntent(stored: ExecutionCommand | undefined, incoming: ExecutionCommand): boolean {
+  if (stored?.kind !== 'cancel' || incoming.kind !== 'cancel') return false
+  const left = stored.ref
+  const right = incoming.ref
+  return stored.version === incoming.version
+    && stored.ordinal === incoming.ordinal
+    && left.runId === right.runId
+    && left.attemptId === right.attemptId
+    && left.attemptNumber === right.attemptNumber
+    && left.fence === right.fence
+    && JSON.stringify(canonicalize(left.scope)) === JSON.stringify(canonicalize(right.scope))
 }
 
 function requestDigestOf(request: ControlRequest): Digest {
@@ -52,6 +75,13 @@ function requestDigestOf(request: ControlRequest): Digest {
       ? request.arguments
       : { description: request.description, details: request.details },
   }))).digest('hex')
+}
+
+/** Local audit data, never part of a wire observation or event. */
+export interface StopResolution {
+  operator: string
+  evidence: string
+  at: string
 }
 
 export type BeginControlCallResult =
@@ -79,6 +109,9 @@ export class ExecutionLedgerStore {
         run_id TEXT PRIMARY KEY,
         ticket_id TEXT NOT NULL,
         assignment_id TEXT NOT NULL UNIQUE,
+        profile_id TEXT,
+        controller_id TEXT,
+        node_id TEXT,
         target_json TEXT NOT NULL,
         config_digest TEXT NOT NULL,
         current_attempt_id TEXT,
@@ -92,6 +125,9 @@ export class ExecutionLedgerStore {
         run_id TEXT NOT NULL,
         ticket_id TEXT NOT NULL,
         assignment_id TEXT NOT NULL,
+        profile_id TEXT,
+        controller_id TEXT,
+        node_id TEXT,
         attempt_number INTEGER NOT NULL,
         fence INTEGER NOT NULL,
         node_incarnation TEXT NOT NULL,
@@ -154,13 +190,30 @@ export class ExecutionLedgerStore {
         response_json TEXT,
         updated_at TEXT NOT NULL
       );
+
+      CREATE TABLE IF NOT EXISTS execution_stop_resolution (
+        attempt_id TEXT PRIMARY KEY,
+        run_id TEXT NOT NULL,
+        fence INTEGER NOT NULL,
+        operator TEXT NOT NULL,
+        evidence TEXT NOT NULL,
+        previous_observation_json TEXT NOT NULL,
+        recorded_at TEXT NOT NULL
+      );
       CREATE INDEX IF NOT EXISTS execution_control_attempt ON execution_control_call(attempt_id);
     `)
     const cols = (this.db.prepare('PRAGMA table_info(execution_control_call)').all() as Array<{ name: string }>).map(c => c.name)
     if (!cols.includes('request_digest')) {
       this.db.exec('ALTER TABLE execution_control_call ADD COLUMN request_digest TEXT')
     }
+    const runCols = (this.db.prepare('PRAGMA table_info(execution_run)').all() as Array<{ name: string }>).map(c => c.name)
+    if (!runCols.includes('profile_id')) this.db.exec('ALTER TABLE execution_run ADD COLUMN profile_id TEXT')
+    if (!runCols.includes('controller_id')) this.db.exec('ALTER TABLE execution_run ADD COLUMN controller_id TEXT')
+    if (!runCols.includes('node_id')) this.db.exec('ALTER TABLE execution_run ADD COLUMN node_id TEXT')
     const attemptCols = this.db.prepare('PRAGMA table_info(execution_attempt)').all() as Array<{ name: string }>
+    if (!attemptCols.some(c => c.name === 'profile_id')) this.db.exec('ALTER TABLE execution_attempt ADD COLUMN profile_id TEXT')
+    if (!attemptCols.some(c => c.name === 'controller_id')) this.db.exec('ALTER TABLE execution_attempt ADD COLUMN controller_id TEXT')
+    if (!attemptCols.some(c => c.name === 'node_id')) this.db.exec('ALTER TABLE execution_attempt ADD COLUMN node_id TEXT')
     if (!attemptCols.some(c => c.name === 'remote_submit_ordinal')) {
       this.db.exec('ALTER TABLE execution_attempt ADD COLUMN remote_submit_ordinal INTEGER NOT NULL DEFAULT 1')
     }
@@ -173,8 +226,8 @@ export class ExecutionLedgerStore {
 
   saveRun(run: ExecutionRun): void {
     this.db.prepare(`
-      INSERT INTO execution_run (run_id, ticket_id, assignment_id, target_json, config_digest, current_attempt_id, conversation_json, created_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO execution_run (run_id, ticket_id, assignment_id, profile_id, controller_id, node_id, target_json, config_digest, current_attempt_id, conversation_json, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(run_id) DO UPDATE SET
         current_attempt_id = excluded.current_attempt_id,
         conversation_json = excluded.conversation_json
@@ -182,6 +235,9 @@ export class ExecutionLedgerStore {
       run.runId,
       run.scope.ticketId,
       run.scope.assignmentId,
+      run.scope.profileId || null,
+      run.scope.controllerId ?? null,
+      run.scope.nodeId ?? run.target.nodeId,
       JSON.stringify(run.target),
       run.configDigest,
       run.currentAttemptId ?? null,
@@ -193,7 +249,13 @@ export class ExecutionLedgerStore {
   private rowToRun(row: Record<string, unknown>): ExecutionRun {
     return {
       runId: String(row.run_id),
-      scope: { profileId: 'default', ticketId: String(row.ticket_id), assignmentId: String(row.assignment_id) },
+      scope: {
+        profileId: String(row.profile_id ?? ''),
+        ticketId: String(row.ticket_id),
+        assignmentId: String(row.assignment_id),
+        ...(row.controller_id ? { controllerId: String(row.controller_id) } : {}),
+        ...(row.node_id ? { nodeId: String(row.node_id) } : {}),
+      },
       target: JSON.parse(String(row.target_json)) as ExecutionRun['target'],
       configDigest: String(row.config_digest),
       ...(row.current_attempt_id ? { currentAttemptId: String(row.current_attempt_id) } : {}),
@@ -222,11 +284,52 @@ export class ExecutionLedgerStore {
   }
 
   updateRunConfig(runId: string, target: ExecutionRun['target'], configDigest: Digest): void {
+    const current = this.getRun(runId)
+    if (current && current.target.nodeId !== target.nodeId) {
+      throw new Error(`RUN_TARGET_NODE_IMMUTABLE: ${current.target.nodeId} != ${target.nodeId}`)
+    }
     this.db.prepare('UPDATE execution_run SET target_json = ?, config_digest = ? WHERE run_id = ?').run(
       JSON.stringify(target),
       configDigest,
       runId,
     )
+  }
+
+  /** Keeps Run ownership authoritative; an Attempt cannot add identities to a legacy Run. */
+  private scopeForAttempt(
+    scope: ExecutionRun['scope'],
+    run?: ExecutionRun,
+    startSpec?: StartSpec,
+  ): ExecutionRun['scope'] {
+    if (run && (scope.ticketId !== run.scope.ticketId || scope.assignmentId !== run.scope.assignmentId)) {
+      throw new Error('ATTEMPT_SCOPE_OWNER_MISMATCH: ticketId or assignmentId does not match the persisted Run')
+    }
+    const choose = (key: 'profileId' | 'controllerId' | 'nodeId', candidate: string | undefined, fallback: string | undefined): string | undefined => {
+      const value = candidate?.trim() || undefined
+      const persisted = fallback?.trim() || undefined
+      if (value && persisted && value !== persisted) {
+        throw new Error(`ATTEMPT_SCOPE_IDENTITY_MISMATCH: ${key} does not match the persisted Run`)
+      }
+      if (run && value && !persisted) {
+        throw new Error(`ATTEMPT_SCOPE_IDENTITY_UNKNOWN: ${key} is unknown for the persisted Run`)
+      }
+      return value ?? persisted
+    }
+    const targetNodeId = startSpec?.target.nodeId ?? run?.target.nodeId
+    const nodeFallback = run ? run.scope.nodeId : targetNodeId
+    const nodeId = choose('nodeId', scope.nodeId, nodeFallback)
+    if (nodeId && targetNodeId && nodeId !== targetNodeId) {
+      throw new Error('ATTEMPT_SCOPE_IDENTITY_MISMATCH: nodeId does not match the execution target')
+    }
+    const profileId = choose('profileId', scope.profileId, run?.scope.profileId)
+    const controllerId = choose('controllerId', scope.controllerId, run?.scope.controllerId)
+    return {
+      profileId: profileId ?? '',
+      ticketId: scope.ticketId,
+      assignmentId: scope.assignmentId,
+      ...(controllerId ? { controllerId } : {}),
+      ...(nodeId ? { nodeId } : {}),
+    }
   }
 
   /** Computes the next strictly monotonic attemptNumber and fence for `ticketId`. */
@@ -237,11 +340,17 @@ export class ExecutionLedgerStore {
   }
 
   saveAttempt(attempt: ExecutionAttempt, startSpec?: StartSpec): void {
+    const run = this.getRun(attempt.runId)
+    const scope = this.scopeForAttempt(attempt.scope, run, startSpec)
+    const observation: AttemptObservation = {
+      ...attempt.observation,
+      ref: { ...attempt.observation.ref, scope },
+    }
     this.db.prepare(`
       INSERT INTO execution_attempt (
-        attempt_id, run_id, ticket_id, assignment_id, attempt_number, fence,
+        attempt_id, run_id, ticket_id, assignment_id, profile_id, controller_id, node_id, attempt_number, fence,
         node_incarnation, adapter_version, binary_version, cancelled, observation_json, start_spec_json, created_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)
       ON CONFLICT(attempt_id) DO UPDATE SET
         binary_version = excluded.binary_version,
         observation_json = excluded.observation_json,
@@ -251,12 +360,15 @@ export class ExecutionLedgerStore {
       attempt.runId,
       attempt.scope.ticketId,
       attempt.scope.assignmentId,
+      scope.profileId || null,
+      scope.controllerId ?? null,
+      scope.nodeId ?? null,
       attempt.attemptNumber,
       attempt.fence,
       attempt.nodeIncarnation,
       attempt.adapterVersion,
       attempt.binaryVersion ?? null,
-      JSON.stringify(attempt.observation),
+      JSON.stringify(observation),
       startSpec ? JSON.stringify(startSpec) : null,
       attempt.createdAt,
     )
@@ -264,16 +376,24 @@ export class ExecutionLedgerStore {
   }
 
   private rowToAttempt(row: Record<string, unknown>): ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec } {
+    const scope: ExecutionRun['scope'] = {
+      profileId: String(row.profile_id ?? ''),
+      ticketId: String(row.ticket_id),
+      assignmentId: String(row.assignment_id),
+      ...(row.controller_id ? { controllerId: String(row.controller_id) } : {}),
+      ...(row.node_id ? { nodeId: String(row.node_id) } : {}),
+    }
+    const storedObservation = JSON.parse(String(row.observation_json)) as AttemptObservation
     return {
       runId: String(row.run_id),
       attemptId: String(row.attempt_id),
       attemptNumber: Number(row.attempt_number),
       fence: Number(row.fence),
-      scope: { profileId: 'default', ticketId: String(row.ticket_id), assignmentId: String(row.assignment_id) },
+      scope,
       nodeIncarnation: String(row.node_incarnation),
       adapterVersion: String(row.adapter_version),
       ...(row.binary_version ? { binaryVersion: String(row.binary_version) } : {}),
-      observation: JSON.parse(String(row.observation_json)) as AttemptObservation,
+      observation: { ...storedObservation, ref: { ...storedObservation.ref, scope } },
       createdAt: String(row.created_at),
       cancelled: Number(row.cancelled) === 1,
       ...(row.start_spec_json ? { startSpec: JSON.parse(String(row.start_spec_json)) as StartSpec } : {}),
@@ -291,18 +411,108 @@ export class ExecutionLedgerStore {
   }
 
   updateAttemptObservation(attemptId: string, observation: AttemptObservation): void {
-    this.db.prepare('UPDATE execution_attempt SET observation_json = ? WHERE attempt_id = ?').run(JSON.stringify(observation), attemptId)
-    if (observation.conversation) {
+    // The workspace binding is fixed for an Attempt. Adapter observations may omit it.
+    this.db.prepare(`
+      UPDATE execution_attempt SET observation_json = CASE
+        WHEN json_extract(observation_json, '$.workspaceDirectory') IS NOT NULL
+        THEN json_set(?, '$.workspaceDirectory', json_extract(observation_json, '$.workspaceDirectory'))
+        ELSE ?
+      END WHERE attempt_id = ?
+    `).run(JSON.stringify(observation), JSON.stringify(observation), attemptId)
+    if (observation.conversation && this.getRun(observation.ref.runId)?.currentAttemptId === attemptId) {
       this.updateRunConversation(observation.ref.runId, observation.conversation)
     }
+  }
+
+  /**
+   * Locally records an operator's explicit stop verification for one exact orphaned Attempt.
+   * This never marks the Ticket successful; it only releases the workspace safety lock.
+   */
+  resolveUnknownAttemptStopped(
+    ref: AttemptRef,
+    resolution: StopResolution,
+  ): AttemptObservation {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const current = this.getAttempt(ref.attemptId)
+      if (!current || !sameAttemptRef(current, ref) || !sameAttemptRef(current.observation.ref, ref)) {
+        throw new Error('STOP_RESOLUTION_ATTEMPT_MISMATCH: attempt identity or fence does not match the local ledger')
+      }
+      if (current.observation.ownedWork !== 'unknown' || this.getStopResolution(ref.attemptId)) {
+        throw new Error('STOP_RESOLUTION_NOT_REQUIRED: attempt does not have unknown workspace ownership')
+      }
+      const operator = resolution.operator.trim()
+      const evidence = resolution.evidence.trim()
+      if (!operator || !evidence || evidence.length > 1000 || !Number.isFinite(Date.parse(resolution.at))) {
+        throw new Error('STOP_RESOLUTION_EVIDENCE_REQUIRED: operator, timestamp and 1–1000 characters of evidence are required')
+      }
+      this.db.prepare(`INSERT INTO execution_stop_resolution
+        (attempt_id, run_id, fence, operator, evidence, previous_observation_json, recorded_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)`)
+        .run(ref.attemptId, ref.runId, ref.fence, operator, evidence, JSON.stringify(current.observation), resolution.at)
+      const error = executionError('STOP_MANUALLY_CONFIRMED', 'An operator verified that the previous worker process tree is stopped', 'recover')
+      const observation: AttemptObservation = {
+        ...current.observation, ref: attemptReference(current), state: 'terminal', ownedWork: 'confirmed-stopped',
+        lastEventSeq: this.nextEventSeq(ref.attemptId), exit: { kind: 'failure', at: resolution.at, error },
+      }
+      this.retireAttempt(current, error)
+      this.appendEvent(observation.ref, `manual-stop-resolution:${ref.attemptId}:${ref.fence}`, { kind: 'attempt.terminal', observation }, resolution.at)
+      this.updateAttemptObservation(ref.attemptId, observation)
+      this.db.exec('COMMIT')
+      return observation
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
+  getStopResolution(attemptId: string): StopResolution | undefined {
+    const row = this.db.prepare('SELECT operator, evidence, recorded_at FROM execution_stop_resolution WHERE attempt_id = ?').get(attemptId)
+    return row ? { operator: String(row.operator), evidence: String(row.evidence), at: String(row.recorded_at) } : undefined
+  }
+
+  /** Prevent replay of interrupted commands while preserving their original payload and receipt. */
+  retireAttempt(ref: AttemptRef, error: ExecutionError): void {
+    const attempt = this.getAttempt(ref.attemptId)
+    if (!attempt || !sameAttemptRef(attempt, ref)) throw new Error('ATTEMPT_REF_MISMATCH: cannot retire another attempt')
+    if (!attempt.cancelled) this.markAttemptCancelled(ref, error.code)
+    this.revokePendingControlCalls(ref.attemptId)
+    this.db.prepare(`UPDATE execution_command SET status = 'failed', error_json = ?, updated_at = ?
+      WHERE attempt_id = ? AND status IN ('accepted', 'executing', 'unknown')`)
+      .run(JSON.stringify(error), nowIso(), ref.attemptId)
   }
 
   /** Marks an attempt cancelled (tombstone) even if `start` has not arrived yet, and returns whether it is now cancelled. */
   markAttemptCancelled(ref: AttemptRef, reason: string): void {
     const existing = this.getAttempt(ref.attemptId)
     if (!existing) {
+      const run = this.getRun(ref.runId)
+      // A tombstone records the Run's known owner only. It never upgrades a
+      // legacy Run with identities supplied by a current caller.
+      if (run && (ref.scope.ticketId !== run.scope.ticketId || ref.scope.assignmentId !== run.scope.assignmentId)) {
+        throw new Error('ATTEMPT_SCOPE_OWNER_MISMATCH: ticketId or assignmentId does not match the persisted Run')
+      }
+      if (run) {
+        for (const key of ['profileId', 'controllerId', 'nodeId'] as const) {
+          const supplied = ref.scope[key]?.trim()
+          const persisted = run.scope[key]?.trim()
+          if (supplied && persisted && supplied !== persisted) {
+            throw new Error(`ATTEMPT_SCOPE_IDENTITY_MISMATCH: ${key} does not match the persisted Run`)
+          }
+        }
+      }
+      const scope: ExecutionRun['scope'] = run
+        ? {
+            profileId: run.scope.profileId,
+            ticketId: run.scope.ticketId,
+            assignmentId: run.scope.assignmentId,
+            ...(run.scope.controllerId ? { controllerId: run.scope.controllerId } : {}),
+            ...(run.scope.nodeId ? { nodeId: run.scope.nodeId } : {}),
+          }
+        : ref.scope
+      const normalizedRef: AttemptRef = { ...ref, scope }
       const obs: AttemptObservation = {
-        ref,
+        ref: normalizedRef,
         nodeIncarnation: 'self',
         state: 'terminal',
         lastEventSeq: 0,
@@ -311,10 +521,10 @@ export class ExecutionLedgerStore {
       }
       this.db.prepare(`
         INSERT INTO execution_attempt (
-          attempt_id, run_id, ticket_id, assignment_id, attempt_number, fence,
+          attempt_id, run_id, ticket_id, assignment_id, profile_id, controller_id, node_id, attempt_number, fence,
           node_incarnation, adapter_version, cancelled, cancel_reason, observation_json, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, 'self', 'tombstone', 1, ?, ?, ?)
-      `).run(ref.attemptId, ref.runId, ref.scope.ticketId, ref.scope.assignmentId, ref.attemptNumber, ref.fence, reason, JSON.stringify(obs), nowIso())
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'self', 'tombstone', 1, ?, ?, ?)
+      `).run(ref.attemptId, ref.runId, scope.ticketId, scope.assignmentId, scope.profileId || null, scope.controllerId ?? null, scope.nodeId ?? null, ref.attemptNumber, ref.fence, reason, JSON.stringify(obs), nowIso())
       return
     }
     this.db.prepare('UPDATE execution_attempt SET cancelled = 1, cancel_reason = ? WHERE attempt_id = ?').run(reason, ref.attemptId)
@@ -329,11 +539,19 @@ export class ExecutionLedgerStore {
 
   /** Validates whether `ref` still belongs to the latest non-cancelled fence (even after transitioning to `terminal`). */
   isCurrentFence(ref: AttemptRef): boolean {
-    const row = this.db.prepare('SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?').get(ref.scope.ticketId) as { max_fence: number }
-    if (ref.fence < row.max_fence) return false
+    if (ref.fence < this.maxFence(ref)) return false
     const attempt = this.getAttempt(ref.attemptId)
     if (attempt?.cancelled) return false
     return !attempt || attempt.fence === ref.fence
+  }
+
+  private maxFence(ref: AttemptRef): number {
+    const { ticketId, profileId, controllerId } = ref.scope
+    const row = this.db.prepare(`
+      SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt
+      WHERE ticket_id = ? AND COALESCE(profile_id, '') = ? AND controller_id IS ?
+    `).get(ticketId, profileId, controllerId ?? null) as { max_fence: number }
+    return row.max_fence
   }
 
   /** Computes the next local command ordinal, or reserves one for a remote submit whose command is recorded on the node. */
@@ -370,6 +588,21 @@ export class ExecutionLedgerStore {
     return row ? this.rowToCommandRecord(row) : undefined
   }
 
+  /** The controller serializes submissions per attempt and resumes the same command after restart. */
+  pendingSubmit(attemptId: string): CommandRecord | undefined {
+    const row = this.db.prepare(`SELECT * FROM execution_command WHERE attempt_id = ? AND kind = 'submit'
+      AND status IN ('accepted', 'executing', 'unknown') ORDER BY ordinal LIMIT 1`).get(attemptId) as Record<string, unknown> | undefined
+    return row ? this.rowToCommandRecord(row) : undefined
+  }
+
+  /** Ownership exists as soon as the start is accepted, before workspace preparation finishes. */
+  getAcceptedAttemptRef(attemptId: string): AttemptRef | undefined {
+    const row = this.db.prepare(`
+      SELECT receipt_json FROM execution_command WHERE attempt_id = ? AND status != 'rejected' ORDER BY recorded_at LIMIT 1
+    `).get(attemptId)
+    return row ? (JSON.parse(String(row.receipt_json)) as CommandReceipt).ref : undefined
+  }
+
   listRecoverableCommands(): CommandRecord[] {
     const rows = this.db.prepare(
       "SELECT * FROM execution_command WHERE status IN ('accepted', 'unknown') ORDER BY recorded_at ASC, ordinal ASC",
@@ -380,7 +613,8 @@ export class ExecutionLedgerStore {
   /**
    * Durably records a command by `commandId`.
    * Replaying the same `commandId` with the same `requestDigest` returns `{ duplicate: true, receipt, status, command }`.
-   * Replaying with a different digest, sending against a stale fence, out-of-order ordinal, or starting/submitting after a cancel tombstone returns a rejected receipt.
+   * A cancel replay also matches by its complete Attempt identity; the first stored reason remains authoritative.
+   * Other digest changes, stale fences, out-of-order ordinals, and starts/submits after a cancel tombstone are rejected.
    */
   recordCommand(command: ExecutionCommand, requestDigest: Digest): {
     duplicate: boolean
@@ -390,7 +624,7 @@ export class ExecutionLedgerStore {
   } {
     const existing = this.getCommandRecord(command.commandId)
     if (existing) {
-      if (existing.requestDigest === requestDigest) {
+      if (existing.requestDigest === requestDigest || isSameCancellationIntent(existing.command, command)) {
         return { duplicate: true, status: existing.status, receipt: existing.receipt, command: existing.command }
       }
       return {
@@ -407,15 +641,14 @@ export class ExecutionLedgerStore {
     }
 
     const attempt = this.getAttempt(command.ref.attemptId)
-    const maxRow = this.db.prepare('SELECT COALESCE(MAX(fence), 0) AS max_fence FROM execution_attempt WHERE ticket_id = ?')
-      .get(command.ref.scope.ticketId) as { max_fence: number }
+    const maxFence = this.maxFence(command.ref)
     const maxOrdRow = this.db.prepare(
       "SELECT COALESCE(MAX(ordinal), 0) AS max_ord FROM execution_command WHERE attempt_id = ? AND status != 'rejected' AND kind != 'cancel'",
     ).get(command.ref.attemptId) as { max_ord: number }
 
     let rejected: ExecutionError | undefined
-    if (command.ref.fence < maxRow.max_fence) {
-      rejected = executionError('STALE_FENCE', `Attempt fence ${command.ref.fence} is superseded by ${maxRow.max_fence}`, 'start')
+    if (command.ref.fence < maxFence) {
+      rejected = executionError('STALE_FENCE', `Attempt fence ${command.ref.fence} is superseded by ${maxFence}`, 'start')
     } else if (command.kind !== 'cancel' && attempt?.cancelled) {
       rejected = executionError('ATTEMPT_CANCELLED', 'Attempt already cancelled by tombstone', command.kind === 'submit' ? 'input' : 'start')
     } else if (command.kind === 'submit' && (!attempt || attempt.observation.state === 'terminal')) {
@@ -489,10 +722,14 @@ export class ExecutionLedgerStore {
     return Number(res.changes ?? 0)
   }
 
-  appendEvent(ref: AttemptRef, eventId: string, payload: ExecutionEventPayload, occurredAt = nowIso(), nativeEventId?: string): ExecutionEvent {
+  private nextEventSeq(attemptId: string): number {
     const seqRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM execution_event WHERE attempt_id = ?')
-      .get(ref.attemptId) as { max_seq: number }
-    const seq = seqRow.max_seq + 1
+      .get(attemptId) as { max_seq: number }
+    return seqRow.max_seq + 1
+  }
+
+  appendEvent(ref: AttemptRef, eventId: string, payload: ExecutionEventPayload, occurredAt = nowIso(), nativeEventId?: string): ExecutionEvent {
+    const seq = this.nextEventSeq(ref.attemptId)
     const recordedAt = nowIso()
     const event: ExecutionEvent = { version: 1, eventId, ref, seq, occurredAt, recordedAt, ...(nativeEventId ? { nativeEventId } : {}), payload }
     this.db.prepare(`
@@ -537,7 +774,7 @@ export class ExecutionLedgerStore {
     return all
   }
 
-  recordInput(ticketId: string, inputId: string, ticketSeq: number, turnId: string | undefined, evidence: EvidenceLevel, nativeMessageId?: string): void {
+  recordInput(owner: string | AttemptRef, inputId: string, ticketSeq: number, turnId: string | undefined, evidence: EvidenceLevel, nativeMessageId?: string): void {
     this.db.prepare(`
       INSERT INTO execution_input (ticket_id, input_id, ticket_seq, turn_id, evidence, native_message_id, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -546,12 +783,12 @@ export class ExecutionLedgerStore {
         evidence = excluded.evidence,
         native_message_id = COALESCE(excluded.native_message_id, execution_input.native_message_id),
         updated_at = excluded.updated_at
-    `).run(ticketId, inputId, ticketSeq, turnId ?? null, evidence, nativeMessageId ?? null, nowIso())
+    `).run(inputOwner(owner), inputId, ticketSeq, turnId ?? null, evidence, nativeMessageId ?? null, nowIso())
   }
 
-  getInput(ticketId: string, inputId: string): { evidence: EvidenceLevel; turnId?: string; nativeMessageId?: string } | undefined {
+  getInput(owner: string | AttemptRef, inputId: string): { evidence: EvidenceLevel; turnId?: string; nativeMessageId?: string } | undefined {
     const row = this.db.prepare('SELECT evidence, turn_id, native_message_id FROM execution_input WHERE ticket_id = ? AND input_id = ?')
-      .get(ticketId, inputId) as { evidence: EvidenceLevel; turn_id: string | null; native_message_id: string | null } | undefined
+      .get(inputOwner(owner), inputId) as { evidence: EvidenceLevel; turn_id: string | null; native_message_id: string | null } | undefined
     if (!row) return undefined
     return {
       evidence: row.evidence,

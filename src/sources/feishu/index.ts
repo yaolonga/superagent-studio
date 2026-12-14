@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { FeishuBotSchema } from '../../deployment.ts'
-import { feishuLink, sendFeishu } from './channel.ts'
+import { feishuLink, sendFeishu, sendFeishuArtifact } from './channel.ts'
 import { feishuThreadContext } from './read.ts'
 import { refreshChatNames, runFeishu } from './loops.ts'
 import { SOURCE, feishuTriggerId } from './trigger.ts'
@@ -61,7 +61,7 @@ export const feishuKind: SourceKind<FeishuConfig> = {
   channel: {
     allowed: (address, config) =>
       feishuKind.scope!({ meta: { chatId: address.chatId ?? '', direct: address.direct === 'true' } }, config).listened,
-    send: sendFeishu, link: feishuLink,
+    send: sendFeishu, sendArtifact: sendFeishuArtifact, link: feishuLink,
   },
   threadContext: feishuThreadContext,
   find: query => ({ threads: [], terms: [...new Set(query.match(/om_[A-Za-z0-9_-]+/g) ?? [])] }),

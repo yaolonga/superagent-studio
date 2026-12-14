@@ -8,9 +8,15 @@ import { canonicalDigest } from '../providers/shared/canonical-digest.ts'
 import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
 import { negotiateCapabilities } from '../application/target-resolver.ts'
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
+import {
+  commandFailure,
+  preparationFailure,
+  recordCommandFailure,
+  recordPreparationFailure,
+  type CommandFailureContext,
+} from './command-failure.ts'
 import { projectHostedTranscript } from './transcript.ts'
 import type { TranscriptPage } from '../contracts/index.ts'
-import type { ControlToolService } from './tool-service.ts'
 import type {
   AgentAdapter,
   AgentHostServices,
@@ -32,6 +38,7 @@ import type {
   RecoveryObservation,
   StartSpec,
   ToolBinding,
+  ToolService,
 } from '../contracts/hosted.ts'
 
 const nowIso = (): string => new Date().toISOString()
@@ -69,8 +76,9 @@ export interface AgentHostConfig {
   readonly nodeIncarnation?: string
   readonly ledger: ExecutionLedgerStore
   readonly registry: AgentRegistry
-  readonly toolService: ControlToolService
+  readonly toolService: ToolService
   readonly verifyConfigRevision?: boolean
+  readonly prepareCommand?: (command: ExecutionCommand) => Promise<ExecutionCommand>
   canRecoverCommand?(command: ExecutionCommand): Promise<{ ok: true } | { ok: false; code?: string; reason: string }> | { ok: true } | { ok: false; code?: string; reason: string }
   resolveRuntime(runtimeId: string, spec: StartSpec): AgentRuntime | undefined
   resolveBinding(ref: AttemptRef, bindingId: string): ToolBinding | undefined
@@ -78,8 +86,9 @@ export interface AgentHostConfig {
 
 /** Node-local AgentHost orchestrating command idempotency, attempt sessions, reconciliation, and event persistence. */
 export class AgentHost implements ExecutionGateway {
-  private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime }>()
+  private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime; services: AgentHostServices }>()
   private readonly activeCommands = new Set<string>()
+  private readonly inFlightCommands = new Set<Promise<void>>()
   private readonly inFlightRecoveries = new Set<Promise<unknown>>()
   private readonly shutdownAbort = new AbortController()
   private readonly incarnation: string
@@ -87,6 +96,26 @@ export class AgentHost implements ExecutionGateway {
 
   constructor(private readonly config: AgentHostConfig) {
     this.incarnation = config.nodeIncarnation ?? `self-${randomUUID().slice(0, 8)}`
+  }
+
+  private commandFailureContext(): CommandFailureContext {
+    return {
+      ledger: this.config.ledger,
+      nodeIncarnation: this.incarnation,
+      getSession: attemptId => this.sessions.get(attemptId)?.session,
+      cancelSession: async (attemptId, reason) => {
+        const entry = this.sessions.get(attemptId)
+        if (!entry) return undefined
+        this.config.toolService.revokeAttempt(attemptId)
+        return entry.session.cancel(reason, new Date(Date.now() + 5000).toISOString())
+      },
+      closeSession: async attemptId => {
+        const entry = this.sessions.get(attemptId)
+        if (!entry) return
+        this.sessions.delete(attemptId)
+        await entry.session.close()
+      },
+    }
   }
 
   private servicesFor(ref: AttemptRef, binding: ToolBinding): AgentHostServices {
@@ -100,13 +129,15 @@ export class AgentHost implements ExecutionGateway {
           let observation: AttemptObservation = { ...existing.observation, lastEventSeq: event.seq }
           if (payload.kind === 'attempt.started') {
             observation = { ...observation, state: 'running', conversation: payload.conversation, ownedWork: 'active' }
+          } else if (payload.kind === 'turn.started') {
+            observation = { ...observation, state: 'running', ownedWork: 'active' }
           } else if (payload.kind === 'attempt.status') {
             observation = { ...payload.observation, lastEventSeq: event.seq }
           } else if (payload.kind === 'attempt.terminal') {
             observation = { ...payload.observation, lastEventSeq: event.seq, state: 'terminal' }
           } else if (payload.kind === 'input.evidence') {
             for (const inputId of payload.receipt.inputIds) {
-              ledger.recordInput(ref.scope.ticketId, inputId, 0, payload.receipt.turnId, payload.receipt.evidence, payload.receipt.nativeMessageIds?.[0])
+              ledger.recordInput(ref, inputId, 0, payload.receipt.turnId, payload.receipt.evidence, payload.receipt.nativeMessageIds?.[0])
             }
           }
           ledger.updateAttemptObservation(ref.attemptId, observation)
@@ -135,21 +166,33 @@ export class AgentHost implements ExecutionGateway {
     this.activeCommands.add(command.commandId)
     try {
       if (!this.config.ledger.markCommandExecuting(command.commandId)) return
-      if (command.kind === 'start') {
-        await this.handleStart(command.ref, command.spec, command.initialTurn)
-      } else if (command.kind === 'submit') {
-        await this.handleSubmit(command.ref, command.turn)
-      } else if (command.kind === 'cancel') {
-        await this.handleCancel(command.ref, command.reason, command.deadline)
+      let prepared: ExecutionCommand
+      try {
+        prepared = await this.config.prepareCommand?.(command) ?? command
+      } catch (error) {
+        const failure = preparationFailure(error, command)
+        this.config.ledger.failCommand(command.commandId, failure)
+        await recordPreparationFailure(this.commandFailureContext(), command, failure)
+        throw error
+      }
+      if (prepared.kind !== 'cancel' && !this.config.ledger.isCurrentAttempt(prepared.ref)) {
+        this.config.ledger.settleCommand(command.commandId)
+        return
+      }
+      if (prepared.kind === 'start') {
+        await this.handleStart(prepared.ref, prepared.spec, prepared.initialTurn)
+      } else if (prepared.kind === 'submit') {
+        await this.handleSubmit(prepared.ref, prepared.turn)
+      } else if (prepared.kind === 'cancel') {
+        await this.handleCancel(prepared.ref, prepared.reason, prepared.deadline)
       }
       this.config.ledger.settleCommand(command.commandId)
     } catch (error) {
-      this.config.ledger.failCommand(command.commandId, {
-        code: 'COMMAND_FAILED',
-        message: error instanceof Error ? error.message : String(error),
-        phase: command.kind === 'submit' ? 'input' : command.kind === 'cancel' ? 'stop' : 'start',
-        retryable: true,
-      })
+      if (this.config.ledger.getCommandRecord(command.commandId)?.status !== 'failed') {
+        const failure = commandFailure(error, command)
+        this.config.ledger.failCommand(command.commandId, failure)
+        await recordCommandFailure(this.commandFailureContext(), command, failure)
+      }
       throw error
     } finally {
       this.activeCommands.delete(command.commandId)
@@ -157,7 +200,7 @@ export class AgentHost implements ExecutionGateway {
   }
 
   async dispatch(command: ExecutionCommand): Promise<CommandReceipt> {
-    const digest = digestOf({ kind: command.kind, ordinal: command.ordinal, ref: command.ref, ...('spec' in command ? { spec: command.spec, initialTurn: command.initialTurn } : {}), ...('turn' in command ? { turn: command.turn } : {}), ...('reason' in command ? { reason: command.reason } : {}) })
+    const digest = this.commandDigest(command)
     const recorded = this.config.ledger.recordCommand(command, digest)
     if (recorded.receipt.state === 'rejected') {
       return recorded.receipt
@@ -180,6 +223,33 @@ export class AgentHost implements ExecutionGateway {
     return recorded.receipt
   }
 
+  /** Durably accepts a command and runs it in the background; used by remote RPCs to acknowledge before an Agent turn ends. */
+  accept(command: ExecutionCommand): CommandReceipt {
+    const recorded = this.config.ledger.recordCommand(command, this.commandDigest(command))
+    if (recorded.receipt.state === 'rejected') return recorded.receipt
+    if (recorded.status === 'accepted' && !this.activeCommands.has(command.commandId)) {
+      this.runInBackground(recorded.command ?? command)
+    } else if (recorded.status === 'executing' && !this.activeCommands.has(command.commandId)) {
+      this.config.ledger.markCommandUnknown(command.commandId, {
+        code: 'COMMAND_INTERRUPTED',
+        message: `Command ${command.commandId} was interrupted mid-execution; reconcile before retrying`,
+        phase: 'recover',
+        retryable: false,
+      })
+    }
+    return recorded.receipt
+  }
+
+  private commandDigest(command: ExecutionCommand): string {
+    return digestOf({ kind: command.kind, ordinal: command.ordinal, ref: command.ref, ...('spec' in command ? { spec: command.spec, initialTurn: command.initialTurn } : {}), ...('turn' in command ? { turn: command.turn } : {}), ...('reason' in command ? { reason: command.reason } : {}) })
+  }
+
+  private runInBackground(command: ExecutionCommand): void {
+    let run!: Promise<void>
+    run = this.executeRecordedCommand(command).catch(() => {}).finally(() => this.inFlightCommands.delete(run))
+    this.inFlightCommands.add(run)
+  }
+
   /** Recovers interrupted durable commands after a host restart without blindly replaying unknown side effects. */
   async recoverCommands(): Promise<Array<{ commandId: string; outcome: 'recovered' | 'unknown' | 'skipped' }>> {
     const run = (async (): Promise<Array<{ commandId: string; outcome: 'recovered' | 'unknown' | 'skipped' }>> => {
@@ -190,7 +260,9 @@ export class AgentHost implements ExecutionGateway {
       for (const record of recoverable) {
         if (this.closed) break
         const cmd = record.command
-        if (!cmd) {
+        // The embedded host shares SQLite with the controller's remote outbox. Only the
+        // controller may forward those commands. A standalone node has no controller Run.
+        if (!cmd || this.config.ledger.getRun(cmd.ref.runId)?.target.placement === 'remote') {
           results.push({ commandId: record.commandId, outcome: 'skipped' })
           continue
         }
@@ -259,6 +331,14 @@ export class AgentHost implements ExecutionGateway {
   }
 
   private async handleStart(ref: AttemptRef, spec: StartSpec, initialTurn: Extract<ExecutionCommand, { kind: 'start' }>['initialTurn']): Promise<void> {
+    // Older embedded commands omitted the local node. Bind the live session to the same identity
+    // that saveAttempt obtains from its local Run, without changing the persisted command or receipt.
+    if (!ref.scope.nodeId && spec.target.placement === 'local' && spec.target.nodeId === 'self') {
+      const run = this.config.ledger.getRun(ref.runId)
+      if (run?.target.placement === 'local' && run.scope.nodeId === 'self') {
+        ref = { ...ref, scope: { ...ref.scope, nodeId: 'self' } }
+      }
+    }
     const runtime = this.config.resolveRuntime(spec.target.runtimeId, spec)
     const adapter = runtime ? this.config.registry.get(runtime.providerId, runtime.connection) : undefined
     if (!runtime || !adapter) {
@@ -303,63 +383,75 @@ export class AgentHost implements ExecutionGateway {
 
     const binding = this.config.resolveBinding(ref, spec.tools.bindingId) ?? spec.tools
     const services = this.servicesFor(ref, binding)
+    if (spec.target.placement === 'remote' && this.config.prepareCommand) {
+      await services.emit({ localEventId: randomUUID(), payload: {
+        kind: 'attempt.status', observation: { ...obs, workspaceDirectory: spec.workspace.directory },
+      } })
+    }
     const turnTimeoutSignal = spec.budget.maxTurnMs > 0
       ? AbortSignal.any([AbortSignal.timeout(spec.budget.maxTurnMs), this.shutdownAbort.signal])
       : this.shutdownAbort.signal
-    try {
-      const session = await adapter.open({ ref, runtime, workspace: spec.workspace, spec }, services, turnTimeoutSignal)
-      if (this.closed || !this.config.ledger.isCurrentAttempt(ref)) {
-        const stopReason = this.closed ? 'dsh-superagent stopped' : 'Superseded while opening'
-        const cancelledObs = await session.cancel(stopReason, new Date(Date.now() + 5000).toISOString()).catch(() => undefined)
-        await session.close().catch(() => {})
-        if (!this.closed) {
-          const obsNow: AttemptObservation = cancelledObs ?? {
-            ...obs,
-            state: 'terminal',
-            ownedWork: 'confirmed-stopped',
-            exit: { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: stopReason, phase: 'stop', retryable: false } },
-          }
-          this.config.ledger.updateAttemptObservation(ref.attemptId, { ...obsNow, state: 'terminal' })
-          this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: { ...obsNow, state: 'terminal' } })
+    const session = await adapter.open({ ref, runtime, workspace: spec.workspace, spec }, services, turnTimeoutSignal)
+    if (this.closed || !this.config.ledger.isCurrentAttempt(ref)) {
+      const stopReason = this.closed ? 'dsh-superagent stopped' : 'Superseded while opening'
+      const cancelledObs = await session.cancel(stopReason, new Date(Date.now() + 5000).toISOString()).catch(() => undefined)
+      await session.close().catch(() => {})
+      if (!this.closed) {
+        const obsNow: AttemptObservation = cancelledObs ?? {
+          ...obs,
+          state: 'terminal',
+          ownedWork: 'confirmed-stopped',
+          exit: { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: stopReason, phase: 'stop', retryable: false } },
         }
-        return
+        this.config.ledger.updateAttemptObservation(ref.attemptId, { ...obsNow, state: 'terminal' })
+        this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: { ...obsNow, state: 'terminal' } })
       }
-      this.sessions.set(ref.attemptId, { session, adapter, ref, spec, runtime })
-      const userText = extractTurnInputText(initialTurn.inputs, spec.brief.assignment)
-      if (userText) {
-        this.config.ledger.appendEvent(ref, randomUUID(), {
-          kind: 'user.input',
-          turnId: initialTurn.id,
-          text: userText,
-          inputIds: initialTurn.inputs.map(i => i.id),
-        })
-      }
-      const inputReceipt = await session.submit(initialTurn, turnTimeoutSignal)
-      if (this.closed) return
-      for (const input of initialTurn.inputs) {
-        this.config.ledger.recordInput(ref.scope.ticketId, input.id, input.ticketSeq, initialTurn.id, inputReceipt.evidence, inputReceipt.nativeMessageIds?.[0])
-      }
-      this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'input.evidence', receipt: inputReceipt })
-    } catch (error) {
-      if (this.closed) return
-      const err: ExecutionError = { code: 'START_FAILED', message: error instanceof Error ? error.message : String(error), phase: 'start', retryable: true }
-      const failedObs: AttemptObservation = { ...obs, state: 'terminal', ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: err } }
-      this.config.ledger.updateAttemptObservation(ref.attemptId, failedObs)
-      this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: failedObs })
+      return
     }
+    this.sessions.set(ref.attemptId, { session, adapter, ref, spec, runtime, services })
+    const userText = extractTurnInputText(initialTurn.inputs, spec.brief.assignment)
+    if (userText) {
+      this.config.ledger.appendEvent(ref, randomUUID(), {
+        kind: 'user.input',
+        turnId: initialTurn.id,
+        text: userText,
+        inputIds: initialTurn.inputs.map(i => i.id),
+      })
+    }
+    const inputReceipt = await session.submit(initialTurn, turnTimeoutSignal)
+    if (this.closed) return
+    for (const input of initialTurn.inputs) {
+      this.config.ledger.recordInput(ref, input.id, input.ticketSeq, initialTurn.id, inputReceipt.evidence, inputReceipt.nativeMessageIds?.[0])
+    }
+    this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'input.evidence', receipt: inputReceipt })
   }
 
   private async handleSubmit(ref: AttemptRef, turn: Extract<ExecutionCommand, { kind: 'submit' }>['turn']): Promise<void> {
     const active = this.sessions.get(ref.attemptId)
     if (!active) {
-      const error: ExecutionError = { code: 'SESSION_NOT_OPEN', message: `No active AgentSession for attempt ${ref.attemptId}`, phase: 'input', retryable: true }
-      this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'warning', error })
-      return
+      const failure: ExecutionError = {
+        code: 'SESSION_NOT_OPEN',
+        message: `No active AgentSession for attempt ${ref.attemptId}`,
+        phase: 'input',
+        retryable: true,
+      }
+      throw Object.assign(new Error(failure.message), { executionError: failure })
     }
     const imgCheck = validateTurnImages(turn.inputs, active.spec.negotiated, active.spec.target.providerId, turn.id)
     if (!imgCheck.ok) {
       throw new Error(imgCheck.error.message)
     }
+    const existing = this.config.ledger.getAttempt(ref.attemptId)
+    if (!existing || !this.config.ledger.isCurrentAttempt(ref)) {
+      throw new Error(`Attempt ${ref.attemptId} is no longer current`)
+    }
+    // Persist an active marker before the provider can spawn or resume its process. If
+    // AgentHost exits before the first provider event arrives, recovery must not mistake
+    // this turn for a confirmed-idle session and start a second writer in the workspace.
+    await active.services.emit({
+      localEventId: randomUUID(),
+      payload: { kind: 'attempt.status', observation: { ...existing.observation, ref, state: 'starting', ownedWork: 'active' } },
+    })
     const userText = extractTurnInputText(turn.inputs)
     if (userText) {
       this.config.ledger.appendEvent(ref, randomUUID(), {
@@ -374,7 +466,7 @@ export class AgentHost implements ExecutionGateway {
       : this.shutdownAbort.signal
     const receipt = await active.session.submit(turn, submitSignal)
     for (const input of turn.inputs) {
-      this.config.ledger.recordInput(ref.scope.ticketId, input.id, input.ticketSeq, turn.id, receipt.evidence, receipt.nativeMessageIds?.[0])
+      this.config.ledger.recordInput(ref, input.id, input.ticketSeq, turn.id, receipt.evidence, receipt.nativeMessageIds?.[0])
     }
     this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'input.evidence', receipt })
   }
@@ -406,7 +498,12 @@ export class AgentHost implements ExecutionGateway {
 
   async inspect(ref: AttemptRef): Promise<AttemptObservation> {
     const active = this.sessions.get(ref.attemptId)
-    if (active) return active.session.inspect()
+    if (active) {
+      const observation = await active.session.inspect()
+      // Adapters report process state. Only the ledger knows the sequence assigned to their events.
+      const seq = this.config.ledger.getAttempt(ref.attemptId)?.observation.lastEventSeq ?? 0
+      return { ...observation, lastEventSeq: Math.max(seq, observation.lastEventSeq) }
+    }
     const stored = this.config.ledger.getAttempt(ref.attemptId)
     if (stored) return stored.observation
     return { ref, nodeIncarnation: this.incarnation, state: 'unknown', lastEventSeq: 0, ownedWork: 'unknown' }
@@ -420,7 +517,7 @@ export class AgentHost implements ExecutionGateway {
   async reconcile(ref: AttemptRef): Promise<RecoveryObservation> {
     const active = this.sessions.get(ref.attemptId)
     if (active) {
-      const obs = await active.session.inspect()
+      const obs = await this.inspect(ref)
       if (obs.state === 'starting' || obs.state === 'running' || obs.state === 'idle' || obs.state === 'stopping') {
         return { ref, disposition: 'still-running', observation: obs, evidence: ['live-session-handle'] }
       }
@@ -453,7 +550,8 @@ export class AgentHost implements ExecutionGateway {
     }
     return {
       ref,
-      disposition: stored.observation.conversation?.nativeThreadId && stored.observation.exit?.kind !== 'cancelled' ? 'native-resumable' : 'terminal',
+      disposition: !stored.cancelled && stored.observation.conversation?.nativeThreadId && stored.observation.exit?.kind !== 'cancelled'
+        ? 'native-resumable' : 'terminal',
       observation: stored.observation,
       evidence: ['ledger-observation'],
     }
@@ -468,14 +566,16 @@ export class AgentHost implements ExecutionGateway {
   async shutdown(): Promise<void> {
     this.closed = true
     this.shutdownAbort.abort()
-    await Promise.allSettled([...this.inFlightRecoveries])
+    await Promise.allSettled([...this.inFlightRecoveries, ...this.inFlightCommands])
     const entries = [...this.sessions.entries()]
     await Promise.allSettled(entries.map(async ([attemptId, entry]) => {
       this.config.toolService.revokeAttempt(attemptId)
       const deadline = new Date(Date.now() + 5000).toISOString()
       const obs = await entry.session.cancel('dsh-superagent stopped', deadline)
       await entry.session.close()
-      this.config.ledger.updateAttemptObservation(attemptId, { ...obs, state: 'terminal' })
+      const terminal = { ...obs, ref: entry.ref, nodeIncarnation: this.incarnation, state: 'terminal' as const }
+      const event = this.config.ledger.appendEvent(entry.ref, randomUUID(), { kind: 'attempt.terminal', observation: terminal })
+      this.config.ledger.updateAttemptObservation(attemptId, { ...terminal, lastEventSeq: event.seq })
       this.sessions.delete(attemptId)
     }))
   }

@@ -103,13 +103,27 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
 it('routes manual ticket review decisions from the panel to Engine.reviewTicket', async () => {
   const seen: unknown[] = []
   const call = serve({
-    store: { tickets: { get: (id: string) => id === 't1' ? { id: 't1' } : undefined } },
+    store: { tickets: { get: (id: string) => id === 't1' ? { id: 't1', assignments: [] } : undefined } },
     engine: { reviewTicket: (id: string, decision: string, note?: string) => { seen.push({ id, decision, note }); return { id } } },
   })
   expect(await call('POST', 'tickets/t1/review', { decision: 'approve' })).toEqual({ status: 200, body: { reviewed: true } })
   expect(await call('POST', 'tickets/t1/review', { decision: 'reject', note: 'Fix lint' })).toEqual({ status: 200, body: { reviewed: true } })
   expect(await call('POST', 'tickets/missing/review', { decision: 'approve' })).toEqual({ status: 404, body: { error: 'Ticket not found' } })
   expect(seen).toEqual([{ id: 't1', decision: 'approve', note: undefined }, { id: 't1', decision: 'reject', note: 'Fix lint' }])
+})
+
+it('accepts only manual approval of the current version when recovering a closed report', async () => {
+  const approvals: unknown[] = []
+  const call = serve({
+    store: { tickets: { get: () => ({ id: 't1', ended: { outcome: 'merged' }, assignments: [{ report: { version: 'v2' } }] }) } },
+    engine: { approveClosedReport: (...args: unknown[]) => { approvals.push(args) } },
+  })
+  for (const body of [{ decision: 'approve' }, { decision: 'approve', reportVersion: 'v1' }, { decision: 'reject', reportVersion: 'v2' }]) {
+    expect((await call('POST', 'tickets/t1/review', body)).status).not.toBe(200)
+  }
+  expect(await call('POST', 'tickets/t1/review', { decision: 'approve', reportVersion: 'v2', note: 'checked' }))
+    .toEqual({ status: 200, body: { reviewed: true } })
+  expect(approvals).toEqual([['t1', 'v2', 'checked']])
 })
 
 it('versions skill environment saves, masks renamed secrets and rejects stale or competing HTTP requests with 409', async () => {

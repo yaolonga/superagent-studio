@@ -87,7 +87,9 @@ export async function startMcpBridge(
   schemas: ToolSchemaInfo[],
   onCall: (request: ControlRequest, signal: AbortSignal) => Promise<ControlResponse>,
   defaultTimeoutMs = 120_000,
+  signal?: AbortSignal,
 ): Promise<McpBridgeHandle> {
+  signal?.throwIfAborted()
   const token = randomUUID()
   const active = new Set<AbortController>()
   let closed = false
@@ -110,7 +112,12 @@ export async function startMcpBridge(
     }
     const controller = new AbortController()
     active.add(controller)
-    req.on('close', () => controller.abort())
+    req.once('aborted', () => {
+      if (!controller.signal.aborted) controller.abort(new Error('MCP client disconnected'))
+    })
+    res.once('close', () => {
+      if (!res.writableEnded && !controller.signal.aborted) controller.abort(new Error('MCP client disconnected'))
+    })
     try {
       const request: ControlRequest = {
         version: 1,
@@ -133,25 +140,48 @@ export async function startMcpBridge(
     }
   })
 
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
-  const { port } = server.address() as { port: number }
-  const scriptDir = mkdtempSync(join(tmpdir(), 'dsh-mcp-bridge-'))
-  const scriptPath = join(scriptDir, 'bridge.cjs')
-  writeFileSync(scriptPath, MCP_STDIO_SCRIPT, { encoding: 'utf8', mode: 0o600 })
-  writeFileSync(join(scriptDir, 'tools.json'), JSON.stringify(schemas), { encoding: 'utf8', mode: 0o600 })
-  return {
-    command: process.execPath,
-    args: [scriptPath],
-    env: {
-      DSH_WORKER_MCP_URL: `http://127.0.0.1:${port}/call`,
-      DSH_WORKER_MCP_TOKEN: token,
-    },
-    close: async () => {
-      closed = true
-      for (const controller of active) controller.abort()
-      active.clear()
-      await new Promise<void>(resolve => server.close(() => resolve()))
+  let scriptDir: string | undefined
+  const close = async () => {
+    closed = true
+    for (const controller of active) controller.abort()
+    active.clear()
+    await new Promise<void>(resolve => server.close(() => resolve()))
+    if (scriptDir) {
       try { rmSync(scriptDir, { recursive: true, force: true }) } catch {}
-    },
+    }
+  }
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        signal?.removeEventListener('abort', onAbort)
+        server.off('error', onError)
+        server.off('listening', onListening)
+      }
+      const onError = (error: Error) => { cleanup(); reject(error) }
+      const onAbort = () => { cleanup(); reject(signal?.reason) }
+      const onListening = () => { cleanup(); resolve() }
+      signal?.addEventListener('abort', onAbort, { once: true })
+      server.once('error', onError)
+      server.once('listening', onListening)
+      server.listen(0, '127.0.0.1')
+    })
+    signal?.throwIfAborted()
+    const { port } = server.address() as { port: number }
+    scriptDir = mkdtempSync(join(tmpdir(), 'dsh-mcp-bridge-'))
+    const scriptPath = join(scriptDir, 'bridge.cjs')
+    writeFileSync(scriptPath, MCP_STDIO_SCRIPT, { encoding: 'utf8', mode: 0o600 })
+    writeFileSync(join(scriptDir, 'tools.json'), JSON.stringify(schemas), { encoding: 'utf8', mode: 0o600 })
+    return {
+      command: process.execPath,
+      args: [scriptPath],
+      env: {
+        DSH_WORKER_MCP_URL: `http://127.0.0.1:${port}/call`,
+        DSH_WORKER_MCP_TOKEN: token,
+      },
+      close,
+    }
+  } catch (error) {
+    await close()
+    throw error
   }
 }

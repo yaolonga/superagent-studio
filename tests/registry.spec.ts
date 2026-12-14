@@ -162,7 +162,7 @@ describe('Source registry', () => {
     expect(await sources.send(reply, commands)).toBe('sent')
     expect(run.mock.calls[0]![1]).toEqual(expect.arrayContaining(['+messages-reply', '--message-id', 'om_dm']))
   })
-  it('uploads existing local Markdown images and files via lark-cli relative paths with bounded idempotency keys', async () => {
+  it.each([false, true])('uploads local Markdown images and files using bounded idempotency keys (versioned text %s)', async versioned => {
     const dir = mkdtempSync(join(tmpdir(), 'feishu-media-'))
     const imgFile = join(dir, 'shot.png')
     const mdFile = join(dir, 'changelog.md')
@@ -180,6 +180,7 @@ describe('Source registry', () => {
       })
       const reply: OutboundMessage = {
         id: 'reply-with-media-that-exceeds-fifty-characters-long-id-check',
+        ...(versioned ? { reportVersion: 'text-version', localMarkdown: true as const } : {}),
         channel,
         kind: 'reply',
         text: `完成。\n\n![截图](${imgFile})\n[下载 changelog.md](${mdFile})\n[缺失](${join(dir, 'missing.md')})\n[在线](https://example.com/a.md)`,
@@ -199,6 +200,9 @@ describe('Source registry', () => {
       expect(fileArgs).toEqual(expect.arrayContaining(['--file', 'changelog.md']))
       expect(run.mock.calls[2]![2]).toBe(dir)
       expect(fileArgs[fileArgs.indexOf('--idempotency-key') + 1]!.length).toBeLessThanOrEqual(50)
+      run.mockClear()
+      expect(await sources.send({ ...reply, id: 'with-evidence', reportVersion: 'proof', localMarkdown: undefined }, commands)).toBe('sent')
+      expect(run).toHaveBeenCalledTimes(1)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

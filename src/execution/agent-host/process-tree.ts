@@ -179,6 +179,15 @@ function getWinJobSupervisorExe(): string | null {
   return null
 }
 
+/** Refuses to launch a hosted worker on Windows without process-tree supervision. */
+export function requireWorkerProcessTree(): void {
+  if (process.platform !== 'win32' || getWinJobSupervisorExe()) return
+  const message = 'Windows Job Object supervisor is unavailable. Restore the supervisor before starting hosted workers.'
+  throw Object.assign(new Error(message), {
+    executionError: { code: 'WORKER_PROCESS_SUPERVISION_UNAVAILABLE', message, phase: 'configuration', retryable: false },
+  })
+}
+
 /** Resolves native binaries and Windows `.cmd`/`.bat` shims with lossless argument forwarding. */
 export function resolveCliSpawn(command: string, args: readonly string[]): {
   command: string

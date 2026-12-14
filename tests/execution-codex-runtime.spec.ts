@@ -3,8 +3,9 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { CodexJsonlDecoder } from '../src/execution/providers/codex/jsonl.ts'
+import { RuntimeStatusCache, type CliRuntimeState } from '../src/execution/providers/shared/discovery.ts'
 import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
-import { codexHomeOverride, discoverCodexCatalog, discoverCodexRuntime, resolveCodexCandidates } from '../src/execution/providers/codex/discovery.ts'
+import { codexHomeOverride, detectCodexAuth, discoverCodexCatalog, discoverCodexRuntime, resolveCodexCandidates } from '../src/execution/providers/codex/discovery.ts'
 import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
 import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
@@ -112,6 +113,8 @@ appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({
   args,
   stdin,
   envKeys: Object.keys(process.env),
+  bridgeTokenInEnv: /^[0-9a-f-]{36}$/i.test(process.env.DSH_WORKER_MCP_TOKEN ?? ''),
+  bridgeTokenInArgv: Boolean(process.env.DSH_WORKER_MCP_TOKEN && args.some(arg => arg.includes(process.env.DSH_WORKER_MCP_TOKEN))),
   secretLeaked: Boolean(process.env.SKILL_SUPER_SECRET || process.env.HOST_SECRET_ENV),
   dshVar: process.env.DSH_SUPERAGENT_TICKET ?? null,
 }) + '\\n')
@@ -133,6 +136,18 @@ if (${options.hangForever ? 'true' : 'false'}) {
 `, 'utf8')
   return writeFakeLauncher(join(dir, `fake-codex-${Math.random().toString(36).slice(2)}`), jsFile)
 }
+
+it('keeps the latest requested runtime probe when an older probe finishes last', async () => {
+  const probes: Array<(status: { state: CliRuntimeState }) => void> = []
+  const cache = new RuntimeStatusCache(() => new Promise<{ state: CliRuntimeState }>(resolve => probes.push(resolve)))
+  const first = cache.get()
+  const refresh = cache.get(true)
+  probes[1]!({ state: 'available' })
+  await refresh
+  probes[0]!({ state: 'missing' })
+  await first
+  expect(await cache.get()).toEqual({ state: 'available' })
+})
 
 it('decodes split UTF-8, CRLF, malformed JSON noise, oversized lines, and normal events without misclassifying exit 0 as ready', () => {
   const decoder = new CodexJsonlDecoder(120)
@@ -284,6 +299,9 @@ it('enforces durable ledger idempotency, stale fence rejection, cancel tombstone
 
     const invocations = readFileSync(logFile, 'utf8').trim().split('\n').map(l => JSON.parse(l))
     expect(invocations[0].secretLeaked).toBe(false)
+    expect(invocations[0].bridgeTokenInEnv).toBe(true)
+    expect(invocations[0].bridgeTokenInArgv).toBe(false)
+    expect(invocations[0].args.join(' ')).toContain('env_vars=["DSH_WORKER_MCP_URL", "DSH_WORKER_MCP_TOKEN"]')
     expect(invocations[0].dshVar).toBe('t1')
     expect(invocations[0].args).toContain('exec')
     expect(invocations[0].args).toContain('--json')
@@ -334,7 +352,18 @@ it('enforces durable ledger idempotency, stale fence rejection, cancel tombstone
     expect(staleReceipt.state).toBe('rejected')
     if (staleReceipt.state === 'rejected') expect(staleReceipt.error.code).toBe('STALE_FENCE')
 
-    await gateway.dispatch({ version: 1, commandId: 'cmd-cancel-2', ordinal: 1, ref: ref2, issuedAt: '2026-01-01T00:02:10Z', kind: 'cancel', reason: 'stop', deadline: '2026-01-01T00:03:00Z' })
+    const cancelRef = store.execution.getAttempt(ref2.attemptId)!
+    const cancelCommand: ExecutionCommand = { version: 1, commandId: 'cmd-cancel-2', ordinal: 1, ref: cancelRef, issuedAt: '2026-01-01T00:02:10Z', kind: 'cancel', reason: 'stop', deadline: '2026-01-01T00:03:00Z' }
+    const cancelReceipt = await gateway.dispatch(cancelCommand)
+    expect(cancelReceipt.state).toBe('durably-accepted')
+    const replayedCancel = host.accept({
+      ...cancelCommand, ref: store.execution.getAttempt(ref2.attemptId)!,
+      reason: 'Cancelled all active workers', deadline: '2026-01-01T00:04:00Z',
+    })
+    expect(replayedCancel).toEqual(cancelReceipt)
+    expect(store.execution.getCommandRecord(cancelCommand.commandId)?.command).toMatchObject({ kind: 'cancel', reason: 'stop' })
+    const wrongAttemptReplay = await gateway.dispatch({ ...cancelCommand, ref: { ...cancelRef, scope: { ...cancelRef.scope, profileId: 'another-profile' } } })
+    expect(wrongAttemptReplay).toMatchObject({ state: 'rejected', error: { code: 'COMMAND_CONFLICT' } })
     const postCancel = await gateway.dispatch({ ...submitCmd, commandId: 'cmd-post-cancel', ref: ref2 })
     expect(postCancel.state).toBe('rejected')
     if (postCancel.state === 'rejected') expect(postCancel.error.code).toBe('ATTEMPT_CANCELLED')
@@ -608,6 +637,7 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
   mkdirSync(systemBin, { recursive: true })
   mkdirSync(codexHome, { recursive: true })
   writeFileSync(join(codexHome, 'auth.json'), '{}', 'utf8')
+  expect(detectCodexAuth(codexHome)).toBe('known-valid')
 
   const defaultCodex = join(defaultLocalBin, 'codex')
   const sysCodex = join(systemBin, 'codex')
@@ -724,6 +754,19 @@ it('discovers trusted Codex runtime (env override > native PATH > default instal
   expect(nvmStatus.defaultModel).toBe('gpt-6-codex')
   expect(nvmStatus.models?.map(m => m.slug)).toEqual(['gpt-6-codex', 'o4-mini'])
   expect(nvmStatus.models?.[0]?.supportedReasoningLevels).toEqual(['low', 'high'])
+
+  const tokenHome = join(dir, 'token-codex-home')
+  mkdirSync(tokenHome, { recursive: true })
+  writeFileSync(join(tokenHome, 'config.toml'), '[model_providers.magpie]\nexperimental_bearer_token = "token-from-config"\n', 'utf8')
+  expect(detectCodexAuth(tokenHome)).toBe('known-valid')
+  expect((await discoverCodexRuntime({
+    stateDir,
+    homeDir: fakeHome,
+    platform: 'linux',
+    execPath: join(dir, 'node-bin', 'node'),
+    execProbe: stubExecProbe,
+    env: { PATH: systemBin, DSH_SUPERAGENT_CODEX_HOME: tokenHome },
+  })).authentication).toBe('known-valid')
 
   const cacheHome = join(dir, 'cache-home')
   mkdirSync(cacheHome, { recursive: true })

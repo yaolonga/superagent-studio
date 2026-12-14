@@ -1,7 +1,7 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { latestAssignment, latestReport, liveTicket, readUntil, runningAssignment, settled, threadKey, waitsForPerson } from './model.ts'
+import { canApproveClosedReport, canReviewReport, latestAssignment, liveTicket, readUntil, reviewBlocksResult, runningAssignment, settled, threadKey, waitsForPerson } from './model.ts'
 import type { Assignment, ChannelRef, Evaluation, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
   Trigger, TriggerDisposition } from './model.ts'
 import type { AssessmentOutcome } from './ports.ts'
@@ -372,6 +372,9 @@ export class Tickets extends EnginePart {
    * change asks for no work.
    */
   unfinished(ticket: Ticket, at: string): boolean {
+    // A PR can merge before the worker reports, while review is pending, or during rework.
+    // Preserve the close fact, but let the accepted report finish the ticket.
+    if (reviewBlocksResult(ticket) || (this.policy().reviewGate && latestAssignment(ticket)?.report?.state !== 'ready')) return true
     const until = readUntil(ticket, false)
     const taken = this.triggersOf(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !readBefore(input, until) ? [input.id] : []))
       .some(trigger => this.owners(trigger).includes(ticket.id) && this.takenUp(ticket, trigger))
@@ -409,29 +412,47 @@ export class Tickets extends EnginePart {
    * Records an orchestrator review gate decision on an open ticket whose latest report is `ready`.
    * Approving completes a ticket with no open followed threads; rejecting sends feedback to the worker for rework.
    */
-  review(ticketId: string, decision: 'approve' | 'reject', note?: string): Ticket {
+  review(ticketId: string, decision: 'approve' | 'reject', note?: string, reportVersion?: string): Ticket {
     const ticket = this.require(ticketId)
     if (!liveTicket(ticket)) throw new UserError('ticketEnded')
-    if (latestReport(ticket)?.state !== 'ready') throw new UserError('notReadyForReview')
+    const report = latestAssignment(ticket)?.report
+    if (report?.state !== 'ready') throw new UserError('notReadyForReview')
+    if ((reportVersion !== undefined || report.artifactIds?.length) && reportVersion !== report.version) throw new UserError('reviewVersionStale')
+    if (!canReviewReport(ticket)) throw new UserError('notReadyForReview')
     const at = this.now()
     const trimmed = note?.trim()
+    const reviewed = report.version ? { reportVersion: report.version } : {}
     if (decision === 'reject') {
       if (!trimmed) throw new UserError('reviewNoteRequired')
-      ticket.review = { state: 'rejected', at, note: trimmed }
+      ticket.review = { state: 'rejected', at, note: trimmed, ...reviewed }
+      if (report.version) (ticket.reportReviews ??= []).push(ticket.review)
       this.addInput(ticket, {
-        id: key('input', ticketId, 'review-reject', at, trimmed),
+        id: key('input', ticketId, 'review-reject', report.version ?? at, trimmed),
         kind: 'text',
         text: `Orchestrator review rejected this ready report. Address the following and report ready again:\n${trimmed}`,
         at,
       })
       return this.require(ticketId)
     }
-    ticket.review = { state: 'approved', at, ...(trimmed ? { note: trimmed } : {}) }
+    this.approve(ticket, at, report.version, trimmed)
+    const done = this.followsDone(ticket)
+    if (!ticket.follows?.length) this.end(ticketId, 'executor', 'completed', at)
+    else if (done && !this.unfinished(ticket, done.at)) this.end(ticketId, 'executor', done.outcome, at)
+    return this.require(ticketId)
+  }
+  /** Panel-only repair. The original end, subscriptions and worker lifecycle stay intact. */
+  approveClosedReport(ticketId: string, reportVersion: string, note?: string): Ticket {
+    const ticket = this.require(ticketId)
+    if (!canApproveClosedReport(ticket)) throw new UserError('notReadyForReview')
+    if (ticket.review?.reportVersion !== reportVersion) throw new UserError('reviewVersionStale')
+    this.approve(ticket, this.now(), reportVersion, note?.trim())
+    return ticket
+  }
+  private approve(ticket: Ticket, at: string, version?: string, note?: string): void {
+    ticket.review = { state: 'approved', at, ...(version ? { reportVersion: version } : {}), ...(note ? { note } : {}) }
+    if (version) (ticket.reportReviews ??= []).push(ticket.review)
     ticket.updatedAt = at
     this.repo.tickets.save(ticket)
-    const outcome = !ticket.follows?.length ? 'completed' : this.followsDone(ticket)?.outcome
-    if (outcome) this.end(ticketId, 'executor', outcome, at)
-    return this.require(ticketId)
   }
   /**
    * Subscribe an open ticket to a Thread its Executor found related, for context: see `Thread.context`.

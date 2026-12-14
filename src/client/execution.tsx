@@ -1,13 +1,16 @@
 /** Execution status view (active Tickets and pause control) and Execution settings group (Executor capacity and workspace environment). */
 import { useRef, useState, type ReactNode } from 'react'
-import { TICKET_FILTERS, type TicketFilter } from '../app/api.ts'
+import { TICKET_FILTERS, type ApiResponse, type TicketFilter } from '../app/api.ts'
+import type { HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
 import { LIMITS } from '../limits.ts'
+import { remoteConnectionFlags } from '../execution/remote/connection-config.ts'
 import { usePoll, type SettingsView, type SourceView, type StateView } from './api.ts'
 import { Button, DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch, Tag } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
 import { TicketLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { ExecutionRoutingEditor } from './settings/execution-routing.tsx'
 import { localized } from './text.ts'
 import { ConfirmButton, Hint, KeyValues, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
@@ -84,6 +87,21 @@ interface CliRuntimeInfo {
   readonly binaryVersion?: string
   readonly authentication: 'known-valid' | 'required' | 'unknown'
   readonly detail?: string
+}
+
+/** Consume the manual probe once, even if the request fails. Routine polls only read cached status. */
+function useRuntimeProbe<T>(load: (options?: { query: { refresh: '1' } }) => Promise<T>) {
+  const requested = useRef(false)
+  const { data, error, reload } = usePoll(() => {
+    const refresh = requested.current
+    requested.current = false
+    return load(refresh ? { query: { refresh: '1' } } : undefined)
+  }, [])
+  const recheck = () => {
+    requested.current = true
+    return reload()
+  }
+  return { data, error, recheck }
 }
 
 function CliRuntimeSection({
@@ -182,21 +200,18 @@ function CodexOptionsFields({
 }
 
 function CodexSettingsSection({
+  runtime,
   codex,
   disabled,
   onChange,
 }: {
+  runtime: ReturnType<typeof useRuntimeProbe<ApiResponse<'GET execution/codex-runtime'>>>
   codex: CodexFormConfig
   disabled: boolean
   onChange: (next: Partial<CodexFormConfig>) => void
 }) {
-  const { t, call } = usePanel()
-  const [refreshTick, setRefreshTick] = useState(0)
-  const { data, error, reload } = usePoll(() => call('GET execution/codex-runtime', refreshTick > 0 ? { query: { refresh: '1' } } : undefined), [refreshTick])
-  const recheck = async () => {
-    setRefreshTick(n => n + 1)
-    await reload()
-  }
+  const { t } = usePanel()
+  const { data, error, recheck } = runtime
   return <>
     <CliRuntimeSection
       title={t('codexRuntime')}
@@ -272,21 +287,18 @@ function ClaudeOptionsFields({
 }
 
 function ClaudeSettingsSection({
+  runtime,
   claude,
   disabled,
   onChange,
 }: {
+  runtime: ReturnType<typeof useRuntimeProbe<ApiResponse<'GET execution/claude-runtime'>>>
   claude: ClaudeFormConfig
   disabled: boolean
   onChange: (next: Partial<ClaudeFormConfig>) => void
 }) {
-  const { t, call } = usePanel()
-  const [refreshTick, setRefreshTick] = useState(0)
-  const { data, error, reload } = usePoll(() => call('GET execution/claude-runtime', refreshTick > 0 ? { query: { refresh: '1' } } : undefined), [refreshTick])
-  const recheck = async () => {
-    setRefreshTick(n => n + 1)
-    await reload()
-  }
+  const { t } = usePanel()
+  const { data, error, recheck } = runtime
   return <>
     <CliRuntimeSection
       title={t('claudeRuntime')}
@@ -308,13 +320,26 @@ function ClaudeSettingsSection({
 }
 
 type RemoteServerFormConfig = {
-  enabled: boolean
+  serverEnabled: boolean
+  clientEnabled: boolean
   mode: 'server' | 'client'
   host: string
   port: string
   tokens: string
   endpointUrl: string
   clientToken: string
+  hubEnabled: boolean
+  hubEndpointUrl: string
+  hubToken: string
+}
+
+function routingTargetId(nodeId: string, providerId: string): string {
+  let hash = 0xcbf29ce484222325n
+  for (const char of `${nodeId}\0${providerId}`) {
+    hash ^= BigInt(char.codePointAt(0)!)
+    hash = BigInt.asUintN(64, hash * 0x100000001b3n)
+  }
+  return `remote-${hash.toString(16).padStart(16, '0')}`
 }
 
 function generateRemoteToken(): string {
@@ -327,14 +352,17 @@ function generateRemoteToken(): string {
 function RemoteNodesSection({
   nodes,
   nodesError,
+  hubNodes,
+  hubNodesError,
   refreshNodes,
   selectedNodeId,
   selectedDriver,
   codex,
   claude,
   remoteServer,
-  savedMode,
-  savedEnabled,
+  savedServerEnabled,
+  savedClientEnabled,
+  savedHubEnabled,
   disabled,
   onSelectNode,
   onSelectDriver,
@@ -383,14 +411,17 @@ function RemoteNodesSection({
     }[]
   }[] | undefined
   nodesError: Error | undefined
+  hubNodes: readonly HubNodeInventoryItem[] | undefined
+  hubNodesError: Error | undefined
   refreshNodes: () => Promise<void>
   selectedNodeId: string
   selectedDriver: string
   codex: CodexFormConfig
   claude: ClaudeFormConfig
   remoteServer: RemoteServerFormConfig
-  savedMode: 'server' | 'client'
-  savedEnabled: boolean
+  savedServerEnabled: boolean
+  savedClientEnabled: boolean
+  savedHubEnabled: boolean
   disabled: boolean
   onSelectNode: (nodeId: string, defaultProvider?: string) => void
   onSelectDriver: (driver: 'codex' | 'claude-code') => void
@@ -404,124 +435,99 @@ function RemoteNodesSection({
   const { data: nics } = usePoll(() => call('GET execution/network-interfaces'), [])
   const firstToken = remoteServer.tokens.split(/[\s,]+/).find(Boolean) || '<token>'
   const portText = remoteServer.port.trim() || '19830'
-  const modeUnsaved = remoteServer.enabled !== savedEnabled || (remoteServer.enabled && remoteServer.mode !== savedMode)
+  const connectionsUnsaved = remoteServer.serverEnabled !== savedServerEnabled
+    || remoteServer.clientEnabled !== savedClientEnabled || remoteServer.hubEnabled !== savedHubEnabled
   const nicOptions = nics ?? [
     { address: '0.0.0.0', label: '0.0.0.0 (All interfaces)', family: 'any' as const },
     { address: '127.0.0.1', label: '127.0.0.1 (Loopback)', family: 'IPv4' as const },
   ]
   const hasSavedHost = nicOptions.some(o => o.address === remoteServer.host)
   const isExpanded = (nodeId: string) => expandedNodes[nodeId] ?? (selectedNodeId === nodeId)
-  const toggleNode = (nodeId: string, defaultProvider?: string) => {
+  const toggleNode = (nodeId: string, defaultProvider?: string, canSelect = true) => {
     const nextOpen = !isExpanded(nodeId)
     setExpandedNodes(prev => ({ ...prev, [nodeId]: nextOpen }))
-    if (nextOpen || selectedNodeId !== nodeId) {
-      onSelectNode(nodeId, defaultProvider)
-    }
+    if (canSelect && (nextOpen || selectedNodeId !== nodeId)) onSelectNode(nodeId, defaultProvider)
   }
+  const hubById = new Map((hubNodes ?? []).filter(item => item.node).map(item => [item.nodeId, item]))
+  const displayNodes = nodes ?? []
   return (
     <div className="dt-form">
       <div className="dt-form dt-block">
         <Section title={t('remoteNodesTitle')} hint={t('remoteNodesHint')}>
           <Field label={t('remoteServerEnabled')} hint={t('remoteServerEnabledHint')}>
-            <Switch
-              checked={remoteServer.enabled}
-              label={t('remoteServerEnabled')}
-              onChange={enabled => onChangeServer({ enabled })}
-            />
+            <Switch checked={remoteServer.serverEnabled} label={t('remoteServerEnabled')}
+              onChange={serverEnabled => onChangeServer({ serverEnabled })} />
           </Field>
-          {remoteServer.enabled && (
+          {remoteServer.serverEnabled && (
             <>
-              <Field label={t('remoteServerMode')} hint={t('remoteServerModeHint')}>
-                <SegmentedControl
-                  label={t('remoteServerMode')}
-                  disabled={disabled}
-                  value={remoteServer.mode}
-                  options={[
-                    { value: 'server', label: t('remoteModeServer') },
-                    { value: 'client', label: t('remoteModeClient') },
-                  ]}
-                  onChange={mode => onChangeServer({ mode })}
-                />
+              <div className="dt-grid2">
+                <Field label={t('remoteServerHost')} hint={t('remoteServerHostHint')}>
+                  <select className="dt-select dt-mono" aria-label={t('remoteServerHost')} disabled={disabled}
+                    value={remoteServer.host} onChange={event => onChangeServer({ host: event.target.value })}>
+                    {!hasSavedHost && remoteServer.host && <option value={remoteServer.host}>{remoteServer.host}</option>}
+                    {nicOptions.map(nic => <option key={nic.address} value={nic.address}>{nic.label}</option>)}
+                  </select>
+                </Field>
+                <Field label={t('remoteServerPort')} hint={t('remoteServerPortHint')}>
+                  <Input type="number" min={1} max={65535} value={remoteServer.port} placeholder="19830"
+                    onChange={event => onChangeServer({ port: event.target.value })} />
+                </Field>
+              </div>
+              <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
+                <Input className="dt-mono" value={remoteServer.tokens} placeholder="my-secret-token" spellCheck={false}
+                  onChange={event => onChangeServer({ tokens: event.target.value })}
+                  suffix={<button type="button" className="dt-input-action" disabled={disabled}
+                    onClick={() => onChangeServer({ tokens: generateRemoteToken() })}>{t('remoteGenerateToken')}</button>} />
               </Field>
-              {remoteServer.mode === 'server' ? (
-                <>
-                  <div className="dt-grid2">
-                    <Field label={t('remoteServerHost')} hint={t('remoteServerHostHint')}>
-                      <select
-                        className="dt-select dt-mono"
-                        aria-label={t('remoteServerHost')}
-                        disabled={disabled}
-                        value={remoteServer.host}
-                        onChange={event => onChangeServer({ host: event.target.value })}
-                      >
-                        {!hasSavedHost && remoteServer.host && (
-                          <option value={remoteServer.host}>{remoteServer.host}</option>
-                        )}
-                        {nicOptions.map(nic => (
-                          <option key={nic.address} value={nic.address}>{nic.label}</option>
-                        ))}
-                      </select>
-                    </Field>
-                    <Field label={t('remoteServerPort')} hint={t('remoteServerPortHint')}>
-                      <Input type="number" min={1} max={65535} value={remoteServer.port} placeholder="19830"
-                        onChange={event => onChangeServer({ port: event.target.value })} />
-                    </Field>
-                  </div>
-                  <Field label={t('remoteServerTokens')} hint={t('remoteServerTokensHint')}>
-                    <Input
-                      className="dt-mono"
-                      value={remoteServer.tokens}
-                      placeholder="my-secret-token"
-                      spellCheck={false}
-                      onChange={event => onChangeServer({ tokens: event.target.value })}
-                      suffix={
-                        <button
-                          type="button"
-                          className="dt-input-action"
-                          disabled={disabled}
-                          onClick={() => onChangeServer({ tokens: generateRemoteToken() })}
-                        >
-                          {t('remoteGenerateToken')}
-                        </button>
-                      }
-                    />
-                  </Field>
-                  <DisclosureRow
-                    icon={<Icon name="external" />}
-                    title={t('remoteNodesGuide')}
-                    open={guideOpen}
-                    onToggle={() => setGuideOpen(!guideOpen)}
-                  >
-                    <div className="dt-disclosure-body">
-                      <pre className="dt-mono">
-                        {`node lib/agent-host.js --server ws://127.0.0.1:${portText}/ws/nodes --node-id win-dev-01 --token ${firstToken}`}
-                      </pre>
-                    </div>
-                  </DisclosureRow>
-                </>
-              ) : (
-                <div className="dt-grid2">
-                  <Field label={t('remoteClientEndpoint')} hint={t('remoteClientEndpointHint')}>
-                    <Input
-                      className="dt-mono"
-                      value={remoteServer.endpointUrl}
-                      placeholder="ws://127.0.0.1:19840/ws/nodes"
-                      spellCheck={false}
-                      onChange={event => onChangeServer({ endpointUrl: event.target.value })}
-                    />
-                  </Field>
-                  <Field label={t('remoteClientToken')} hint={t('remoteClientTokenHint')}>
-                    <Input
-                      className="dt-mono"
-                      value={remoteServer.clientToken}
-                      placeholder="optional-token"
-                      spellCheck={false}
-                      onChange={event => onChangeServer({ clientToken: event.target.value })}
-                    />
-                  </Field>
-                </div>
-              )}
+              <DisclosureRow icon={<Icon name="external" />} title={t('remoteNodesGuide')} open={guideOpen}
+                onToggle={() => setGuideOpen(!guideOpen)}>
+                <div className="dt-disclosure-body"><pre className="dt-mono">
+                  {`node lib/agent-host.js --server ws://127.0.0.1:${portText}/ws/nodes --node-id win-dev-01 --token ${firstToken}`}
+                </pre></div>
+              </DisclosureRow>
             </>
+          )}
+          <Field label={t('remoteClientEnabled')} hint={t('remoteClientEnabledHint')}>
+            <Switch checked={remoteServer.clientEnabled} label={t('remoteClientEnabled')}
+              onChange={clientEnabled => onChangeServer({ clientEnabled })} />
+          </Field>
+          {remoteServer.clientEnabled && (
+            <>
+              <div className="dt-grid2">
+                <Field label={t('remoteClientEndpoint')} hint={t('remoteClientEndpointHint')}>
+                  <Input className="dt-mono" value={remoteServer.endpointUrl} placeholder="ws://127.0.0.1:19840/ws/nodes"
+                    spellCheck={false} onChange={event => onChangeServer({ endpointUrl: event.target.value })} />
+                </Field>
+                <Field label={t('remoteClientToken')} hint={t('remoteClientTokenHint')}>
+                  <Input className="dt-mono" value={remoteServer.clientToken} placeholder="optional-token"
+                    spellCheck={false} onChange={event => onChangeServer({ clientToken: event.target.value })} />
+                </Field>
+              </div>
+              <Hint>{t('remoteDirectHostGuideBody')}</Hint>
+              <DisclosureRow icon={<Icon name="external" />} title={t('remoteDirectHostGuide')} open={guideOpen}
+                onToggle={() => setGuideOpen(!guideOpen)}>
+                <div className="dt-disclosure-body"><pre className="dt-mono">{`node lib/agent-host.js ui
+# 在管理页设置 listen.host、listen.port 和上方相同的 Token
+node lib/agent-host.js start -d`}</pre></div>
+              </DisclosureRow>
+            </>
+          )}
+          <Field label={t('remoteHubEnabled')} hint={t('remoteHubEnabledHint')}>
+            <Switch checked={remoteServer.hubEnabled} label={t('remoteHubEnabled')}
+              onChange={hubEnabled => onChangeServer({ hubEnabled })} />
+          </Field>
+          {remoteServer.hubEnabled && (
+            <div className="dt-form">
+              <Field label={t('remoteHubEndpoint')}>
+                <Input className="dt-mono" placeholder="ws://manager:3090/ws/execution-hub/controller"
+                  value={remoteServer.hubEndpointUrl} onChange={event => onChangeServer({ hubEndpointUrl: event.target.value })} />
+              </Field>
+              <Field label={t('remoteHubToken')}>
+                <Input className="dt-mono" type="password" value={remoteServer.hubToken}
+                  onChange={event => onChangeServer({ hubToken: event.target.value })} />
+              </Field>
+              <Hint>{t('remoteHubHint')}</Hint>
+            </div>
           )}
         </Section>
       </div>
@@ -531,12 +537,15 @@ function RemoteNodesSection({
           <span className="dt-section-title">{t('remoteNodesListTitle')}</span>
           <Button size="sm" variant="outline" onClick={() => { void refreshNodes() }}>{t('codexRecheck')}</Button>
         </div>
-        {modeUnsaved && <Hint>{t('remoteModeUnsavedHint')}</Hint>}
+        {connectionsUnsaved && <Hint>{t('remoteConnectionsUnsavedHint')}</Hint>}
+        <div className="dt-subhead"><span className="dt-section-title">{t('remoteUsableNodes')}</span><span className="dt-hint">{t('remoteUsableNodesHint')}</span></div>
         <LoadState error={nodesError} loading={!nodes} />
-        {nodes && (nodes.length ? (
+        {displayNodes.length ? (
           <div className="dt-form">
-            {nodes.map(node => {
-              const selected = selectedNodeId === node.nodeId
+            {displayNodes.map(node => {
+              const hubItem = hubById.get(node.nodeId)
+              const occupied = node.status !== 'online'
+              const selected = selectedNodeId === node.nodeId && !occupied
               const open = isExpanded(node.nodeId)
               const providers = node.providers.filter(p => p.providerId === 'codex' || p.providerId === 'claude-code')
               const activeProviderId = providers.some(p => p.providerId === selectedDriver)
@@ -553,7 +562,7 @@ function RemoteNodesSection({
                     className="dt-node-head"
                     aria-expanded={open}
                     disabled={disabled}
-                    onClick={() => toggleNode(node.nodeId, node.providers[0]?.providerId)}
+                    onClick={() => toggleNode(node.nodeId, node.providers[0]?.providerId, !occupied)}
                   >
                     <span className="dt-row-meta">
                       <span className="dt-node-chevron"><Icon name={open ? 'chevron-up' : 'chevron-down'} /></span>
@@ -561,6 +570,7 @@ function RemoteNodesSection({
                       <Tag tone={node.status === 'online' ? 'success' : 'warning'}>
                         {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
                       </Tag>
+                      {hubItem?.status === 'connected-here' && <Tag tone="success">{t('remoteNodeViaHub')}</Tag>}
                       <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
                     </span>
                     <span className="dt-row-meta">
@@ -583,7 +593,7 @@ function RemoteNodesSection({
                         <Field label={t('nodeExecutor')} hint={t('nodeExecutorHint')}>
                           <SegmentedControl
                             label={t('nodeExecutor')}
-                            disabled={disabled}
+                            disabled={disabled || occupied}
                             value={activeProviderId}
                             options={providers.map(p => ({
                               value: p.providerId as 'codex' | 'claude-code',
@@ -627,7 +637,7 @@ function RemoteNodesSection({
                         ? (
                           <ClaudeOptionsFields
                             claude={claude}
-                            disabled={disabled}
+                            disabled={disabled || occupied}
                             models={activeProvider?.models}
                             defaultModel={activeProvider?.defaultModel}
                             defaultEffortFromRuntime={activeProvider?.defaultEffort}
@@ -637,7 +647,7 @@ function RemoteNodesSection({
                         : (
                           <CodexOptionsFields
                             codex={codex}
-                            disabled={disabled}
+                            disabled={disabled || occupied}
                             models={activeProvider?.models}
                             defaultModel={activeProvider?.defaultModel}
                             onChange={onChangeCodex}
@@ -648,11 +658,20 @@ function RemoteNodesSection({
                 </div>
               )
             })}
-            {!nodes.some(n => n.nodeId === selectedNodeId) && <Hint>{t('remoteNodePickHint')}</Hint>}
+            {!displayNodes.some(n => n.nodeId === selectedNodeId) && <Hint>{t('remoteNodePickHint')}</Hint>}
           </div>
         ) : (
           <Hint>{t('remoteNodesEmpty')}</Hint>
-        ))}
+        )}
+        {(savedHubEnabled || remoteServer.hubEnabled) && <Section title={t('remoteHubInventory')} hint={t('remoteHubInventoryHint')}>
+          <LoadState error={hubNodesError} loading={!hubNodes} />
+          {hubNodes?.length ? <div className="dt-kv-stack">{hubNodes.map(item => <div key={item.nodeId} className="dt-row-meta">
+            <strong className="dt-mono">{item.nodeId}</strong>
+            <Tag tone={item.status === 'connected-here' ? 'success' : 'warning'}>{t(`remoteHubNode.${item.status}`)}</Tag>
+            {item.error && <span className="dt-hint" role="alert">{item.error}</span>}
+            {item.node && <span className="dt-hint">{item.node.hostname} · {item.node.platform}/{item.node.arch}</span>}
+          </div>)}</div> : !hubNodesError && <Hint>{t('remoteHubInventoryEmpty')}</Hint>}
+        </Section>}
       </div>
     </div>
   )
@@ -661,17 +680,25 @@ function RemoteNodesSection({
 export function ExecutionSettings() {
   const { t, call } = usePanel()
   const { blocks, environment, sources } = useSettings().settings
-  const [remoteRefreshTick, setRemoteRefreshTick] = useState(0)
-  const { data: remoteNodes, error: remoteNodesError, reload: reloadRemoteNodes } = usePoll(
-    () => call('GET execution/remote-nodes', remoteRefreshTick > 0 ? { query: { refresh: '1' } } : undefined),
-    [remoteRefreshTick],
+  const localCodex = useRuntimeProbe(options => call('GET execution/codex-runtime', options))
+  const localClaude = useRuntimeProbe(options => call('GET execution/claude-runtime', options))
+  const localRoutingTargets = [
+    ...(localCodex.data?.state === 'available' ? [{ id: 'local-codex', kind: 'hosted-agent' as const, providerId: 'codex', nodeId: 'self' }] : []),
+    ...(localClaude.data?.state === 'available' ? [{ id: 'local-claude-code', kind: 'hosted-agent' as const, providerId: 'claude-code', nodeId: 'self' }] : []),
+  ]
+  const { data: remoteNodes, error: remoteNodesError, recheck: recheckRemoteNodes } = useRuntimeProbe(
+    options => call('GET execution/remote-nodes', options),
+  )
+  const { data: hubNodes, error: hubNodesError, reload: reloadHubNodes } = usePoll(
+    () => call('GET execution/hub-nodes'),
+    [blocks.executor.revision],
   )
   const refreshRemoteNodes = async () => {
-    setRemoteRefreshTick(n => n + 1)
-    await reloadRemoteNodes()
+    await Promise.all([recheckRemoteNodes(), reloadHubNodes()])
   }
   // Keep raw user text (such as separators between blocked commands) in the draft and parse only on save.
   const executor = blocks.executor.value
+  const connectionFlags = remoteConnectionFlags(executor.remoteServer)
   const saved = {
     ...executor,
     driver: executor.driver ?? 'embedded-dsh',
@@ -687,14 +714,19 @@ export function ExecutionSettings() {
       effort: executor.claude?.effort ?? '',
       permissionMode: executor.claude?.permissionMode ?? 'bypassPermissions',
     },
+    routingJson: executor.routing ? JSON.stringify(executor.routing, null, 2) : '',
     remoteServer: {
-      enabled: executor.remoteServer?.enabled ?? false,
+      serverEnabled: connectionFlags.server,
+      clientEnabled: connectionFlags.client,
       mode: executor.remoteServer?.mode ?? 'server',
       host: executor.remoteServer?.host ?? '0.0.0.0',
       port: String(executor.remoteServer?.port ?? 19830),
       tokens: (executor.remoteServer?.tokens ?? []).join(' '),
       endpointUrl: executor.remoteServer?.endpointUrl ?? '',
       clientToken: executor.remoteServer?.clientToken ?? '',
+      hubEnabled: connectionFlags.hub,
+      hubEndpointUrl: executor.remoteServer?.hub?.endpointUrl ?? '',
+      hubToken: executor.remoteServer?.hub?.token ?? '',
     },
     maxWorkers: String(executor.maxWorkers),
     worktreeTtlDays: String(executor.worktreeTtlDays),
@@ -711,20 +743,29 @@ export function ExecutionSettings() {
         prepare: value.prepare,
         blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean),
         reviewGate: value.reviewGate,
+        ...(executor.routing ? { routing: executor.routing } : {}),
         ...(value.allowInternalSubagents === false || executor.allowInternalSubagents !== undefined
           ? { allowInternalSubagents: value.allowInternalSubagents }
           : {}),
         ...(value.nodeId && value.nodeId !== 'self' ? { nodeId: value.nodeId } : {}),
-        ...(value.remoteServer.enabled || executor.remoteServer !== undefined
+        ...(value.remoteServer.serverEnabled || value.remoteServer.clientEnabled || value.remoteServer.hubEnabled || executor.remoteServer !== undefined
           ? {
               remoteServer: {
-                enabled: value.remoteServer.enabled,
+                ...executor.remoteServer,
+                enabled: value.remoteServer.serverEnabled || value.remoteServer.clientEnabled || value.remoteServer.hubEnabled,
+                serverEnabled: value.remoteServer.serverEnabled,
+                clientEnabled: value.remoteServer.clientEnabled,
                 mode: value.remoteServer.mode,
                 host: value.remoteServer.host.trim() || '0.0.0.0',
                 port: numberOf(value.remoteServer.port),
                 tokens: value.remoteServer.tokens.split(/[\s,]+/).map(t => t.trim()).filter(Boolean),
                 endpointUrl: value.remoteServer.endpointUrl.trim(),
                 clientToken: value.remoteServer.clientToken.trim(),
+                hub: {
+                  enabled: value.remoteServer.hubEnabled,
+                  endpointUrl: value.remoteServer.hubEndpointUrl.trim(),
+                  token: value.remoteServer.hubToken.trim(),
+                },
               },
             }
           : {}),
@@ -734,6 +775,10 @@ export function ExecutionSettings() {
           : {}),
         worktreeTtlDays: numberOf(value.worktreeTtlDays),
       }
+      const routingText = value.routingJson.trim()
+      const routing = routingText ? JSON.parse(routingText) : undefined
+      if (routing) base.routing = routing
+      else delete base.routing
       if (value.driver === 'codex') {
         return { ...base, driver: 'codex' as const, codex: value.codex, ...(executor.claude ? { claude: value.claude } : {}) }
       }
@@ -847,22 +892,25 @@ export function ExecutionSettings() {
                 />
               </Field>
               {value.driver === 'claude-code'
-                ? <ClaudeSettingsSection claude={value.claude} disabled={draft.busy} onChange={editClaude} />
-                : <CodexSettingsSection codex={value.codex} disabled={draft.busy} onChange={editCodex} />}
+                ? <ClaudeSettingsSection runtime={localClaude} claude={value.claude} disabled={draft.busy} onChange={editClaude} />
+                : <CodexSettingsSection runtime={localCodex} codex={value.codex} disabled={draft.busy} onChange={editCodex} />}
             </>
           )}
           {activePlacement === 'remote' && (
             <RemoteNodesSection
               nodes={remoteNodes}
               nodesError={remoteNodesError}
+              hubNodes={hubNodes}
+              hubNodesError={hubNodesError}
               refreshNodes={refreshRemoteNodes}
               selectedNodeId={value.nodeId}
               selectedDriver={value.driver}
               codex={value.codex}
               claude={value.claude}
               remoteServer={value.remoteServer}
-              savedMode={saved.remoteServer.mode}
-              savedEnabled={saved.remoteServer.enabled}
+              savedServerEnabled={saved.remoteServer.serverEnabled}
+              savedClientEnabled={saved.remoteServer.clientEnabled}
+              savedHubEnabled={saved.remoteServer.hubEnabled}
               disabled={draft.busy}
               onSelectNode={selectRemoteNode}
               onSelectDriver={selectRemoteDriver}
@@ -871,6 +919,17 @@ export function ExecutionSettings() {
               onChangeServer={editRemoteServer}
             />
           )}
+          <ExecutionRoutingEditor value={value.routingJson} disabled={draft.busy}
+            seedTarget={value.driver === 'embedded-dsh' ? { id: 'builtin-dsh', kind: 'embedded-dsh' }
+              : { id: `${value.nodeId === 'self' ? 'local' : 'remote'}-${value.driver}`, kind: 'hosted-agent', providerId: value.driver, nodeId: value.nodeId }}
+            discoveredTargets={[
+              { id: 'builtin-dsh', kind: 'embedded-dsh' },
+              ...localRoutingTargets,
+              ...(remoteNodes ?? []).filter(node => node.status === 'online').flatMap(({ providers, nodeId }) =>
+                providers.filter(provider => (provider.providerId === 'codex' || provider.providerId === 'claude-code') && provider.probe.state === 'available')
+                  .map(provider => ({ id: routingTargetId(nodeId, provider.providerId), kind: 'hosted-agent' as const, providerId: provider.providerId, nodeId }))),
+            ]}
+            onChange={routingJson => edit({ routingJson })} />
           <Field label={t('maxWorkers')} hint={t('maxWorkersHint')}>
             <Input type="number" min={LIMITS.maxWorkers.min} max={LIMITS.maxWorkers.max} required value={value.maxWorkers}
               onChange={event => edit({ maxWorkers: event.target.value })} />

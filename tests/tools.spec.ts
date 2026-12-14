@@ -248,13 +248,36 @@ it('ignores a proactive candidate from its card beside other decisions, marked s
   ])
 })
 
-it('returns where a reply stands: sent, or dropped when its conversation can no longer receive it', async () => {
+it('returns the original receipt for a repeated ready reply and a new receipt after the next report', async () => {
   const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  h.runtime.engine.bindThread(ticket.id, { source: 'github', id: '42' }, true)
   await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Done.' })
-  const reply = (text: string) => h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', text })
-  expect(await reply('修好了。')).toEqual({ status: 'sent' })
+  const version = async () => (await read(`ticket/${ticket.id}/result`)).report_version
+  const first = await version()
+  const reply = (text: string, report_version?: unknown) => h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', report_version, text })
+  await expect(reply('修好了。')).rejects.toThrow(/report changed/)
+  expect(await reply('修好了。', first)).toEqual({ status: 'sent' })
   vi.mocked(Commands.prototype.lark).mockRejectedValue(new CliError('the message was withdrawn', 230011))
-  expect(await reply('修好了，请看 PR。')).toEqual({ status: 'dropped' })
+  expect(await reply('修好了，请看 PR。', first)).toEqual({ status: 'sent' })
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Done again.' })
+  await expect(reply('旧文案。', first)).rejects.toThrow(/report changed/)
+  expect(await reply('修好了。', await version())).toEqual({ status: 'dropped' })
+})
+
+it('routes the ready answer by its version when another ticket follows the same thread for context', async () => {
+  const owner = await h.acceptedTicket(feishu('1', '@bot 这个问题解决了吗'))
+  const observer = await h.acceptedTicket(feishu('2', '@bot 修复另一个问题'))
+  h.runtime.engine.followForContext(observer.ticket.id, owner.trigger.threads[0]!)
+  await h.runTool(owner.sessionId, 'orchestrator_report', { state: 'ready', summary: 'Done', reply_to_trigger_id: owner.trigger.id })
+  const { report_version, answer_to } = await read(`ticket/${owner.ticket.id}/result`)
+  expect(answer_to).toBe(owner.trigger.id)
+  const answer = { trigger_id: answer_to, purpose: 'answer', report_version, text: '已解决。' }
+  const reply = (args: unknown) => h.runTool(h.runtime.masterId, 'orchestrator_reply', args)
+  await expect(reply({ ...answer, ticket_id: observer.ticket.id })).rejects.toThrow(/report changed/)
+  expect(await reply(answer)).toEqual({ status: 'sent' })
+  expect(await reply({ ...answer, ticket_id: owner.ticket.id, text: '已经解决了。' })).toEqual({ status: 'sent' })
+  const messages = h.runtime.store.receipts.forTicket(owner.ticket.id).filter(item => item.reportVersion === report_version)
+  expect(messages.map(item => item.text)).toEqual(['已解决。'])
 })
 
 it('checks an acknowledgement against the IM word limit, not a character count', async () => {

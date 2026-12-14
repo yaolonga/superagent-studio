@@ -8,6 +8,8 @@ import { readResource, type ResourceHost } from '../resources.ts'
 import type { Store } from '../store.ts'
 import { reportRelay, threadFollowedNotice } from '../notices.ts'
 import type { Sessions } from '../sessions.ts'
+import type { AttemptRef } from '../../execution/contracts/hosted.ts'
+import { validateReportArtifacts } from '../report-artifacts.ts'
 import { devlogTools } from './devlog.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
@@ -33,7 +35,7 @@ const HumanQuestionsSchema = z.array(z.object({
   askedBy: z.string().optional().describe('Original human trigger that raised this question, when different from the ticket requester.'),
 }).strict()).max(10)
 
-export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
+export function executorTools(host: ExecutorToolsHost, ticket: Ticket, execution?: { ref: AttemptRef; isCurrent(): boolean }): Tool[] {
   const ticketId = ticket.id
   return [
     readTool('Read one page of a resource of this ticket that the resource parameter lists. Follow next_offset, and next_resource where a page names one.',
@@ -91,6 +93,8 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
       schema: z.object({
         state: z.enum(['progress', 'ready', 'blocked', 'failed', 'dropped']),
         summary: z.string().min(1),
+        artifact_ids: z.array(z.string().uuid()).max(10).optional().describe('Published artifact IDs for a ready report; use publish_artifact first.'),
+        commit_sha: z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/).optional().describe('Full Git commit SHA for this ready report.'),
         human_action: z.string().trim().min(1).max(1000).nullish().describe('One concrete question for a person, also with state=progress; omit to keep the pending one, null to clear it.'),
         human_action_options: HumanOptionsSchema.optional().describe('With human_action: choose suitable button labels for a finite confirmation or choice. A capable channel automatically renders a card; omit for an open question.'),
         human_actions: HumanQuestionsSchema.nullish().describe('Complete set of independently pending questions. Use instead of human_action for several questions; omission preserves them, null clears all. Retain unchanged questions and remove resolved ones.'),
@@ -110,9 +114,14 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket): Tool[] {
           const fresh = host.store.tickets.get(ticketId)
           if (!fresh || !liveTicket(fresh)) throw new UserError('ticketEnded')
           if (assignmentId && latestAssignment(fresh)?.id !== assignmentId) throw new UserError('assignmentEnded')
+          if (execution && !execution.isCurrent()) throw new UserError('assignmentEnded')
+          const artifactIds = [...new Set(args.artifact_ids)]
+          if ((artifactIds.length || args.commit_sha) && args.state !== 'ready') throw new Error('Artifacts and commit SHA require a ready report')
+          validateReportArtifacts(host.resources.artifacts, artifactIds, execution?.ref)
           const refused = pull && claimPull(host.github, ticketId, pull)
           if (refused) throw new Error(refused)
-          const report = { state: args.state, summary: args.summary, ...(args.human_action !== undefined ? { question: args.human_action } : {}),
+          const report = { state: args.state, summary: args.summary,
+            ...(artifactIds.length ? { artifactIds } : {}), ...(args.commit_sha ? { commitSha: args.commit_sha } : {}), ...(args.human_action !== undefined ? { question: args.human_action } : {}),
             ...(args.human_action_options !== undefined ? { options: args.human_action_options } : {}),
             ...(args.human_actions !== undefined ? { questions: args.human_actions } : {}),
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),

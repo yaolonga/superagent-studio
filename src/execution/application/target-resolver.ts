@@ -72,6 +72,7 @@ export interface TargetResolutionInput {
   promptRevision: string
   promptDigest: Digest
   skillsDigest: Digest
+  targetOverride?: { id: string; providerId: string; nodeId: string }
   priorTarget?: ExecutionTarget
 }
 
@@ -112,11 +113,12 @@ export class DefaultTargetResolver implements TargetResolver {
   constructor(private readonly config: DefaultTargetResolverConfig = {}) {}
 
   resolve(input: TargetResolutionInput): TargetResolutionResult {
-    const { settings, promptDigest, skillsDigest, priorTarget } = input
+    const { settings, promptDigest, skillsDigest, priorTarget, targetOverride } = input
     const providers = this.config.registry?.list() ?? []
-    const requestedDriver = settings.executor.driver && settings.executor.driver !== 'embedded-dsh'
+    const requestedDriver = targetOverride?.providerId ?? (settings.executor.driver && settings.executor.driver !== 'embedded-dsh'
       ? settings.executor.driver
       : undefined
+    )
     const matchedByPrior = priorTarget ? providers.find(p => p.id === priorTarget.providerId) : undefined
     const matchedBySetting = requestedDriver ? providers.find(p => p.id === requestedDriver) : undefined
     if (requestedDriver && !priorTarget && providers.length > 0 && !matchedBySetting) {
@@ -132,12 +134,12 @@ export class DefaultTargetResolver implements TargetResolver {
     }
     const provider: AgentProvider | undefined = matchedByPrior ?? matchedBySetting ?? providers[0]
     const providerId = priorTarget?.providerId ?? provider?.id ?? requestedDriver ?? this.config.defaultProviderId ?? 'codex'
-    const configuredNodeId = settings.executor.nodeId?.trim()
+    const configuredNodeId = targetOverride?.nodeId ?? settings.executor.nodeId?.trim()
     const placement: Placement = priorTarget?.placement
       ?? (configuredNodeId && configuredNodeId !== 'self' ? 'remote' : this.config.defaultPlacement ?? 'local')
     const nodeId = priorTarget?.nodeId ?? configuredNodeId ?? this.config.defaultNodeId ?? 'self'
     const runtimeId = priorTarget?.runtimeId ?? `${placement}-${providerId}`
-    const targetId = priorTarget?.id ?? runtimeId
+    const targetId = priorTarget?.id ?? targetOverride?.id ?? runtimeId
 
     const caps = provider?.capabilities ?? FALLBACK_CAPABILITIES
     const requirements: CapabilityRequirements = {

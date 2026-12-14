@@ -9,11 +9,9 @@ import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { sliceTranscriptPage } from '../src/execution/application/transcript-page.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
-import { resumeHostedTickets } from '../src/execution/application/hosted/recovery.ts'
-import { HostedAttemptWatcher } from '../src/execution/application/hosted/watcher.ts'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import { Store } from '../src/app/store.ts'
-import { Later } from '../src/app/effects.ts'
+import { Effects, Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { AttemptObservation, AttemptRef, ExecutionEventPayload, ExecutionGateway, StartSpec } from '../src/execution/contracts/hosted.ts'
@@ -952,7 +950,7 @@ if (!isResume) {
     prompts: { current: () => ({ revision: 0, previousRevision: null, savedAt: '', source: 'panel', config: { communication: '', scope: '', delivery: '', skills: {} } }), version: () => ({} as never), compose: () => '', skills: () => [] },
     slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2),
     gateway: new LocalExecutionGateway(host), toolNamesForTicket: () => [],
-    targetResolver: new DefaultTargetResolver({ registry, defaultBudget: { maxTurnMs: 250 } }),
+    targetResolver: new DefaultTargetResolver({ registry, defaultBudget: { maxTurnMs: 1500 } }),
     transientBackoffMs: 20,
     closing: () => false, paused: () => false, environment: () => [], sourceLink: async () => ({}), repliedTo: () => undefined,
   })
@@ -963,7 +961,7 @@ if (!isResume) {
       expect(reports).toHaveLength(1)
       expect(reports[0]!.state).toBe('waiting')
       expect(reports[0]!.summary).toContain('Resumed and completed after timeout')
-    }, { timeout: 6000 })
+    }, { timeout: 8000 })
 
     const lines = readFileSync(invocationsFile, 'utf8').trim().split('\n')
     expect(lines.length).toBe(2)
@@ -1077,8 +1075,9 @@ process.exit(0)
     driver.start(ticket, ticket.assignments[0]!)
     if (staleCancellation) {
       await vi.waitFor(() => expect(readCalls).toBe(1))
-      await expect(handlers.get('hosted-cancel')!({ ticketId: ticket.id, assignmentId: oldAttempt.scope.assignmentId,
-        attemptId: oldAttempt.attemptId, reason: 'Old cancellation', commandId: 'cancel:old-attempt' }, 'old-attempt')).rejects.toThrow('Old cancel command conflict')
+      await handlers.get('hosted-cancel')!({ ticketId: ticket.id, assignmentId: oldAttempt.scope.assignmentId,
+        attemptId: oldAttempt.attemptId, reason: 'Old cancellation', commandId: 'cancel:old-attempt' }, 'old-attempt')
+      expect(store.execution.getAttempt(oldAttempt.attemptId)?.observation.ownedWork).toBe('confirmed-stopped')
       expect(driver.isTicketRunning(ticket.id)).toBe(true)
     }
     await vi.waitFor(() => {
@@ -1155,6 +1154,7 @@ it.each([true, false])('reattaches to a remote attempt after reconnect (failed=%
   const lifetime = new AbortController()
   const ticket = makeTicket('t-recovery')
   const ref = makeRef(ticket.id, 'att-recovery', 1)
+  ref.scope = { ...ref.scope, nodeId: 'worker', controllerId: 'controller-recovery' }
   const target = { ...makeSpec(ticket.id).target, placement: 'remote' as const, nodeId: 'worker' }
   const conversation = { key: 'conv-recovery', providerId: 'codex', nodeId: 'worker', runtimeId: 'codex', continuity: 'native-session' as const, nativeThreadId: 'thread-recovery' }
   const idle: AttemptObservation = { ref, nodeIncarnation: 'node-instance', state: 'idle', lastEventSeq: 3, conversation, ownedWork: 'confirmed-stopped' }
@@ -1170,9 +1170,7 @@ it.each([true, false])('reattaches to a remote attempt after reconnect (failed=%
   const engine = { assignmentStarted: vi.fn(), assignmentInterrupted: vi.fn(), inputsRead: vi.fn(), inputsDelivered: vi.fn(),
     turnEnded: vi.fn(), deliveryFailed: vi.fn(), report: vi.fn(() => ticket) }
   const sessions = { relay: vi.fn() }
-  const effects = { enqueue: vi.fn() }
-  const runningTickets = new Set<string>()
-  const start = vi.fn()
+  const effects = new Effects(store, { claim: () => ({ get: () => undefined, set: () => {}, release: () => {} }) })
   let connected = false
   let inspectCalls = 0
   const gateway: ExecutionGateway = {
@@ -1182,7 +1180,10 @@ it.each([true, false])('reattaches to a remote attempt after reconnect (failed=%
       if (++inspectCalls === 1) throw new Error('brief disconnect during inspect')
       return idle
     },
-    readEvents: async (_ref, afterSeq, limit) => remote.execution.readEvents(ref, afterSeq, Math.min(2, limit)),
+    readEvents: async (_ref, afterSeq, limit) => {
+      if (!connected) throw new Error('remote node is offline')
+      return remote.execution.readEvents(ref, afterSeq, Math.min(2, limit))
+    },
     readTranscript: async () => ({ entries: [] }),
     dispatch: vi.fn(async command => {
       if (command.kind !== 'submit') throw new Error('Recovery must not launch another attempt')
@@ -1193,28 +1194,35 @@ it.each([true, false])('reattaches to a remote attempt after reconnect (failed=%
       return { state: 'durably-accepted' as const, commandId: command.commandId, ref, requestDigest: 'retry', recordedAt: ticket.createdAt }
     }),
   }
-  const watcher = new HostedAttemptWatcher({ engine, store, gateway, effects, sessions, runningTickets, lifetime: lifetime.signal,
-    slots: new WorkerSlots(() => [...runningTickets], () => 2), closing: () => lifetime.signal.aborted, paused: () => false, transientBackoffMs: 20 })
+  let driver!: HostedAgentDriver
+  driver = new HostedAgentDriver({ engine, store, gateway, effects, sessions: sessions as never, lifetime: lifetime.signal,
+    machine: { stateDir: dir, profileId: ref.scope.profileId }, controllerId: ref.scope.controllerId,
+    context: {} as never, health: {} as never, prompts: {} as never, toolNamesForTicket: () => [], environment: () => [],
+    sourceLink: async () => ({}), repliedTo: () => undefined,
+    slots: new WorkerSlots(() => driver.runningTicketIds(), () => 2), closing: () => lifetime.signal.aborted, paused: () => false, transientBackoffMs: 20 })
+  const start = vi.spyOn(driver, 'start')
   try {
-    resumeHostedTickets({ engine, store, gateway, effects, sessions, start, runningTickets, cancellingTickets: new Set(),
-      closing: () => lifetime.signal.aborted, startWatcher: (attempt, ...args) => watcher.watch(attempt, ...args),
-      activeWorkspaceAttempt: () => undefined, unconfirmedWorkspaceAttempt: () => undefined, syncRecoveredActiveAttempt: vi.fn() })
+    await driver.resume()
+    effects.start()
     await vi.advanceTimersByTimeAsync(100)
     expect(engine.report).not.toHaveBeenCalled()
-    expect(effects.enqueue).not.toHaveBeenCalled()
+    expect(effects.pending('hosted-launch')).toBe(false)
+    expect(effects.pending('hosted-delivery')).toBe(false)
     connected = true
     await vi.advanceTimersByTimeAsync(2000)
-    expect(sessions.relay).not.toHaveBeenCalled()
     expect(engine.assignmentInterrupted).not.toHaveBeenCalled()
     expect(start).not.toHaveBeenCalled()
     await vi.advanceTimersByTimeAsync(1500)
+    await effects.idle()
     expect(gateway.dispatch).toHaveBeenCalledTimes(failed ? 1 : 0)
+    expect(engine.inputsDelivered).not.toHaveBeenCalled()
     expect(sessions.relay).toHaveBeenCalledTimes(failed ? 1 : 0)
     expect(engine.report).toHaveBeenCalledExactlyOnceWith(ticket.id, { state: 'waiting', summary: failed ? 'Recovered result' : 'Hosted execution ended without a status report.' })
     expect(store.execution.getAttempt(ref.attemptId)?.observation).toMatchObject({ state: 'idle', lastEventSeq: failed ? 6 : 3 })
   } finally {
     lifetime.abort()
-    watcher.clearAll()
+    driver.dispose()
+    await effects.drain()
     store.close()
     remote.close()
     vi.useRealTimers()

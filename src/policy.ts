@@ -100,14 +100,81 @@ export const ClaudeOptionsSchema = z.object({
 }).strict()
 
 export const RemoteServerSchema = z.object({
+  /** Legacy aggregate switch. New configurations use the per-transport switches below. */
   enabled: z.boolean().default(false),
+  /** Legacy mutually exclusive mode, retained so existing profiles preserve their connection after upgrade. */
   mode: z.enum(['server', 'client']).default('server'),
+  serverEnabled: z.boolean().optional(),
+  clientEnabled: z.boolean().optional(),
   host: z.string().trim().min(1).default('127.0.0.1'),
   port: z.number().int().min(1).max(65535).default(19830),
   tokens: z.array(z.string().trim().min(1)).default([]),
+  nodeCredentials: z.array(z.object({ nodeId: z.string().trim().min(1), token: z.string().trim().min(1) }).strict())
+    .refine(entries => new Set(entries.map(entry => entry.token)).size === entries.length, 'Each node credential token must be unique')
+    .optional(),
   endpointUrl: z.string().trim().default(''),
   clientToken: z.string().trim().default(''),
+  hub: z.object({
+    enabled: z.boolean().default(false),
+    endpointUrl: z.string().trim().default(''),
+    token: z.string().trim().default(''),
+  }).strict().optional(),
 }).strict()
+
+const ExecutorRouteStrategySchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('fixed') }).strict(),
+  z.object({ kind: z.literal('natural-language'), instruction: z.string().trim().min(1).max(1000) }).strict(),
+])
+const ExecutorRouteTargetSchema = z.discriminatedUnion('kind', [
+  z.object({ id: z.string().trim().min(1).max(100), kind: z.literal('embedded-dsh'), strategy: ExecutorRouteStrategySchema.default({ kind: 'fixed' }) }).strict(),
+  z.object({
+    id: z.string().trim().min(1).max(100),
+    kind: z.literal('hosted-agent'),
+    providerId: z.string().trim().min(1).max(100),
+    nodeId: z.string().trim().min(1).max(200).default('self'),
+    strategy: ExecutorRouteStrategySchema.default({ kind: 'fixed' }),
+  }).strict(),
+])
+
+const ExecutorRouteRuleSchema = z.object({
+  id: z.string().trim().min(1).max(100),
+  priority: z.number().int().min(0).max(10_000),
+  match: z.object({
+    sources: z.array(z.string().regex(/^[a-z][a-z0-9-]*$/)).min(1).optional(),
+    mandateStrength: z.enum(['explicit', 'inferred']).optional(),
+  }).strict().refine(match => !!match.sources?.length || !!match.mandateStrength, 'A route rule needs at least one match condition'),
+  targetId: z.string().trim().min(1).max(100),
+}).strict()
+
+/** Optional per-Profile routing table. Absence preserves the legacy single-driver setting. */
+export const ExecutorRoutingSchema = z.object({
+  schemaVersion: z.literal(1).default(1),
+  targets: z.array(ExecutorRouteTargetSchema).min(1),
+  defaultTargetId: z.string().trim().min(1).max(100),
+  rules: z.array(ExecutorRouteRuleSchema).default([]),
+}).strict().superRefine((routing, context) => {
+  const targetIds = new Set<string>()
+  for (const [index, target] of routing.targets.entries()) {
+    if (targetIds.has(target.id)) context.addIssue({ code: 'custom', path: ['targets', index, 'id'], message: `Duplicate target id: ${target.id}` })
+    targetIds.add(target.id)
+  }
+  if (!targetIds.has(routing.defaultTargetId)) {
+    context.addIssue({ code: 'custom', path: ['defaultTargetId'], message: 'The default target must be declared in targets' })
+  }
+  const ruleIds = new Set<string>()
+  const priorities = new Set<number>()
+  for (const [index, rule] of routing.rules.entries()) {
+    if (ruleIds.has(rule.id)) context.addIssue({ code: 'custom', path: ['rules', index, 'id'], message: `Duplicate route rule id: ${rule.id}` })
+    if (priorities.has(rule.priority)) context.addIssue({ code: 'custom', path: ['rules', index, 'priority'], message: `Duplicate route priority: ${rule.priority}` })
+    if (!targetIds.has(rule.targetId)) context.addIssue({ code: 'custom', path: ['rules', index, 'targetId'], message: `Unknown route target: ${rule.targetId}` })
+    ruleIds.add(rule.id)
+    priorities.add(rule.priority)
+  }
+})
+export type ExecutorRouting = z.infer<typeof ExecutorRoutingSchema>
+export type RemoteServerConfig = z.infer<typeof RemoteServerSchema>
+
+export { remoteConnectionFlags } from './execution/remote/connection-config.ts'
 
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
 export const ExecutorConfigSchema = z.object({
@@ -123,6 +190,7 @@ export const ExecutorConfigSchema = z.object({
   turnTimeoutMinutes: z.number().int().min(0).max(1440).optional(),
   driver: z.string().trim().min(1).optional(),
   nodeId: z.string().trim().min(1).optional(),
+  routing: ExecutorRoutingSchema.optional(),
   codex: CodexOptionsSchema.optional(),
   claude: ClaudeOptionsSchema.optional(),
   remoteServer: RemoteServerSchema.optional(),

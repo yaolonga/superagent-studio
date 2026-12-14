@@ -12,6 +12,7 @@ import type {
   LegacyExecutionResourcePort,
 } from '../contracts/index.ts'
 import type { ExecutionLedgerStore } from './ledger.ts'
+import { selectTicketExecutionRoute } from './route-policy.ts'
 
 export type AcceptedOutcome = Extract<AssessmentOutcome, { kind: 'accept' }>
 
@@ -22,6 +23,7 @@ export interface ExecutionServiceDeps {
   readonly hosted?: AnyExecutionDriver
   readonly settings?: () => Settings
   readonly ledger?: Pick<ExecutionLedgerStore, 'listRunsForTicket'>
+  readonly routeOfTicket?: (ticketId: string) => Ticket['executionRoute']
   readonly onRecover?: () => Promise<void>
   readonly onShutdown?: () => Promise<void>
 }
@@ -32,9 +34,11 @@ export class ExecutionService implements Executor {
   private readonly hosted?: AnyExecutionDriver
   private readonly settings?: () => Settings
   private readonly ledger?: Pick<ExecutionLedgerStore, 'listRunsForTicket'>
+  private readonly routeOfTicket?: ExecutionServiceDeps['routeOfTicket']
   private readonly onRecover?: () => Promise<void>
   private readonly onShutdown?: () => Promise<void>
   private readonly pinned = new Map<string, AnyExecutionDriver['kind']>()
+  private readonly selectedRoutes = new Map<string, NonNullable<Ticket['executionRoute']>>()
   readonly reader: ExecutionReadPort
   readonly legacyReader: LegacyExecutionResourcePort
 
@@ -46,6 +50,7 @@ export class ExecutionService implements Executor {
       this.hosted = depsOrDriver.hosted
       this.settings = depsOrDriver.settings
       this.ledger = depsOrDriver.ledger
+      this.routeOfTicket = depsOrDriver.routeOfTicket
       this.onRecover = depsOrDriver.onRecover
       this.onShutdown = depsOrDriver.onShutdown
     }
@@ -84,14 +89,27 @@ export class ExecutionService implements Executor {
 
   /** Returns `true` when `ticketId` is pinned to the hosted-agent driver via recorded ExecutionRun state. */
   isHostedTicket(ticketId: string): boolean {
+    const route = this.routeOfTicket?.(ticketId) ?? this.selectedRoutes.get(ticketId)
+    if (route) return route.kind === 'hosted-agent'
     if (!this.hosted) return false
     if (this.ledger && this.ledger.listRunsForTicket(ticketId).length > 0) return true
     return this.pinned.get(ticketId) === 'hosted-agent'
   }
 
   /** Resolves the immutable driver assigned to an already-existing ticket. */
-  driverForTicket(ticketId: string): AnyExecutionDriver {
+  driverForTicket(ticketId: string, ticket?: Ticket): AnyExecutionDriver {
+    const route = ticket?.executionRoute ?? this.routeOfTicket?.(ticketId) ?? this.selectedRoutes.get(ticketId)
+    if (route) return this.driverForRoute(route.kind)
     if (this.hosted && this.isHostedTicket(ticketId)) return this.hosted
+    return this.embedded
+  }
+
+  private driverForRoute(kind: NonNullable<Ticket['executionRoute']>['kind']): AnyExecutionDriver {
+    if (kind === 'hosted-agent') {
+      if (this.hosted) return this.hosted
+      if (this.embedded.kind === 'hosted-agent') return this.embedded
+      throw new Error('EXECUTION_ROUTE_DRIVER_UNAVAILABLE: hosted-agent')
+    }
     return this.embedded
   }
 
@@ -102,6 +120,11 @@ export class ExecutionService implements Executor {
   }
 
   private pinDriverForLaunch(ticket: Ticket): AnyExecutionDriver {
+    if (ticket.executionRoute) {
+      this.selectedRoutes.set(ticket.id, ticket.executionRoute)
+      this.pinned.set(ticket.id, ticket.executionRoute.kind)
+      return this.driverForRoute(ticket.executionRoute.kind)
+    }
     if (this.isHostedTicket(ticket.id)) return this.hosted!
     // Existing tickets that already ran without an ExecutionRun must remain on embedded-dsh.
     if (ticket.assignments.length > 1 || ticket.assignments.some(a => a.state !== 'pending' || !!a.startedAt)) {
@@ -117,7 +140,13 @@ export class ExecutionService implements Executor {
   }
 
   prepare(ticket: Ticket, outcome: AcceptedOutcome): Ticket {
-    return this.pinDriverForLaunch(ticket).prepare(ticket, outcome)
+    const route = this.settings
+      ? selectTicketExecutionRoute(ticket, this.settings(), outcome.routeTargetId)
+      : { targetId: this.embedded.kind, kind: this.embedded.kind, policyVersion: 'legacy', selectedBy: 'legacy' as const }
+    this.selectedRoutes.set(ticket.id, route)
+    this.pinned.set(ticket.id, route.kind)
+    const routedTicket = { ...ticket, executionRoute: route }
+    return this.driverForRoute(route.kind).prepare(routedTicket, outcome)
   }
 
   start(ticket: Ticket, assignment: Assignment): void {
@@ -125,11 +154,11 @@ export class ExecutionService implements Executor {
   }
 
   deliver(ticket: Ticket, assignment: Assignment): void {
-    this.driverForTicket(ticket.id).deliver(ticket, assignment)
+    this.driverForTicket(ticket.id, ticket).deliver(ticket, assignment)
   }
 
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
-    this.driverForTicket(ticket.id).stop(ticket, assignment, reason)
+    this.driverForTicket(ticket.id, ticket).stop(ticket, assignment, reason)
   }
 
   install(): void {
@@ -142,9 +171,9 @@ export class ExecutionService implements Executor {
     await this.onRecover?.()
   }
 
-  resume(): void {
+  async resume(): Promise<void> {
     this.embedded.resume()
-    this.hosted?.resume()
+    await this.hosted?.resume()
   }
 
   activeCount(): number {

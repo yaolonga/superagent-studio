@@ -8,9 +8,9 @@ import { delimiter } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
-import { execCliCommand, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
+import { execCliCommand, requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
-import { extractTurnImagePaths, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
+import { extractTurnImagePaths, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
 import type {
   AgentAdapter,
   AgentHostServices,
@@ -60,42 +60,6 @@ interface CodexRuntimeOptions {
 
 const tomlString = (value: string): string => JSON.stringify(value)
 const tomlKey = (value: string): string => (/^[A-Za-z0-9_-]+$/.test(value) ? value : JSON.stringify(value))
-
-function formatTurnPrompt(spec: AgentOpenSpec['spec'], turn: ExecutionTurn, includeBrief: boolean): string {
-  const parts: string[] = []
-  if (includeBrief) {
-    parts.push(`[dsh-superagent Ticket ${spec.brief.title}]`)
-    for (const block of spec.brief.prompt.content) {
-      if (block.kind === 'text' && block.text) parts.push(block.text)
-    }
-    if (spec.brief.skills.length) {
-      parts.push('## Skills')
-      for (const skill of spec.brief.skills) {
-        parts.push(`### ${skill.name}\n${skill.content.map(c => c.kind === 'text' ? c.text : '').join('\n')}`)
-      }
-    }
-    if (spec.brief.assignment) parts.push(`## Assignment\n${spec.brief.assignment}`)
-    if (spec.brief.acceptanceCriteria.length) {
-      parts.push(`## Acceptance Criteria\n${spec.brief.acceptanceCriteria.map(c => `- ${c}`).join('\n')}`)
-    }
-    parts.push('## Sandbox & Tools Note\nUse `dsh_worker` MCP tools (`orchestrator_read`, `orchestrator_ack`, `orchestrator_report`, `skill_env`, `run_skill_command`, etc.) for ticket coordination and skill credentials. Never inspect host state/credential directories directly. Do not leave background servers or processes running (such as `vite`, `mvn spring-boot:run`, `node`, or `java`): always stop any temporary test or screenshot servers before finishing.')
-  } else if (turn.contextUpdate) {
-    parts.push(`[Prompt update revision ${turn.contextUpdate.prompt.revision}]`)
-    for (const block of turn.contextUpdate.prompt.content) {
-      if (block.kind === 'text' && block.text) parts.push(block.text)
-    }
-  }
-  if (turn.inputs.length) {
-    parts.push('## Inputs')
-    for (const input of turn.inputs) {
-      const text = input.content.map(c => c.kind === 'text' ? c.text : c.kind === 'image' ? `[image:${c.path}]` : `[resource:${c.uri}]`).join('\n')
-      parts.push(`[${input.source} #${input.ticketSeq} (${input.id})]\n${text}`)
-    }
-  }
-  const text = parts.join('\n\n').trim()
-  // `codex exec` / `codex exec resume ... -` rejects empty stdin ("No prompt provided via stdin.").
-  return text || `Continue working on ticket "${spec.brief.title}" from the current workspace, git history, and thread state. Report progress or completion with \`orchestrator_report\`.`
-}
 
 function buildCodexExecArgs(options: {
   directory: string
@@ -182,7 +146,9 @@ export class CodexAdapter implements AgentAdapter {
     }
   }
 
-  async open(openSpec: AgentOpenSpec, services: AgentHostServices, _signal: AbortSignal): Promise<AgentSession> {
+  async open(openSpec: AgentOpenSpec, services: AgentHostServices, signal: AbortSignal): Promise<AgentSession> {
+    signal.throwIfAborted()
+    requireWorkerProcessTree()
     const runtimeOpts = (openSpec.runtime.options && typeof openSpec.runtime.options === 'object' && !Array.isArray(openSpec.runtime.options) ? openSpec.runtime.options : {}) as CodexRuntimeOptions
     const specOpts = (openSpec.spec.runtimeOptions && typeof openSpec.spec.runtimeOptions === 'object' && !Array.isArray(openSpec.spec.runtimeOptions) ? openSpec.spec.runtimeOptions : {}) as CodexRuntimeOptions
     const opts: CodexRuntimeOptions = {
@@ -195,12 +161,15 @@ export class CodexAdapter implements AgentAdapter {
     const reasoningEffort = opts.reasoningEffort?.trim() || ''
 
     const ticketId = openSpec.ref.scope.ticketId
-    const schemas = this.host.toolsForTicket(ticketId)
+    const schemas = openSpec.spec.tools.toolSchemas?.map(schema => ({
+      ...schema, parameters: (schema.parameters ?? {}) as Record<string, unknown>,
+    })) ?? this.host.toolsForTicket(ticketId)
     const bridge: McpBridgeHandle = await startMcpBridge(
       openSpec.ref,
       schemas,
       (request, callSignal) => services.controlCall(request, callSignal),
       openSpec.spec.budget.maxTurnMs > 0 ? openSpec.spec.budget.maxTurnMs : 600_000,
+      signal,
     )
 
     let conversation: ConversationRef | undefined = openSpec.spec.continuity.kind === 'resume'
@@ -231,8 +200,8 @@ export class CodexAdapter implements AgentAdapter {
     const mcpOverrides = (): string[] => [
       '-c', `mcp_servers.dsh_worker.command=${tomlString(bridge.command)}`,
       '-c', `mcp_servers.dsh_worker.args=[${bridge.args.map(tomlString).join(', ')}]`,
-      '-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_URL=${tomlString(bridge.env.DSH_WORKER_MCP_URL!)}`,
-      '-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_TOKEN=${tomlString(bridge.env.DSH_WORKER_MCP_TOKEN!)}`,
+      // Forward the per-attempt bridge credentials by variable name. Values stay out of argv.
+      '-c', `mcp_servers.dsh_worker.env_vars=[${Object.keys(bridge.env).map(tomlString).join(', ')}]`,
       ...(bridge.env.DSH_WORKER_MCP_TOOLS
         ? ['-c', `mcp_servers.dsh_worker.env.DSH_WORKER_MCP_TOOLS=${tomlString(bridge.env.DSH_WORKER_MCP_TOOLS)}`]
         : []),
@@ -247,7 +216,7 @@ export class CodexAdapter implements AgentAdapter {
         if (closed || cancelling) throw new Error('Codex session is closed or cancelling')
         if (activeProcess?.isRunning()) throw new Error('Codex CLI turn already running')
 
-        const promptText = formatTurnPrompt(openSpec.spec, turn, firstTurn)
+        const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn)
         firstTurn = false
         const images = extractTurnImagePaths(turn.inputs)
         if (images.length > MAX_TURN_IMAGES) {
@@ -272,6 +241,7 @@ export class CodexAdapter implements AgentAdapter {
           ...scrubbed,
           ...hostEnv(),
           ...agentVariables(stateDir),
+          ...bridge.env,
           ...(codexHome ? { CODEX_HOME: codexHome } : {}),
           PATH: [stateDirBin, withoutDirectory(scrubbed.PATH ?? process.env.PATH ?? '', stateDirBin)].filter(Boolean).join(delimiter),
         }
@@ -281,6 +251,7 @@ export class CodexAdapter implements AgentAdapter {
         const decoder = new CodexJsonlDecoder()
         let latestCandidateText = ''
         let turnFailedMessage: string | undefined
+        let turnFailedCode: string | undefined
         let timedOut = false
         let consumedEmitted = false
         let stderrText = ''
@@ -361,6 +332,7 @@ export class CodexAdapter implements AgentAdapter {
             }
           } else if (ev.kind === 'turn.failed') {
             turnFailedMessage = ev.message
+            turnFailedCode = ev.code
           } else if (ev.kind === 'warning') {
             await services.emit({ localEventId: randomUUID(), payload: { kind: 'warning', error: ev.error } })
           }
@@ -411,7 +383,13 @@ export class CodexAdapter implements AgentAdapter {
           const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
           const failureError = unconfirmedOwned
             ? { code: 'OWNED_WORK_UNKNOWN', message: 'Codex exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
-            : { code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED', message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode, spawnError), phase: 'observe' as const, retryable: true }
+            : {
+                code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED',
+                message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode, spawnError),
+                phase: 'observe' as const,
+                retryable: true,
+                ...(turnFailedCode ? { providerCode: turnFailedCode } : {}),
+              }
           await services.emit({
             localEventId: randomUUID(),
             payload: {

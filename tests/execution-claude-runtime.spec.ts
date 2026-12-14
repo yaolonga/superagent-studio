@@ -823,7 +823,7 @@ it('forwards local PNG images via --input-format stream-json, passes --disallowe
     const refMissing = makeRef('t-claude-img-missing', 'att-img-missing', 1, 1)
     store.tickets.save(makeTicket('t-claude-img-missing'))
     store.execution.saveRun({ runId: refMissing.runId, scope: refMissing.scope, target: makeSpec('t-claude-img-missing').target, createdAt: '2026-01-01T00:00:00Z', configDigest: 'rev-img' })
-    const missingReceipt = await host.dispatch({
+    await expect(host.dispatch({
       version: 1,
       commandId: 'cmd-img-missing',
       ordinal: 1,
@@ -837,8 +837,7 @@ it('forwards local PNG images via --input-format stream-json, passes --disallowe
         inputs: [{ id: 'in-miss', ticketSeq: 1, source: 'request', content: [{ kind: 'image', path: join(dir, 'nope.png') }] }],
         providedThroughSeq: 1,
       },
-    })
-    expect(missingReceipt.state).toBe('durably-accepted')
+    })).rejects.toThrow('Image attachment does not exist for Claude Code')
     const missingAttempt = store.execution.getAttempt('att-img-missing')
     expect(missingAttempt?.observation.state).toBe('terminal')
     expect(missingAttempt?.observation.exit?.error?.message).toContain('Image attachment does not exist for Claude Code')

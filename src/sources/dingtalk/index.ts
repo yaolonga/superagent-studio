@@ -1,6 +1,7 @@
 /** DingTalk source kind definition, policy synchronization, and Cordis plugin entry. */
 import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
+import { sendDingTalkArtifact } from './client.ts'
 import { dingtalkLink, sendDingTalk } from './channel.ts'
 import { runDingTalk } from './loops.ts'
 import { activeCredentials, dingtalkThreadContext } from './read.ts'
@@ -125,6 +126,7 @@ export const dingtalkKind: SourceKind<DingTalkConfig> = {
       (!address.appId || address.appId === config.clientId)
       && dingtalkKind.scope!({ meta: { chatId: address.conversationId ?? '', direct: address.conversationType === '1' } }, config).listened,
     send: (_host, message) => sendDingTalk(message, activeCredentials()),
+    sendArtifact: (_host, message, artifact) => sendDingTalkArtifact(message, artifact, activeCredentials()),
     link: address => dingtalkLink(address),
   },
   threadContext: dingtalkThreadContext,

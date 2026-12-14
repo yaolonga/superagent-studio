@@ -7,12 +7,30 @@ import { Later, type Effects } from '../../../app/effects.ts'
 import { resultRelay } from '../../../app/notices.ts'
 import type { Sessions } from '../../../app/sessions.ts'
 import type { Store } from '../../../app/store.ts'
+import { KV } from '../../../kv.ts'
 import { transient } from '../transient-error.ts'
-import type { AttemptRef, ExecutionEvent, ExecutionGateway, ExecutionTurn } from '../../contracts/hosted.ts'
+import { attemptReference, matchesCommandReceipt, sameAttemptRef, type AttemptRef, type ExecutionEvent, type ExecutionGateway, type ExecutionTurn } from '../../contracts/hosted.ts'
+import { stageRemoteSubmit, type SubmitCommand } from './remote-submit-command.ts'
 import type { WorkerSlots } from '../slots.ts'
 
 const nowIso = (): string => new Date().toISOString()
 const TRANSIENT_TRIES = 3, DEFAULT_TRANSIENT_BACKOFF_MS = 15_000, SLOT_WAIT_MS = 5000
+const REMOTE_READ_RETRIES_BEFORE_NOTICE = 3, REMOTE_READ_MAX_BACKOFF_MS = 15_000
+const REMOTE_UNAVAILABLE_ESCALATIONS_MS = [0, 60_000, 5 * 60_000, 15 * 60_000] as const
+
+function wait(ms: number, signal: AbortSignal): Promise<void> {
+  return new Promise(resolve => {
+    if (signal.aborted) return resolve()
+    const timer = setTimeout(done, ms)
+    timer.unref?.()
+    function done() {
+      clearTimeout(timer)
+      signal.removeEventListener('abort', done)
+      resolve()
+    }
+    signal.addEventListener('abort', done, { once: true })
+  })
+}
 
 export interface HostedWatcherDeps {
   readonly engine: Pick<EngineForExecutor, 'inputsRead' | 'turnEnded' | 'report'>
@@ -26,6 +44,7 @@ export interface HostedWatcherDeps {
   readonly runningTickets: Set<string>
   closing(): boolean
   paused(): boolean
+  onStartObserved?(ref: AttemptRef): void
   onError?(error: unknown): void
 }
 
@@ -91,18 +110,33 @@ export function syncObservedInputsRead(
 /** Supervises active hosted turns, verifies fence/assignment ownership across awaits, and handles transient retries. */
 export class HostedAttemptWatcher {
   private readonly watchers = new Map<string, AbortController>()
+  private readonly watchedAttempts = new Map<string, string>()
   private readonly transientTries = new Map<string, number>()
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly modelRetries = new Map<string, RetryDiagnostic>()
 
-  constructor(private readonly deps: HostedWatcherDeps) {}
+  constructor(private readonly deps: HostedWatcherDeps & { store: Pick<Store, 'get' | 'set' | 'delete'> }) {}
 
   getRetry(ticketId?: string): RetryDiagnostic | undefined {
     return ticketId ? this.modelRetries.get(ticketId) : undefined
   }
 
+  private relaySafely(id: string, payload: unknown): void {
+    try {
+      this.deps.sessions.relay(id, JSON.stringify(payload))
+    } catch (error) {
+      // A notification transport failure must not tear down the watcher that is
+      // responsible for reconnecting and reconciling the remote attempt.
+      try { this.deps.onError?.(error) } catch { /* diagnostics are best effort too */ }
+    }
+  }
+
   hasRetry(ticketId: string): boolean {
     return this.modelRetries.has(ticketId)
+  }
+
+  isObserving(ticketId: string): boolean {
+    return this.watchers.has(ticketId) || this.hasRetry(ticketId)
   }
 
   activeWatchedTicketIds(): string[] {
@@ -113,6 +147,7 @@ export class HostedAttemptWatcher {
     const controller = this.watchers.get(ticketId)
     controller?.abort()
     this.watchers.delete(ticketId)
+    this.watchedAttempts.delete(ticketId)
   }
 
   clearAssignmentRetry(assignmentId: string): void {
@@ -122,6 +157,26 @@ export class HostedAttemptWatcher {
       this.retryTimers.delete(assignmentId)
     }
     this.transientTries.delete(assignmentId)
+    this.deps.store.delete(KV.hosted.retry(assignmentId))
+  }
+
+  /** A controller crash may occur while the node is already idle but the retry timer is still pending. */
+  restoreRetry(ref: AttemptRef): boolean {
+    const { assignmentId, ticketId } = ref.scope
+    const { store } = this.deps
+    const saved = store.get(KV.hosted.retry(assignmentId))
+    if (!saved || !store.execution.isCurrentFence(ref)) return false
+    this.transientTries.set(assignmentId, saved.tries)
+    const { pending } = saved
+    if (!pending || !sameAttemptRef(ref, pending.ref) || store.execution.pendingSubmit(ref.attemptId)) return false
+    const ticket = store.tickets.get(ticketId)
+    const asg = ticket && runningAssignment(ticket)
+    if (asg?.id !== assignmentId || (asg.report && !['progress', 'waiting'].includes(asg.report.state))) {
+      this.clearAssignmentRetry(assignmentId)
+      return false
+    }
+    this.scheduleRetry(pending.kind, ref, pending.afterSeq, pending.error, saved.tries, Math.max(0, pending.due - Date.now()))
+    return true
   }
 
   clearTicketRetryDiagnostic(ticketId: string): void {
@@ -131,6 +186,7 @@ export class HostedAttemptWatcher {
   clearAll(): void {
     for (const controller of this.watchers.values()) controller.abort()
     this.watchers.clear()
+    this.watchedAttempts.clear()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
     this.modelRetries.clear()
@@ -139,9 +195,11 @@ export class HostedAttemptWatcher {
   /** Attaches a fenced event poll loop for `ref`, bound to `assignmentId` and optional `expectedTurnId`. */
   watch(ref: AttemptRef, assignmentId: string, startAfterSeq: number, expectedTurnId?: string, recovering = false): void {
     const ticketId = ref.scope.ticketId
+    if (this.watchers.has(ticketId) && this.watchedAttempts.get(ticketId) === ref.attemptId) return
     this.watchers.get(ticketId)?.abort()
     const controller = new AbortController()
     this.watchers.set(ticketId, controller)
+    this.watchedAttempts.set(ticketId, ref.attemptId)
     const signal = AbortSignal.any([this.deps.lifetime, controller.signal])
 
     let afterSeq = startAfterSeq
@@ -149,7 +207,14 @@ export class HostedAttemptWatcher {
     let finished = false
     let failedMsg: string | undefined
     let failedCode: string | undefined
+    let failedProviderCode: string | undefined
     let failedRetryable = false
+    let checkRecoveredIdle = recovering && !expectedTurnId
+    let checkStart = startAfterSeq === 0
+    let consecutiveReadErrors = 0
+    let remoteUnavailableSince: number | undefined
+    let remoteReadErrorReported = false
+    const reportedUnavailableLevels = new Set<number>()
 
     const stillOwnsWatch = (): boolean => {
       if (signal.aborted || this.deps.closing()) return false
@@ -165,16 +230,54 @@ export class HostedAttemptWatcher {
         let page: Awaited<ReturnType<ExecutionGateway['readEvents']>>
         try {
           page = await this.deps.gateway.readEvents(ref, afterSeq, 100)
-        } catch {
-          // Remote node may be temporarily offline or an RPC timed out; keep watching until ownership ends.
-          await new Promise(resolve => {
-            const timer = setTimeout(resolve, 1000)
-            timer.unref?.()
-          })
+        } catch (error) {
+          // An unreachable node does not prove its process stopped; keep ownership and report uncertainty.
+          consecutiveReadErrors++
+          const attempt = this.deps.store.execution.getAttempt(ref.attemptId)
+          if (attempt?.nodeIncarnation === 'remote' && consecutiveReadErrors >= REMOTE_READ_RETRIES_BEFORE_NOTICE) {
+            remoteUnavailableSince ??= Date.now()
+            const unavailableForMs = Date.now() - remoteUnavailableSince
+            for (const [level, thresholdMs] of REMOTE_UNAVAILABLE_ESCALATIONS_MS.entries()) {
+              if (unavailableForMs < thresholdMs || reportedUnavailableLevels.has(level)) continue
+              const durationMinutes = Math.floor(unavailableForMs / 60_000)
+              this.relaySafely(`hosted-remote:${ref.attemptId}:unavailable:${level}`, {
+                kind: 'hosted_execution_unavailable',
+                ticket_id: ticketId,
+                attempt_id: ref.attemptId,
+                unavailable_minutes: durationMinutes,
+                detail: `远端执行节点已连续不可达 ${durationMinutes} 分钟，执行结果仍未知。系统会继续重连并对账，不会盲目启动新的写入任务。`,
+              })
+              reportedUnavailableLevels.add(level)
+            }
+            if (!remoteReadErrorReported) {
+              remoteReadErrorReported = true
+              try { this.deps.onError?.(error) } catch { /* diagnostics are best effort */ }
+            }
+            const delay = Math.min(1000 * 2 ** Math.min(consecutiveReadErrors - REMOTE_READ_RETRIES_BEFORE_NOTICE, 4), REMOTE_READ_MAX_BACKOFF_MS)
+            await wait(delay, signal)
+          } else {
+            await wait(1000, signal)
+          }
           continue
+        }
+        consecutiveReadErrors = 0
+        remoteReadErrorReported = false
+        if (remoteUnavailableSince !== undefined) {
+          this.relaySafely(`hosted-remote:${ref.attemptId}:reconnected`, {
+            kind: 'hosted_execution_reconnected',
+            ticket_id: ticketId,
+            attempt_id: ref.attemptId,
+            detail: '已重新连接远端执行节点，正在继续对账。',
+          })
+          remoteUnavailableSince = undefined
+          reportedUnavailableLevels.clear()
         }
         if (!stillOwnsWatch()) break
         afterSeq = page.throughSeq
+        if (checkStart && page.events.length) {
+          checkStart = false
+          this.deps.onStartObserved?.(ref)
+        }
         syncObservedInputsRead(this.deps, ticketId, page.events)
 
         for (const ev of page.events) {
@@ -198,6 +301,7 @@ export class HostedAttemptWatcher {
               finished = false
               failedMsg = undefined
               failedCode = undefined
+              failedProviderCode = undefined
               failedRetryable = false
               candidateText = ''
             }
@@ -218,6 +322,7 @@ export class HostedAttemptWatcher {
               if (ev.payload.status === 'failed') {
                 failedMsg = ev.payload.error?.message || 'Hosted execution turn failed'
                 failedCode = ev.payload.error?.code
+                failedProviderCode = ev.payload.error?.providerCode
                 failedRetryable = ev.payload.error?.retryable === true
               }
             }
@@ -238,6 +343,7 @@ export class HostedAttemptWatcher {
             if (exit?.kind === 'failure') {
               failedMsg = exit.error?.message || `Hosted attempt failed (${exit.error?.code ?? 'UNKNOWN'})`
               failedCode = exit.error?.code
+              failedProviderCode = exit.error?.providerCode
               failedRetryable = exit.error?.retryable === true
             }
             const cur = this.deps.store.execution.getAttempt(ref.attemptId)
@@ -248,6 +354,32 @@ export class HostedAttemptWatcher {
         }
 
         if (page.hasMore) continue
+        if (checkRecoveredIdle && !finished && !page.events.length) {
+          // A reconnect can be caught up already: the previous turn ended before the control plane stopped.
+          // Only a fresh, confirmed idle observation lets us return the slot without replaying that turn's report.
+          const stored = this.deps.store.execution.getAttempt(ref.attemptId)
+          if (stored?.nodeIncarnation === 'remote' && stored.observation.state === 'idle') {
+            let obs: Awaited<ReturnType<ExecutionGateway['inspect']>>
+            try { obs = await this.deps.gateway.inspect(ref) } catch {
+              await wait(1000, signal)
+              continue
+            }
+            if (!stillOwnsWatch()) break
+            if (obs.state === 'unknown' || obs.ownedWork === 'unknown' || obs.lastEventSeq > afterSeq) {
+              await wait(1000, signal)
+              continue
+            }
+            if (obs.state === 'idle' && obs.ownedWork === 'confirmed-stopped') {
+              this.deps.runningTickets.delete(ticketId)
+              this.deps.slots.free(ticketId)
+              if (this.deps.store.tickets.get(ticketId)?.undelivered.length) {
+                this.deps.effects.enqueue('hosted-delivery', ticketId, { ticketId })
+              }
+              break
+            }
+          }
+          checkRecoveredIdle = false
+        }
         if (finished) {
           if (!stillOwnsWatch()) break
           this.deps.runningTickets.delete(ticketId)
@@ -258,12 +390,15 @@ export class HostedAttemptWatcher {
           if (current && liveTicket(current) && latestAsg?.id === assignmentId && latestAsg.state !== 'ended') {
             const report = latestAsg.report
             const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
-            // The CLI adapters also label their catch-all exit errors retryable. Require a transient message for those.
+            const failureDetails = { code: failedCode, providerCode: failedProviderCode, message: failedMsg }
             const retryableTurnFailure = failedCode === 'CODEX_TURN_TIMEOUT' || failedCode === 'CLAUDE_TURN_TIMEOUT'
-              || (failedRetryable && failedCode !== 'CODEX_TURN_FAILED' && failedCode !== 'CLAUDE_TURN_FAILED')
-              || transient(failedMsg)
+              || ((failedCode === 'CODEX_TURN_FAILED' || failedCode === 'CLAUDE_TURN_FAILED') && failedRetryable && transient(failureDetails))
+              || (failedCode === 'COMMAND_PREPARATION_FAILED' && failedRetryable && transient(failureDetails))
+            const retryableStartFailure = (failedCode === 'COMMAND_PREPARATION_FAILED' && failedRetryable)
+              || (failedCode === 'START_FAILED' && failedRetryable && transient(failureDetails))
+              || (failedCode === 'SESSION_NOT_OPEN' && failedRetryable)
             const tries = (this.transientTries.get(assignmentId) ?? 0) + 1
-            if (!handedOff && failedMsg && retryableTurnFailure && tries <= TRANSIENT_TRIES) {
+            if (!handedOff && failedMsg && (retryableTurnFailure || retryableStartFailure) && tries <= TRANSIENT_TRIES) {
               let obs: Awaited<ReturnType<ExecutionGateway['inspect']>>
               try {
                 obs = await this.deps.gateway.inspect(ref)
@@ -275,12 +410,17 @@ export class HostedAttemptWatcher {
               if (!stillOwnsWatch()) break
               if (obs.conversation?.nativeThreadId && obs.state === 'idle' && obs.ownedWork === 'confirmed-stopped') {
                 this.transientTries.set(assignmentId, tries)
-                this.scheduleTransientRetry(ref, assignmentId, page.throughSeq, failedMsg, tries)
+                this.scheduleRetry('submit', ref, page.throughSeq, failedMsg, tries)
+                break
+              }
+              if (retryableStartFailure && obs.state === 'terminal' && obs.ownedWork === 'confirmed-stopped') {
+                this.transientTries.set(assignmentId, tries)
+                this.scheduleRetry('start', ref, page.throughSeq, failedMsg, tries)
                 break
               }
             }
             if (!stillOwnsWatch()) break
-            this.transientTries.delete(assignmentId)
+            this.clearAssignmentRetry(assignmentId)
             this.modelRetries.delete(ticketId)
             const summary = failedMsg || candidateText || latestReport(current)?.summary || 'Hosted execution ended without a status report.'
             settleHostedOutcome(
@@ -294,7 +434,7 @@ export class HostedAttemptWatcher {
               this.deps.effects.enqueue('hosted-delivery', ticketId, { ticketId })
             }
           } else {
-            this.transientTries.delete(assignmentId)
+            this.clearAssignmentRetry(assignmentId)
             this.modelRetries.delete(ticketId)
             this.deps.engine.turnEnded(ticketId, assignmentId)
           }
@@ -308,18 +448,25 @@ export class HostedAttemptWatcher {
     })().catch(error => {
       if (!signal.aborted && !this.deps.closing()) this.deps.onError?.(error)
     }).finally(() => {
-      if (this.watchers.get(ticketId) === controller) this.watchers.delete(ticketId)
+      if (this.watchers.get(ticketId) === controller) {
+        this.watchers.delete(ticketId)
+        this.watchedAttempts.delete(ticketId)
+      }
     })
   }
 
-  private scheduleTransientRetry(
+  private scheduleRetry(
+    kind: 'submit' | 'start',
     ref: AttemptRef,
-    assignmentId: string,
     afterSeq: number,
     failedMsg: string,
     tries: number,
+    remainingMs?: number,
   ): void {
-    const ticketId = ref.scope.ticketId
+    const { ticketId, assignmentId } = ref.scope
+    const { store, gateway, effects } = this.deps
+    const remote = store.execution.getAttempt(ref.attemptId)?.nodeIncarnation === 'remote'
+    const retryKey = KV.hosted.retry(assignmentId)
     const existing = this.retryTimers.get(assignmentId)
     if (existing) {
       clearTimeout(existing)
@@ -327,19 +474,34 @@ export class HostedAttemptWatcher {
     }
     const baseMs = this.deps.transientBackoffMs ?? DEFAULT_TRANSIENT_BACKOFF_MS
     const schedule = (delayMs: number) => {
+      if (remote) store.set(retryKey, { tries, pending: {
+        ref: attemptReference(ref), kind, afterSeq, due: Date.now() + delayMs, error: failedMsg.slice(0, 200),
+      } })
       this.modelRetries.set(ticketId, { attempt: tries, delayMs, at: nowIso(), error: failedMsg.slice(0, 200) })
       const timer = setTimeout(() => {
         this.retryTimers.delete(assignmentId)
-        if (this.deps.closing()) return
-        const ticket = this.deps.store.tickets.get(ticketId)
-        if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId || !this.deps.store.execution.isCurrentFence(ref)) {
+        if (this.deps.closing() || this.deps.lifetime.aborted) return
+        const ticket = store.tickets.get(ticketId)
+        const asg = ticket && runningAssignment(ticket)
+        if (!ticket || !liveTicket(ticket) || asg?.id !== assignmentId || !store.execution.isCurrentFence(ref)
+          || (asg.report && !['progress', 'waiting'].includes(asg.report.state))) {
+          this.clearAssignmentRetry(assignmentId)
           this.modelRetries.delete(ticketId)
           return
         }
         if (this.deps.paused()) { schedule(SLOT_WAIT_MS); return }
+        if (kind === 'start') {
+          this.modelRetries.delete(ticketId)
+          try {
+            store.atomic(() => {
+              if (remote) store.set(retryKey, { tries })
+              effects.enqueue('hosted-launch', assignmentId, { ticketId, assignmentId, replaceAttemptId: ref.attemptId })
+            })
+          } catch (error) { this.failTransient(ticketId, assignmentId, String(error)) }
+          return
+        }
         try { this.deps.slots.reserve(ticketId, 'wake') } catch (failure) {
           if (failure instanceof Later) { schedule(SLOT_WAIT_MS); return }
-          this.transientTries.delete(assignmentId)
           this.modelRetries.delete(ticketId)
           this.failTransient(ticketId, assignmentId, String(failure))
           return
@@ -357,37 +519,48 @@ export class HostedAttemptWatcher {
           }],
           providedThroughSeq: ticket.inputs.length + tries,
         }
-        void this.deps.gateway.dispatch({
-          version: 1,
-          commandId: `retry:${ref.attemptId}:${turn.id}`,
-          ordinal: this.deps.store.execution.nextCommandOrdinal(ref.attemptId),
-          ref,
-          issuedAt: nowIso(),
-          kind: 'submit',
-          turn,
-        }).then(receipt => {
-          if (receipt.state === 'rejected') {
-            this.deps.runningTickets.delete(ticketId)
-            this.deps.slots.free(ticketId)
-            this.transientTries.delete(assignmentId)
-            this.failTransient(ticketId, assignmentId, receipt.error.message)
-            return
-          }
-          this.watch(ref, assignmentId, afterSeq, turn.id)
-        }).catch(err => {
+        const current = () => {
+          if (this.deps.closing() || this.deps.lifetime.aborted || !this.deps.runningTickets.has(ticketId)) return false
+          const latest = store.tickets.get(ticketId)
+          return latest && liveTicket(latest) && runningAssignment(latest)?.id === assignmentId && store.execution.isCurrentFence(ref)
+        }
+        const failed = (err: unknown) => {
+          if (!current()) return
           this.deps.runningTickets.delete(ticketId)
           this.deps.slots.free(ticketId)
-          this.transientTries.delete(assignmentId)
           this.failTransient(ticketId, assignmentId, err instanceof Error ? err.message : String(err))
-        })
+        }
+        try {
+          const command: SubmitCommand = {
+            version: 1, kind: 'submit', commandId: `retry:${ref.attemptId}:${turn.id}`,
+            ordinal: store.execution.nextCommandOrdinal(ref.attemptId), ref: attemptReference(ref), issuedAt: nowIso(), turn,
+          }
+          if (remote) {
+            store.atomic(() => {
+              const rejected = stageRemoteSubmit(store, command, afterSeq)
+              if (rejected) throw new Error(rejected.message)
+              store.set(retryKey, { tries })
+              effects.enqueue('hosted-delivery', ticketId, { ticketId })
+            })
+            this.deps.slots.free(ticketId)
+            return
+          }
+          void gateway.dispatch(command).then(receipt => {
+            if (!current()) return
+            if (!matchesCommandReceipt(receipt, command.commandId, ref)) throw new Error('Mismatched retry receipt')
+            if (receipt.state === 'rejected') throw new Error(receipt.error.message)
+            this.watch(ref, assignmentId, afterSeq, turn.id)
+          }).catch(failed)
+        } catch (error) { failed(error) }
       }, delayMs)
       timer.unref?.()
       this.retryTimers.set(assignmentId, timer)
     }
-    schedule(baseMs * 2 ** (tries - 1))
+    schedule(remainingMs ?? baseMs * 2 ** (tries - 1))
   }
 
   private failTransient(ticketId: string, assignmentId: string, summary: string): void {
+    this.clearAssignmentRetry(assignmentId)
     settleHostedOutcome(this.deps, ticketId, assignmentId, { state: 'failed', summary })
   }
 }

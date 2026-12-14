@@ -45,7 +45,7 @@ export type AssessmentOutcome =
   | { kind: 'unavailable'; reason: string | Reason; audit?: Record<string, unknown> }
   /** An accept: `rules` the assessment matched, `name` the ticket's requested short name, and `note` a routing note for its worker. */
   | { kind: 'accept'; title: string; scope: string; reason: string | Reason; acknowledgement?: string; rules?: string[]; audit?: Record<string, unknown>;
-    name?: string; note?: string; acceptanceCriteria?: string[] }
+    name?: string; note?: string; acceptanceCriteria?: string[]; routeTargetId?: string }
   | { kind: 'stop'; ticketId: string; reason: string | Reason; audit?: Record<string, unknown> }
 
 /** Semantic judgement. `request` queues the assessment, idempotently per `evalId`; the outcome returns through `Engine.decide`. */
@@ -75,7 +75,14 @@ export interface Executor {
 export interface OutboundMessage {
   id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice'; ticketId?: string
   interaction?: OutboundInteraction
+  reportVersion?: string
+  /** Versioned text without structured attachments can still use local Markdown media. */
+  localMarkdown?: true
+  artifact?: { id: string; reportVersion: string; parentId: string }
 }
+
+export interface OutboundArtifact { path: string; fileName: string; size: number }
+export type ArtifactDelivery = { state: 'sent'; externalId?: string } | { state: 'gone' | 'unsupported' | 'unknown' }
 /** A queued message waits (`pending`), went out (`sent`), or was dropped because its conversation can never receive it (`dropped`). */
 export type ReplyStatus = 'pending' | 'sent' | 'dropped'
 /** The messages queued for Channels; the Engine queues them inside its commands, and a sender delivers them later. */

@@ -4,9 +4,9 @@
  */
 import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
-import type { OutboundMessage } from '../../core/index.ts'
+import type { ArtifactDelivery, OutboundArtifact, OutboundMessage } from '../../core/index.ts'
 import { checkedImText } from '../../infra/text.ts'
-import { IMAGE_MIME_BY_EXT, extractLocalMarkdownImages, extractLocalMarkdownMedia } from '../media.ts'
+import { DEFAULT_MAX_MEDIA_BYTES, IMAGE_MIME_BY_EXT, extractLocalMarkdownImages, extractLocalMarkdownMedia } from '../media.ts'
 
 export { extractLocalMarkdownImages, extractLocalMarkdownMedia } from '../media.ts'
 
@@ -164,13 +164,14 @@ export async function uploadDingTalkMedia(
   filePath: string,
   fetchImpl: FetchLike = fetch,
   mediaType: 'image' | 'file' = 'image',
+  fileName = basename(filePath),
 ): Promise<string> {
   const data = await readFile(filePath)
   const mime = mediaType === 'image'
-    ? (IMAGE_MIME_BY_EXT[extname(filePath).toLowerCase()] ?? 'image/png')
+    ? (IMAGE_MIME_BY_EXT[extname(fileName).toLowerCase()] ?? 'image/png')
     : 'application/octet-stream'
   const form = new FormData()
-  form.append('media', new Blob([data], { type: mime }), basename(filePath))
+  form.append('media', new Blob([data], { type: mime }), fileName)
   const res = await fetchImpl(
     `https://oapi.dingtalk.com/media/upload?access_token=${encodeURIComponent(token)}&type=${mediaType}`,
     { method: 'POST', body: form },
@@ -193,6 +194,7 @@ async function postRobotMessage(
   messageId: string,
   fetchImpl: FetchLike,
   onSent?: (sentId: string) => void,
+  onAmbiguous?: () => void,
 ): Promise<'sent' | 'gone'> {
   const { conversationId, conversationType, senderId } = address
   const isDm = conversationType === '1'
@@ -210,6 +212,7 @@ async function postRobotMessage(
       body: JSON.stringify(payload),
     })
   } catch (error) {
+    if (onAmbiguous) { onAmbiguous(); return 'sent' }
     // Transport failure after dispatching the HTTP POST: DingTalk has no server-side idempotency key,
     // so treat ambiguous delivery as sent rather than risking duplicate messages on Outbox retry.
     if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
@@ -233,6 +236,26 @@ async function postRobotMessage(
   throw new Error(`DingTalk send HTTP ${res.status}: ${detail}`)
 }
 
+/** Sends one artifact. An ambiguous robot POST is surfaced for reconciliation. */
+export async function sendDingTalkArtifact(message: OutboundMessage, artifact: OutboundArtifact,
+  config: { clientId: string; clientSecret: string }, fetchImpl: FetchLike = fetch): Promise<ArtifactDelivery> {
+  const { conversationId, appId } = message.channel.address
+  if (appId && appId !== config.clientId) return { state: 'gone' }
+  if (!conversationId || !config.clientId || !config.clientSecret || artifact.size > DEFAULT_MAX_MEDIA_BYTES) return { state: 'unsupported' }
+  const extension = extname(artifact.fileName).toLowerCase()
+  const isImage = !!IMAGE_MIME_BY_EXT[extension]
+  const token = await getDingTalkToken(config.clientId, config.clientSecret, fetchImpl)
+  const mediaId = await uploadDingTalkMedia(token, artifact.path, fetchImpl, isImage ? 'image' : 'file', artifact.fileName)
+  const payload = isImage ? { photoURL: mediaId }
+    : { mediaId, fileName: artifact.fileName, fileType: extension.slice(1) || 'txt' }
+  let externalId: string | undefined
+  let unknown = false
+  const outcome = await postRobotMessage(token, config, message.channel.address, isImage ? 'sampleImageMsg' : 'sampleFile',
+    payload, message.id, fetchImpl, value => { externalId ??= value }, () => { unknown = true })
+  if (unknown) return { state: 'unknown' }
+  return outcome === 'gone' ? { state: 'gone' } : { state: 'sent', externalId }
+}
+
 /**
  * Sends a markdown reply (and uploads any local Markdown image or file attachments as `sampleImageMsg` / `sampleFile`)
  * to a DingTalk group chat or 1:1 DM via OpenAPI (with SessionWebhook fallback).
@@ -249,9 +272,8 @@ export async function sendDingTalkMessage(
   const { conversationId, sessionWebhook } = message.channel.address
   const rawText = checkedImText(message.text)
   const hasOpenApi = Boolean(config.clientId && config.clientSecret && conversationId)
-  const { cleanedText, images, files } = hasOpenApi
-    ? await extractLocalMarkdownMedia(rawText)
-    : { ...extractLocalMarkdownImages(rawText), files: [] }
+  const { cleanedText, images, files } = message.reportVersion && !message.localMarkdown ? { cleanedText: rawText, images: [], files: [] }
+    : hasOpenApi ? await extractLocalMarkdownMedia(rawText) : { ...extractLocalMarkdownImages(rawText), files: [] }
   const text = cleanedText || rawText
   const title = text.split('\n')[0]?.slice(0, 40) || 'Superagent'
 

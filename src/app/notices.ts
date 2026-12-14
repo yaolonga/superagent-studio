@@ -1,6 +1,6 @@
 /** Formats background notices and steering relays delivered to the main Session via the effect queue. */
 import { randomUUID } from 'node:crypto'
-import { followupOwners, key, liveTicket, pendingAttentions, type DomainEvent, type Ticket, type WorkerReport } from '../core/index.ts'
+import { followupOwners, key, latestReport, liveTicket, pendingAttentions, type DomainEvent, type Ticket, type WorkerReport } from '../core/index.ts'
 import { triggerMessage } from '../execution/application/messages.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { repliedTo } from './links.ts'
@@ -106,13 +106,14 @@ export function followupRelay(message: { trigger_id: string },
 }
 /** Formats a worker report relay for the main Session (truncating summaries over 600 characters behind `ticket/<id>/result`); `replyTo` names the human question trigger it answers. */
 export function resultRelay(ticket: Ticket, state: string, text: string, replyTo?: string): Relay {
-  const id = key('worker-result', ticket.id, ticket.updatedAt, text)
+  const version = state === 'ready' ? latestReport(ticket)?.version : undefined
+  const id = key('worker-result', ticket.id, version ?? ticket.updatedAt, text)
   const summary = text.length > 600 ? { summary: text.slice(0, 600), chars: text.length } : { summary: text }
   const review = ticket.review?.state === 'pending'
-    ? { review_pending: true, note: 'Review gate: inspect the ticket worktree and call orchestrator_ticket_review (approve or reject) before replying.' }
+    ? { review_pending: true, note: 'Review gate: inspect the result and linked artifacts. Call orchestrator_ticket_review with the exact report_version before replying.' }
     : {}
   const report = { kind: 'worker_report', ticket: brief(ticket), trigger_id: ticket.origin.triggerId, state, ...replyTo ? { answer_to: replyTo } : {},
-    ...review, ...summary, read: `ticket/${ticket.id}/result` }
+    ...review, ...summary, ...(version ? { report_version: version, artifacts: `ticket/${ticket.id}/artifacts` } : {}), read: `ticket/${ticket.id}/result` }
   return { id: `report:${id}`, text: JSON.stringify(report) }
 }
 /**

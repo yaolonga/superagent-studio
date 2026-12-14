@@ -56,10 +56,13 @@ export class ControlToolService implements ToolService {
   constructor(private readonly host: ControlToolHost) {}
 
   /** Builds the authorized tool definitions and JSON schemas for `ticket` (used both for MCP `tools/list` and invocation). */
-  toolsFor(ticket: Ticket): { tools: Map<string, Tool>; schemas: ToolSchemaInfo[] } {
+  toolsFor(ticket: Ticket, remote = false, ref?: AttemptRef): { tools: Map<string, Tool>; schemas: ToolSchemaInfo[] } {
     const list: Tool[] = [
-      ...executorTools(this.host.executorToolsHost, ticket),
-      ...skillEnvTools(
+      ...executorTools(this.host.executorToolsHost, ticket, ref ? {
+        ref, isCurrent: () => this.host.ledger.isCurrentAttempt(ref)
+          && runningAssignment(this.host.store.tickets.get(ticket.id) ?? ticket)?.id === ref.scope.assignmentId,
+      } : undefined),
+      ...remote ? [] : skillEnvTools(
         { file: this.host.skillEnvFile, stateDir: this.host.stateDir, subprocess: this.host.subprocess, lifetime: this.host.lifetime },
         'worker',
         () => this.host.store.tickets.get(ticket.id)?.execution?.directory,
@@ -156,7 +159,7 @@ export class ControlToolService implements ToolService {
   ): Promise<ControlResponse> {
 
     const ticket = this.host.store.tickets.get(ref.scope.ticketId)!
-    const { tools } = this.toolsFor(ticket)
+    const { tools } = this.toolsFor(ticket, !!ref.scope.nodeId && ref.scope.nodeId !== 'self', ref)
     const selected = tools.get(call.name)
     if (!selected) {
       const resp: ControlResponse = { callId: call.callId, state: 'denied', error: toolError('UNKNOWN_TOOL', `Unknown tool ${call.name}`) }

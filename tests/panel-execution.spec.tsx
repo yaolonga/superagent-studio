@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
 // The Execution status, a Ticket, and the Execution settings.
 import { act } from 'react'
-import { expect, it } from 'vitest'
+import { expect, it, onTestFinished, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
-import { usePanel, mount, remount, all, find, tab, click, type, text, field, at } from './fixtures/panel.tsx'
+import { usePanel, mount, remount, all, find, tab, click, type, text, field, at, settle } from './fixtures/panel.tsx'
 import { MEMBER, server, ticketSummary, threadSummary } from './fixtures/panel-server.ts'
 
 usePanel()
@@ -258,6 +258,30 @@ it('sends one stop for a double click on Confirm', async () => {
   const confirm = find(zh.confirm)
   await act(async () => { confirm.click(); confirm.click() })
   expect(server.requests.filter(request => request.path === 'tickets/t1/stop')).toHaveLength(1)
+})
+
+it('probes each selected runtime only once on manual refresh and resumes cached polling', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  onTestFinished(() => { vi.useRealTimers() })
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  const check = async (endpoint: string) => {
+    const path = `execution/${endpoint}`
+    const requests = () => server.requests.map(request => request.path).filter(item => item.startsWith(path))
+    const start = requests().length
+    await click(zh.codexRecheck)
+    expect(requests().slice(start)).toEqual([`${path}?refresh=1`])
+    await act(async () => { await vi.advanceTimersByTimeAsync(5100) })
+    await settle()
+    expect(requests().slice(start)).toEqual([`${path}?refresh=1`, path])
+  }
+  await click(zh.placementRemote)
+  await check('remote-nodes')
+  await click(zh.placementLocal)
+  await click(zh.driverCodex)
+  await check('codex-runtime')
+  await click(zh.driverClaude)
+  await check('claude-runtime')
 })
 
 it('links built-in DSH tickets to both native session & workspace, hosted Codex tickets to Workspaces tab, and supports Codex reasoningEffort', async () => {

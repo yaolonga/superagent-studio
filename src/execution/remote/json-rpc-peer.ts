@@ -55,19 +55,24 @@ export class JsonRpcPeer {
     resolve: (value: unknown) => void
     reject: (error: Error) => void
     timer?: ReturnType<typeof setTimeout>
+    signal?: AbortSignal
+    onAbort?: () => void
   }>()
-  private readonly requestHandlers = new Map<string, (params: unknown) => Promise<unknown> | unknown>()
+  private readonly activeRequests = new Map<JsonRpcId, AbortController>()
+  private readonly requestHandlers = new Map<string, (params: unknown, signal: AbortSignal) => Promise<unknown> | unknown>()
   private readonly notificationHandlers = new Map<string, (params: unknown) => void>()
   private readonly unsubs: Array<() => void> = []
   private closed = false
 
   constructor(private readonly transport: RemoteTransport, private readonly defaultTimeoutMs = 30_000) {
-    this.unsubs.push(transport.onMessage(msg => { void this.dispatchIncoming(msg) }))
+    this.unsubs.push(transport.onMessage(msg => {
+      void this.dispatchIncoming(msg).catch(() => this.close(4002, 'Invalid RPC message or connection closed'))
+    }))
     this.unsubs.push(transport.onClose(() => this.handleClose()))
   }
 
-  onRequest<TParams, TResult>(method: string, handler: (params: TParams) => Promise<TResult> | TResult): void {
-    this.requestHandlers.set(method, handler as (params: unknown) => Promise<unknown> | unknown)
+  onRequest<TParams, TResult>(method: string, handler: (params: TParams, signal: AbortSignal) => Promise<TResult> | TResult): void {
+    this.requestHandlers.set(method, handler as (params: unknown, signal: AbortSignal) => Promise<unknown> | unknown)
   }
 
   onNotification<TParams>(method: string, handler: (params: TParams) => void): void {
@@ -79,7 +84,7 @@ export class JsonRpcPeer {
     this.transport.send({ jsonrpc: '2.0', method, params })
   }
 
-  request<TParams, TResult>(method: string, params: TParams, timeoutMs = this.defaultTimeoutMs): Promise<TResult> {
+  request<TParams, TResult>(method: string, params: TParams, timeoutMs = this.defaultTimeoutMs, signal?: AbortSignal): Promise<TResult> {
     if (this.closed) {
       return Promise.reject(new JsonRpcRemoteError({
         code: REMOTE_ERROR_CODES.NODE_UNAVAILABLE,
@@ -87,11 +92,23 @@ export class JsonRpcPeer {
         data: { code: 'NODE_UNAVAILABLE', message: 'Remote transport is closed', phase: 'observe', retryable: true },
       }))
     }
+    if (signal?.aborted) return Promise.reject(this.abortError(signal.reason))
     const id = `rpc-${randomUUID().slice(0, 12)}`
     return new Promise<TResult>((resolve, reject) => {
+      const cleanup = (entry: { timer?: ReturnType<typeof setTimeout>; signal?: AbortSignal; onAbort?: () => void }) => {
+        if (entry.timer) clearTimeout(entry.timer)
+        if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort)
+      }
+      const cancelRemote = () => {
+        try { this.notify('$/cancelRequest', { id }) } catch { /* The connection may be closing */ }
+      }
       const timer = timeoutMs > 0
         ? setTimeout(() => {
-            if (!this.pending.delete(id)) return
+            const entry = this.pending.get(id)
+            if (!entry) return
+            this.pending.delete(id)
+            cleanup(entry)
+            cancelRemote()
             reject(new JsonRpcRemoteError({
               code: REMOTE_ERROR_CODES.REQUEST_TIMEOUT,
               message: `JSON-RPC request ${method} timed out after ${timeoutMs}ms`,
@@ -104,16 +121,27 @@ export class JsonRpcPeer {
             }))
           }, timeoutMs)
         : undefined
-      this.pending.set(id, {
+      const entry = {
         resolve: resolve as (value: unknown) => void,
         reject,
         ...(timer ? { timer } : {}),
-      })
+        ...(signal ? { signal } : {}),
+      } as { resolve: (value: unknown) => void; reject: (error: Error) => void; timer?: ReturnType<typeof setTimeout>; signal?: AbortSignal; onAbort?: () => void }
+      if (signal) {
+        entry.onAbort = () => {
+          if (!this.pending.delete(id)) return
+          cleanup(entry)
+          cancelRemote()
+          reject(this.abortError(signal.reason))
+        }
+      }
+      this.pending.set(id, entry)
+      if (signal && entry.onAbort) signal.addEventListener('abort', entry.onAbort, { once: true })
       try {
         this.transport.send({ jsonrpc: '2.0', id, method, params })
       } catch (error) {
-        if (timer) clearTimeout(timer)
         this.pending.delete(id)
+        cleanup(entry)
         reject(error instanceof Error ? error : new Error(String(error)))
       }
     })
@@ -131,15 +159,29 @@ export class JsonRpcPeer {
       if (!entry) return
       this.pending.delete(msg.id)
       if (entry.timer) clearTimeout(entry.timer)
+      if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort)
       if ('error' in msg) entry.reject(new JsonRpcRemoteError(msg.error))
       else entry.resolve(msg.result)
       return
     }
     if (!('id' in msg) || msg.id === undefined) {
+      if (msg.method === '$/cancelRequest') {
+        const id = (msg.params as { id?: JsonRpcId } | undefined)?.id
+        if (id !== undefined) this.activeRequests.get(id)?.abort(new Error('Remote JSON-RPC request cancelled'))
+        return
+      }
       const handler = this.notificationHandlers.get(msg.method)
       if (handler) {
         try { handler(msg.params) } catch { /* Notification handlers do not reply */ }
       }
+      return
+    }
+    if (this.activeRequests.has(msg.id)) {
+      this.transport.send({
+        jsonrpc: '2.0',
+        id: msg.id,
+        error: { code: -32600, message: `Duplicate in-flight JSON-RPC request id: ${String(msg.id)}` },
+      })
       return
     }
     const handler = this.requestHandlers.get(msg.method)
@@ -151,8 +193,10 @@ export class JsonRpcPeer {
       })
       return
     }
+    const controller = new AbortController()
+    this.activeRequests.set(msg.id, controller)
     try {
-      const result = await handler(msg.params)
+      const result = await handler(msg.params, controller.signal)
       if (!this.closed) {
         this.transport.send({ jsonrpc: '2.0', id: msg.id, result })
       }
@@ -160,7 +204,15 @@ export class JsonRpcPeer {
       if (!this.closed) {
         this.transport.send({ jsonrpc: '2.0', id: msg.id, error: toJsonRpcError(error) })
       }
+    } finally {
+      if (this.activeRequests.get(msg.id) === controller) this.activeRequests.delete(msg.id)
     }
+  }
+
+  private abortError(reason: unknown): Error {
+    const error = new Error(reason instanceof Error ? reason.message : 'JSON-RPC request aborted', { cause: reason })
+    error.name = 'AbortError'
+    return error
   }
 
   private handleClose(): void {
@@ -168,9 +220,12 @@ export class JsonRpcPeer {
     this.closed = true
     for (const unsub of this.unsubs) unsub()
     this.unsubs.length = 0
+    for (const controller of this.activeRequests.values()) controller.abort(new Error('Remote transport closed'))
+    this.activeRequests.clear()
     for (const [id, entry] of this.pending.entries()) {
       this.pending.delete(id)
       if (entry.timer) clearTimeout(entry.timer)
+      if (entry.signal && entry.onAbort) entry.signal.removeEventListener('abort', entry.onAbort)
       entry.reject(new JsonRpcRemoteError({
         code: REMOTE_ERROR_CODES.NODE_UNAVAILABLE,
         message: 'Remote transport closed before response arrived',

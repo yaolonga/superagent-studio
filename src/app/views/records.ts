@@ -1,6 +1,6 @@
 /** Shared view projections for triggers, tickets, threads, decisions, and channel links. */
 import { z } from 'zod'
-import { canRetry, followupOwners, latestReport, liveTicket, pendingAttentions, settled, threadKey, ticketStage, type ActorRef, type ChannelRef, type Decision,
+import { canApproveClosedReport, canRetry, canReviewReport, followupOwners, latestReport, liveTicket, pendingAttentions, settled, threadKey, ticketStage, type ActorRef, type ChannelRef, type Decision,
   type DecisionKind, type Thread, type ThreadFacts, type Ticket, type TicketStage, type Trigger } from '../../core/index.ts'
 import { allowedSender, listedBot } from '../../policy.ts'
 import type { ChannelLink, Localized } from '../../sources/kind.ts'
@@ -121,7 +121,7 @@ export function ticketSummary(ticket: Ticket, workerRef?: (ticketId: string) => 
   const attentions = pendingAttentions(ticket).map(attention => ({ ...attention, question: markdown(attention.question) }))
   const state = liveTicket(ticket) ? 'open' as const : 'ended' as const
   return { id: ticket.id, title: ticket.title, state, ...stage, ...note ? { note } : {},
-    actions: { retry: canRetry(ticket), stop: liveTicket(ticket), ...liveTicket(ticket) && latestReport(ticket)?.state === 'ready' ? { review: true as const } : {} },
+    actions: { retry: canRetry(ticket), stop: liveTicket(ticket), ...canReviewReport(ticket) || canApproveClosedReport(ticket) ? { review: true as const } : {} },
     strength: ticket.mandate.strength, ended: ticket.ended,
     ...ticket.review ? { review: ticket.review } : {},
     ...ticket.acceptanceCriteria?.length ? { acceptanceCriteria: ticket.acceptanceCriteria } : {},

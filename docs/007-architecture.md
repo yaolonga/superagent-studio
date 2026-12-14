@@ -347,6 +347,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/role-models.ts` | Resolves the Eval and Executor models, and seeds a new Session with its role's model |
 | `src/app/assessment.ts` | The MasterAssessor, the assessment schema and the window `orchestrator_eval` answers |
 | `src/app/execution-environment.ts` | The execution environment: its variables, a Ticket's values, the directory root and the lines of the prompt section, which `src/app/prompts.ts` fills into its template |
+| `src/app/remote-execution-authorization.ts` | 控制面根据账本校验远程连接的节点、Profile 和执行尝试，限制工具回调和网关操作 |
+| `src/app/remote-artifact-path.ts` | 解析符号链接后，将远程读取范围限制在当前工单附件目录内的普通文件 |
+| `src/app/report-artifacts.ts` | 按执行尝试校验报告产物，查询工单可用的文件，并将图片附加到会话 |
 | `src/app/source-context.ts` | `sourceContextOf`: each Source kind's `SourceContext` |
 | `src/app/links.ts` | `sourceLink`, the page of a Trigger's message, and `candidateCard` |
 | `src/app/cards.ts` | Compact cards of Triggers, Tickets, Threads and Decisions for models, the closed set of ticket card states `TICKET_STATES`, and `textPage` |
@@ -379,11 +382,15 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/hosted/inputs.ts` | Hosted turn input formatting, attachment staging, devlog recall, and prompt hot-update builders |
 | `src/execution/application/hosted/recovery.ts` | Startup reconciliation for hosted runs, reconciling active/orphaned attempts and resuming interrupted assignments |
 | `src/execution/application/hosted/transcript-reader.ts` | Hosted `ExecutionReadPort` / `LegacyExecutionResourcePort` projections and synthetic user-entry enrichment |
+| `src/execution/application/hosted/remote-start-command.ts` | Durable outbox and recovery for remote start commands whose RPC result may be lost |
+| `src/execution/application/hosted/remote-submit-command.ts` | 远程追加输入前持久化命令，丢失回执时按原命令重投，从原事件游标继续监督 |
 | `src/execution/application/hosted/watcher.ts` | `HostedAttemptWatcher` with fence/turn ownership checks, `consumed` input-read sync, and transient retry scheduling |
-| `src/execution/application/ledger.ts` | SQLite-backed durable execution ledger storing runs, fenced attempts, commands, full-page events, inputs, and control calls |
+| `src/execution/application/hosted/workspace-recovery.ts` | 派单前逐一核对历史写入者的执行身份和停止状态，阻止工作区并发写入 |
+| `src/execution/application/ledger.ts` | 持久化执行记录、命令、事件、输入、工具调用和本机停止核验记录，按执行代次隔离旧任务 |
 | `src/execution/application/cleanup.ts` | Workspace locking and stale worktree TTL cleanup re-exported cleanly for application layer |
 | `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
 | `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
+| `src/execution/application/route-policy.ts` | 新工单按规则、自然语言策略或默认配置选择执行器，后续输入沿用工单已保存的目标 |
 | `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
 | `src/execution/application/target-resolver.ts` | Provider-agnostic `TargetResolver`, `negotiateCapabilities()`, and deterministic config revision digests (`R07`, `R10`) |
 | `src/execution/application/transcript-page.ts` | Shared transcript tail-window pagination, tool call/result merging, and argument formatting helpers |
@@ -392,16 +399,40 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/builtin-dsh/worker-sessions.ts` | DSH worker session policy and prompt composition adapter |
 | `src/execution/agent-host/agent-registry.ts` | `DefaultAgentRegistry` mapping external provider/connection pairs to adapters |
 | `src/execution/agent-host/host.ts` | `AgentHost` and `LocalExecutionGateway` managing command idempotency, attempt sessions, reconciliation, and events |
+| `src/execution/agent-host/command-failure.ts` | Durable command failure recording and structured provider errors |
 | `src/execution/agent-host/mcp-bridge.ts` | Per-attempt loopback HTTP + stdio JSON-RPC 2.0 MCP bridge for external hosted agents |
 | `src/execution/agent-host/process-tree.ts` | Cross-platform process-tree supervision and termination (`kill -pid` on POSIX, `taskkill /T /F` on Windows) |
 | `src/execution/agent-host/tool-service.ts` | `ControlToolService` enforcing host-bound Ticket/Attempt ownership, fences, guard policy, and deduplication |
 | `src/execution/agent-host/transcript.ts` | Projects persisted `AgentHost` execution events and observation into paginated UI `TranscriptPage` entries |
+| `src/execution/remote/control-tool-service.ts` | Remote control tool calls routed through the agent host with ownership validation |
+| `src/execution/remote/connection-config.ts` | 统一解释监听、主动直连和 Hub 三个开关，兼容原来的单模式配置 |
+| `src/execution/remote/ownership.ts` | 比对认证连接和账本记录中的控制面、Profile、节点和执行尝试，判定远程操作权限 |
+| `src/execution/remote/endpoint-ownership.ts` | 将控制面和 Profile 持久绑定到直连端点或 Hub 客户端，按绑定选择回调通道 |
+| `src/execution/remote/hub-client.ts` | SuperAgent 轮询 Hub 的节点清单，按节点身份建立并维护执行连接 |
+| `src/execution/remote/hub-host.ts` | AgentHost 向 Hub 注册并接受来自 SuperAgent 的转发连接 |
 | `src/execution/remote/json-rpc-peer.ts` | Bidirectional JSON-RPC 2.0 peer and loopback transport pair for remote execution |
 | `src/execution/remote/node-registry.ts` | Control-plane `RemoteNodeRegistry` for node handshake, discovery, `control.call`, and `events.batch` |
 | `src/execution/remote/gateway.ts` | `RemoteExecutionGateway` implementing `ExecutionGateway` over `RemoteNodeRegistry` |
 | `src/execution/remote/host-bridge.ts` | `RemoteHostBridge` adapting a host-side `ExecutionGateway` to a remote `RemoteTransport` |
 | `src/execution/remote/ws-transport.ts` | Zero-dependency RFC 6455 WebSocket server (`RemoteWsServer`) and Node 22+ client transport |
-| `src/execution/remote/cli.ts` | Standalone `dsh-agent-host` daemon entry connecting to one or more `/ws/nodes` servers |
+| `src/execution/remote/cli.ts` | AgentHost 运行入口，启动监听、主动直连和 Hub 连接，并在退出时释放资源 |
+| `src/execution/remote/recover-interrupted.ts` | 独立 AgentHost 接收连接前核对上次中断的命令和执行，记录失败事件并保留未确认的工作区占用 |
+| `src/execution/remote/management/commands.ts` | 解析并分派 AgentHost 的进程、配置和本机管理命令 |
+| `src/execution/remote/management/config.ts` | 解析配置路径，读写节点配置并确定稳定的节点 ID |
+| `src/execution/remote/management/legacy-config.ts` | 将旧版启动参数转换为 AgentHost 配置 |
+| `src/execution/remote/management/process.ts` | 按配置启动和重启前台或后台进程 |
+| `src/execution/remote/management/process-control.ts` | 通过本机 IPC 注册、查询和停止指定实例，同时核对配置路径和实例标识 |
+| `src/execution/remote/management/routes.ts` | 本机查看路由绑定，停机且没有未结束操作时允许迁移绑定 |
+| `src/execution/remote/management/state-lock.ts` | 用独立的 SQLite 锁避免不同配置同时占用同一状态目录 |
+| `src/execution/remote/management/stop-resolution.ts` | 停机后列出占用未明的执行，并按原执行身份和工作区在本机登记人工核验结果 |
+| `src/execution/remote/management/web.ts` | AgentHost 的本机 Web 管理页面与配置、进程操作接口 |
+| `src/execution/remote/workspace/git-worktree.ts` | 在执行节点按归属准备仓库镜像和工作树，复用前检查仓库来源 |
+| `src/execution/remote/artifacts/protocol.ts` | 声明产物上传版本、工具参数、文件大小限制和传输状态 |
+| `src/execution/remote/artifacts/chunk.ts` | 编解码二进制分块并校验上传 ID、偏移和长度 |
+| `src/execution/remote/artifacts/sender.ts` | 在发送端校验文件，计算摘要并根据接收进度续传 |
+| `src/execution/remote/artifacts/receiver.ts` | 将连接上的传输请求与二进制分块交给接收端存储 |
+| `src/execution/remote/artifacts/store.ts` | 持久记录传输进度，检查权限、配额和文件摘要，回收过期的未完成传输 |
+| `src/execution/remote/artifacts/downloader.ts` | 在执行端按执行尝试请求输入附件，将校验后的文件放入目标目录 |
 | `src/execution/remote/routed-gateway.ts` | `RoutedExecutionGateway` routing `ExecutionGateway` calls between local `AgentHost` and remote nodes by `ExecutionTarget` |
 | `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
@@ -470,9 +501,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/ticket/questions.tsx` | Pending interaction questions panel section on Ticket detail page |
+| `src/client/ticket/artifacts.tsx` | 按报告版本展示产物、下载文件并重试可恢复的投递 |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
 | `src/client/settings-kit.tsx` | The building blocks of settings blocks: the settings the stage groups share, `useBlockDraft`, the fields, among them a Source kind's, and the history of saves |
 | `src/client/settings/secret.tsx` | 只写凭据输入控件：空白保留、输入替换、显式勾选删除及仅内存保存提示 |
+| `src/client/settings/execution-routing.tsx` | 编辑候选执行器、默认目标、自然语言策略和匹配规则 |
 | `src/client/prompts.tsx` | The Prompts settings: the page owns the view it read and its editor the draft, and the Edit, Full prompt and History tabs render from them; a built-in part's editor shows a changed default and keeps or drops the override |
 | `src/client/prompt-config.ts` | The prompt configuration by section, by the team sections, skill names, built-in parts (`part/<key>`, with `withOverride`) and part headings the prompt views give, and the line diff of the full prompt, as pure functions |
 | `src/client/deployment.tsx` | The Deployment settings, also shown in DeepSeek Harness's Plugin Manager |
@@ -542,6 +575,28 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-origin-migration.spec.ts` | 旧工单从历史配置和触发冻结执行身份，无法识别的 IM 工作区禁止自动复用 |
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
 | `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
+| `tests/execution-routing.spec.ts` | 工单首次路由的规则优先级、默认目标和后续输入沿用已保存目标 |
+| `tests/execution-hosted-profile.spec.ts` | 远程任务排队前必须保存明确的 Profile，本机运行兼容旧配置 |
+| `tests/execution-hosted-resilience.spec.ts` | 终止与延迟启动的竞态、丢失确认后的重试和运行恢复 |
+| `tests/execution-ledger-ownership.spec.ts` | 账本持久化与读取执行归属，旧记录缺失身份时保持未知 |
+| `tests/execution-connection-config.spec.ts` | 独立连接开关和旧模式的解析 |
+| `tests/execution-hub-client.spec.ts` | Hub 节点发现、身份绑定、协议不兼容及避免与直连节点争用 |
+| `tests/execution-agent-host-management.spec.ts` | 本机多配置进程管理、实例身份和残留 PID 防误停 |
+| `tests/execution-agent-host-recovery.spec.ts` | 独立节点启动时处理受理后中断的命令，覆盖追加输入崩溃、结果补报和工作区防双写 |
+| `tests/execution-agent-host-stop-resolution.spec.ts` | 人工核验的身份、目录和独占约束，审计记录持久化及重启后禁止旧命令重放 |
+| `tests/execution-agent-host-routes.spec.ts` | Hub 地址变更、停机迁移和状态目录互斥，禁止其他客户端接管或迁移仍在运行的任务 |
+| `tests/execution-remote-lifecycle.spec.ts` | 三条连接通道独立启停，直连握手超时后重新连接，关闭时等待尚在启动的监听器 |
+| `tests/execution-remote-ownership.spec.ts` | 远程操作的控制面、节点、Profile 和执行尝试授权矩阵 |
+| `tests/execution-runtime-remote-authorization.spec.ts` | 控制面按持久化归属授权回调，拒绝缺失身份或来自其他节点的操作 |
+| `tests/execution-remote-routing.spec.ts` | 按完整执行尝试路由，归属不明或节点离线时禁止改投其他端点 |
+| `tests/execution-remote-isolation.spec.ts` | 多个 Profile 的仓库镜像和工作树隔离，仓库不匹配时保护原目录 |
+| `tests/execution-remote-watcher-resilience.spec.ts` | 用户通知和诊断回调同时失败时仍能继续轮询 |
+| `tests/execution-artifact-upload.spec.ts` | 二进制产物续传、分阶段授权和同连接输入附件下载 |
+| `tests/execution-remote-artifact-boundary.spec.ts` | 远程读取产物的节点归属、执行身份和内联数据限制 |
+| `tests/remote-artifact-path.spec.ts` | 输入附件路径限制，禁止访问控制面状态文件及越界路径 |
+| `tests/execution-wsl-windows.spec.ts` | 按需启用的 WSL 控制面与 Windows AgentHost 跨系统工单测试 |
+| `tests/execution-remote-start.spec.ts` | Durable remote start dispatch, ambiguity, and cancellation recovery |
+| `tests/mcp-bridge.spec.ts` | Hosted MCP HTTP bridge normal calls and disconnect cancellation |
 | `tests/execution-codex-runtime.spec.ts` | Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
 | `tests/execution-claude-runtime.spec.ts` | Claude Code stream-json decoding, CLI/catalog discovery, MCP loopback config without argv token leaks, session resume, timeout/cleanup, and target resolution |
 | `tests/execution-phase-a.spec.ts` | Phase A invariants (`R01`–`R06`), >500-event stream recovery, and `ControlToolService` guard boundaries |

@@ -2,6 +2,8 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { open } from 'node:fs/promises'
+import { pipeline } from 'node:stream/promises'
 import { networkInterfaces } from 'node:os'
 import { z } from 'zod'
 import { THREAD_FILTERS, TICKET_FILTERS, type Api, type ApiResponse, type NetworkInterfaceOption, type RouteParams } from './api.ts'
@@ -12,10 +14,11 @@ import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, b
 import { policyVersion } from '../policy.ts'
 import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
-import { UserError, type EngineForMainSession, type EngineForPeople, type Ticket } from '../core/index.ts'
+import { latestReport, UserError, type Engine, type EngineForPeople, type Ticket } from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { ExecutionService } from '../execution/application/execution-service.ts'
 import type { RemoteNodeRecord } from '../execution/contracts/remote-protocol.ts'
+import type { HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
 import type { CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
 import type { ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import type { Health } from '../sources/host.ts'
@@ -34,7 +37,12 @@ import { decisionList, search, threadDetail, threadList } from './views/threads.
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
 import { ticketExecutorMeta, workspacesView } from './views/workspaces.ts'
 
+import { listReportArtifacts, reportArtifact } from './report-artifacts.ts'
+import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
+
 export interface HttpHost {
+  readonly artifacts?: ArtifactStore
+  retryArtifact?(ticketId: string, receiptId: string): boolean
   readonly store: Store
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
@@ -42,7 +50,7 @@ export interface HttpHost {
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'preview' | 'save' | 'defaultChanged'>
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery'>
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels'>
-  readonly engine: EngineForPeople & Pick<EngineForMainSession, 'reviewTicket'>
+  readonly engine: EngineForPeople & Pick<Engine, 'reviewTicket' | 'approveClosedReport'>
   readonly executor: Pick<ExecutionService, 'activeCount' | 'workerRef' | 'reader' | 'isHostedTicket' | 'readAttemptTranscript'>
   readonly health: Record<string, Health>
   readonly machine: Machine
@@ -62,6 +70,7 @@ export interface HttpHost {
   codexRuntime(refresh?: boolean): Promise<CodexRuntimeStatus>
   claudeRuntime(refresh?: boolean): Promise<ClaudeRuntimeStatus>
   remoteNodes?(refresh?: boolean): Promise<RemoteNodeRecord[]> | RemoteNodeRecord[]
+  hubNodes?(): HubNodeInventoryItem[]
 }
 /**
  * Represents a client-facing 400 or 404 error raised during management route parsing or lookup.
@@ -126,7 +135,15 @@ export type StateView = ReturnType<typeof stateView>
 function ticketPage(runtime: HttpHost, id: string) {
   const detail = ticketDetail(views(runtime), id), ticket = runtime.store.tickets.get(id)
   if (!detail || !ticket) throw new RouteError(404, 'Ticket not found')
-  return { ...detail, executor: ticketExecutorMeta(runtime.store, id),
+  const evidence: { reportVersion?: string; artifacts?: ReturnType<typeof listReportArtifacts> } = {
+    reportVersion: latestReport(ticket)?.version, artifacts: listReportArtifacts(runtime.artifacts, ticket),
+  }
+  const artifactDeliveries = runtime.store.receipts.forTicket(id).filter(receipt => !!receipt.artifact).map(receipt => ({
+    id: receipt.id, artifactId: receipt.artifact!.id, reportVersion: receipt.artifact!.reportVersion,
+    source: receipt.channel.source, status: receipt.status, reason: receipt.dropped?.reason, externalId: receipt.externalId, retryable: runtime.store.receipts.retryableArtifact(receipt.id),
+  }))
+  const delivery: { artifactDeliveries?: typeof artifactDeliveries } = { artifactDeliveries }
+  return { ...detail, ...evidence, ...delivery, executor: ticketExecutorMeta(runtime.store, id),
     environment: runtime.configured() ? runtime.ticketEnvironment(ticket) : [] }
 }
 export type TicketPageView = ReturnType<typeof ticketPage>
@@ -233,23 +250,27 @@ function routes(runtime: HttpHost): Routes {
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
     'GET tickets/:id/transcript': ({ params, query }) =>
       runtime.executor.readAttemptTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.attemptId || undefined, query.cursor),
-    'GET workspaces': async () => {
-      const nodes = await runtime.remoteNodes?.(false)
-      const byId = new Map((nodes ?? []).map(n => [n.nodeId, n.stateDir]))
-      return workspacesView(runtime.store, id => runtime.executor.workerRef(id), nodeId => byId.get(nodeId))
-    },
+    'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
     'GET execution/codex-runtime': ({ query }) => runtime.codexRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/claude-runtime': ({ query }) => runtime.claudeRuntime(query.refresh === '1' || query.refresh === 'true'),
     'GET execution/remote-nodes': ({ query }) => runtime.remoteNodes?.(query.refresh === '1' || query.refresh === 'true') ?? [],
+    'GET execution/hub-nodes': () => runtime.hubNodes?.() ?? [],
     'GET execution/network-interfaces': () => listBindableInterfaces(),
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },
     'POST tickets/:id/review': async ({ params, body }) => {
       const id = ticket(params.id)
-      const { decision, note } = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().optional() }).parse(await body())
-      runtime.engine.reviewTicket(id, decision, note)
+      const { decision, note, reportVersion } = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().optional(), reportVersion: z.string().optional() }).parse(await body())
+      const current = store.tickets.get(id)
+      if (!current) throw new RouteError(404, 'Ticket not found')
+      if (latestReport(current)?.version !== reportVersion) throw new UserError('reviewVersionStale')
+      if (current.ended) {
+        if (decision !== 'approve' || !reportVersion) throw new UserError('ticketEnded')
+        runtime.engine.approveClosedReport(id, reportVersion, note)
+      } else runtime.engine.reviewTicket(id, decision, note, reportVersion)
       return { reviewed: true }
     },
+    'POST tickets/:id/artifact-deliveries/:receipt/retry': ({ params }) => ({ retried: runtime.retryArtifact?.(ticket(params.id), params.receipt) ?? false }),
     'POST executor/pause': async ({ body }) => runtime.settings.pause(z.object({ paused: z.boolean() }).parse(await body()).paused, 'panel'),
     'PUT settings/:block': async ({ params, body }) => {
       const block = SettingsBlockSchema.parse(params.block)
@@ -308,11 +329,28 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
       if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {
         await runtime.ready
-        const route = match(table, req.method ?? 'GET', url.pathname.slice('/orchestrator/api/'.length).split('/'))
+        const segments = url.pathname.slice('/orchestrator/api/'.length).split('/')
+        if (req.method === 'GET' && segments.length === 4 && segments[0] === 'tickets' && segments[2] === 'artifacts') {
+          const ticket = runtime.store.tickets.get(decoded(segments[1]!))
+          const artifact = ticket && latestReport(ticket)?.version === url.searchParams.get('version')
+            ? reportArtifact(runtime.artifacts, ticket, decoded(segments[3]!)) : undefined
+          if (!artifact) throw new RouteError(404, 'Artifact not found in this report version')
+          const file = await open(artifact.path, 'r')
+          const current = runtime.store.tickets.get(ticket!.id)
+          if (!current || latestReport(current)?.version !== url.searchParams.get('version')) {
+            await file.close()
+            throw new UserError('reviewVersionStale')
+          }
+          res.writeHead(200, { 'content-type': 'application/octet-stream', 'content-length': artifact.size,
+            'cache-control': 'no-store', 'x-content-type-options': 'nosniff' })
+          await pipeline(file.createReadStream(), res)
+          return
+        }
+        const route = match(table, req.method ?? 'GET', segments)
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)
         json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes) }))
-      } catch (error) { json(res, ...failure(error)) }
+      } catch (error) { if (res.headersSent) res.destroy(); else json(res, ...failure(error)) }
     } })]
   return () => { for (const dispose of disposers) dispose() }
 }

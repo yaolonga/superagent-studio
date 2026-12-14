@@ -43,6 +43,7 @@ export function defaultCliExecProbe(env?: NodeJS.ProcessEnv): CliExecProbe {
 export class RuntimeStatusCache<T extends { readonly state: CliRuntimeState }> {
   private latest?: T
   private inFlight?: Promise<T>
+  private generation = 0
 
   constructor(private readonly discover: () => Promise<T>) {}
 
@@ -53,8 +54,12 @@ export class RuntimeStatusCache<T extends { readonly state: CliRuntimeState }> {
   get(refresh = false): Promise<T> {
     if (!refresh && this.latest) return Promise.resolve(this.latest)
     if (!this.inFlight || refresh) {
+      const generation = ++this.generation
       const probe = this.discover()
-        .then(status => { this.latest = status; return status })
+        .then(status => {
+          if (generation === this.generation) this.latest = status
+          return status
+        })
         .finally(() => { if (this.inFlight === probe) this.inFlight = undefined })
       this.inFlight = probe
     }

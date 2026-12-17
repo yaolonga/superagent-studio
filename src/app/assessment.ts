@@ -1,13 +1,12 @@
 /** Proactive candidate assessment for the main Session: relays candidate cards, serves bounded context reads, and records outcomes. */
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import type { Context } from '@deepseek-ai/cordis'
 import { z } from 'zod'
 import { reasonText, threadKey, type Assessor, type AssessmentOutcome, type Candidate, type EngineForMainSession,
   type Trigger } from '../core/index.ts'
 import { AdmissionDirectionSchema, RuleAssessmentSchema, assessmentOutcome, directionAllowed, type Settings } from '../policy.ts'
 import { checkedImText } from '../infra/text.ts'
 import type { Commands } from '../infra/commands.ts'
-import { routeNaturalLanguageTarget, hasMatchingRouteRule } from '../execution/application/route-policy.ts'
+import type { ExecutionRouter } from '../execution/application/route-policy.ts'
 import type { Deployment } from '../deployment.ts'
 import { admissionContext } from '../sources/admission-context.ts'
 import { readRepositoryPath } from '../sources/repo/github/read.ts'
@@ -49,10 +48,10 @@ interface EvalReads { cache: ReadCache; context?: AssessmentContext; error?: str
 const NO_CONTEXT = 'This Source gives no Thread context; assess the Trigger\'s own text and the batch.'
 /** Host dependencies used by `MasterAssessor`. */
 export interface AssessorHost {
+  readonly router: ExecutionRouter
   /** Active evaluations in `Engine` that the assessor reads and decides. */
-  readonly engine: Pick<EngineForMainSession, 'candidate' | 'candidateDelivered' | 'decide'>
+  readonly engine: Pick<EngineForMainSession, 'candidate' | 'candidateDelivered' | 'prepareAcceptance' | 'decide'>
   readonly commands: Commands
-  readonly context: Context
   readonly deployment: Deployment
   /** Durable effect queue through which candidate assessments are delivered. */
   readonly effects: Pick<Effects, 'enqueue' | 'handle'>
@@ -276,18 +275,10 @@ export class MasterAssessor implements Assessor {
     const { candidate } = this.evalFor(triggerId)
     signal?.throwIfAborted()
     let outcome: AssessmentOutcome = assessmentOutcome(result, this.host.settings(), candidate.strength)
-    if (outcome.kind === 'accept') {
-      const settings = this.host.settings()
-      const routing = settings.executor.routing
-      const ticketLike = { channels: candidate.triggers.map(trigger => trigger.channel).filter((channel): channel is NonNullable<typeof channel> => !!channel), mandate: { strength: candidate.strength } }
-      if (routing && !hasMatchingRouteRule(ticketLike, settings) && routing.targets.some(target => target.strategy.kind === 'natural-language')) {
-        const selectedTargetId = await routeNaturalLanguageTarget(this.host.context, settings, result.title, result.scope,
-          candidate.triggers.map(trigger => trigger.text).join('\n'))
-        outcome = { ...outcome, routeTargetId: selectedTargetId }
-      }
-    }
     if (outcome.kind === 'accept' && outcome.acknowledgement) outcome = { ...outcome, acknowledgement: checkedImText(outcome.acknowledgement) }
-    const decision = this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
+    const decision = outcome.kind === 'accept'
+      ? (await this.host.router.accept(this.host.engine, triggerId, { ...outcome, evalId: candidate.evalId }, signal)).decision
+      : this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
     return { state: decision.kind, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}), reason: reasonText(decision.reason) }
   }
   /** Aborts any in-flight thread context or repository read commands when the runtime stops. */

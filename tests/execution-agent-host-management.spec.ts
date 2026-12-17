@@ -2,18 +2,53 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { readAgentHostConfig, writeAgentHostConfig } from '../src/execution/remote/management/config.ts'
+import * as acp from '../src/execution/providers/acp/discovery.ts'
+import * as claude from '../src/execution/providers/claude/discovery.ts'
+import * as codex from '../src/execution/providers/codex/discovery.ts'
+import { activeAgentHostConfig, readAgentHostConfig, readAgentHostStartupConfig, writeAgentHostConfig } from '../src/execution/remote/management/config.ts'
 import { parseLegacyAgentHostArgs } from '../src/execution/remote/management/legacy-config.ts'
 import { startAgentHostWeb } from '../src/execution/remote/management/web.ts'
-import { agentHostStatus, registerAgentHostProcess, stopAgentHost } from '../src/execution/remote/management/process.ts'
+import { agentHostStatus, prepareAgentHostRestart, registerAgentHostProcess, stopAgentHost } from '../src/execution/remote/management/process.ts'
 import { runAgentHostCommand } from '../src/execution/remote/management/commands.ts'
+import { startRemoteAgentHost } from '../src/execution/remote/cli.ts'
+import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
+import { JsonRpcPeer } from '../src/execution/remote/json-rpc-peer.ts'
+import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
+import { connectWebSocketTransport, RemoteWsServer } from '../src/execution/remote/ws-transport.ts'
+import { installedProviderRuntime, missingProviderRuntime } from './fixtures/provider-probe.ts'
 
 const directories: string[] = []
 afterEach(() => {
+  vi.restoreAllMocks()
   for (const directory of directories.splice(0)) rmSync(directory, { recursive: true, force: true })
 })
 
 describe('AgentHost 本机管理配置', () => {
+  it('帮助与执行器探测均无需启动服务、创建节点身份或输出本机凭据目录', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'host inventory '))
+    directories.push(directory)
+    const configPath = join(directory, '未初始化', 'agent-host.json')
+    const start = vi.fn(), legacy = vi.fn(), out = vi.spyOn(console, 'log').mockImplementation(() => {})
+    const primary = vi.spyOn(codex, 'discoverCodexRuntime').mockResolvedValue({
+      state: 'missing', source: 'none', checkedAt: '', authentication: 'unknown', codexHome: 'private-home', models: [],
+    })
+    vi.spyOn(claude, 'discoverClaudeRuntime').mockRejectedValue(new Error('private-error'))
+    vi.spyOn(acp, 'discoverAcpRuntime').mockImplementation(async ({ id }) => id === 'kimi'
+      ? installedProviderRuntime('/node/kimi') : missingProviderRuntime)
+    await runAgentHostCommand(['--help'], 'agent-host.js', start, legacy)
+    await runAgentHostCommand(['restart', '--help', '-d'], 'agent-host.js', start, legacy)
+    expect(out).toHaveBeenCalledWith(expect.stringContaining('providers'))
+    expect(primary).not.toHaveBeenCalled()
+    await runAgentHostCommand(['providers', '--config', configPath], 'agent-host.js', start, legacy)
+    const text = out.mock.calls.at(-1)![0]
+    expect(JSON.parse(text).providers).toContainEqual(expect.objectContaining({ id: 'kimi', available: true }))
+    expect(text).not.toMatch(/private-home|private-error/)
+    expect(primary).toHaveBeenCalledExactlyOnceWith({ stateDir: join(directory, '未初始化') })
+    expect(start).not.toHaveBeenCalled()
+    expect(legacy).not.toHaveBeenCalled()
+    expect(existsSync(join(directory, '未初始化'))).toBe(false)
+  })
+
   it('同目录的不同配置各自注册和停止，拒绝同一配置重复启动', async () => {
     const directory = mkdtempSync(join(tmpdir(), 'host process-'))
     directories.push(directory)
@@ -86,6 +121,21 @@ describe('AgentHost 本机管理配置', () => {
       await expect(runAgentHostCommand(args, 'agent-host.js', vi.fn(), vi.fn())).rejects.toThrow(/--config/)
     }
   })
+  it('保存与启动拒绝保留名和非规范节点 ID，同时允许在管理页修正旧配置', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'agent-host-identity-'))
+    directories.push(directory)
+    const path = join(directory, 'test.json')
+    const base = { servers: [{ url: 'ws://example.test/ws/nodes' }] }
+    for (const nodeId of ['self', ' foo', 'foo\t', '   ', 17]) {
+      expect(() => writeAgentHostConfig({ ...base, nodeId }, path)).toThrow(/节点 ID/)
+      writeFileSync(path, JSON.stringify({ ...base, nodeId }))
+      expect(readAgentHostConfig(path).nodeId).toEqual(nodeId)
+      expect(() => readAgentHostStartupConfig(path)).toThrow(/节点 ID/)
+    }
+    expect(writeAgentHostConfig({ ...base, nodeId: '' }, path).nodeId).toBeTruthy()
+    expect(writeAgentHostConfig({ ...base, nodeId: 'worker-1' }, path).nodeId).toBe('worker-1')
+  })
+
   it('保存并读取多 server、Hub、直连监听和 stateDir 配置', () => {
     const directory = mkdtempSync(join(tmpdir(), 'agent-host-config-'))
     directories.push(directory)
@@ -102,11 +152,42 @@ describe('AgentHost 本机管理配置', () => {
     expect(JSON.parse(readFileSync(configPath, 'utf8'))).toMatchObject({ nodeId: 'worker-test', servers: [{ token: 'server-token' }] })
   })
 
-  it('拒绝非 WebSocket server 地址', () => {
+  it('禁用连接只关闭运行路径而保留配置，重启前先校验新配置', async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'agent-host-disabled-'))
+    directories.push(directory)
+    const configPath = join(directory, 'worker.json')
+    const persisted = writeAgentHostConfig({ nodeId: 'worker', stateDir: directory, serversEnabled: false,
+      servers: [{ url: 'ws://superagent.test/ws/nodes', token: 'server-token' }],
+      listen: { enabled: false, host: '127.0.0.1', port: 19840, token: 'listen-token' },
+      hub: { enabled: false, endpointUrl: 'ws://manager.test/ws/execution-hub/node', token: 'hub-token' },
+    }, configPath)
+    expect(readAgentHostConfig(configPath)).toEqual(persisted)
+    expect(activeAgentHostConfig(persisted)).toMatchObject({ servers: [], listen: undefined, hub: undefined })
+    expect(() => readAgentHostStartupConfig(configPath)).toThrow(/请先启用至少一种连接/)
+
+    const running = await registerAgentHostProcess(configPath)
+    running.ready(async () => {})
+    try {
+      await expect(prepareAgentHostRestart(configPath, {})).rejects.toThrow(/请先启用/)
+      expect(await agentHostStatus(configPath)).toMatchObject({ running: true, pid: process.pid })
+    } finally { running.release() }
+
+    writeAgentHostConfig({ ...persisted, serversEnabled: false,
+      servers: [{ url: 'http://should-not-validate.test' }] }, configPath)
+    expect(activeAgentHostConfig(readAgentHostConfig(configPath)).servers).toEqual([])
+    expect(() => writeAgentHostConfig({ ...readAgentHostConfig(configPath), serversEnabled: true }, configPath))
+      .toThrow(/server 地址必须使用/)
+  })
+
+  it('拒绝无效或重复的 WebSocket server 地址', () => {
     const directory = mkdtempSync(join(tmpdir(), 'agent-host-config-'))
     directories.push(directory)
-    expect(() => writeAgentHostConfig({ servers: [{ url: 'https://superagent.test' }] }, join(directory, 'config.json')))
-      .toThrow('server 地址必须使用 ws:// 或 wss://')
+    const path = join(directory, 'config.json')
+    for (const url of ['https://superagent.test', 'ws://example:0/', 'ws://example/#fragment', 'ws://user:pass@example/']) {
+      expect(() => writeAgentHostConfig({ servers: [{ url }] }, path)).toThrow('server 地址必须使用 ws:// 或 wss://')
+    }
+    expect(() => writeAgentHostConfig({ servers: [{ url: 'ws://EXAMPLE:80' }, { url: 'ws://example/' }] }, path))
+      .toThrow(/不能重复连接/)
   })
 
   it('旧式 CLI 参数可配置 AgentHost 作为直连服务端', () => {
@@ -122,8 +203,97 @@ describe('AgentHost 本机管理配置', () => {
     expect(readAgentHostConfig(configPath).listen).toEqual(parsed.listen)
   })
 
+  it('旧式 CLI 支持配置多个 SuperAgent、各自 Token，并同时开启监听', () => {
+    const config = parseLegacyAgentHostArgs([
+      '--server', 'ws://superagent-a.test/ws/nodes', '--token', 'token-a',
+      '--server', 'wss://superagent-b.test/ws/nodes', '--token', 'token-b',
+      '--listen-host', '0.0.0.0', '--listen-port', '19840', '--listen-token', 'listen-token',
+    ])
+    expect(config.servers).toEqual([
+      { url: 'ws://superagent-a.test/ws/nodes', token: 'token-a' },
+      { url: 'wss://superagent-b.test/ws/nodes', token: 'token-b' },
+    ])
+    expect(config.listen).toEqual({ host: '0.0.0.0', port: 19840, token: 'listen-token' })
+    expect(parseLegacyAgentHostArgs([
+      '--token', 'token-a', '--server', 'ws://superagent-a.test/ws/nodes',
+      '--token', 'token-b', '--server', 'wss://superagent-b.test/ws/nodes',
+    ]).servers).toEqual(config.servers)
+  })
+
+  it('AgentHost 同时监听 SuperAgent、连接两个 SuperAgent，并连接 Manager Hub', async () => {
+    const missing = { state: 'missing', source: 'none', authentication: 'unknown', checkedAt: new Date().toISOString() } as const
+    const acpProbe = vi.spyOn(acp, 'discoverAcpRuntime').mockImplementation(async ({ id }) => id === 'gemini'
+      ? installedProviderRuntime('/node/gemini', '0.73') : missing)
+    const geminiProbes = () => acpProbe.mock.calls.filter(([provider]) => provider.id === 'gemini').length
+    const firstProbe = Promise.withResolvers<typeof missing>()
+    vi.spyOn(claude, 'discoverClaudeRuntime').mockResolvedValue(missing)
+    const probe = vi.spyOn(codex, 'discoverCodexRuntime').mockResolvedValue(missing).mockReturnValueOnce(firstProbe.promise)
+    const handshakes = vi.spyOn(RemoteHostBridge.prototype, 'connectHandshake')
+    const stateDir = mkdtempSync(join(tmpdir(), 'agent-host-three-paths-'))
+    directories.push(stateDir)
+    const registries = ['controller-out-a', 'controller-in', 'controller-out-b'].map(controllerId =>
+      new RemoteNodeRegistry({ owner: { controllerId, profileId: 'profile-a' } }))
+    const servers: RemoteWsServer[] = []
+    const onHubRegistered = vi.fn(() => ({ version: 2 }))
+    const endpoint = async (registry: RemoteNodeRegistry, path = '/ws/nodes') => {
+      const server = new RemoteWsServer({ host: '127.0.0.1', port: 0, path, authTokens: ['token'], registry })
+      servers.push(server)
+      const address = await server.start()
+      return `ws://${address.host}:${address.port}${path}`
+    }
+    const serverA = await endpoint(registries[0]!)
+    const serverB = await endpoint(registries[2]!)
+    const hubUrl = await (async () => {
+      const server = new RemoteWsServer({ host: '127.0.0.1', port: 0, path: '/ws/execution-hub/node', authTokens: ['hub-token'],
+        onTransport: transport => {
+          new JsonRpcPeer(transport).onRequest('hub.register', onHubRegistered)
+        } })
+      servers.push(server)
+      const address = await server.start()
+      return `ws://${address.host}:${address.port}`
+    })()
+    const host = await startRemoteAgentHost({
+      nodeId: 'bidirectional-worker', stateDir,
+      servers: [{ url: serverA, token: 'token' }, { url: serverB, token: 'token' }],
+      listen: { host: '127.0.0.1', port: 0, token: 'listen-token' },
+      hub: { endpointUrl: hubUrl, token: 'hub-token' }, reconnectDelaysMs: [50, 100],
+    })
+    let inbound: Awaited<ReturnType<typeof connectWebSocketTransport>> | undefined
+    try {
+      expect(host.listening?.port).toBeGreaterThan(0)
+      inbound = await connectWebSocketTransport(`ws://${host.listening!.host}:${host.listening!.port}/ws/nodes`, 'listen-token')
+      registries[1]!.bindTransport(inbound)
+      await vi.waitFor(() => expect(handshakes).toHaveBeenCalledTimes(3), { timeout: 3000 })
+      expect(probe).toHaveBeenCalledTimes(1)
+      expect(geminiProbes()).toBe(1)
+      firstProbe.resolve(missing)
+      const providers = [{ providerId: 'gemini', binaryPath: '/node/gemini',
+        probe: { state: 'available', binaryVersion: '0.73', authentication: 'unknown', capabilities: { inputModes: ['next-turn'] } } }]
+      await vi.waitFor(() => {
+        for (const registry of registries) {
+          expect(registry.getNode(host.nodeId)).toMatchObject({ status: 'online', nodeIncarnation: host.nodeIncarnation, providers })
+        }
+        expect(onHubRegistered).toHaveBeenCalledTimes(1)
+        expect(onHubRegistered).toHaveBeenCalledWith(expect.objectContaining({ providers: expect.arrayContaining([
+          expect.objectContaining({ providerId: 'gemini' }),
+        ]) }), expect.anything())
+      }, { timeout: 3000 })
+      acpProbe.mockResolvedValue(missing)
+      await registries[0]!.refreshAllNodes()
+      expect(probe).toHaveBeenCalledTimes(2)
+      expect(geminiProbes()).toBe(2)
+      expect(registries[0]!.getNode(host.nodeId)?.providers).toEqual([])
+    } finally {
+      firstProbe.resolve(missing)
+      inbound?.close(1000, 'test complete')
+      await host.stop()
+      for (const server of servers) await server.stop()
+      for (const registry of registries) registry.closeAll()
+    }
+  }, 10000)
+
   it('管理界面拒绝绑定到非本机地址', () => {
-    expect(() => startAgentHostWeb(undefined, 'agent-host.js', '0.0.0.0', 19831))
-      .toThrow('AgentHost 管理界面仅允许绑定 localhost 或 loopback IP')
+    expect(() => startAgentHostWeb(undefined, { host: '0.0.0.0', port: 19831 }))
+      .toThrow(/仅允许 localhost 或回环 IP/)
   })
 })

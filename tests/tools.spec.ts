@@ -106,6 +106,79 @@ it('keeps the main Session\'s resources from an Executor Session, which lists on
   expect(offered).not.toMatch(/preview/i)
 })
 
+it('registers a strict checklist schema and rejects invalid wire data without creating a checklist', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  expect(h.tools.get(sessionId)!.get('orchestrator_report')).toMatchObject({ parameters: { properties: {
+    coverage_revision: { type: 'integer', minimum: 0 },
+    coverage: { type: 'array', minItems: 1, maxItems: 40, items: { additionalProperties: false,
+      required: ['key', 'requirement', 'status'], properties: { status: { enum: ['pending', 'done', 'blocked', 'withdrawn'] },
+        criterion: { type: 'integer' }, withdrawal_trigger_id: { type: 'string' }, evidence: { maxLength: 2000 } } } },
+  } } })
+  const item = { key: 'login', requirement: 'Login succeeds', status: 'pending' }
+  for (const args of [{ coverage: [{ ...item, withdrawalTriggerId: 'unknown' }] }, { coverage_revision: -1 },
+    { coverage: [{ ...item, evidence: '   ' }] }, { coverage: [{ ...item, status: 'approved' }] }]) {
+    await expect(h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'Checking', coverage_revision: 0,
+      coverage: [item], ...args })).rejects.toThrow(/coverage/)
+  }
+  expect(await read(`ticket/${ticket.id}/coverage`)).toEqual({ ticket_id: ticket.id, revision: 0, assignment_id: null,
+    updated_at: null, items: [], next_offset: null })
+})
+
+it('pages only the bound ticket checklist and keeps routine progress internal without mixing revisions', async () => {
+  const trigger = feishu('1', '@bot 修复登录和登出')
+  h.runtime.receive(trigger); await h.runtime.idle()
+  const criteria = ['Login works', 'Logout works']
+  const accepted = await h.route({ kind: 'accept', trigger_id: trigger.id, title: 'Fix auth', worktree_name: 'fix-auth',
+    acknowledgement: '收到，修复登录和登出。', acceptance_criteria: criteria })
+  await h.runtime.idle()
+  const id = (accepted.ticket as { ticket_id: string }).ticket_id, sessionId = `worker-${id}`, resource = `ticket/${id}/coverage`
+  const other = await h.acceptedTicket(feishu('2', '@bot 另一件事'))
+  const page = (offset: number) => h.runTool(sessionId, 'orchestrator_read', { resource, limit: 1, offset })
+  const items = criteria.map((requirement, index) => ({ key: `criterion-${index + 1}`, requirement, criterion: index + 1, status: 'pending' }))
+  const assignmentId = h.runtime.store.tickets.get(id)!.assignments.at(-1)!.id
+  expect(await page(0)).toEqual({ ticket_id: id, assignment_id: assignmentId, updated_at: expect.any(String),
+    revision: 1, items: [items[0]], next_offset: 1 })
+  await expect(h.runTool(other.sessionId, 'orchestrator_read', { resource, offset: 1 })).rejects.toThrow(/does not belong/)
+  h.deliveries.mockClear()
+  const before = notices()
+  const done = { ...items[0], status: 'done', evidence: 'Login test passed' }
+  const update = (revision: number) => h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'Login fixed',
+    coverage_revision: revision, coverage: [done, items[1]] })
+  expect(await update(1)).toEqual({ reported: true, coverage_revision: 2, notification: 'internal_only' })
+  await expect(update(1)).rejects.toThrow(new UserError('staleCoverage'))
+  expect(await update(2)).toMatchObject({ coverage_revision: 2, notification: 'internal_only' })
+  await h.runtime.idle()
+  expect(h.relays(h.runtime.masterId)).toEqual([])
+  expect(notices()).toEqual(before)
+  // The main Session can start at any offset. Its fresh read must not unpin the worker's first page.
+  const last = { revision: 2, items: [items[1]], next_offset: null }
+  expect(await read(resource, { offset: 1 })).toMatchObject(last)
+  await expect(page(1)).rejects.toThrow(new UserError('staleCoverage'))
+  expect(await page(0)).toMatchObject({ revision: 2, items: [done], next_offset: 1 })
+  expect(await page(1)).toMatchObject(last)
+  expect(await read(`ticket/${id}`)).toMatchObject({ acceptance_criteria: criteria, coverage: { read: resource, revision: 2, done: 1, total: 2 } })
+})
+
+it('round-trips withdrawal_trigger_id only after the worker consumes the later human correction', async () => {
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修改标题和图标'))
+  h.runtime.engine.bindThread(ticket.id, { source: 'github', id: '42' }, true)
+  const title = { key: 'title', requirement: 'Change title', status: 'done', evidence: 'Title test passed' }
+  const icon = { key: 'icon', requirement: 'Change icon', status: 'pending' }
+  await h.runTool(sessionId, 'orchestrator_report', { state: 'progress', summary: 'Title fixed', coverage_revision: 0, coverage: [title, icon] })
+  const correction = feishu('2', '图标不用改了', { mentions: [], root_id: 'om_1' })
+  h.runtime.receive(correction); await h.runtime.idle()
+  const withdrawn = { ...icon, status: 'withdrawn', evidence: correction.text, withdrawal_trigger_id: correction.id }
+  const submit = () => h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Title only',
+    coverage_revision: 1, coverage: [title, withdrawn], processed_trigger_ids: [correction.id] })
+  await expect(submit()).rejects.toThrow(new UserError('inputNotDecidable'))
+  h.step(sessionId); await h.runtime.idle()
+  expect(await submit()).toMatchObject({ notification: 'orchestrator', coverage_revision: 2 })
+  const snapshot = await h.runTool(sessionId, 'orchestrator_read', { resource: `ticket/${ticket.id}/coverage` })
+  expect(snapshot.items).toEqual([title, withdrawn])
+  expect(snapshot).not.toHaveProperty('inputFloors')
+  expect(h.runtime.store.tickets.get(ticket.id)!.assignments.at(-1)!.report!.coverage).toMatchObject([title, { withdrawalTriggerId: correction.id }])
+})
+
 it('answers every routing tool in one shape: the decision it recorded, why, and the ticket card', async () => {
   const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
   const card = expect.objectContaining({ ticket_id: ticket.id })

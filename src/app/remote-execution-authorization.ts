@@ -14,9 +14,17 @@ import type {
 import {
   authorizeRemoteExecution,
   sameAttemptRef,
+  type OwnershipRejectionCode,
   type RemoteExecutionAction,
   type RemoteOwnershipDecision,
 } from '../execution/remote/ownership.ts'
+
+/** Keep the machine-readable reason separate from the diagnostic text shown in logs. */
+export class ExecutionReadDenied extends Error {
+  constructor(readonly code: OwnershipRejectionCode | 'EXECUTION_RUN_NOT_FOUND' | 'EXECUTION_ROUTE_INVALID', message: string) {
+    super(`${code}: ${message}`)
+  }
+}
 
 /** The profile identity must come from deployment configuration; no default is inferred here. */
 export interface RuntimeRemoteAuthorizationInput {
@@ -136,7 +144,6 @@ export function authorizeRuntimeExecutionGateway(input: {
     ref,
     action,
   })
-  const deniedError = (decision: Extract<RemoteOwnershipDecision, { allowed: false }>) => new Error(`${decision.code}: ${decision.message}`)
   const deniedObservation = (ref: AttemptRef): AttemptObservation => ({
     ref,
     nodeIncarnation: 'unknown',
@@ -151,6 +158,14 @@ export function authorizeRuntimeExecutionGateway(input: {
     evidence: [`${decision.code}: ${decision.message}`],
   })
   const authorizeRead = (ref: AttemptRef, route: Extract<PersistedRoute, { kind: 'remote' }>) => authorize(ref, route.nodeId, 'read')
+  const requireRead = (ref: AttemptRef, resource: 'event' | 'transcript') => {
+    const route = routeFor(ref)
+    if (route.kind === 'missing') throw new ExecutionReadDenied('EXECUTION_RUN_NOT_FOUND', `No persisted execution Run owns this ${resource} read`)
+    if (route.kind === 'invalid') throw new ExecutionReadDenied('EXECUTION_ROUTE_INVALID', route.message)
+    if (route.kind === 'local') return
+    const decision = authorizeRead(ref, route)
+    if (!decision.allowed) throw new ExecutionReadDenied(decision.code, decision.message)
+  }
   const rejectDispatch = (command: ExecutionCommand, message: string): CommandReceipt => ({
     commandId: command.commandId,
     ref: command.ref,
@@ -214,12 +229,7 @@ export function authorizeRuntimeExecutionGateway(input: {
       return gateway.inspect(ref)
     },
     async readEvents(ref: AttemptRef, afterSeq: number, limit: number): Promise<EventPage> {
-      const route = routeFor(ref)
-      if (route.kind === 'missing') throw new Error('EXECUTION_RUN_NOT_FOUND: No persisted execution Run owns this event read')
-      if (route.kind === 'invalid') throw new Error(`EXECUTION_ROUTE_INVALID: ${route.message}`)
-      if (route.kind === 'local') return gateway.readEvents(ref, afterSeq, limit)
-      const decision = authorizeRead(ref, route)
-      if (!decision.allowed) throw deniedError(decision)
+      requireRead(ref, 'event')
       return gateway.readEvents(ref, afterSeq, limit)
     },
     async reconcile(ref: AttemptRef): Promise<RecoveryObservation> {
@@ -236,12 +246,7 @@ export function authorizeRuntimeExecutionGateway(input: {
       return gateway.reconcile(ref)
     },
     async readTranscript(ref: AttemptRef, cursor?: string) {
-      const route = routeFor(ref)
-      if (route.kind === 'missing') throw new Error('EXECUTION_RUN_NOT_FOUND: No persisted execution Run owns this transcript read')
-      if (route.kind === 'invalid') throw new Error(`EXECUTION_ROUTE_INVALID: ${route.message}`)
-      if (route.kind === 'local') return gateway.readTranscript(ref, cursor)
-      const decision = authorizeRead(ref, route)
-      if (!decision.allowed) throw deniedError(decision)
+      requireRead(ref, 'transcript')
       return gateway.readTranscript(ref, cursor)
     },
     getCommand(commandId: string) {

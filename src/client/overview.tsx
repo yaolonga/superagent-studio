@@ -1,6 +1,6 @@
 /** Overview page: pending Tickets requiring human action, active system problems, 24-hour flow counts, and Executor load. */
 import type { ReactNode } from 'react'
-import { usePoll, type Problem } from './api.ts'
+import { usePoll, type Problem, type WatchdogIncident } from './api.ts'
 import { Button, Icon } from './controls.tsx'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { setupPage, settingsRoute, type Route } from './route.ts'
@@ -58,6 +58,23 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
   }
 }
 
+function WatchdogLine({ incident }: { incident: WatchdogIncident }) {
+  const { t, navigate } = usePanel()
+  const route: Route | undefined = incident.ticket ? { page: 'execution', id: incident.ticket.id }
+    : incident.thread ? { page: 'trigger', id: incident.thread.key } : undefined
+  return <li className="dt-row dt-link dt-att">
+    <div className="dt-row-main">
+      <div className="dt-att-what">{route ? <button type="button" className="dt-open dt-open-wrap"
+        onClick={() => navigate(route)}>{t(`watchdogIncident.${incident.kind}`)} · {incident.ticket?.title ?? incident.thread?.title}</button>
+        : t(`watchdogIncident.${incident.kind}`)}</div>
+      {incident.nodeId && <Hint>{t('watchdogNode', { node: incident.nodeId })}</Hint>}
+      <div className="dt-row-meta"><span>{t('watchdogLevel', { level: incident.level + 1 })}</span>
+        <span>{t('watchdogFirstSeen', { at: new Date(incident.firstSeenAt).toLocaleString() })}</span>
+        <span>{t('watchdogLastChecked', { at: new Date(incident.lastSeenAt).toLocaleString() })}</span></div>
+    </div>
+  </li>
+}
+
 export function OverviewPage() {
   const { t, call, navigate } = usePanel()
   const { setup } = usePanelData()
@@ -80,6 +97,18 @@ export function OverviewPage() {
     {data.problems.length > 0 && <Section title={t('problems')} count={data.problems.length}>
       <ul className="dt-list dt-cards">{data.problems.map((problem, index) => <ProblemLine key={index} problem={problem}
         onChanged={reload} />)}</ul>
+    </Section>}
+    {!!data.watchdogIncidents?.length && <Section title={t('watchdogIncidents')} count={data.watchdogIncidents.length}>
+      <ul className="dt-list dt-cards">{data.watchdogIncidents.map(incident => <WatchdogLine key={incident.id} incident={incident} />)}</ul>
+    </Section>}
+    {!!data.diagnoses?.length && <Section title={t('diagnosticEnabled')} count={data.diagnoses.length}>
+      <ul className="dt-list dt-cards">{data.diagnoses.map(item => <li key={item.id} className="dt-row dt-link">
+        <div className="dt-row-main">
+          <button type="button" className="dt-open dt-open-wrap" onClick={() => navigate({ page: 'execution', id: item.id })}>
+            {t(`diagnosis.${item.category}`)} · {item.title}</button>
+          <Hint>{t('watchdogLastChecked', { at: new Date(item.at).toLocaleString() })}</Hint>
+        </div>
+      </li>)}</ul>
     </Section>}
     <Section title={t('lastDay')} action={more({ page: 'trigger', query: { filter: 'recent' } })}>
       {/* Received and evaluated counts operate on Triggers rather than Threads or Decisions, so they do not link to filtered views. */}

@@ -1,30 +1,20 @@
 #!/usr/bin/env node
 /**
- * Standalone `dsh-agent-host` remote execution client daemon:
- * connects to one or more `dsh-superagent` / Node Hub `/ws/nodes` WebSocket endpoints,
- * registers local providers (`codex`, `claude-code`), maintains a local SQLite ledger,
+ * Standalone `dsh-agent-host` execution daemon:
+ * listens for SuperAgent and/or connects to one or more SuperAgent endpoints and a Hub,
+ * registers local native and ACP providers, maintains a local SQLite ledger,
  * and bridges `AgentHost` with automatic exponential-backoff reconnection.
  */
 import { randomUUID } from 'node:crypto'
-import { spawn } from 'node:child_process'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
 import { arch, hostname, platform } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
-import { DefaultAgentRegistry } from '../agent-host/agent-registry.ts'
 import { AgentHost, LocalExecutionGateway } from '../agent-host/host.ts'
 import { ExecutionLedgerStore } from '../application/ledger.ts'
-import type {
-  AgentRuntime,
-  AttemptRef,
-  ExecutionTurn,
-} from '../contracts/hosted.ts'
-import type { NodeLifecycleResult, RemoteProviderSnapshot } from '../contracts/remote-protocol.ts'
-import { ClaudeAdapter } from '../providers/claude/adapter.ts'
-import { discoverClaudeRuntime } from '../providers/claude/discovery.ts'
-import { CodexAdapter } from '../providers/codex/adapter.ts'
-import { discoverCodexRuntime } from '../providers/codex/discovery.ts'
+import type { AttemptRef, ExecutionTurn, StartSpec } from '../contracts/hosted.ts'
+import type { NodeLifecycleResult } from '../contracts/remote-protocol.ts'
 import { RemoteHostBridge } from './host-bridge.ts'
 import { recoverInterruptedAttempts } from './recover-interrupted.ts'
 import { registerHubHost } from './hub-host.ts'
@@ -36,11 +26,16 @@ import { sameAttemptRef } from './ownership.ts'
 import { ArtifactStore } from './artifacts/store.ts'
 import { artifactError } from './artifacts/protocol.ts'
 import { prepareArtifact, publishPreparedArtifact } from './artifacts/sender.ts'
-import { readAgentHostConfig } from './management/config.ts'
-import { registerAgentHostProcess } from './management/process.ts'
+import { activeAgentHostConfig } from './management/config.ts'
 import { lockAgentHostState } from './management/state-lock.ts'
 import { runAgentHostCommand } from './management/commands.ts'
+import { runManagedAgentHost } from './management/managed-host.ts'
 import { parseLegacyAgentHostArgs } from './management/legacy-config.ts'
+import { createRemoteProviders } from './management/providers.ts'
+import { NodeAgentConfigError, type AgentConfigAccess, type NodeAgentPolicies } from './management/agent-config-protocol.ts'
+import { NodeAgentConfigStore } from './management/agent-config-store.ts'
+import { NodeAgentConfigService, priorNodeRuntimeConfig } from './management/agent-config.ts'
+import { defaultLocalProviderCatalog } from '../providers/registry.ts'
 
 export { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
 
@@ -53,9 +48,12 @@ export interface RemoteAgentHostConfig {
   readonly nodeId: string
   readonly stateDir: string
   readonly servers: readonly RemoteServerEndpoint[]
-  /** Optional direct-listener mode: a SuperAgent control plane connects to this AgentHost. */
-  readonly listen?: { readonly host: string; readonly port: number; readonly token: string }
-  readonly hub?: { readonly endpointUrl: string; readonly token: string }
+  /** Configured connections are active by default for compatibility with existing nodes. */
+  readonly serversEnabled?: boolean
+  readonly listen?: { readonly enabled?: boolean; readonly host: string; readonly port: number; readonly token: string }
+  readonly hub?: { readonly enabled?: boolean; readonly endpointUrl: string; readonly token: string;
+    readonly agentConfigAccess?: AgentConfigAccess; readonly agentModelTestEnabled?: boolean }
+  readonly providerPolicies?: NodeAgentPolicies
   readonly agentHostVersion?: string
   readonly reconnectDelaysMs?: readonly number[]
 }
@@ -171,7 +169,8 @@ async function localizeTurnArtifacts(
 }
 
 /** Starts the standalone remote `AgentHost` daemon and connects to all configured server endpoints. */
-export async function startRemoteAgentHost(config: RemoteAgentHostConfig): Promise<RunningRemoteAgentHost> {
+export async function startRemoteAgentHost(input: RemoteAgentHostConfig): Promise<RunningRemoteAgentHost> {
+  const config = activeAgentHostConfig(input, { allowDynamicPort: true })
   const resolvedStateDir = resolve(config.stateDir)
   mkdirSync(resolvedStateDir, { recursive: true })
   const release = lockAgentHostState(resolvedStateDir)
@@ -191,48 +190,11 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   const ledger = new ExecutionLedgerStore(db)
   const artifactInbox = new ArtifactStore(db, join(resolvedStateDir, 'inbound-artifacts'))
   const ownership = new EndpointOwnership(db)
-  const registry = new DefaultAgentRegistry()
+  const { registry, resolveRuntime, probeRuntime, assertOptions, status } = createRemoteProviders(config.nodeId, resolvedStateDir)
+  const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog, config.providerPolicies, status)
   const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
   const agentHostVersion = config.agentHostVersion ?? '0.2.0'
   recoverInterruptedAttempts(db, ledger, config.nodeId, nodeIncarnation)
-
-  const adapterHost = {
-    stateDir: resolvedStateDir,
-    toolsForTicket: () => [],
-    environmentForTicket: () => ({}),
-  }
-  const codexAdapter = new CodexAdapter(adapterHost)
-  const claudeAdapter = new ClaudeAdapter(adapterHost)
-  registry.register(codexAdapter)
-  registry.register(claudeAdapter)
-
-  const discoveredBinaries = new Map<string, string>()
-
-  const resolveRuntime = (runtimeId: string, spec: { target: { providerId: string } }): AgentRuntime | undefined => {
-    if (spec.target.providerId === 'codex') {
-      return {
-        id: runtimeId,
-        nodeId: config.nodeId,
-        providerId: 'codex',
-        connection: 'exec-jsonl',
-        installationRef: discoveredBinaries.get('codex') ?? 'codex',
-        configRevision: 'remote-default',
-        options: {},
-      }
-    }
-    if (spec.target.providerId === 'claude-code') {
-      return {
-        id: runtimeId,
-        nodeId: config.nodeId,
-        providerId: 'claude-code',
-        connection: 'exec-jsonl',
-        installationRef: discoveredBinaries.get('claude-code') ?? 'claude',
-        configRevision: 'remote-default',
-        options: {},
-      }
-    }
-    return undefined
-  }
 
   const bridges = new Set<RemoteHostBridge>()
   const bridgesByEndpoint = new Map<string, RemoteHostBridge>()
@@ -264,6 +226,20 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     prepareCommand: async command => {
       const bridge = bridgeForAttempt(command.ref)
       if (command.kind === 'start') {
+        assertOptions(command.spec)
+        const { nodeRuntimeConfig: _wireRuntime, ...spec } = command.spec
+        let runtimeConfig: StartSpec['nodeRuntimeConfig']
+        try {
+          const prior = priorNodeRuntimeConfig(db, command.ref, spec)
+          if (!prior && spec.nodeOptionOverrides && nodeAgentConfig.supports(spec.target.providerId) && spec.continuity.kind === 'resume'
+            && (spec.continuity.conversation.nativeThreadId || spec.continuity.conversation.nativeSessionId)) {
+            throw new Error('CONFIG_MISMATCH: 当前节点没有可用于恢复此会话的原始执行配置。')
+          }
+          runtimeConfig = nodeAgentConfig.resolve(spec, prior)
+        } catch (error) {
+          if (error instanceof NodeAgentConfigError) throw new Error(`CONFIG_MISMATCH: ${error.message}`)
+          throw error
+        }
         const workDir = await ensureRemoteWorkspace(
           resolvedStateDir,
           command.ref,
@@ -274,7 +250,9 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
         const initialTurn = await localizeTurnArtifacts(bridge, command.ref, workDir, command.initialTurn)
         return {
           ...command,
-          spec: { ...command.spec, workspace: { ...command.spec.workspace, directory: workDir } },
+          spec: { ...spec, ...(runtimeConfig ? { runtimeOptions: runtimeConfig.values, nodeRuntimeConfig: runtimeConfig } : {}),
+            workspace: { ...spec.workspace, directory: workDir },
+          },
           initialTurn,
         }
       }
@@ -300,46 +278,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     },
   })
   const localGateway = new LocalExecutionGateway(agentHost)
-
-  const probeRuntime = async (): Promise<RemoteProviderSnapshot[]> => {
-    const [codex, claude] = await Promise.all([
-      discoverCodexRuntime({ stateDir: resolvedStateDir }),
-      discoverClaudeRuntime({ stateDir: resolvedStateDir }),
-    ])
-    const snapshots: RemoteProviderSnapshot[] = []
-    if (codex.state === 'available' && codex.binaryPath) {
-      discoveredBinaries.set('codex', codex.binaryPath)
-      const rt = resolveRuntime('codex-default', { target: { providerId: 'codex' } })!
-      const probe = await codexAdapter.probe({ ...rt, installationRef: codex.binaryPath }, new AbortController().signal)
-      snapshots.push({
-        providerId: 'codex',
-        adapterVersion: codexAdapter.describe().adapterVersion,
-        binaryPath: codex.binaryPath,
-        source: codex.source,
-        ...(codex.codexHome ? { homeDir: codex.codexHome } : {}),
-        ...(codex.defaultModel ? { defaultModel: codex.defaultModel } : {}),
-        ...(codex.models?.length ? { models: codex.models.map(m => ({ ...m, ...(m.supportedReasoningLevels ? { supportedReasoningLevels: [...m.supportedReasoningLevels] } : {}) })) } : {}),
-        probe: { ...probe, authentication: codex.authentication },
-      })
-    }
-    if (claude.state === 'available' && claude.binaryPath) {
-      discoveredBinaries.set('claude-code', claude.binaryPath)
-      const rt = resolveRuntime('claude-default', { target: { providerId: 'claude-code' } })!
-      const probe = await claudeAdapter.probe({ ...rt, installationRef: claude.binaryPath }, new AbortController().signal)
-      snapshots.push({
-        providerId: 'claude-code',
-        adapterVersion: claudeAdapter.describe().adapterVersion,
-        binaryPath: claude.binaryPath,
-        source: claude.source,
-        ...(claude.claudeHome ? { homeDir: claude.claudeHome } : {}),
-        ...(claude.defaultModel ? { defaultModel: claude.defaultModel } : {}),
-        ...(claude.defaultEffort ? { defaultEffort: claude.defaultEffort } : {}),
-        ...(claude.models?.length ? { models: claude.models.map(m => ({ ...m, ...(m.supportedEffortLevels ? { supportedEffortLevels: [...m.supportedEffortLevels] } : {}) })) } : {}),
-        probe: { ...probe, authentication: claude.authentication },
-      })
-    }
-    return snapshots
-  }
+  const runningCount = () => agentHost.runningCount()
 
   let stopped = false
   const timers = new Set<ReturnType<typeof setTimeout>>()
@@ -369,6 +308,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           nodeId: config.nodeId,
           nodeIncarnation,
           directBindingVersion: 1,
+          nodeOptionOverridesVersion: 1,
           hostname: hostname(),
           platform: platform(),
           arch: arch(),
@@ -376,6 +316,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           stateDir: resolvedStateDir,
           gateway: remoteGateway,
           artifactInbox,
+          runningCount,
           probeRuntime,
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
@@ -397,7 +338,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
         if (!ack.owner || !ownership.pin(endpoint.url, ack.owner)) {
           bridges.delete(bridge)
           bridge.close(4003, 'Control-plane owner mismatch')
-          console.error(`[dsh-agent-host] Owner changed for configured endpoint ${endpoint.url}`)
+          console.error('[dsh-agent-host] 主动连接的控制器不匹配，请使用 routes 核对已有绑定')
           return
         }
         ready = true
@@ -464,6 +405,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           nodeId: config.nodeId,
           nodeIncarnation,
           directBindingVersion: 1,
+          nodeOptionOverridesVersion: 1,
           hostname: hostname(),
           platform: platform(),
           arch: arch(),
@@ -471,6 +413,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           stateDir: resolvedStateDir,
           gateway: remoteGateway,
           artifactInbox,
+          runningCount,
           probeRuntime,
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
@@ -512,8 +455,9 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   const stopHub = hub && registerHubHost({
     hub, delays, bridges: bridgesByEndpoint, ledger, ownership, local: localGateway,
     accept: command => agentHost.accept(command),
-    host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), platform: platform(), arch: arch(),
-      agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime },
+    nodeAgentConfig,
+    host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
+      agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, runningCount },
     lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
       accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
     }),
@@ -526,7 +470,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     ...(listening ? { listening } : {}),
     async stop() {
       stopped = true
-      stopHub?.()
+      await stopHub?.()
       for (const timer of timers) clearTimeout(timer)
       timers.clear()
       for (const timer of stableConnections.values()) clearTimeout(timer)
@@ -548,36 +492,9 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
 }
 
 async function main(argv: string[]): Promise<void> {
-  await runAgentHostCommand(argv, process.argv[1]!, runAgentHost, parseLegacyAgentHostArgs)
-}
-
-async function runAgentHost(configPath: string, daemon: boolean): Promise<void> {
-  const cfg = readAgentHostConfig(configPath)
-  if (!cfg.servers.length && !cfg.hub && !cfg.listen) {
-    throw new Error(`AgentHost 尚未配置连接。运行 \`dsh-agent-host ui --config "${configPath}"\` 编辑配置。`)
-  }
-  const registration = await registerAgentHostProcess(configPath)
-  const running = await startRemoteAgentHost(cfg).catch(error => { registration.release(); throw error })
-  let stopping: Promise<void> | undefined
-  const stop = () => stopping ??= running.stop()
-  registration.ready(stop, () => process.exit(0))
-  running.setLifecycleHandler(async action => {
-    if (action === 'start') return { accepted: true, action, state: 'running' }
-    setTimeout(() => {
-      void stop().then(() => {
-        registration.release()
-        if (action === 'restart') spawn(process.execPath, [process.argv[1]!, '--daemon', '--config', configPath], {
-          cwd: dirname(configPath), detached: true, stdio: 'ignore', windowsHide: true,
-        }).unref()
-        process.exit(0)
-      }).catch(error => { console.error('[dsh-agent-host] lifecycle command failed', error); process.exit(1) })
-    }, 200).unref()
-    return { accepted: true, action, state: action === 'stop' ? 'stopping' : 'restarting' }
-  })
-  console.log(`[dsh-agent-host] node=${running.nodeId} incarnation=${running.nodeIncarnation}${daemon ? ' (daemon)' : ''}`)
-  const shutdown = () => { void stop().then(() => process.exit(0), () => process.exit(1)) }
-  process.once('SIGINT', shutdown)
-  process.once('SIGTERM', shutdown)
+  const entry = process.argv[1]!
+  await runAgentHostCommand(argv, entry,
+    (configPath, daemon, ui) => runManagedAgentHost(configPath, daemon, ui, entry, startRemoteAgentHost), parseLegacyAgentHostArgs)
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

@@ -3,7 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { join } from 'node:path'
-import { key, latestAssignment, latestReport, liveTicket, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
+import { key, latestAssignment, latestReport, liveTicket, reportFreshness, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
 import type { Deployment, Machine } from '../deployment.ts'
@@ -516,6 +516,7 @@ export class DshExecutor implements Executor {
     // an Input delivered after its result or question is new work.
     const handedOff = (stored: Ticket) => {
       const assignment = runningAssignment(stored), report = assignment?.report
+      if (report?.state === 'ready' && assignment?.followupsResolved) return true
       const since = !!assignment?.deliveredAt && !!report && assignment.deliveredAt >= report.at
       return ((report?.state === 'ready' || !!stored.attention) && !since) || waitsForPerson(stored)
     }
@@ -559,13 +560,19 @@ export class DshExecutor implements Executor {
     }
     // The worker may have reported while its turn ended; a blocked or failed report a person's message has lifted is stale.
     if (handedOff(current)) return
+    // A pending review retains its version. Other idle turns report waiting, independently of the held result.
+    const pending = latestAssignment(current)?.report?.state === 'ready' && reportFreshness(current) === 'pending'
+    if (pending && current.review) {
+      if (stopped) this.relay(resultRelay(current, 'waiting', stopped))
+      return
+    }
     const last = agent.session.snapshotEvents().filter(event => event.type === 'assistant/message').at(-1)
     const text = last?.type === 'assistant/message'
       ? last.data.message.content.filter(block => block.type === 'text').map(block => block.text).join('\n').trim() : ''
     const said = [text, stopped].filter(Boolean).join('\n\n')
     this.host.store.atomic(() => {
       const before = latestReport(current)?.summary ?? ''
-      const updated = this.host.engine.report(ticket.id, { state: 'waiting', summary: said || before })
+      const updated = this.host.engine.report(ticket.id, { state: 'waiting', summary: said || (pending ? '' : before), idle: quiet })
       // A quiet final after orchestrator_report is not a new status or an empty handoff.
       if (said) this.relay(resultRelay(updated, 'waiting', said))
       else if (!before.trim()) {

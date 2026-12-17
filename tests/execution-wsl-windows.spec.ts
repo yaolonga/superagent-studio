@@ -10,6 +10,7 @@ import { expect, it, vi } from 'vitest'
 import { ticketStage } from '../src/core/index.ts'
 import { RemoteExecutionGateway } from '../src/execution/remote/gateway.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
 import { feishu, startRuntime } from './fixtures/host.ts'
 
 const windowsNode = process.env.DSH_TEST_WINDOWS_NODE
@@ -57,7 +58,7 @@ it.skipIf(!windowsNode || !wslAddress)('runs a routed Ticket on a real Windows A
       const settings = store.settings()
       store.saveSettings(SettingsSchema.parse({ ...settings,
         sources: { ...settings.sources, github: { ...settings.sources.github, config: { ...settings.sources.github?.config, baseBranch: 'main' } } },
-        executor: { ...settings.executor, driver: 'codex', nodeId: endpointNodeId, prepare: 'local-prepare-must-not-run',
+        executor: { ...settings.executor, routing: hostedRouting('codex', endpointNodeId), prepare: 'local-prepare-must-not-run',
           ...(realCodex ? { codex: { sandbox: 'read-only', reasoningEffort }, turnTimeoutMinutes: 1 } : {}),
           remoteServer: { enabled: true, mode: 'server', host: '0.0.0.0', port, nodeCredentials: [{ nodeId: endpointNodeId, token }] } },
       }))

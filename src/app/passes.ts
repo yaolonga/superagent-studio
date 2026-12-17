@@ -20,6 +20,9 @@ const now = (): string => new Date().toISOString()
  * Updates the runtime `HealthEntry` when a pass fails and clears the error once a subsequent pass succeeds.
  */
 export class Passes {
+  /** Process-local. An HTTP request, startup or a failed pass must never act as a heartbeat. */
+  private completedAt: string | null = null
+  get lastPassAt(): string | null { return this.completedAt }
   private timer?: ReturnType<typeof setInterval>
   private stopped = false
   private pumping?: Promise<void>
@@ -55,7 +58,7 @@ export class Passes {
   /** Run one pass, coalescing concurrent callers into a single follow-up pass. */
   async pump(): Promise<void> {
     // Do not assess, dispatch, or send while waiting for setup; queued work waits for the restart that completes setup.
-    if (!this.host.configured() || this.host.closing()) return
+    if (this.stopped || !this.host.configured() || this.host.closing()) return
     if (!this.pumping) return this.pumping = this.pumpOnce().finally(() => { this.pumping = undefined })
     const next = () => { this.pumpAgain = undefined; return this.pump() }
     return this.pumpAgain ??= this.pumping.then(next, next)
@@ -65,5 +68,6 @@ export class Passes {
     if (this.host.closing()) return
     // While processing is paused, the Engine only records the pause on active Evals so they do not expire.
     this.host.engine.evaluateDue()
+    this.completedAt = now()
   }
 }

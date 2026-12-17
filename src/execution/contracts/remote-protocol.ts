@@ -3,6 +3,7 @@
  * node discovery snapshots, `gateway.*` RPC mappings, `control.call` callbacks, and `events.batch` pushes.
  */
 import type { TranscriptPage } from './index.ts'
+import type { CliConfigurationCapabilities } from '../providers/shared/agent-defaults.ts'
 import type {
   AttemptObservation,
   AttemptRef,
@@ -82,6 +83,7 @@ export interface RemoteProviderSnapshot {
   defaultModel?: string
   defaultEffort?: string
   models?: RemoteModelOption[]
+  configuration?: CliConfigurationCapabilities
   probe: RuntimeProbe
 }
 
@@ -103,11 +105,13 @@ export interface NodeHelloParams {
   agentHostVersion: string
   /** Direct AgentHost sends node.bound only after the controller and Profile have been pinned. */
   directBindingVersion?: 1
+  nodeOptionOverridesVersion?: 1
   artifactUploadVersion?: number
   artifactDownloadVersion?: number
   stateDir?: string
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
+  runningCount?: number
 }
 
 export type NodeHelloResult =
@@ -120,6 +124,7 @@ export type NodeHelloResult =
       heartbeatTimeoutMs: number
       artifactUploadVersion?: number
       artifactDownloadVersion?: number
+      nodeOptionOverridesVersion?: 1
       /** Stable owner of this direct connection, independent of process incarnation. */
       owner?: { controllerId: string; profileId: string }
     }
@@ -153,6 +158,7 @@ export interface EventsAckNotification {
 
 export interface HeartbeatNotification {
   sentAt: Timestamp
+  runningCount?: number
 }
 
 export interface NodeBoundNotification {
@@ -219,6 +225,7 @@ export interface RemoteNodeRecord {
   platform: string
   arch: string
   agentHostVersion: string
+  nodeOptionOverridesVersion?: 1
   stateDir?: string
   status: 'online' | 'offline'
   connectedAt: Timestamp
@@ -226,4 +233,5 @@ export interface RemoteNodeRecord {
   disconnectedAt?: Timestamp
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
+  runningCount?: number
 }

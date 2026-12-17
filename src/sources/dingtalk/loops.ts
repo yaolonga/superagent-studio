@@ -8,8 +8,8 @@ import {
   type DingTalkBotMessage,
   type StreamFrame,
 } from './client.ts'
-import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger } from './read.ts'
-import { dingtalkTrigger, lookupDingTalkReplyThread, SOURCE } from './trigger.ts'
+import { bindDingTalkCredentials, bindDingTalkState, recordDingTalkTrigger, resolveDingTalkReplyThread } from './read.ts'
+import { dingtalkTrigger, SOURCE } from './trigger.ts'
 import { dingtalkKind, type DingTalkConfig } from './index.ts'
 import { health, type SourceContext } from '../host.ts'
 
@@ -32,18 +32,20 @@ export async function processDingTalkMessage(
   config: DingTalkConfig,
   msg: DingTalkBotMessage,
 ): Promise<void> {
-  const trigger = dingtalkTrigger({ ...msg, robotCode: config.clientId }, id => lookupDingTalkReplyThread(ctx.state, id))
+  const trigger = dingtalkTrigger({ ...msg, robotCode: config.clientId }, id => resolveDingTalkReplyThread(ctx.state, msg.conversationId, id))
   if (!trigger) return
   const scope = dingtalkKind.scope!(trigger, config)
   // Cache group display title when the chat is listened or explicitly @mentioned so newly discovered chats show names instead of raw IDs.
   if (scope.listened || msg.isInAtList) {
     cacheChatLabel(ctx, msg)
   }
-  if (scope.listened) {
-    recordDingTalkTrigger(trigger, ctx.state)
-  }
-  await ctx.receive(trigger)
+  const result = await ctx.receive(trigger)
   if (!scope.listened) return
+  // A duplicate may have been filtered before this chat was enabled. Only recover originally listened messages.
+  const retained = result === 'stored' ? trigger : result === 'duplicate' ? ctx.triggers.received?.(trigger.id) : undefined
+  if (!retained || retained.source !== SOURCE || retained.meta.chatId !== msg.conversationId) return
+  recordDingTalkTrigger(retained, ctx.state)
+  if (result !== 'stored') return
   const chatId = String(trigger.meta.chatId ?? '')
   if (!chatId) return
   const name = ctx.state.get(KV.sources.labels(SOURCE))?.[chatId] ?? msg.conversationTitle ?? chatId

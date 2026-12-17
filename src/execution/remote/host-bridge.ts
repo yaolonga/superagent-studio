@@ -8,6 +8,7 @@ import {
   type ArtifactFetchResult,
   type ControlToHostRequests,
   type EventsBatchNotification,
+  type HeartbeatNotification,
   type HostToControlRequests,
   type NodeBoundNotification,
   type NodeHelloParams,
@@ -32,11 +33,13 @@ export interface RemoteHostBridgeConfig {
   readonly arch: string
   readonly agentHostVersion: string
   readonly directBindingVersion?: 1
+  readonly nodeOptionOverridesVersion?: 1
   readonly stateDir?: string
   readonly gateway: ExecutionGateway
   readonly artifactInbox?: ArtifactStore
   readonly probeRuntime: (params: RuntimeProbeParams) => Promise<RemoteProviderSnapshot[]> | RemoteProviderSnapshot[]
   readonly listActiveAttempts?: () => RemoteAttemptSummary[]
+  readonly runningCount?: () => number
   readonly lifecycle?: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult> | NodeLifecycleResult
 }
 
@@ -49,6 +52,7 @@ export class RemoteHostBridge {
   artifacts?: ArtifactSender
   downloads?: ArtifactDownloader
   private heartbeatTimer?: ReturnType<typeof setInterval>
+  private nodeOptionOverridesNegotiated = false
 
   constructor(private readonly transport: RemoteTransport, private readonly config: RemoteHostBridgeConfig) {
     this.peer = new JsonRpcPeer(transport)
@@ -56,7 +60,12 @@ export class RemoteHostBridge {
 
     this.peer.onRequest<ControlToHostRequests['gateway.dispatch']['params'], ControlToHostRequests['gateway.dispatch']['result']>(
       'gateway.dispatch',
-      command => this.config.gateway.dispatch(command),
+      command => {
+        if (command.kind !== 'start') return this.config.gateway.dispatch(command)
+        const { nodeOptionOverrides, nodeRuntimeConfig: _untrusted, ...spec } = command.spec
+        const overrides = this.nodeOptionOverridesNegotiated && nodeOptionOverrides ? { nodeOptionOverrides } : {}
+        return this.config.gateway.dispatch({ ...command, spec: { ...spec, ...overrides } })
+      },
     )
     this.peer.onRequest<ControlToHostRequests['gateway.inspect']['params'], ControlToHostRequests['gateway.inspect']['result']>(
       'gateway.inspect',
@@ -102,17 +111,20 @@ export class RemoteHostBridge {
       arch: this.config.arch,
       agentHostVersion: this.config.agentHostVersion,
       ...(this.config.directBindingVersion ? { directBindingVersion: this.config.directBindingVersion } : {}),
+      ...(this.config.nodeOptionOverridesVersion ? { nodeOptionOverridesVersion: this.config.nodeOptionOverridesVersion } : {}),
       ...(this.config.stateDir ? { stateDir: this.config.stateDir } : {}),
       providers,
       ...(this.transport.binary && this.config.artifactInbox ? { artifactDownloadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
       ...(this.transport.binary ? { artifactUploadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
       activeAttempts: this.config.listActiveAttempts?.() ?? [],
+      runningCount: this.config.runningCount?.(),
     }
     const result = await this.peer.request<HostToControlRequests['node.hello']['params'], HostToControlRequests['node.hello']['result']>(
       'node.hello',
       params,
     )
     if (result.accepted) {
+      this.nodeOptionOverridesNegotiated = this.config.nodeOptionOverridesVersion === 1 && result.nodeOptionOverridesVersion === 1
       if (result.owner && result.artifactUploadVersion === ARTIFACT_UPLOAD_VERSION && this.transport.binary) {
         this.artifacts = new ArtifactSender(this.peer, this.transport.binary)
       }
@@ -122,7 +134,7 @@ export class RemoteHostBridge {
       this.stopHeartbeat()
       this.heartbeatTimer = setInterval(() => {
         try {
-          this.peer.notify('heartbeat', { sentAt: new Date().toISOString() })
+          this.peer.notify<HeartbeatNotification>('heartbeat', { sentAt: new Date().toISOString(), runningCount: this.config.runningCount?.() })
         } catch {
           this.close(1011, 'Heartbeat send failed')
         }

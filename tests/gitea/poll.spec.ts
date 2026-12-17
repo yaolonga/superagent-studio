@@ -160,7 +160,7 @@ describe('Gitea observation activation', () => {
     status = 'failure'
     await pollGiteaRound(h.ctx)
     expect(h.received).toHaveLength(1)
-    expect(h.received[0]?.meta).toMatchObject({ branch: 'main', revision: 8 })
+    expect(h.received[0]?.meta).toMatchObject({ branch: 'main', revision: 8, failedChecks: ['build'] })
   })
 
   it('polls configured baseBranch for branch CI instead of repository default_branch', async () => {

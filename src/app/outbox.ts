@@ -1,5 +1,5 @@
 /** Reliable outbound message delivery backed by persistent receipts and retried reply effects. */
-import { canDeliverResult, latestAssignment, type OutboundMessage, type Outbox as OutboxPort, type ReplyStatus } from '../core/index.ts'
+import { canDeliverResult, heldReport, latestAssignment, reportFreshness, type OutboundMessage, type Outbox as OutboxPort, type ReplyStatus } from '../core/index.ts'
 import type { Commands } from '../infra/commands.ts'
 import { checkedImText, choiceText } from '../infra/text.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
@@ -54,16 +54,24 @@ export class Outbox implements OutboxPort {
     const receipt = store.receipts.get(id)
     if (receipt?.status !== 'pending') return
     const version = receipt.reportVersion ?? receipt.artifact?.reportVersion
+    const ticket = receipt.ticketId ? store.tickets.get(receipt.ticketId) : undefined
+    const assignment = ticket && latestAssignment(ticket)
+    const report = heldReport(assignment) ?? assignment?.report
+    const freshness = ticket && report?.state === 'ready' ? reportFreshness(ticket) : undefined
     if (version) {
-      const ticket = receipt.ticketId && store.tickets.get(receipt.ticketId)
-      if (!ticket || latestAssignment(ticket)?.report?.version !== version || !canDeliverResult(ticket)) {
+      if (ticket && report?.version === version && freshness === 'pending' && ticket.ended?.by !== 'human') {
+        throw new Later('A follow-up needs classification before this report can be sent')
+      }
+      if (!ticket || report?.version !== version || !canDeliverResult(ticket)) {
         store.receipts.settle(receipt, 'reportSuperseded')
         return
       }
     }
     if (!sources.instance(receipt.channel.source)?.enabled) throw new Later('The Source is off or not installed')
     // Hold later messages for the same ticket and conversation behind an earlier pending message until it exceeds the failure threshold.
-    if (store.receipts.behind(id, FAILURES_BEFORE_ERROR)) throw new Later('An earlier message of this ticket to this conversation waits')
+    // A held result must not block the acknowledgement of the new request or an independent answer.
+    const heldVersion = !version && freshness && freshness !== 'current' ? report?.version : undefined
+    if (store.receipts.behind(id, FAILURES_BEFORE_ERROR, heldVersion)) throw new Later('An earlier message of this ticket to this conversation waits')
     if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
     if (receipt.artifact) {

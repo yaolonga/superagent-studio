@@ -2,13 +2,14 @@
  * Startup reconciliation for hosted ticket runs: syncs observed input reads, reconciles
  * recovered active or orphaned attempts, and resumes or settles interrupted assignments.
  */
-import { latestAssignment, latestReport, liveTicket, runningAssignment, type Assignment, type EngineForExecutor, type Ticket } from '../../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type Assignment, type EngineForExecutor, type Ticket } from '../../../core/index.ts'
 import type { Deployment } from '../../../deployment.ts'
 import type { Effects } from '../../../app/effects.ts'
 import type { Store } from '../../../app/store.ts'
 import { attemptReference, sameAttemptRef, type ExecutionAttempt, type ExecutionGateway, type RecoveryObservation } from '../../contracts/hosted.ts'
 import { executionMatchesDeployment } from '../repository-origin.ts'
-import { settleHostedOutcome, syncObservedInputsRead, type HostedWatcherDeps } from './watcher.ts'
+import { syncObservedInputsRead, type HostedWatcherDeps } from './watcher.ts'
+import { currentHostedReport, failHostedAssignment, hostedHandedOff, settleHostedOutcome } from './outcome.ts'
 
 export interface HostedRecoveryContext {
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report' | 'assignmentInterrupted'>
@@ -47,6 +48,7 @@ export async function resumeHostedTickets(ctx: HostedRecoveryContext): Promise<v
       continue
     }
     const currentAttemptId = ctx.store.execution.getRunByAssignment(assignment.id)?.currentAttemptId
+    if (currentAttemptId && ctx.effects.pending?.('hosted-stop-check', currentAttemptId)) continue
     if (currentAttemptId && ctx.effects.pending?.('hosted-cancel', currentAttemptId)) {
       ctx.cancellingTickets.add(currentTicket.id)
       continue
@@ -87,8 +89,9 @@ async function reconcilePendingAssignment(ctx: HostedRecoveryContext, currentTic
   // An older Assignment can block this workspace, but can never run the new Assignment.
   const activeAttempt = pendingRun.currentAttemptId ? ctx.store.execution.getAttempt(pendingRun.currentAttemptId) : undefined
   if (activeAttempt) {
+    if (ctx.effects.pending?.('hosted-stop-check', activeAttempt.attemptId)) return
     if (activeAttempt.scope.assignmentId !== latest.id || activeAttempt.runId !== pendingRun.runId) {
-      ctx.engine.report(currentTicket.id, { state: 'failed', summary: 'Attempt does not belong to this Assignment' })
+      failHostedAssignment(ctx, currentTicket.id, latest.id, 'Attempt does not belong to this Assignment')
       return
     }
     if (ctx.effects.pending?.('hosted-cancel', activeAttempt.attemptId)) {
@@ -106,11 +109,11 @@ async function reconcilePendingAssignment(ctx: HostedRecoveryContext, currentTic
       const rec = await ctx.gateway.reconcile(attemptReference(activeAttempt))
       if (!stillPending()) return
       if (!matchesRecovery(activeAttempt, rec)) {
-        ctx.engine.report(currentTicket.id, { state: 'failed', summary: 'Recovery response does not match the original Attempt' })
+        failHostedAssignment(ctx, currentTicket.id, latest.id, 'Recovery response does not match the original Attempt')
         return
       }
       if (recordVerifiedStop(ctx, activeAttempt, rec) || activeAttempt.cancelled) {
-        ctx.engine.report(currentTicket.id, { state: 'failed', summary: stoppedMessage })
+        failHostedAssignment(ctx, currentTicket.id, latest.id, stoppedMessage)
         return
       }
       const startCommand = ctx.store.execution.getCommandRecord(`start:${activeAttempt.attemptId}`)
@@ -127,7 +130,7 @@ async function reconcilePendingAssignment(ctx: HostedRecoveryContext, currentTic
       }
       if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
         ctx.store.execution.updateAttemptObservation(activeAttempt.attemptId, { ...activeAttempt.observation, ownedWork: 'unknown' })
-        ctx.engine.report(currentTicket.id, { state: 'failed', summary: orphanedMessage })
+        failHostedAssignment(ctx, currentTicket.id, latest.id, orphanedMessage)
         return
       }
       // The command may have completed before assignmentStarted was committed. Its durable
@@ -137,7 +140,7 @@ async function reconcilePendingAssignment(ctx: HostedRecoveryContext, currentTic
         ctx.syncRecoveredActiveAttempt(currentTicket.id, latest.id, activeAttempt)
         return
       }
-      ctx.engine.report(currentTicket.id, { state: 'failed', summary: rec.observation.exit?.error?.message ?? stoppedMessage })
+      failHostedAssignment(ctx, currentTicket.id, latest.id, rec.observation.exit?.error?.message ?? stoppedMessage)
     } catch (error) {
       if (!stillPending()) return
       if (activeAttempt.nodeIncarnation !== 'remote') throw error
@@ -187,11 +190,11 @@ async function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTic
     const rec = await ctx.gateway.reconcile(attemptReference(attempt))
     if (!current()) return
     if (!matchesRecovery(attempt, rec)) {
-      ctx.engine.report(currentTicket.id, { state: 'failed', summary: 'Recovery response does not match the original Attempt' })
+      failHostedAssignment(ctx, currentTicket.id, assignment.id, 'Recovery response does not match the original Attempt')
       return
     }
     if (recordVerifiedStop(ctx, attempt, rec)) {
-      if (assignment.report?.state !== 'failed') settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'failed', summary: stoppedMessage })
+      if (currentHostedReport(assignment)?.state !== 'failed') settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'failed', summary: stoppedMessage })
       return
     }
     if (rec.disposition === 'unknown' && attempt.nodeIncarnation === 'remote') {
@@ -213,7 +216,7 @@ async function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTic
     if (rec.disposition === 'orphaned' || rec.observation.ownedWork === 'unknown') {
       if (rec.observation.state === 'terminal' && rec.observation.ownedWork === 'unknown') {
         ctx.store.execution.updateAttemptObservation(attempt.attemptId, rec.observation)
-        if (assignment.report?.state !== 'failed') {
+        if (currentHostedReport(assignment)?.state !== 'failed') {
           settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'failed', summary: rec.observation.exit?.error?.message ?? orphanedMessage })
         }
       } else if (attempt.observation.state !== 'terminal') {
@@ -226,8 +229,8 @@ async function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTic
           reason: 'Hosted worker process was orphaned across host restart',
           commandId: `cancel:${attempt.attemptId}`,
         })
-      } else if (assignment.report?.state !== 'failed') {
-        ctx.engine.report(currentTicket.id, { state: 'failed', summary: orphanedMessage })
+      } else if (currentHostedReport(assignment)?.state !== 'failed') {
+        failHostedAssignment(ctx, currentTicket.id, assignment.id, orphanedMessage)
       }
       return
     }
@@ -239,7 +242,7 @@ async function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTic
     if (rec.disposition === 'native-resumable' || rec.disposition === 'needs-context-rebuild') {
       const origin = ctx.store.triggers.get(currentTicket.origin.triggerId)
       if (!executionMatchesDeployment(currentTicket, origin, ctx.deployment)) {
-        ctx.engine.report(currentTicket.id, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
+        failHostedAssignment(ctx, currentTicket.id, assignment.id, 'Ticket repository is unknown or differs from this Profile')
         return
       }
       if (attempt.nodeIncarnation === 'remote' && rec.observation.lastEventSeq > attempt.observation.lastEventSeq) {
@@ -283,16 +286,17 @@ function settleTerminalAttempt(
   const latestTicket = ctx.store.tickets.get(currentTicket.id)
   const latestAsg = latestTicket && latestAssignment(latestTicket)
   if (!latestTicket || !liveTicket(latestTicket) || latestAsg?.id !== assignment.id || latestAsg.state === 'ended') return
-  const report = latestAsg.report
-  const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
-  if (handedOff) {
+  const events = ctx.store.execution.readAllEvents(attempt).reverse()
+  const lastTurnEvent = events.find(e => e.payload.kind === 'turn.started' || e.payload.kind === 'user.input' || e.payload.kind === 'turn.ended')
+  const turnId = ctx.store.execution.latestDispatchedTurn(attempt)?.id
+    ?? (lastTurnEvent && 'turnId' in lastTurnEvent.payload && (!latestAsg.deliveredAt || lastTurnEvent.occurredAt >= latestAsg.deliveredAt)
+      ? lastTurnEvent.payload.turnId : undefined)
+  const completion = events.find(e => e.payload.kind === 'turn.ended' && e.payload.turnId === turnId)?.payload
+  const lastTurnEnded = completion?.kind === 'turn.ended' ? completion : undefined
+  if (hostedHandedOff(latestAsg, turnId)) {
     ctx.engine.turnEnded(currentTicket.id, assignment.id)
     return
   }
-  const events = ctx.store.execution.readAllEvents(attempt)
-  const lastTurnEnded = [...events].reverse().find(e => e.payload.kind === 'turn.ended')?.payload as
-    | { kind: 'turn.ended'; turnId: string; status: 'completed' | 'failed' | 'interrupted'; error?: { message?: string } }
-    | undefined
   if (lastTurnEnded?.status === 'failed' || rec.observation.exit?.kind === 'failure') {
     const summary = (lastTurnEnded?.status === 'failed' ? lastTurnEnded.error?.message : undefined)
       || rec.observation.exit?.error?.message
@@ -301,18 +305,18 @@ function settleTerminalAttempt(
     return
   }
   if (lastTurnEnded?.status === 'completed') {
-    const candidate = [...events].reverse().find(e => e.payload.kind === 'result.candidate' && e.payload.turnId === lastTurnEnded.turnId)
+    const candidate = events.find(e => e.payload.kind === 'result.candidate' && e.payload.turnId === lastTurnEnded.turnId)
     const candidateText = candidate?.payload.kind === 'result.candidate'
       ? candidate.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
       : ''
-    const summary = candidateText || latestReport(latestTicket)?.summary || 'Hosted execution ended without a status report.'
+    const summary = candidateText || currentHostedReport(latestAsg, lastTurnEnded.turnId)?.summary || 'Hosted execution ended without a status report.'
     settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'waiting', summary }, Boolean(candidateText))
     return
   }
   if (rec.observation.exit?.kind === 'cancelled') {
     const origin = ctx.store.triggers.get(currentTicket.origin.triggerId)
     if (!executionMatchesDeployment(currentTicket, origin, ctx.deployment)) {
-      ctx.engine.report(currentTicket.id, { state: 'failed', summary: 'Ticket repository is unknown or differs from this Profile' })
+      failHostedAssignment(ctx, currentTicket.id, assignment.id, 'Ticket repository is unknown or differs from this Profile')
       return
     }
     ctx.engine.assignmentInterrupted(currentTicket.id, assignment.id)

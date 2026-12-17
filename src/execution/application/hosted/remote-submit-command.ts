@@ -1,10 +1,44 @@
 /** Durable controller outbox for follow-up turns on an already open remote session. */
 import type { Store } from '../../../app/store.ts'
-import { matchesCommandReceipt, sameAttemptRef, type ExecutionCommand, type ExecutionError, type ExecutionGateway } from '../../contracts/hosted.ts'
+import { KV } from '../../../kv.ts'
+import { matchesCommandReceipt, sameAttemptRef, type AttemptRef, type ExecutionCommand, type ExecutionError, type ExecutionGateway } from '../../contracts/hosted.ts'
 import { canonicalDigest } from '../../providers/shared/canonical-digest.ts'
 import { structuredExecutionError } from '../transient-error.ts'
 
 export type SubmitCommand = Extract<ExecutionCommand, { kind: 'submit' }>
+
+/** Persist remote-unavailable waiting separately from Ticket delivery failures; inputs remain queued. */
+export function markRemoteDeliveryWait(
+  store: Pick<Store, 'get' | 'set'>,
+  ref: AttemptRef,
+  reason: string,
+  at = new Date().toISOString(),
+): void {
+  const { ticketId, assignmentId, nodeId } = ref.scope
+  if (!nodeId || nodeId === 'self') return
+  const key = KV.hosted.deliveryWait(assignmentId)
+  const previous = store.get(key)
+  store.set(key, {
+    ticketId,
+    assignmentId,
+    attemptId: ref.attemptId,
+    nodeId,
+    since: previous?.attemptId === ref.attemptId ? previous.since : at,
+    at,
+    reason: reason.slice(0, 300),
+  })
+}
+
+/** Clear only a matching attempt, so an old reconnect cannot erase a newer outage marker. */
+export function clearRemoteDeliveryWait(
+  store: Pick<Store, 'get' | 'delete'>,
+  assignmentId: string,
+  attemptId?: string,
+): void {
+  const key = KV.hosted.deliveryWait(assignmentId)
+  const current = store.get(key)
+  if (current && (!attemptId || current.attemptId === attemptId)) store.delete(key)
+}
 
 /** Freeze the last settled cursor before sending anything. No observer advances it until acknowledgement. */
 export function stageRemoteSubmit(

@@ -1,11 +1,52 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { isIP } from 'node:net'
 import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { RemoteAgentHostConfig } from '../cli.ts'
+import { remoteClientUrlKey } from '../connection-config.ts'
+import { nodeAgentPolicies } from './agent-config-protocol.ts'
 
 export function defaultAgentHostConfigPath(): string { return join(homedir(), '.dsh-agent-host', 'agent-host.config.json') }
 export function resolveConfigPath(path?: string): string { return resolve(path || defaultAgentHostConfigPath()) }
+
+export interface AgentHostUiAddress { host: string; port: number }
+export interface AgentHostFileConfig extends RemoteAgentHostConfig {
+  readonly ui?: Partial<AgentHostUiAddress>
+}
+export const defaultAgentHostUi: AgentHostUiAddress = { host: '127.0.0.1', port: 19831 }
+
+export function agentHostUiUrl({ host, port }: AgentHostUiAddress): string {
+  return `http://${host === '::1' ? '[::1]' : host}:${port}`
+}
+
+export function validateAgentHostUi({ host, port }: AgentHostUiAddress, allowDynamicPort = false): void {
+  const loopback = typeof host === 'string'
+    && (host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.startsWith('127.')))
+  if (!loopback) {
+    throw new Error('AgentHost 管理页地址（ui.host 或 --ui-host）仅允许 localhost 或回环 IP')
+  }
+  if (!Number.isInteger(port) || port < (allowDynamicPort ? 0 : 1) || port > 65535) {
+    throw new Error('AgentHost 管理页端口（ui.port 或 --ui-port）必须为 1 到 65535 的整数')
+  }
+}
+
+function resolveAgentHostUi(setting: unknown, overrides: Partial<AgentHostUiAddress> = {},
+  fallback = defaultAgentHostUi): AgentHostUiAddress {
+  if (setting !== undefined && (!setting || typeof setting !== 'object' || Array.isArray(setting))) {
+    throw new Error('AgentHost 管理页配置 ui 必须是 JSON 对象')
+  }
+  const { host = defaultAgentHostUi.host, port = defaultAgentHostUi.port } =
+    (setting as Partial<AgentHostUiAddress> | undefined) ?? fallback
+  const ui = { host, port, ...overrides }
+  validateAgentHostUi(ui)
+  return ui
+}
+
+export function readAgentHostUi(configPath: string, overrides: Partial<AgentHostUiAddress> = {},
+  fallback?: AgentHostUiAddress): AgentHostUiAddress {
+  return resolveAgentHostUi(readConfigFile(configPath).ui, overrides, fallback)
+}
 
 export function expandAgentHostPath(value: string): string {
   const expanded = value === '~' ? homedir() : value.startsWith('~/') || value.startsWith('~\\')
@@ -13,43 +54,97 @@ export function expandAgentHostPath(value: string): string {
   return resolve(expanded)
 }
 
-export function readAgentHostConfig(path?: string): RemoteAgentHostConfig {
-  const configPath = resolveConfigPath(path)
-  if (!existsSync(configPath)) return { nodeId: stableAgentHostNodeId(dirname(configPath)), stateDir: dirname(configPath), servers: [] }
-  const config = JSON.parse(readFileSync(configPath, 'utf8')) as Partial<RemoteAgentHostConfig>
-  const stateDir = expandAgentHostPath(config.stateDir?.trim() || dirname(configPath))
-  return { ...config, nodeId: config.nodeId?.trim() || stableAgentHostNodeId(stateDir), stateDir, servers: config.servers ?? [] }
+function configuredNodeId(value: string | undefined, stateDir: string): string {
+  // Omission or an empty form field requests a generated ID. Never silently rewrite an explicit ID.
+  return value === undefined || value === '' ? stableAgentHostNodeId(stateDir) : value
 }
 
-export function writeAgentHostConfig(input: unknown, path?: string): RemoteAgentHostConfig {
-  const value = input as Partial<RemoteAgentHostConfig>
-  if (!value || typeof value !== 'object') throw new Error('配置必须是 JSON 对象')
+function readConfigFile(configPath: string): Partial<AgentHostFileConfig> {
+  if (!existsSync(configPath)) return {}
+  const text = readFileSync(configPath, 'utf8')
+  let config: Partial<AgentHostFileConfig>
+  try { config = JSON.parse(text) } catch { throw new Error('配置文件不是有效的 JSON，请检查文件格式。') }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('配置文件必须包含一个 JSON 对象。')
+  return config
+}
+
+/** Reading CLI inventory must not create a node identity, directories or a live service. */
+function readSettings(path?: string) {
+  const configPath = resolveConfigPath(path)
+  const config = readConfigFile(configPath)
+  const stateDir = expandAgentHostPath(config.stateDir?.trim() || dirname(configPath))
+  return { config, stateDir }
+}
+
+export function readAgentHostStateDir(path?: string): string { return readSettings(path).stateDir }
+
+export function readAgentHostConfig(path?: string): AgentHostFileConfig {
+  const { config, stateDir } = readSettings(path)
+  return { ...config, nodeId: configuredNodeId(config.nodeId, stateDir), stateDir, servers: config.servers ?? [] }
+}
+
+/** Start and rebind use the same subset. The UI reads the unfiltered config to preserve disabled entries. */
+export function activeAgentHostConfig(value: RemoteAgentHostConfig, options: { allowDynamicPort?: boolean } = {}): RemoteAgentHostConfig {
+  if (typeof value.nodeId !== 'string' || !value.nodeId || value.nodeId !== value.nodeId.trim() || value.nodeId === 'self') {
+    throw new Error('节点 ID 不能为空、不能带首尾空白，也不能使用保留名 self')
+  }
+  for (const enabled of [value.serversEnabled, value.listen?.enabled, value.hub?.enabled, value.hub?.agentModelTestEnabled]) {
+    if (enabled !== undefined && typeof enabled !== 'boolean') throw new Error('连接开关必须为布尔值')
+  }
+  if (value.hub?.agentConfigAccess !== undefined && !['read', 'manage'].includes(value.hub.agentConfigAccess)) {
+    throw new Error('Hub 智能体配置权限必须为 read 或 manage')
+  }
+  if (value.providerPolicies !== undefined && !nodeAgentPolicies.safeParse(value.providerPolicies).success) {
+    throw new Error('智能体权限上限必须按 providerPolicies 中的智能体和字段填写允许值列表')
+  }
+  if (!Array.isArray(value.servers)) throw new Error('servers 必须是数组')
+  const servers = value.serversEnabled === false ? [] : value.servers
+  const listen = value.listen?.enabled === false ? undefined : value.listen
+  const hub = value.hub?.enabled === false ? undefined : value.hub
+  if (value.serversEnabled && !servers.length) throw new Error('启用客户端后请至少添加一个 SuperAgent 地址')
+  const addresses = new Set<string>()
+  for (const server of servers) {
+    if (typeof server?.url !== 'string' || !server.url.trim()) throw new Error('每个 server 都必须填写 WebSocket 地址')
+    const endpoint = remoteClientUrlKey(server.url)
+    if (!endpoint) throw new Error('server 地址必须使用 ws:// 或 wss://，不能包含用户名、密码、空白或片段')
+    if (addresses.has(endpoint)) throw new Error('不能重复连接同一 SuperAgent 地址')
+    addresses.add(endpoint)
+  }
+  if (hub) {
+    if (!hub.endpointUrl?.trim() || !hub.token?.trim()) throw new Error('Hub 地址和 Token 必须同时填写')
+    if (!remoteClientUrlKey(hub.endpointUrl)) throw new Error('Hub 地址必须是有效的 ws:// 或 wss:// URL')
+  }
+  if (listen && (!listen.host?.trim() || !Number.isInteger(listen.port)
+    || listen.port < (options.allowDynamicPort ? 0 : 1) || listen.port > 65535 || !listen.token?.trim())) {
+    throw new Error('服务端需要监听地址、有效端口和 Token')
+  }
+  return { ...value, servers, listen, hub }
+}
+
+export function readAgentHostStartupConfig(path?: string): RemoteAgentHostConfig {
+  const configPath = resolveConfigPath(path)
+  if (existsSync(configPath)) {
+    const { ui: _ui, ...settings } = readAgentHostConfig(configPath)
+    const config = activeAgentHostConfig(settings)
+    if (config.servers.length || config.hub || config.listen) return config
+  }
+  throw new Error('请先启用至少一种连接，并在 AgentHost 管理页保存配置。')
+}
+
+export function writeAgentHostConfig(input: unknown, path?: string): AgentHostFileConfig {
+  const value = input as Partial<AgentHostFileConfig>
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('配置必须是 JSON 对象')
+  resolveAgentHostUi(value.ui)
   const configPath = resolveConfigPath(path)
   const stateDir = expandAgentHostPath(value.stateDir?.trim() || dirname(configPath))
-  const nodeId = value.nodeId?.trim() || stableAgentHostNodeId(stateDir)
-  if (!Array.isArray(value.servers)) throw new Error('servers 必须是数组')
-  for (const server of value.servers) {
-    if (!server || !server.url?.trim()) throw new Error('每个 server 都必须填写 WebSocket 地址')
-    let endpoint: URL
-    try { endpoint = new URL(server.url) } catch { throw new Error('server 地址必须是有效的 ws:// 或 wss:// URL') }
-    if (endpoint.protocol !== 'ws:' && endpoint.protocol !== 'wss:') throw new Error('server 地址必须使用 ws:// 或 wss://')
-  }
-  if (value.hub) {
-    if (!value.hub.endpointUrl?.trim() || !value.hub.token?.trim()) throw new Error('Hub 地址和 Token 必须同时填写')
-    let endpoint: URL
-    try { endpoint = new URL(value.hub.endpointUrl) } catch { throw new Error('Hub 地址必须是有效的 ws:// 或 wss:// URL') }
-    if (endpoint.protocol !== 'ws:' && endpoint.protocol !== 'wss:') throw new Error('Hub 地址必须使用 ws:// 或 wss://')
-  }
-  if (value.listen && (!value.listen.host?.trim() || !Number.isInteger(value.listen.port)
-    || value.listen.port < 1 || value.listen.port > 65535 || !value.listen.token?.trim())) {
-    throw new Error('直连监听模式需要有效 Host、Port 和 Token')
-  }
-  const config: RemoteAgentHostConfig = {
+  const nodeId = configuredNodeId(value.nodeId, stateDir)
+  const config: AgentHostFileConfig = {
     ...value,
     nodeId,
     stateDir,
-    servers: value.servers,
+    servers: value.servers ?? [],
   }
+  activeAgentHostConfig(config)
   mkdirSync(dirname(configPath), { recursive: true })
   writeFileSync(configPath, `${JSON.stringify(config, null, 2)}\n`, { mode: 0o600 })
   return config

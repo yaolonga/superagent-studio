@@ -23,6 +23,7 @@ import { Effects } from '../src/app/effects.ts'
 import { Store } from '../src/app/store.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { AttemptRef, ExecutionCommand, StartSpec, ToolBinding } from '../src/execution/contracts/hosted.ts'
 
@@ -670,7 +671,7 @@ it('does not mark inputs consumed on failed Claude turn and enforces maxTurnMs h
   store.close()
 })
 
-it('DefaultTargetResolver resolves claude-code driver and pins claude options separately from codex', () => {
+it('DefaultTargetResolver resolves the Claude Code route and pins Claude options separately from Codex', () => {
   const registry = new DefaultAgentRegistry()
   registry.register(new ClaudeAdapter({
     stateDir: dir,
@@ -681,7 +682,7 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
   const resolver = new DefaultTargetResolver({ registry })
   const settings = SettingsSchema.parse({
     executor: {
-      driver: 'claude-code',
+      routing: hostedRouting('claude-code'),
       claude: { model: 'opus', effort: 'max', permissionMode: 'acceptEdits' },
     },
   })
@@ -715,7 +716,7 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
     environmentForTicket: () => ({}),
   }))
   const disallowSubagents = SettingsSchema.parse({
-    executor: { driver: 'claude-code', allowInternalSubagents: false },
+    executor: { routing: hostedRouting('claude-code'), allowInternalSubagents: false },
   })
   const claudeStrict = resolver.resolve({
     settings: disallowSubagents,
@@ -728,7 +729,7 @@ it('DefaultTargetResolver resolves claude-code driver and pins claude options se
   if (claudeStrict.ok) expect(claudeStrict.plan.requirements.allowInternalSubagents).toBe(false)
 
   const codexStrict = resolver.resolve({
-    settings: SettingsSchema.parse({ executor: { driver: 'codex', allowInternalSubagents: false } }),
+    settings: SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), allowInternalSubagents: false } }),
     ticket: makeTicket('t-sub-codex'),
     promptRevision: 'p1',
     promptDigest: 'pd1',
@@ -868,7 +869,7 @@ process.exit(1)
 
   store.saveSettings(SettingsSchema.parse({
     executor: {
-      driver: 'claude-code',
+      routing: hostedRouting('claude-code'),
       claude: { model: 'group/xingchi-gpt', permissionMode: 'bypassPermissions' },
     },
   }))

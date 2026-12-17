@@ -60,7 +60,7 @@ export class AttentionAnswers extends EnginePart {
     setAttentions(ticket, questions.filter(item => item.id !== attention.id))
     this.options.outbox.withdraw(key('attention-reply', attention.id))
     this.tickets.addInput(ticket, { id: key('input', ticket.id, 'trigger', trigger.id), kind: 'trigger',
-      triggerId: trigger.id, human: true, at: inputAt })
+      triggerId: trigger.id, human: true, at: inputAt, disposition: 'accepted', dispositionAt: now })
     return { status: 'accepted', question: attention.question, option: { ...option } }
   }
 }

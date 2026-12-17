@@ -130,9 +130,9 @@ export function Input({ icon, suffix, className, ...rest }: { icon?: ReactNode; 
 }
 
 export function Switch({ checked, onChange, label,
-  className }: { checked: boolean; onChange: (next: boolean) => void; label: string; className?: string }) {
+  className, disabled }: { checked: boolean; onChange: (next: boolean) => void; label: string; className?: string; disabled?: boolean }) {
   return <button type="button" role="switch" aria-checked={checked} aria-label={label} className={cx('dt-switch', className)}
-    onClick={() => onChange(!checked)}>
+    disabled={disabled} onClick={() => onChange(!checked)}>
     <span className="dt-switch-thumb" />
   </button>
 }

@@ -31,11 +31,19 @@
 
 | 拓扑 | SuperAgent 的 `executor.remoteServer` | AgentHost 配置 | 网络方向 |
 | --- | --- | --- | --- |
-| SuperAgent 监听 | `serverEnabled: true`，设置 `host`、`port`、`tokens` 或 `nodeCredentials` | `servers[]` 中设置 `url`、`token` | AgentHost → SuperAgent `/ws/nodes` |
-| AgentHost 监听 | `clientEnabled: true`，设置 `endpointUrl`、`clientToken` | `listen` 中设置 `host`、`port`、`token` | SuperAgent → AgentHost `/ws/nodes` |
-| Manager Hub | `hub.enabled: true`，设置 `hub.endpointUrl` 和 SuperAgent 令牌 | `hub.endpointUrl` 和执行器令牌 | 两端分别主动连接 Manager |
+| SuperAgent 监听 | `serverEnabled: true`，设置 `host`、`port`、`tokens` 或 `nodeCredentials` | `serversEnabled: true`，`servers[]` 中设置 `url`、`token` | AgentHost → 多个 SuperAgent `/ws/nodes` |
+| AgentHost 监听 | `clientEnabled: true`，`clients[]` 中分别设置 `url`、`token`、`enabled` | `listen.enabled: true`，`listen` 中设置 `host`、`port`、`token` | SuperAgent → 多个 AgentHost `/ws/nodes` |
+| Manager Hub | `hub.enabled: true`，设置 `hub.endpointUrl` 和 SuperAgent 令牌 | `hub.enabled: true`，`hub.endpointUrl` 和执行器令牌 | 两端分别主动连接 Manager |
 
 三种接入开关可并存，业务握手始终由 AgentHost 发起。使用新配置时显式给出 `serverEnabled` 和 `clientEnabled`。如果两个字段均省略，插件按旧的 `enabled`、`mode` 和 `hub.enabled` 决定一种接入方式，旧配置启用 Hub 还需要 `enabled: true`。同一节点已有可用直连时，插件跳过该节点的 Hub 附着。多 Profile 共享一个 AgentHost 建议通过 Hub 实现。直连的每个配置端点只绑定一个归属。
+
+**插件多直连。** `clients` 缺省时读取旧的 `endpointUrl` 和 `clientToken`。显式 `clients: []` 会停止全部主动直连。每个元素的 `enabled` 缺省为 `true`，只使用本项的 Token。地址按 WebSocket URL 规范化，主机名大小写和默认端口不区分，拒绝重复地址、内嵌用户名密码和 `#` 片段。调整顺序保留连接，更新 Token 只重连该项。各项断线后独立等待 1、2、5、10、30 秒重连，之后每 30 秒一次，稳定在线 45 秒后重置等待时间。
+
+**配置读写。** 面板的 `GET settings` 使用 `blocks.executor.directTokenIndices` 标记已保存直连 Token 的行，省略实际的直连 Token。通过 `PUT settings/executor` 保存时，省略 `token` 表示复用相同规范化地址的凭据，显式传入空串表示清除。更换地址不继承旧地址的凭据。模型读取执行设置时不返回 `remoteServer`，该项由管理面板维护。
+
+**状态和身份。** `GET execution/direct-clients` 只返回已启用且正在维护的连接。`index` 从 0 开始，指向已保存的完整列表，停用的行仍占序号。每条记录还包含 `state` 和已知时的 `nodeId`，不含地址或 Token。`connecting` 表示正在建立 WebSocket，`handshaking` 表示已连接、正在确认身份。支持 `directBindingVersion: 1` 的节点在持久化归属并发出 `node.bound` 后才进入 `online`。`retrying` 表示等待重连，`conflict` 表示节点 ID 或地址与另一条绑定冲突，冲突连接按退避策略重试。每台执行机的 `nodeId` 应唯一，禁止使用 `self` 和首尾空白。执行路由始终按 `nodeId` 选择，列表顺序不参与工单调度。
+
+**同名处理。** `node.hello` 通过后，等待确认的连接暂时占用该节点 ID，未确认就断开会释放占用。主动直连首次确认后，插件将节点 ID 和规范化地址的摘要保存在 Profile 的 KV 中。绑定期间，其他地址不能接管该 ID，原地址也不能改报另一个 ID。断线、更换 Token 或 Profile 重启都保留绑定。Hub 目录将同名节点标为 `direct`，跳过自动附着。停用或移除该地址会释放插件端绑定。AgentHost 侧的执行归属仍按下文的迁移流程处理。
 
 Manager 的「服务器」保存监听地址和端口后，使用页面的「复制启动命令」重启整个 Manager。地址和端口分别按命令行 `--host` / `--port`、环境变量 `HOST` / `PORT`、`config/server.json`、默认 `127.0.0.1:3090` 的顺序生效。端口范围 `1024–65535`。`0.0.0.0` 和 `::` 用于监听，客户端从 Manager 提供的网卡地址中选可达的 IP。`0.0.0.0` 只列 IPv4。跨主机时注意本机和 WSL 的回环地址可能指向不同环境。
 
@@ -176,7 +184,8 @@ Manager 为每条 `/controller` 连接分配独立 `channelId`，通过注册连
       }
     }
   ],
-  "activeAttempts": []
+  "activeAttempts": [],
+  "runningCount": 2
 }
 ```
 
@@ -223,6 +232,8 @@ RPC 超时只说明调用端未按时收到响应。断连、心跳超时、`acc
 | Hub 注册 | AgentHost 等待 `hub.register` 回复 10 秒。注册后每 15 秒发 `hub.ping`，等待 10 秒 | 关闭注册和该节点的所有数据通道，按 1、2、5、10、30 秒退避重新注册 |
 | Hub 附着 | 插件等待握手 25 秒，Manager 最多保留待配对通道 30 秒 | 关闭对应通道，插件在后续发现周期按退避时间重试，其他通道继续使用 |
 | 执行业务连接 | AgentHost 按 `heartbeatIntervalMs` 默认每 15 秒发送 `heartbeat`。控制面默认按 45 秒阈值周期扫描 | 清理失联连接并标记 `offline`。直连由主动拨号端重连，Hub 通道由插件重新发现并附着 |
+
+业务握手 `node.hello` 和后续 `heartbeat` 可携带 `runningCount`。它统计该 AgentHost 进程为所有控制面执行中的轮次，不计等待下一轮输入的空闲会话。直连和 Hub 数据通道都只传汇总数，不附带其他控制面的工单或会话标识。控制面仅采信当前连接提供的非负安全整数。旧版节点未提供、值无效或连接断开时，节点总负载为未知。负载快照用于新工单路由参考，不能用来判断工作区是否可回收。
 
 `node.lifecycle` 通过 Hub 注册连接发给在线节点。Manager 等待接受回执 10 秒。`start` 只能确认在线节点在运行。`restart` 需核实新进程标识和各 Profile 的通道重新上线。`stop` 后需在执行机本地启动。生命周期指令影响整个节点上的所有 Profile。
 

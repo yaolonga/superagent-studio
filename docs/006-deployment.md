@@ -132,6 +132,8 @@ Open the URL printed in the log, then choose **Superagent** in the sidebar.
 
 ### Hourly check
 
+If Manager already supervises this profile, skip the hourly restart schedule. Use one automatic restart owner per profile. Manager checks both the process and the plugin's last successful pass. The plugin checks tickets and delivery separately. See `docs/integrations/watchdog.md` for troubleshooting.
+
 Create the hourly check in the DeepSeek Harness profile you normally use, not in `superagent`. It must keep running when the agent service is down. Ask an agent in that profile to create an hourly schedule using this prompt, with the checkout path filled in:
 
 ```text
@@ -177,6 +179,8 @@ Agents may rely on these routes and fields. The other routes in `src/app/api.ts`
 | `POST policy-sync/<source id>` | Syncs that Source's allowed list now: `policy`, the Source's part as saved |
 | `GET prompts`, `PUT prompts` with `{"config", "baseRevision"}` | Reads the prompt configuration: `current`, with its `revision` and `config`, `defaults`, `sections`, the team sections in the order Sessions read them, `skillName`, the pattern of a team skill's name, `builtin`, the names a team skill cannot take, and `skillPrefix`, which Sessions load a skill's name under. Or saves it: the new `revision` |
 | `POST tickets/<id>/retry`, `POST tickets/<id>/stop` | Retries or stops a Ticket, as the panel does |
+
+`GET state` also reports `lastPassAt` and a read-only `watchdog` summary. `lastPassAt` and `watchdog.lastPatrolAt` are the last successful orchestration pass and ticket patrol in the current process. Each stays `null` until its first success. `watchdog.intervalMinutes` is 0 when patrols are disabled. `watchdog.activeIncidents` counts findings from the last patrol. `watchdog.pendingEffects` and `watchdog.oldestPendingAt` describe the live durable queue, including scheduled retries. Queued work alone does not establish a service failure.
 
 Health entries are grouped by responsibility:
 

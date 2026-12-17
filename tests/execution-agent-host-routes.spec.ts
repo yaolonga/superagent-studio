@@ -15,7 +15,7 @@ const other = { ...owner, profileId: 'profile-b' }
 const client = '33333333-0000-4111-aaaa-333333333333'
 const otherClient = '55555555-0000-4111-aaaa-555555555555'
 const hub = 'ws://manager.test:3000/ws/execution-hub/node'
-const server = 'ws://user:private@cp.test/ws/nodes?auth=confidential'
+const server = 'ws://cp.test/ws/nodes?auth=confidential'
 const cleanups: Array<() => void> = []
 afterEach(() => {
   vi.restoreAllMocks()
@@ -40,10 +40,33 @@ function fixture() {
   }
   const ref: AttemptRef = { runId: 'run', attemptId: 'attempt', attemptNumber: 1, fence: 1,
     scope: { ...owner, nodeId: config.nodeId, ticketId: 'ticket', assignmentId: 'asg' } }
-  return { config, ledger, pins, cli, ref }
+  return { config, path, ledger, pins, cli, ref }
 }
 
 describe('AgentHost 路由迁移', () => {
+  it('IPv6 监听地址支持查看和迁移，保留已有绑定标识', async () => {
+    const { cli, config, path, pins } = fixture()
+    writeAgentHostConfig({ ...config, listen: { ...config.listen, host: '::' } }, path)
+    const [first] = await cli('routes')
+    const listen = await cli('rebind', '--from', first.routeId, '--to', 'listen')
+    expect(listen.address).toBe('direct://[::]:19840')
+    expect((await cli('routes'))[0]).toEqual(listen)
+    expect(pins.matches('direct://:::19840', owner)).toBe(true)
+  })
+
+  it('禁止绑定到已停用的监听、主动连接和 Hub，原有的历史绑定可正常查看', async () => {
+    const { cli, config, path, pins } = fixture()
+    const [first] = await cli('routes')
+    writeAgentHostConfig({ ...config, serversEnabled: false, listen: { ...config.listen, enabled: false },
+      hub: { ...config.hub, enabled: false }, servers: [{ url: 'ws://other.test/ws/nodes' }] }, path)
+    const change = (target: string, ...args: string[]) => cli('rebind', '--from', first.routeId, '--to', target, ...args)
+    await expect(change('listen')).rejects.toThrow(/必须指向当前配置/)
+    await expect(change('server:1')).rejects.toThrow(/必须指向当前配置/)
+    await expect(change('hub', '--client', client)).rejects.toThrow(/请先在该节点配置 Hub/)
+    expect((await cli('routes'))[0]).toEqual(first)
+    expect(pins.matches(server, owner)).toBe(true)
+  })
+
   it('同客户端换地址、端口自动重连，其他客户端和直连不能接管', () => {
     const { pins } = fixture()
     const changed = hub.replace('manager.test:3000', 'manager-2.test:7890')

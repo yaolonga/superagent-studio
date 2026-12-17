@@ -166,7 +166,7 @@ async function pollBranchCi(ctx: SourceContext, round: Round): Promise<void> {
     revision += 1
     const summary = ciSummary(snapshot, branch, `github/commits/${head.sha}/checks`)
     const url = `https://github.com/${ctx.deployment.repository}/commit/${head.sha}`
-    await ctx.receive(branchCiTrigger(branch, head.sha, revision, summary, url, repoOriginOf(ctx.deployment)))
+    await ctx.receive(branchCiTrigger(branch, head.sha, revision, summary, url, repoOriginOf(ctx.deployment), failures))
     ctx.threads.describe(`${SOURCE}:${repoThreadId(`ci:${branch}`, repoOriginOf(ctx.deployment))}`, { label: `CI on ${branch}`, facts: { ci: ciFact(counts) } })
   }
   ctx.state.set(stateKeys(ctx).branchCi, { branch, failures: now, revision })

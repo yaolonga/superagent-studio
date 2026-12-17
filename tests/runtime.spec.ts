@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, expectTypeOf, it, vi } from 'v
 import type { UserMessage } from '@deepseek-ai/dsh-llm'
 import { renderPrompt } from '@deepseek-ai/dsh-system-prompt'
 import { Runtime } from '../src/app/runtime.ts'
+import type { ApiResponse } from '../src/app/api.ts'
 import { jobRegistry } from './fixtures/host.ts'
 import { evalsHealth } from '../src/app/views/overview.ts'
 import { mandateInstructions } from '../src/executor/dsh.ts'
@@ -57,9 +58,10 @@ let restricts: Map<string, unknown[]>
 let mcpTools: string[] = []
 type HttpHandler = (req: unknown, res: unknown) => Promise<void>
 let http: HttpHandler
-async function api(method: string, path: string): Promise<{ status: number; body: unknown }> {
+async function api(method: string, path: string, body?: unknown): Promise<{ status: number; body: unknown }> {
   let status = 0, text = ''
-  const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' } }
+  const req = { method, url: `/orchestrator/api/${path}`, headers: { host: '127.0.0.1:3082', 'x-orchestrator-request': '1' },
+    async *[Symbol.asyncIterator]() { if (body !== undefined) yield Buffer.from(JSON.stringify(body)) } }
   await http(req, { writeHead: (code: number) => { status = code }, end: (data: string) => { text = data } })
   return { status, body: JSON.parse(text) }
 }
@@ -125,6 +127,7 @@ const relays = (sessionId: string) => deliveries.mock.calls.map(([call]) => call
 })
 const MEMBER = 'ou_alice'
 const CHAT = 'oc_team'
+const defaultSelection = { provider: 'host', model: 'default', reasoningEffort: 'low' }
 function feishu(id: string, text: string, overrides: Record<string, unknown> = {}): Trigger {
   return feishuTrigger({ message_id: `om_${id}`, chat_id: CHAT, chat_type: 'group', sender_id: MEMBER, sender_type: 'user', content: text, create_time: String(Date.parse('2026-09-09T00:00:00Z') + Number(id.replace(/\D/g, '') || 0) * 1000), mentions: [{ id: 'ou_bot' }], ...overrides }, 'ou_bot', 'cli_bot')!
 }
@@ -215,6 +218,7 @@ beforeEach(async () => {
   }
   jobs = jobRegistry()
   services = { agents, llm: { resolveCallConfig: vi.fn(async value => value) }, sessionController: controller, sessionPersistence: { flush: vi.fn(async () => {}), open: vi.fn(async () => ({ read: async () => ({ events: [] }), [Symbol.asyncDispose]: async () => {} })) }, workspaceRegistry: { create: async (cwd: string) => ({ id: cwd }) }, permissionPresets: { set: () => {} }, subprocess, webServer: { host: '127.0.0.1', port: 3082, register: (route: { handler: HttpHandler }) => { http = route.handler; return () => {} } }, jobs: jobs.service }
+  services.agentDefaultModel = { currentSelection: () => ({ ...defaultSelection }) }
   for (const [name, service] of Object.entries(services)) ctx.reflect.provide(name, service)
   for (const cli of [AGENT(), OTHER(), BOT()]) writeFileSync(cli, '#!/bin/sh\n', { mode: 0o755 })
   const store = new Store(join(directory, 'orchestrator.sqlite')); seed(store); store.close()
@@ -251,6 +255,169 @@ it('relays an explicit member mention as a candidate and creates the ticket, ack
   expect(await route({ kind: 'accept', trigger_id: trigger.id, title: 'again', worktree_name: worktreeName, acknowledgement: 'x' })).toMatchObject({ ticket: { ticket_id: ticket.id } })
 })
 
+function enableDispatch(onCall?: () => void) {
+  const stream = vi.fn(async function* () {
+    onCall?.()
+    yield { type: 'text-delta', text: '{"targetId":"editor"}' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })
+  Object.assign(services.llm as object, { stream })
+  const settings = runtime.store.settings()
+  runtime.store.saveSettings({ ...settings, executor: { ...settings.executor,
+    routing: { schemaVersion: 1, defaultTargetId: 'editor', rules: [], targets: [
+      { id: 'editor', kind: 'embedded-dsh', strategy: { kind: 'natural-language', instruction: '前端界面' } },
+    ] } } })
+  return stream
+}
+const acceptDispatch = (trigger: Trigger) => route({ kind: 'accept', trigger_id: trigger.id, title: '修改标题',
+  worktree_name: worktreeName, acknowledgement: '收到。' })
+
+it('previews dispatch with the saved evaluator and rules without creating work or changing settings', async () => {
+  const stream = enableDispatch()
+  const settings = runtime.store.settings()
+  settings.executor.routing.rules.push({ id: 'gh', priority: 1, match: { sources: ['github'], mandateStrength: 'explicit' }, targetId: 'editor' })
+  runtime.store.saveSettings(settings)
+  const created = controller.create.mock.calls.length
+  const sample = { request: '模拟前端修改', source: 'github', strength: 'explicit', requireImages: false }
+  const preview = (body: unknown) => api('POST', 'execution/dispatch-preview', body)
+  for (const invalid of [{ request: '' }, { request: 'x'.repeat(6001) }, { targetId: 'injected' }, { strength: 'other' }]) {
+    expect((await preview({ ...sample, ...invalid })).status).toBe(400)
+  }
+  expect(await preview(sample)).toMatchObject({ status: 200, body: { selectedBy: 'rule', ruleId: 'gh', trace: { candidates: [] } } })
+  expect(stream).not.toHaveBeenCalled()
+  const result = await preview({ ...sample, strength: 'inferred', requireImages: true })
+  expect(result).toMatchObject({ status: 200, body: { selectedBy: 'policy', targetId: 'editor', strategyInstruction: '前端界面', trace: {
+    strength: 'inferred', sources: ['github'], requireImages: true, candidates: [{ targetId: 'editor' }],
+    assessor: { source: 'inherited', ...defaultSelection },
+  } } })
+  expect(JSON.stringify(result.body)).not.toContain(sample.request)
+  expect(stream).toHaveBeenCalledTimes(1)
+  expect(runtime.store.settings()).toEqual(settings)
+  expect(runtime.store.tickets.list()).toEqual([])
+  expect(controller.create).toHaveBeenCalledTimes(created)
+  expect(deliveries).not.toHaveBeenCalled()
+  expect(vi.mocked(Commands.prototype.lark).mock.calls.some(([args]) => args[1] === '+messages-reply')).toBe(false)
+})
+
+it.each(['ignore', 'unavailable'] as const)('dispatches a fresh assessment after %s and skips duplicate accepts and worker-owned inputs', async kind => {
+  const stream = enableDispatch()
+  const trigger = feishu('1', '修改标题')
+  await receive(trigger)
+  runtime.engine.decide(trigger.id, { kind, reason: 'later' })
+  runtime.engine.reevaluate(trigger.id)
+  runtime.engine.evaluateDue()
+  await acceptDispatch(trigger)
+  expect(runtime.store.tickets.list()[0]?.executionRoute).toMatchObject({ selectedBy: 'policy', targetId: 'editor' })
+  await acceptDispatch(trigger)
+  const next = feishu('2', '补充要求', { root_id: 'om_1' })
+  await receive(next)
+  await expect(acceptDispatch(next)).rejects.toThrow(/worker decides/)
+  expect(stream).toHaveBeenCalledTimes(1)
+  expect(runtime.store.tickets.list()).toHaveLength(1)
+})
+
+it('keeps a cancelled direct dispatch queued and lets the current assessment accept it later', async () => {
+  const cancel = new AbortController()
+  const stream = enableDispatch(() => cancel.abort(new Error('cancel dispatch')))
+  const trigger = feishu('1', '修改标题')
+  runtime.engine.receive(trigger)
+  const tool = tools.get(runtime.masterId)!.get('orchestrator_route')!
+  const decisions = [{ kind: 'accept', title: '修改标题', worktree_name: worktreeName, acknowledgement: '收到。', trigger_id: trigger.id }]
+  await expect(tool.execute({ decisions }, { signal: cancel.signal })).rejects.toThrow('cancel dispatch')
+  expect(runtime.store.threads.get(threadKey(trigger.threads[0]!))?.pending).toEqual([trigger.id])
+  expect(runtime.store.tickets.list()).toEqual([])
+  runtime.engine.evaluateDue()
+  await acceptDispatch(trigger)
+  expect(stream).toHaveBeenCalledTimes(2)
+  expect(runtime.store.tickets.list()).toHaveLength(1)
+})
+
+it.each(['expired', 'replaced', 'direct'])('rejects a stale dispatch when the assessed batch is %s', async mode => {
+  const trigger = feishu('1', '修改标题')
+  const next = feishu('2', '等一下，暂停', { root_id: 'om_1' })
+  const stream = enableDispatch(() => {
+    if (mode !== 'direct') {
+      const thread = runtime.engine.candidate(trigger.id)!.thread
+      thread.evaluating!.deadline = '2000-01-01T00:00:00.000Z'
+      runtime.store.threads.save(thread)
+    }
+    if (mode === 'expired') return
+    runtime.engine.receive(next)
+    runtime.engine.evaluateDue()
+  })
+  if (mode === 'direct') runtime.engine.receive(trigger)
+  else await receive(trigger)
+  await expect(acceptDispatch(trigger)).rejects.toThrow(/finished|replaced/)
+  expect(stream).toHaveBeenCalledTimes(1)
+  expect(runtime.store.tickets.list()).toHaveLength(0)
+  if (mode !== 'expired') expect(runtime.engine.candidate(trigger.id)?.triggers.map(item => item.id)).toEqual([trigger.id, next.id])
+})
+
+it.each([
+  ['explicit', null], ['inferred', null],
+  ['explicit', { provider: 'fixture', model: 'selector' }], ['inferred', { provider: 'fixture', model: 'selector' }],
+] as const)('freezes the natural-language agent choice on %s acceptance (assessor %j) and keeps follow-ups on the original worker', async (strength, model) => {
+  const stream = vi.fn(async function* (_request: { messages: { content: { text: string }[] }[] }) {
+    yield { type: 'text-delta', text: '{"targetId":' }
+    yield { type: 'text-delta', text: '"copy-editor"}' }
+    yield { type: 'finish', reason: { kind: 'stop' } }
+  })
+  Object.assign(services.llm as object, { stream })
+  const settings = runtime.store.settings()
+  const instruction = '修复界面文案回归'
+  const fallback = { id: 'other', kind: 'hosted-agent', providerId: 'codex', nodeId: 'offline-node', strategy: { kind: 'fixed' } } as const
+  runtime.store.saveSettings({ ...settings, eval: { ...settings.eval, model },
+    executor: { ...settings.executor, model: { provider: 'fixture', model: 'worker-model' },
+      routing: { schemaVersion: 1, defaultTargetId: fallback.id, rules: [], targets: [fallback,
+        { id: 'copy-editor', kind: 'embedded-dsh', strategy: { kind: 'natural-language', instruction } }] } } })
+  const trigger = feishu('1', '把副标题改成“浏览网页”', strength === 'explicit' ? {} : { mentions: [] })
+  await receive(trigger)
+  expect(stream).not.toHaveBeenCalled()
+  const accept = { trigger_id: trigger.id, title: '修复文案回归', worktree_name: 'copy-fix', acknowledgement: '收到，修改副标题。' }
+  if (strength === 'explicit') {
+    await route({ kind: 'accept', ...accept })
+  } else {
+    vi.mocked(Commands.prototype.lark).mockResolvedValue({ items: [{ message_id: 'om_1', chat_id: CHAT }] })
+    await runTool(runtime.masterId, 'orchestrator_eval', { trigger_id: trigger.id })
+    expect(stream).not.toHaveBeenCalled()
+    const decision = await runTool(runtime.masterId, 'orchestrator_eval_decide', { ...accept, decision: 'accept', scope: '只改副标题',
+      reason: 'copy change', intent_evidence: 'quoted replacement', rule_assessments: [
+        { rule_id: 'copy', matched: true, reason: 'explicit wording' }, { rule_id: 'visual', matched: false, reason: 'not visual' }],
+      direction: { implementation_requested: true, target_basis: 'specified', requires_design_decision: false, evidence: trigger.text } })
+    expect(decision).toMatchObject({ decision: 'accept' })
+  }
+  expect(stream).toHaveBeenCalledTimes(1)
+  const request = stream.mock.calls[0]![0]
+  expect(request).toMatchObject(model ?? defaultSelection)
+  expect(runtime.store.settings().eval.model).toEqual(model)
+  expect((await api('GET', 'settings')).body).toMatchObject({ dshDefaultModel: defaultSelection, blocks: { eval: { value: { model } } } })
+  expect(JSON.parse(request.messages[0]!.content[0]!.text)).toMatchObject({
+    task: { title: accept.title, request: trigger.text, scope: strength === 'explicit' ? accept.title : '只改副标题' },
+    targets: [{ id: 'copy-editor', agent: 'DSH', strategy: instruction, model: 'worker-model', health: 'built-in',
+      profileRunningOnNode: 0, capabilities: { toolBridges: ['dsh-tools'] } }],
+  })
+  const ticket = runtime.store.tickets.list()[0]!
+  expect(ticket).toMatchObject({ mandate: { strength }, executionRoute: { targetId: 'copy-editor', kind: 'embedded-dsh',
+    selectedBy: 'policy', strategyInstruction: instruction, model: 'worker-model', connection: 'dsh-api', policyVersion: expect.any(String),
+    trace: { strength, assessor: { source: model ? 'configured' : 'inherited', ...(model ?? defaultSelection) } } } })
+  const sessionId = `worker-${ticket.id}`
+  expect(relays(sessionId)).toHaveLength(1)
+  // Remove the selected target entirely. A replay and a new message on its subscription must bypass the selector.
+  const current = runtime.store.settings()
+  runtime.store.saveSettings({ ...current, executor: { ...current.executor, model: null,
+    routing: { schemaVersion: 1, defaultTargetId: fallback.id, rules: [], targets: [fallback,
+      { id: 'new-editor', kind: 'embedded-dsh', strategy: { kind: 'natural-language', instruction: '处理所有新需求' } }] } } })
+  if (strength === 'explicit') expect(await route({ kind: 'accept', ...accept })).toMatchObject({ ticket: { ticket_id: ticket.id } })
+  deliveries.mockClear()
+  const followup = feishu('2', '保留原来的标题', { mentions: [], root_id: 'om_1' })
+  await receive(followup)
+  expect(relays(sessionId)).toEqual([expect.objectContaining({ trigger_id: followup.id, text: followup.text })])
+  expect(stream).toHaveBeenCalledTimes(1)
+  expect(runtime.store.tickets.get(ticket.id)?.executionRoute).toEqual(ticket.executionRoute)
+  expect(await api('GET', `tickets/${ticket.id}`)).toMatchObject({ status: 200, body: { executionRoute: ticket.executionRoute,
+    executor: { kind: 'embedded-dsh' } } })
+})
+
 it('fans a person\'s later thread message out to the live worker as context and tells the orchestrator, without an Eval', async () => {
   const { ticket, sessionId } = await acceptedTicket()
   deliveries.mockClear()
@@ -265,9 +432,10 @@ it('fans a person\'s later thread message out to the live worker as context and 
   expect(JSON.parse(((await runTool(sessionId, 'orchestrator_read', { resource })) as { text: string }).text)).toEqual(worker[0])
   expect(runtime.store.get(resource)).toBeUndefined()
   expect(runtime.store.tickets.get(ticket.id)!.inputs).toEqual([expect.objectContaining({ kind: 'trigger', triggerId: followup.id })])
-  expect(relays(runtime.masterId)).toEqual([{ kind: 'follow_up', trigger_id: followup.id, from: 'ou_guest', thread: `feishu:${CHAT}:om_1`,
-    at: followup.at, text: '顺便看看日志', delivered_to: [{ ticket_id: ticket.id, title: '修复回归', state: 'working' }],
-      note: expect.stringContaining('worker has it and decides') }])
+  expect(relays(runtime.masterId)).toEqual([])
+  const injected = agents.get(runtime.masterId)!.inject.mock.calls.map(([message]) => JSON.parse(message.content[0].text))
+  expect(injected).toContainEqual({ kind: 'follow_up_batch', ticket_id: ticket.id, thread: `feishu:${CHAT}:om_1`,
+    follow_ups: [{ trigger_id: followup.id, from: 'ou_guest', at: followup.at, text: '顺便看看日志' }] })
   expect(runtime.store.decisions.byThread(`feishu:${CHAT}:om_1`).map(decision => decision.triggerIds)).toEqual([[ticket.origin.triggerId]])
   expect(await runTool(sessionId, 'orchestrator_read', { resource: `trigger/${followup.id}` }))
     .toMatchObject({ trigger_id: followup.id, around: { before: expect.objectContaining({ read: `trigger/${key('feishu', 'om_1')}` }) } })
@@ -555,6 +723,26 @@ it('relaunches running assignments after a restart with a recovery note', async 
   expect(relays(`worker-${ticket.id}`)).toEqual([{ ticket_id: ticket.id, assignment: 2 }, { text: expect.stringContaining('host restarted') }])
 })
 
+it('reports a read-only patrol heartbeat and queue age independently of the scheduler heartbeat', async () => {
+  await runtime.idle()
+  const since = '2025-01-01T00:00:00.000Z'
+  runtime.effects.enqueue('hosted-stop-check', 'private-attempt', {
+    ticketId: 'private-ticket', assignmentId: 'private-assignment', attemptId: 'private-attempt', fence: 3,
+  })
+  runtime.store.db.prepare('UPDATE effect SET due = ?, since = ? WHERE key = ?').run(Date.now() + 60_000, since, 'private-attempt')
+  runtime.watchdog.tick(true)
+  await runtime.idle()
+  const checked = runtime.watchdog.status!.lastPatrolAt
+  const expected = { intervalMinutes: 10, lastPatrolAt: checked, activeIncidents: 1, pendingEffects: 1, oldestPendingAt: since }
+  const read = async () => ((await api('GET', 'state')).body as { watchdog: unknown }).watchdog
+  expect(await read()).toEqual(expected)
+  await runtime.pump()
+  expect(await read()).toEqual(expected)
+  runtime.effects.cancel('hosted-stop-check', 'private-attempt')
+  runtime.watchdog.tick(true)
+  expect(await read()).toMatchObject({ pendingEffects: 0, activeIncidents: 0, oldestPendingAt: null })
+})
+
 it('projects read models for the management page and removes thread subscriptions from the Web surface', async () => {
   const { ticket, trigger } = await acceptedTicket()
   const threadKeyValue = `feishu:${CHAT}:om_1`
@@ -617,6 +805,48 @@ it('reports a Source that was switched on as starting until its next pass report
   expect(await github()).toEqual([expect.objectContaining({ code: 'feishuCliUnset' })])
 })
 
+it('round-trips the default agent through panel HTTP and rejects standalone legacy executor fields without changing the route', async () => {
+  const read = async () => {
+    const response = await api('GET', 'settings')
+    expect(response.status).toBe(200)
+    const block = (response.body as ApiResponse<'GET settings'>).blocks.executor
+    // Inspect the saved JSON as well as the view, so a projection or a schema default cannot hide stale settings.
+    const saved = runtime.store.get(KV.settings.version(runtime.store.get(KV.settings.revision)!))!.settings.executor
+    for (const executor of [block.value, saved]) {
+      expect(executor).not.toHaveProperty('driver')
+      expect(executor).not.toHaveProperty('nodeId')
+    }
+    expect(saved.routing).toEqual(block.value.routing)
+    return block
+  }
+  const initial = await read()
+  expect(initial.value.routing).toMatchObject({ defaultTargetId: 'builtin-dsh', targets: [{ id: 'builtin-dsh', kind: 'embedded-dsh' }] })
+  const remote = { id: 'windows-codex', kind: 'hosted-agent', providerId: 'codex', nodeId: 'Windows-01', strategy: { kind: 'fixed' } }
+  const routing = { ...initial.value.routing, defaultTargetId: remote.id, targets: [...initial.value.routing.targets, remote] }
+  expect(await api('PUT', 'settings/executor', { revision: initial.revision, value: { ...initial.value, routing } }))
+    .toMatchObject({ status: 200, body: { saved: true, revision: initial.revision + 1 } })
+  const selected = await read()
+  expect(selected.value.routing).toEqual(routing)
+  const changes = () => policyHistory(runtime.store, runtime.sources, policyVersion(runtime.store.settings())).items[0]?.changes
+  expect(changes()).toEqual([{ code: 'routing' }])
+  const revision = runtime.store.get(KV.settings.revision)
+  for (const value of [{ driver: 'embedded-dsh' }, { nodeId: 'self' }, { driver: 'codex', nodeId: 'self' }]) {
+    expect((await api('PUT', 'settings/executor', { revision: selected.revision, value })).status).toBe(400)
+  }
+  expect(runtime.store.get(KV.settings.revision)).toBe(revision)
+  expect(await read()).toEqual(selected)
+  const { routing: _routing, ...otherSettings } = selected.value
+  await runtime.settings.save('executor', { ...otherSettings, maxWorkers: 5 }, selected.revision, 'tool')
+  const edited = await read()
+  expect(edited.value.routing).toEqual(routing)
+  expect(changes()).toEqual([{ code: 'maxWorkers', from: 3, to: 5 }])
+  expect(await api('PUT', 'settings/executor', { revision: edited.revision, value: initial.value }))
+    .toMatchObject({ status: 200, body: { saved: true, revision: edited.revision + 1 } })
+  expect((await read()).value).toEqual(initial.value)
+  const { ticket } = await acceptedTicket()
+  expect(ticket.executionRoute).toMatchObject({ targetId: 'builtin-dsh', kind: 'embedded-dsh', selectedBy: 'default' })
+})
+
 it('records each settings save with its policy change and the open tickets told about it', async () => {
   const { ticket } = await acceptedTicket()
   const settings = runtime.store.settings()
@@ -637,9 +867,11 @@ it('records each settings save with its policy change and the open tickets told 
 })
 
 it('refuses an accept through orchestrator_route for inferred candidates so proactive work always goes through Eval', async () => {
+  const stream = enableDispatch()
   const observed = feishu('21', '这个文案好奇怪，改成“浏览网页”吧', { mentions: [] })
   await receive(observed)
   await expect(route({ kind: 'accept', trigger_id: observed.id, title: 'x', worktree_name: 'copy-fix', acknowledgement: 'x' })).rejects.toThrow('explicit requests from allowed senders')
+  expect(stream).not.toHaveBeenCalled()
   expect(runtime.store.tickets.list()).toEqual([])
 })
 

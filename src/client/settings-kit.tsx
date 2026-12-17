@@ -32,11 +32,11 @@ export function SettingsProvider({ children }: { children: ReactNode }) {
   </SettingsContext.Provider>
 }
 export function useBlockDraft<V>(block: string, saved: V, revision: number, toValue: (draft: V) => unknown = draft => draft,
-  persist?: (draft: V) => V) {
+  persist?: (draft: V) => V, draftKey = block) {
   const { t, call, notify } = usePanel()
   const { state } = usePanelData()
   const { reload } = useSettings()
-  return useDraft({ key: `dsh-superagent/draft/${state?.masterId ?? ''}/${block}`, saved, revision, reload, ...persist ? { persist } : {}, save: async (value, from) => {
+  return useDraft({ key: `dsh-superagent/draft/${state?.masterId ?? ''}/${draftKey}`, saved, revision, reload, ...persist ? { persist } : {}, save: async (value, from) => {
     const result = await call('PUT settings/:block', { block, body: { value: toValue(value), revision: from } })
     notify(t(result.restarting ? 'savedRestarting' : 'saved'))
     return result
@@ -71,7 +71,12 @@ function SwitchRow({ label, hint, checked,
   </div>
 }
 type RoleModel = Settings['eval']['model']
-export function ModelField({ id, value, onChange }: { id: string; value: RoleModel; onChange: (next: RoleModel) => void }) {
+export function modelLabel({ provider, model, reasoningEffort }: NonNullable<RoleModel>): string {
+  return `${provider} / ${model}${reasoningEffort ? ` · ${reasoningEffort}` : ''}`
+}
+export function ModelField({ id, value, onChange, required = false }: {
+  id: string; value: RoleModel; onChange: (next: RoleModel) => void; required?: boolean
+}) {
   const { t, call } = usePanel()
   const [catalog, setCatalog] = useState<ApiResponse<'GET models'>>()
   const [error, setError] = useState<string>()
@@ -83,17 +88,19 @@ export function ModelField({ id, value, onChange }: { id: string; value: RoleMod
   }
   const models = catalog?.groups.find(group => group.id === current.provider.trim())?.models ?? []
   const fallback = catalog?.default
-  const input = (name: keyof typeof current, label: string, placeholder: string) => <Field label={label}>
-    <Input list={`${id}-${name}s`} spellCheck={false} placeholder={placeholder} value={current[name]}
-      onChange={event => set({ [name]: event.target.value })} />
-  </Field>
+  const input = (name: keyof typeof current, label: string) => {
+    const mandatory = required && name !== 'effort'
+    return <Field label={label}>
+      <Input list={`${id}-${name}s`} spellCheck={false} required={mandatory} pattern={mandatory ? '.*\\S.*' : undefined}
+        placeholder={mandatory ? undefined : name === 'effort' ? t('modelEffortDefault') : t('modelInherit')}
+        value={current[name]} onChange={event => set({ [name]: event.target.value })} />
+    </Field>
+  }
   return <div className="dt-model">
-    <Hint>{fallback ? t('defaultModel', { model: `${fallback.provider} / ${fallback.model}${fallback.reasoningEffort
-      ? ` · ${fallback.reasoningEffort}` : ''}` }) : t('defaultModelUnavailable')}</Hint>
+    {!required && <Hint>{fallback ? t('defaultModel', { model: modelLabel(fallback) }) : t('defaultModelUnavailable')}</Hint>}
     {error && <p className="dt-error">{t('modelCatalogError', { error })}</p>}
     <div className="dt-grid3">
-      {input('provider', t('modelProvider'), t('modelInherit'))}{input('model', t('modelName'), t('modelInherit'))}{input('effort',
-        t('modelEffort'), t('modelEffortDefault'))}
+      {input('provider', t('modelProvider'))}{input('model', t('modelName'))}{input('effort', t('modelEffort'))}
     </div>
     <datalist id={`${id}-providers`}>{catalog?.groups.map(group => <option key={group.id}
       value={group.id}>{group.name}</option>)}</datalist>

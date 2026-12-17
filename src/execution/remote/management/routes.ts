@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import type { RemoteAgentHostConfig } from '../cli.ts'
 import { hubRoute, parseHubRoute, type EndpointOwner } from '../endpoint-ownership.ts'
-import { readAgentHostConfig } from './config.ts'
+import { activeAgentHostConfig, readAgentHostConfig } from './config.ts'
 import { agentHostStatus } from './process-control.ts'
 import { lockAgentHostState } from './state-lock.ts'
 
@@ -20,7 +20,8 @@ function describe(route: Route) {
   const { controllerId, profileId, endpoint } = route
   const routeId = createHash('sha256').update(JSON.stringify([controllerId, profileId, endpoint])).digest('hex').slice(0, 24)
   const hub = parseHubRoute(endpoint, route)
-  const address = new URL(hub?.hub ?? endpoint)
+  // Existing direct pins keep the raw bind host. Bracket IPv6 only for display to retain their identity.
+  const address = new URL(hub?.hub ?? endpoint.replace(/^direct:\/\/([0-9a-f]*:[0-9a-f:]+):(\d+)$/i, 'direct://[$1]:$2'))
   return { routeId, controllerId, profileId, kind: hub ? 'hub' : address.protocol === 'direct:' ? 'listen' : 'server',
     address: `${address.protocol}//${address.host}`, clientId: hub?.clientId }
 }
@@ -62,7 +63,7 @@ function rebind(db: DatabaseSync, config: RemoteAgentHostConfig, migration: Migr
   try {
     const route = storedRoutes(db).find(row => describe(row).routeId === migration.from)
     if (!route) throw new Error('原绑定不存在或已变更，请重新执行 routes 核对 routeId')
-    const endpoint = target(config, route, migration)
+    const endpoint = target(activeAgentHostConfig(config), route, migration)
     if (endpoint === route.endpoint) throw new Error('已经绑定该目标')
     assertQuiescent(db, route)
     const result = db.prepare(`UPDATE OR IGNORE remote_endpoint_owner SET endpoint = ?

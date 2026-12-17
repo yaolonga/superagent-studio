@@ -168,12 +168,18 @@ export function pullTrigger(pull: Opened, agent: string, origin?: ForgeOrigin): 
   origin ??= publicGithubOrigin(pull.html_url)
   return { ...issueTrigger(pull, agent, origin), meta: { number: pull.number, isPr: true, prAuthor: pull.user.login, kind: 'pull', ...originMeta(origin) } }
 }
+// Only a live repository observation can start an isolated trial. Replayed JSON is evidence only.
+const branchObservations = new WeakSet<Trigger>()
+export const observedBranchCi = (trigger: Trigger): boolean => branchObservations.has(trigger)
+
 /** Builds a trigger for a default-branch CI transition; default-branch CI has no person to reply to, so it has no `channel`. */
-export function branchCiTrigger(branch: string, sha: string, revision: number, summary: string, url: string, origin?: ForgeOrigin): Trigger {
+export function branchCiTrigger(branch: string, sha: string, revision: number, summary: string, url: string, origin?: ForgeOrigin, failedChecks?: string[]): Trigger {
   origin ??= publicGithubOrigin(url)
-  return { id: key(...originKeyPrefix('ci', origin), `branch:${branch}`, String(revision)), source: SOURCE,
+  const trigger: Trigger = { id: key(...originKeyPrefix('ci', origin), `branch:${branch}`, String(revision)), source: SOURCE,
     threads: [{ source: SOURCE, id: repoThreadId(`ci:${branch}`, origin) }], actor: { source: SOURCE, id: '' }, human: false, at: new Date().toISOString(),
-    text: summary, url, meta: { ci: true, branch, sha, revision, ...originMeta(origin) } }
+    text: summary, url, meta: { ci: true, branch, sha, revision, ...originMeta(origin), ...(failedChecks ? { failedChecks } : {}) } }
+  if (failedChecks?.length) branchObservations.add(trigger)
+  return trigger
 }
 export function ciTrigger(pr: { number: number; html_url: string; user: { login: string } }, revision: number, summary: string, origin?: ForgeOrigin): Trigger {
   origin ??= publicGithubOrigin(pr.html_url)

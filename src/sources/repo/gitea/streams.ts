@@ -151,7 +151,7 @@ export async function pollGiteaBranchCi(round: GiteaRound): Promise<void> {
   if (known && JSON.stringify(now) !== JSON.stringify(known)) {
     revision += 1
     const summary = ciSummary(snapshot, branch, `github/commits/${sha}/checks`)
-    await ctx.receive(branchCiTrigger(branch, sha, revision, summary, `${origin.baseUrl}/${origin.repository}/commit/${sha}`, origin))
+    await ctx.receive(branchCiTrigger(branch, sha, revision, summary, `${origin.baseUrl}/${origin.repository}/commit/${sha}`, origin, failures))
     ensureGiteaActive(round)
     ctx.threads.describe(`${SOURCE}:${repoThreadId(`ci:${branch}`, origin)}`, {
       label: `CI on ${branch}`, facts: { ci: ciFact(counts) },

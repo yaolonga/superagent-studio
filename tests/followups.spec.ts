@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import { CHAT, feishu, startRuntime, type Host } from './fixtures/host.ts'
 import { repliedTo } from '../src/app/links.ts'
 import { inputMessage } from '../src/executor/dsh.ts'
+import { reportFreshness, UserError } from '../src/core/index.ts'
 
 let h: Host | undefined
 afterEach(async () => { await h?.stop(); h = undefined })
@@ -10,6 +11,34 @@ const THREAD = `feishu:${CHAT}:om_1`
 const followup = (id: string, text: string, overrides: Record<string, unknown> = {}) => feishu(id, text, { mentions: [], root_id: 'om_1',
   ...overrides })
 const notices = (host: Host) => host.relays(host.runtime.masterId).filter(item => item.kind === 'follow_up')
+
+it('binds worker report coverage to the actual DSH step and preserves an explicitly unrelated follow-up', async () => {
+  h = await startRuntime()
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  h.deliveries.mockClear()
+  h.runtime.engine.bindThread(ticket.id, { source: 'github', id: '42' }, true)
+  const current = () => h!.runtime.store.tickets.get(ticket.id)!
+  const report = (ids: string[]) => h!.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Fixed', processed_trigger_ids: ids })
+  await report([])
+  const first = current().assignments.at(-1)!.report!.version
+  const thanks = followup('2', '谢谢')
+  h.runtime.receive(thanks); await h.runtime.idle()
+  await expect(report([thanks.id])).rejects.toThrow(new UserError('inputNotDecidable'))
+  const dismiss = () => h!.runTool(sessionId, 'orchestrator_trigger_handback', { trigger_id: thanks.id, reason: 'Thanks only', disposition: 'unaffected' })
+  await expect(dismiss()).rejects.toThrow(new UserError('inputNotDecidable'))
+  h.step(sessionId); await h.runtime.idle()
+  expect(reportFreshness(current())).toBe('pending')
+  expect(await dismiss()).toMatchObject({ disposition: 'unaffected', queued: false })
+  expect(current().assignments.at(-1)?.report?.version).toBe(first)
+  expect(reportFreshness(current())).toBe('current')
+  const change = followup('3', '把标题也改了')
+  h.runtime.receive(change); await h.runtime.idle(); h.step(sessionId); await h.runtime.idle()
+  await report([change.id])
+  const latest = current().assignments.at(-1)!.report!
+  expect(latest.version).not.toBe(first)
+  expect(latest.coveredInputIds).toEqual([current().inputs.at(-1)!.id])
+  expect(h.candidates()).toEqual([])
+})
 
 it('delivers a follow-up to the worker and tells the main Session with a card, without an Eval', async () => {
   h = await startRuntime()
@@ -100,7 +129,7 @@ function modelCalls(host: Host) {
   return () => seen.filter(status => status === 'idle').length + (seen.includes('running') ? 1 : 0)
 }
 
-it('costs the main Session one model call for a burst of follow-ups while it works, and two while it idles', async () => {
+it('continues to steer every explicitly authorized follow-up, including stop and negated stop', async () => {
   for (const busy of [true, false]) {
     h = await startRuntime()
     await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
@@ -108,11 +137,88 @@ it('costs the main Session one model call for a burst of follow-ups while it wor
     master.status = busy ? 'running' : 'idle'
     h.deliveries.mockClear()
     const calls = modelCalls(h)
-    for (const id of ['2', '3', '4', '5', '6']) h.runtime.receive(followup(id, `第 ${id} 条补充`, { sender_id: 'ou_guest' }))
+    const texts = ['再看一下', '停一下', '先别停', '先暂停', '继续']
+    for (const [i, text] of texts.entries()) h.runtime.receive(followup(String(i + 2), text))
     await h.runtime.idle()
+    expect(notices(h).map(item => item.text)).toEqual(texts)
     expect([notices(h).length, h.candidates().length, calls()]).toEqual([5, 0, busy ? 1 : 2])
     await h.stop(); h = undefined
   }
+})
+
+function batches(host: Host) {
+  return host.agents.get(host.runtime.masterId)!.inject.mock.calls.map(([message]) => {
+    const block = message.content[0]!
+    if (block.type !== 'text') throw new Error('Expected a text notice')
+    return JSON.parse(block.text) as { kind: string; ticket_id: string; thread: string; follow_ups: { trigger_id: string; text: string }[] }
+  }).filter(notice => notice.kind === 'follow_up_batch')
+}
+
+it.each(['idle', 'running'])('injects 100 direct follow-ups in order, with no additional steers, wakes or simulated model steps when %s', async status => {
+  h = await startRuntime()
+  const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const master = h.agents.get(h.runtime.masterId)!
+  master.status = status
+  master.inject.mockClear(); master.steer.mockClear(); master.followup.mockClear(); h.deliveries.mockClear()
+  const calls = modelCalls(h)
+  const wakes = vi.fn()
+  h.ctx.on('agent/status', ({ agent, status }) => { if (agent.id === master.id && status === 'running') wakes() })
+  const sent = Array.from({ length: 100 }, (_, i) => followup(String(i + 2), `补充 ${i}`, { sender_id: 'ou_guest' }))
+  for (const message of sent) h.runtime.receive(message)
+  await h.runtime.idle()
+  const injected = batches(h)
+  expect(injected.map(item => item.follow_ups.length)).toEqual([20, 20, 20, 20, 20])
+  expect(injected.every(item => item.ticket_id === ticket.id && item.thread === THREAD)).toBe(true)
+  expect(injected.flatMap(item => item.follow_ups).map(({ trigger_id, text }) => [trigger_id, text])).toEqual(sent.map(item => [item.id, item.text]))
+  expect(h.relays(sessionId).map(item => item.trigger_id)).toEqual(sent.map(item => item.id))
+  expect([h.candidates().length, master.steer.mock.calls.length, master.followup.mock.calls.length, wakes.mock.calls.length, calls()]).toEqual([0, 0, 0, 0, 0])
+  expect(master.status).toBe(status)
+})
+
+it('does not mute addressed, multi-thread or cross-ticket follow-ups, even for the same unlisted sender', async () => {
+  h = await startRuntime()
+  const first = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const other = await h.acceptedTicket(feishu('8', '@bot 另一个工单'))
+  h.deliveries.mockClear()
+  const addressed = followup('2', '@bot 另一个问题', { sender_id: 'ou_guest', mentions: [{ id: 'ou_bot' }] })
+  const multi = followup('3', '多线程', { sender_id: 'ou_guest' })
+  multi.threads.push({ source: 'feishu', id: `${CHAT}:om_9` })
+  h.runtime.receive(addressed); h.runtime.receive(multi)
+  await h.runTool(other.sessionId, 'orchestrator_thread_follow', { thread: THREAD, reason: 'Related' })
+  const cross = followup('4', '跨工单', { sender_id: 'ou_guest' })
+  h.runtime.receive(cross)
+  await h.runtime.idle()
+  expect(notices(h).map(item => item.trigger_id)).toEqual([addressed.id, multi.id, cross.id])
+  expect(notices(h).at(-1)?.delivered_to).toEqual([expect.objectContaining({ ticket_id: first.ticket.id }),
+    expect.objectContaining({ ticket_id: other.ticket.id, context: true })])
+  expect(batches(h)).toEqual([])
+})
+
+it('keeps the full original words and sends authorized stops immediately while a background batch is retrying', async () => {
+  h = await startRuntime()
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  h.deliveries.mockClear()
+  const master = h.agents.get(h.runtime.masterId)!
+  master.inject.mockImplementationOnce(() => { throw new Error('master busy') })
+  const original = followup('2', '详情'.repeat(6000), { sender_id: 'ou_guest', parent_id: 'om_1' })
+  const extra = followup('3', '补充一点', { sender_id: 'ou_guest' })
+  h.runtime.receive(original); h.runtime.receive(extra); await h.runtime.idle()
+  expect(h.runtime.receive(original)).toBe('duplicate')
+  expect(h.runtime.effects.pending('followup')).toBe(true)
+  const stop = followup('4', `${'日志'.repeat(500)}，请先停一下`)
+  h.runtime.receive(stop); await h.runtime.idle()
+  expect(notices(h)).toEqual([expect.objectContaining({ trigger_id: stop.id, text: stop.text })])
+  expect(await h.route({ kind: 'stop', ticket_id: ticket.id, trigger_id: stop.id })).toMatchObject({ decision: 'stop' })
+  const failed = master.inject.mock.calls[0]![0].id
+  master.inject.mockClear()
+  vi.useFakeTimers({ toFake: ['Date'], now: Date.now() + 2000 })
+  try { await h.runtime.pump(); await h.runtime.idle() } finally { vi.useRealTimers() }
+  expect(master.inject.mock.calls[0]![0].id).toBe(failed)
+  expect(batches(h).map(batch => batch.follow_ups)).toEqual([
+    [expect.objectContaining({ trigger_id: original.id, text: original.text, replies_to: expect.objectContaining({ trigger_id: ticket.origin.triggerId }) })],
+    [expect.objectContaining({ trigger_id: extra.id, text: extra.text })],
+  ])
+  expect(h.runtime.effects.pending('followup')).toBe(false)
 })
 
 it('keeps a follow-up\'s notice in the effect queue until the main Session takes it, and sends it once', async () => {

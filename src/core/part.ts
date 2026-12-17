@@ -1,6 +1,6 @@
 /** Shared base class and configuration for Engine domain parts. */
 import { UserError } from './errors.ts'
-import { followupOwners, reached, threadKey } from './model.ts'
+import { followupOwners, heldReport, latestAssignment, reached, reportableInputIds, threadKey, uncoveredInputs } from './model.ts'
 import type { Thread, ThreadRef, Ticket, Trigger } from './model.ts'
 import type { Assessor, AssessmentOutcome, DomainEvent, DomainEvents, Executor, Outbox, Policy, Repositories, SourceScope } from './ports.ts'
 
@@ -42,12 +42,29 @@ export abstract class EnginePart {
   protected handBack(ticketId: string, trigger: Trigger, reason: string): boolean {
     const decided = this.owners(trigger).includes(ticketId)
     const disposition = this.repo.triggers.disposition(trigger.id) ?? { fanout: [], at: this.now() }
-    const handbacks = [...disposition.handbacks ?? [], { ticketId, reason, at: this.now() }]
+    const ticket = this.require(ticketId), at = this.now()
+    const inputs = uncoveredInputs(ticket).filter(input => input.triggerId === trigger.id)
+    const seen = new Set(reportableInputIds(ticket))
+    const assignment = latestAssignment(ticket)
+    if (ticket.inputs.some(input => input.kind === 'trigger' && input.triggerId === trigger.id && input.disposition === 'accepted')
+      || ((assignment?.report?.state === 'ready' || heldReport(assignment)) && inputs.some(input => !seen.has(input.id)))) {
+      throw new UserError('inputNotDecidable')
+    }
+    for (const input of inputs) {
+      input.disposition = 'handed-back'; input.dispositionAt = at; input.dispositionReason = reason
+    }
+    if (inputs.length) { ticket.updatedAt = at; this.repo.tickets.save(ticket) }
+    const handbacks = [...disposition.handbacks ?? [], { ticketId, reason, at }]
     this.repo.triggers.saveDisposition(trigger.id, { ...disposition, handbacks })
     return decided && !this.owners(trigger).length && this.queueForEval(trigger)
   }
   /** Record that a ticket's worker took a person's message up as within the ticket, by acknowledging or answering it. */
-  protected takeUp(ticketId: string, triggerId: string): void {
+  protected takeUp(ticket: Ticket, triggerId: string): void {
+    const ticketId = ticket.id
+    for (const input of uncoveredInputs(ticket)) {
+      if (input.triggerId !== triggerId || input.disposition === 'accepted') continue
+      input.disposition = 'accepted'; input.dispositionAt = this.now(); ticket.updatedAt = input.dispositionAt
+    }
     const disposition = this.repo.triggers.disposition(triggerId)
     if (disposition && !disposition.acked?.includes(ticketId)) {
       this.repo.triggers.saveDisposition(triggerId, { ...disposition, acked: [...disposition.acked ?? [], ticketId] })

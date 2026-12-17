@@ -6,6 +6,9 @@ import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
 import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
+import * as acp from '../src/execution/providers/acp/discovery.ts'
+import * as claude from '../src/execution/providers/claude/discovery.ts'
+import * as codex from '../src/execution/providers/codex/discovery.ts'
 import type {
   AgentAdapter,
   AgentOpenSpec,
@@ -21,6 +24,7 @@ import type {
 } from '../src/execution/contracts/hosted.ts'
 import { REMOTE_PROTOCOL_VERSION, type EventsBatchNotification, type NodeHelloParams } from '../src/execution/contracts/remote-protocol.ts'
 import { RemoteExecutionGateway } from '../src/execution/remote/gateway.ts'
+import { createEndpointGateway, EndpointOwnership } from '../src/execution/remote/endpoint-ownership.ts'
 import { ARTIFACT_CHUNK_LIMIT, decodeArtifactChunk, encodeArtifactChunk } from '../src/execution/remote/artifacts/chunk.ts'
 import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
 import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from '../src/execution/remote/json-rpc-peer.ts'
@@ -31,6 +35,7 @@ import { RoutedExecutionGateway } from '../src/execution/remote/routed-gateway.t
 import { ensureRemoteWorkspace, startRemoteAgentHost } from '../src/execution/remote/cli.ts'
 import { connectWebSocketTransport, RemoteWsServer } from '../src/execution/remote/ws-transport.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
 import { Store } from '../src/app/store.ts'
 
 const CAPABILITIES: ExecutionCapabilities = {
@@ -199,6 +204,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
   const dirs: string[] = []
   const stores: Store[] = []
   afterEach(() => {
+    vi.restoreAllMocks()
     for (const s of stores.splice(0)) s.close()
     for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
   })
@@ -286,13 +292,17 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     }
   })
 
-  it('keeps a node alive by sending the negotiated heartbeat from RemoteHostBridge', async () => {
+  it('keeps a node alive and updates aggregate load on the negotiated heartbeat', async () => {
     vi.useFakeTimers()
     const registry = new RemoteNodeRegistry({ heartbeatIntervalMs: 1000, heartbeatTimeoutMs: 5000 })
     const [controlTransport, hostTransport] = createLoopbackTransportPair()
     registry.bindTransport(controlTransport)
+    const frames: unknown[] = []
+    controlTransport.onMessage(message => { if ('method' in message && message.method === 'heartbeat') frames.push(message.params) })
+    let runningCount = 2
     const bridge = new RemoteHostBridge(hostTransport, {
       nodeId: 'heartbeating-node', nodeIncarnation: 'inc-heartbeat', hostname: 'heartbeating-node',
+      runningCount: () => runningCount,
       platform: 'linux', arch: 'x64', agentHostVersion: '0.2.0',
       gateway: {
         dispatch: vi.fn(), inspect: vi.fn(), readEvents: vi.fn(), reconcile: vi.fn(), readTranscript: vi.fn(),
@@ -303,14 +313,42 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       const result = await bridge.connectHandshake()
       expect(result.accepted).toBe(true)
       const firstSeen = registry.getNode('heartbeating-node')?.lastSeenAt
+      expect(registry.getNode('heartbeating-node')?.runningCount).toBe(2)
+      runningCount = 0
       await vi.advanceTimersByTimeAsync(1000)
+      expect(frames).toEqual([{ sentAt: expect.any(String), runningCount: 0 }])
+      expect(registry.getNode('heartbeating-node')?.runningCount).toBe(0)
       expect(Date.parse(registry.getNode('heartbeating-node')!.lastSeenAt)).toBeGreaterThan(Date.parse(firstSeen!))
       expect(registry.getNode('heartbeating-node')?.status).toBe('online')
+      bridge.close()
+      expect(registry.getNode('heartbeating-node')?.runningCount).toBeUndefined()
     } finally {
       bridge.close()
       registry.closeAll()
       vi.useRealTimers()
     }
+  })
+
+  it('treats missing or invalid load as unknown without dropping the node', async () => {
+    const registry = new RemoteNodeRegistry()
+    const [control, host] = createLoopbackTransportPair()
+    registry.bindTransport(control)
+    const peer = new JsonRpcPeer(host)
+    try {
+      await peer.request('node.hello', { protocolVersion: 1, minSupportedVersion: 1, nodeId: 'worker',
+        nodeIncarnation: 'first', providers: [], activeAttempts: [], runningCount: -1 })
+      expect(registry.getNode('worker')).toMatchObject({ status: 'online' })
+      expect(registry.getNode('worker')?.runningCount).toBeUndefined()
+      for (const runningCount of [undefined, '0', -1, 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+        peer.notify('heartbeat', { runningCount: 3 })
+        await Promise.resolve()
+        expect(registry.getNode('worker')?.runningCount).toBe(3)
+        peer.notify('heartbeat', { runningCount })
+        await Promise.resolve()
+        expect(registry.getNode('worker')?.runningCount).toBeUndefined()
+        expect(registry.getNode('worker')?.status).toBe('online')
+      }
+    } finally { registry.closeAll() }
   })
 
   it('registers nodes on node.hello, detects incarnation changes, and enforces handshake/version/auth', async () => {
@@ -435,7 +473,9 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     const receivedControlCalls: Array<{ nodeId: string; req: ControlRequest }> = []
     const pushedBatches: Array<{ nodeId: string; batch: EventsBatchNotification }> = []
 
+    const owner = { controllerId: 'controller-rem', profileId: 'team-rem' }
     const controlRegistry = new RemoteNodeRegistry({
+      owner,
       onControlCall: async (nodeId, req): Promise<ControlResponse> => {
         receivedControlCalls.push({ nodeId, req })
         return { callId: req.callId, state: 'ok', result: { accepted: true, by: 'control-plane' } }
@@ -444,6 +484,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     })
 
     let bridgeRef!: RemoteHostBridge
+    let openedDirectory = ''
     const mockAdapter: AgentAdapter = {
       describe: () => ({
         id: 'codex',
@@ -465,6 +506,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
         checkedAt: new Date().toISOString(),
       }),
       open: async (spec: AgentOpenSpec, hostServices): Promise<AgentSession> => {
+        openedDirectory = spec.workspace.directory
         await hostServices.emit({
           localEventId: 'ev-start',
           payload: { kind: 'attempt.started', conversation: { key: 'c1', providerId: 'codex', nodeId: 'gpu-box-01', runtimeId: 'codex-remote', continuity: 'native-session', nativeThreadId: 'th-1' } },
@@ -541,10 +583,18 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       toolService: { invoke: async () => ({ callId: 'x', state: 'ok', result: {} }) } as never,
       resolveRuntime: () => runtime,
       resolveBinding: () => binding,
+      prepareCommand: async command => {
+        if (command.kind !== 'start') return command
+        const { workspace } = command.spec
+        const directory = await ensureRemoteWorkspace(dir, command.ref, workspace.directory, workspace.repository)
+        return { ...command, spec: { ...command.spec, workspace: { ...workspace, directory } } }
+      },
     })
 
     const [ctrlT, hostT] = createLoopbackTransportPair()
     controlRegistry.bindTransport(ctrlT)
+    const ownership = new EndpointOwnership(store.db)
+    const endpoint = 'loopback'
     bridgeRef = new RemoteHostBridge(hostT, {
       nodeId: 'gpu-box-01',
       nodeIncarnation: 'inc-remote-1',
@@ -552,14 +602,20 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       platform: 'linux',
       arch: 'x64',
       agentHostVersion: '0.1.0',
-      gateway: new LocalExecutionGateway(agentHost),
+      gateway: createEndpointGateway({
+        endpoint, nodeId: runtime.nodeId, ownership, ledger, ready: () => true,
+        local: new LocalExecutionGateway(agentHost), accept: command => agentHost.accept(command),
+      }),
       probeRuntime: async () => [{
         providerId: 'codex',
         adapterVersion: '1.0.0',
         probe: await mockAdapter.probe(runtime, new AbortController().signal),
       }],
     })
-    await bridgeRef.connectHandshake()
+    const hello = await bridgeRef.connectHandshake()
+    if (!hello.accepted || !hello.owner) throw new Error('Expected an authenticated controller for this remote attempt')
+    expect(hello.owner).toEqual(owner)
+    expect(ownership.pin(endpoint, hello.owner)).toBe(true)
 
     const remoteGateway = new RemoteExecutionGateway(controlRegistry, 'gpu-box-01')
     const probes = await remoteGateway.probeRuntime({ refresh: true })
@@ -567,7 +623,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     expect(probes[0]?.providerId).toBe('codex')
 
     const ref: AttemptRef = {
-      scope: { profileId: 'default', ticketId: 't-rem', assignmentId: 'a-rem' },
+      scope: { ...owner, nodeId: runtime.nodeId, ticketId: 't-rem', assignmentId: 'a-rem' },
       runId: 'run-rem',
       attemptId: 'att-rem',
       attemptNumber: 1,
@@ -583,7 +639,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       spec: {
         target: { id: 'codex-remote', placement: 'remote', nodeId: 'gpu-box-01', providerId: 'codex', runtimeId: 'codex-remote', configRevision: 'cfg-1' },
         effectiveConfigDigest: 'cfg-1',
-        workspace: { nodeId: 'gpu-box-01', workspaceId: '/w/t-rem', directory: '/w/t-rem', repository: null, verifiedAt: new Date().toISOString() },
+        workspace: { nodeId: 'self', workspaceId: '/w/t-rem', directory: '/w/t-rem', repository: null, verifiedAt: new Date().toISOString() },
         brief: {
           title: 'Remote task',
           assignment: 'Do remote work',
@@ -617,6 +673,11 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     expect(receivedControlCalls[0]).toMatchObject({ nodeId: 'gpu-box-01', req: { name: 'orchestrator_report' } })
 
     const page = await remoteGateway.readEvents(ref, 0, 50)
+    expect(openedDirectory).toContain(join(dir, 'work-by-owner'))
+    expect(page.events.find(e => e.payload.kind === 'attempt.status')?.payload).toMatchObject({
+      observation: { ref, workspaceDirectory: openedDirectory },
+    })
+    expect(ledger.getAttempt(ref.attemptId)?.observation.workspaceDirectory).toBe(openedDirectory)
     bridgeRef.pushEvents({ ref, throughSeq: page.throughSeq, events: page.events })
     await vi.waitFor(() => expect(pushedBatches).toHaveLength(1))
     expect(pushedBatches[0]?.batch.throughSeq).toBe(page.throughSeq)
@@ -655,7 +716,15 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     p2.close()
   })
 
+  function noLocalCli() {
+    const missing = { state: 'missing', source: 'none', authentication: 'unknown', checkedAt: new Date().toISOString() } as const
+    vi.spyOn(acp, 'discoverAcpRuntime').mockResolvedValue(missing)
+    vi.spyOn(claude, 'discoverClaudeRuntime').mockResolvedValue(missing)
+    vi.spyOn(codex, 'discoverCodexRuntime').mockResolvedValue(missing)
+  }
+
   it('accepts authenticated real WebSocket dsh-agent-host clients over /ws/nodes, supports multi-server, and rejects bad tokens', async () => {
+    noLocalCli()
     const registryA = new RemoteNodeRegistry({ owner: { controllerId: 'owner-a', profileId: 'team' } })
     const registryB = new RemoteNodeRegistry({ owner: { controllerId: 'owner-b', profileId: 'team' } })
     const wsServerA = new RemoteWsServer({
@@ -751,6 +820,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
   })
 
   it('supports reverse direct connection when AgentHost listens and SuperAgent connects as the client', async () => {
+    noLocalCli()
     const stateDir = mkdtempSync(join(tmpdir(), 'dsh-agent-host-listener-'))
     dirs.push(stateDir)
     const registry = new RemoteNodeRegistry({ owner: { controllerId: 'controller-direct', profileId: 'profile-direct' } })
@@ -820,7 +890,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     stores.push(store)
 
     const resolver = new DefaultTargetResolver()
-    const settings = SettingsSchema.parse({ executor: { driver: 'codex', nodeId: 'gpu-box-01' } })
+    const settings = SettingsSchema.parse({ executor: { routing: hostedRouting('codex', 'gpu-box-01') } })
     const resolved = resolver.resolve({
       settings,
       ticket: { id: 't-route' } as never,

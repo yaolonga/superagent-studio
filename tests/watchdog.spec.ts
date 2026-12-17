@@ -1,9 +1,23 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../src/app/store.ts'
+import { Effects } from '../src/app/effects.ts'
+import { HealthBoard } from '../src/infra/health.ts'
+import { KV } from '../src/kv.ts'
 import type { Ticket } from '../src/core/index.ts'
 import { DEFAULT_THRESHOLDS, Watchdog, patrolFindings } from '../src/app/watchdog.ts'
 
 const BASE = Date.parse('2026-12-02T00:00:00Z')
 const iso = (offsetMs: number) => new Date(BASE + offsetMs).toISOString()
+let store: Store, directory: string, file: string
+beforeEach(() => {
+  directory = mkdtempSync(join(tmpdir(), 'watchdog-'))
+  file = join(directory, 'db.sqlite')
+  store = new Store(file)
+})
+afterEach(() => { store.close(); rmSync(directory, { recursive: true, force: true }) })
 
 function makeTicket(id: string, overrides: Partial<Ticket> = {}): Ticket {
   return {
@@ -29,6 +43,92 @@ function makeTicket(id: string, overrides: Partial<Ticket> = {}): Ticket {
 }
 
 describe('Watchdog', () => {
+  it('tracks a stale checklist through progress heartbeats and idle as one incident until the checklist changes', () => {
+    const ticket = makeTicket('checks', { coverage: { assignmentId: 'a1', updatedAt: iso(0), items: [
+      { key: 'one', status: 'pending', requirement: 'Private request' },
+      { key: 'two', status: 'blocked', requirement: 'Private blocker', evidence: 'private diagnostics' },
+    ] } })
+    let clock = BASE + DEFAULT_THRESHOLDS.stalledMs - 1
+    const relay = vi.fn(), watch = new Watchdog({ store, paused: () => false, relay, now: () => clock })
+    const pulse = (state: 'progress' | 'waiting') => {
+      ticket.assignments[0]!.report = { state, summary: 'working', at: new Date(clock).toISOString() }
+      ticket.updatedAt = new Date(clock).toISOString()
+      store.tickets.save(ticket)
+      return watch.tick(true)
+    }
+    expect(pulse('progress')).toEqual([])
+    clock++
+    expect(pulse('progress')).toMatchObject([{ kind: 'coverage_stalled', detail: expect.stringMatching(/1 pending, 1 blocked/) }])
+    const first = watch.status!.active[0]!
+    expect(relay.mock.calls[0]![1]).toContain('ticket/checks/coverage')
+    expect(relay.mock.calls[0]![1]).not.toMatch(/private/i)
+    clock += 60_000
+    expect(pulse('waiting')).toMatchObject([{ kind: 'coverage_stalled' }])
+    expect(watch.status!.active[0]!.id).toBe(first.id)
+    expect(relay).toHaveBeenCalledTimes(1)
+    ticket.coverage!.updatedAt = new Date(clock).toISOString()
+    ticket.coverage!.items[0]!.status = 'done'
+    expect(pulse('progress')).toEqual([])
+    expect(watch.status!.recent[0]!.id).toBe(first.id)
+    clock += DEFAULT_THRESHOLDS.stalledMs
+    expect(pulse('waiting')).toMatchObject([{ kind: 'coverage_stalled' }])
+    expect(watch.status!.active[0]!.id).not.toBe(first.id)
+    expect(relay).toHaveBeenCalledTimes(2)
+  })
+
+  it('prioritizes decisions, failed workers and pending inputs over checklist age and gives a replacement a fresh window', () => {
+    const ticket = makeTicket('t', { coverage: { assignmentId: 'a1', updatedAt: iso(0), items: [
+      { key: 'one', status: 'pending', requirement: 'Verify changes' },
+    ] } })
+    const now = BASE + 60 * 60_000
+    const report = (state: 'blocked' | 'failed' | 'waiting' | 'ready') => ({ ...ticket, assignments: [
+      { ...ticket.assignments[0]!, report: { state, summary: 'update', at: iso(0) } },
+    ] })
+    expect(patrolFindings([report('blocked'), report('ready'), { ...ticket, attention: { id: 'q', at: iso(0), question: 'Details?' } },
+      { ...ticket, assignments: [{ id: 'a2', state: 'running', createdAt: iso(59 * 60_000) }] }], now)).toEqual([])
+    expect(patrolFindings([report('failed'), { ...ticket, review: { state: 'pending', at: iso(0) } },
+      { ...ticket, inputs: [{ kind: 'text', id: 'i', text: 'work', at: iso(0) }], undelivered: ['i'] }], now)
+      .map(row => row.kind)).toEqual(['worker_failed', 'review_overdue', 'input_waiting'])
+    const idle = report('waiting')
+    expect(patrolFindings([idle], now)).toMatchObject([{ kind: 'coverage_stalled' }])
+    idle.coverage!.items[0]!.status = 'withdrawn'
+    expect(patrolFindings([idle], now)).toEqual([])
+  })
+
+  it('escalates on schedule even when ordinary patrols are four hours apart', () => {
+    let clock = BASE + 3_600_000
+    store.tickets.save(makeTicket('stalled'))
+    const relay = vi.fn()
+    const patrol = new Watchdog({ store, now: () => clock, paused: () => false, relay, intervalMs: 4 * 3_600_000 })
+    patrol.tick()
+    clock += 30 * 60_000 - 1
+    expect(patrol.tick()).toEqual([])
+    clock++
+    patrol.tick()
+    expect(patrol.status?.active[0]?.level).toBe(1)
+    clock += 90 * 60_000
+    patrol.tick()
+    expect(patrol.status?.active[0]?.level).toBe(2)
+    expect(relay).toHaveBeenCalledTimes(3)
+  })
+
+  it('does not postpone the unread deadline when another message reaches the worker', () => {
+    const ticket = makeTicket('unread', { inputs: [0, 9].map(minute => ({ kind: 'trigger', id: `i${minute}`,
+      triggerId: `tr${minute}`, at: iso(0), human: true, deliveredTo: 'a1', deliveredAt: iso(minute * 60_000), readAt: null })) })
+    ticket.assignments[0]!.deliveredAt = iso(9 * 60_000)
+    expect(patrolFindings([ticket], BASE + 10 * 60_000)).toMatchObject([{ kind: 'input_unread', evidenceId: 'i0' }])
+  })
+
+  it('tracks accepted but unfinished work through idle without alerting for ordinary waits or an open question', () => {
+    const ticket = makeTicket('follow', { inputs: [{ kind: 'trigger', id: 'i', triggerId: 'b', human: true, at: iso(0),
+      deliveredTo: 'a1', readAt: iso(0), disposition: 'accepted', dispositionAt: iso(1_000) }] })
+    ticket.assignments[0]!.report = { state: 'waiting', summary: 'idle', at: iso(2_000) }
+    const due = BASE + 2_000 + DEFAULT_THRESHOLDS.stalledMs
+    expect(patrolFindings([ticket], due - 1)).toEqual([])
+    expect(patrolFindings([ticket], due)).toMatchObject([{ kind: 'stalled_worker', evidenceId: 'i' }])
+    expect(patrolFindings([{ ...ticket, inputs: [] }, { ...ticket, attention: { id: 'q', question: 'Which?' } }], due)).toEqual([])
+  })
+
   it('detects stalled workers, overdue reviews, overdue attention, and delivery failures', () => {
     const nowMs = BASE + 3 * 60 * 60_000
     const tickets: Ticket[] = [
@@ -73,29 +173,33 @@ describe('Watchdog', () => {
     let ticket = makeTicket('questions', { attention: questions[0], attentions: questions })
     const relays: string[] = []
     const watchdog = new Watchdog({
-      store: { tickets: { open: () => [ticket] } }, paused: () => false,
+      store, paused: () => false,
       relay: (_id, text) => relays.push(text), now: () => BASE + 3 * 60 * 60_000,
     })
+    store.tickets.save(ticket)
     expect(watchdog.tick(true).map(f => f.key)).toEqual(['attention_overdue:questions:q1', 'attention_overdue:questions:q2'])
-    expect(JSON.parse(relays[0]!).findings).toEqual(questions.map(question => expect.objectContaining({
+    expect(JSON.parse(relays[0]!).findings).toEqual(expect.arrayContaining(questions.map(question => expect.objectContaining({
       ticket_id: 'questions', attention_id: question.id, kind: 'attention_overdue', read: 'ticket/questions',
-    })))
+    }))))
     ticket = { ...ticket, attention: questions[1], attentions: questions.slice().reverse() }
+    store.tickets.save(ticket)
     expect(watchdog.tick(true)).toHaveLength(2)
     expect(relays).toHaveLength(1)
     ticket = { ...ticket, attentions: [questions[1]!] }
+    store.tickets.save(ticket)
     expect(watchdog.tick(true).map(f => f.attentionId)).toEqual(['q2'])
-    expect(relays).toHaveLength(2)
+    expect(relays).toHaveLength(1)
+    expect(watchdog.status?.recent[0]).toMatchObject({ attentionId: 'q1', closedAt: expect.any(String) })
   })
 
-  it('wakes the main Session only when the finding signature changes and skips while paused', () => {
+  it('keeps the same escalation silent and skips while paused', () => {
     let nowMs = BASE + 60 * 60_000
     let isPaused = false
-    let openTickets: Ticket[] = [makeTicket('t1')]
+    store.tickets.save(makeTicket('t1'))
     const relays: { id: string; text: string }[] = []
 
     const watchdog = new Watchdog({
-      store: { tickets: { open: () => openTickets } },
+      store,
       paused: () => isPaused,
       relay: (id, text) => relays.push({ id, text }),
       intervalMs: 10 * 60_000,
@@ -123,19 +227,19 @@ describe('Watchdog', () => {
     expect(relays).toHaveLength(1)
 
     // Findings clear -> resets signature; new finding later -> relays again.
-    openTickets = []
+    store.tickets.save(makeTicket('t1', { ended: { outcome: 'stopped', at: iso(1), by: 'human' } }))
     nowMs += 10 * 60_000
     expect(watchdog.tick()).toEqual([])
     expect(relays).toHaveLength(1)
 
-    openTickets = [makeTicket('t2')]
+    store.tickets.save(makeTicket('t2'))
     nowMs += 10 * 60_000
     expect(watchdog.tick()).toHaveLength(1)
     expect(relays).toHaveLength(2)
 
     // Disabling via intervalMs = 0 skips automatic ticks.
     const disabled = new Watchdog({
-      store: { tickets: { open: () => [makeTicket('t3')] } },
+      store,
       paused: () => false,
       relay: (id, text) => relays.push({ id, text }),
       intervalMs: () => 0,
@@ -191,5 +295,60 @@ describe('Watchdog', () => {
       ['waiting-woken', 'stalled_worker'],
       ['attention-bumped', 'attention_overdue'],
     ])
+  })
+
+  it('rolls back an alert and its incident together, survives restart and escalates each occurrence once', () => {
+    let clock = BASE + 3_600_000
+    const effects = new Effects(store, new HealthBoard(), () => clock)
+    store.tickets.save(makeTicket('t'))
+    let fail = true
+    const first = new Watchdog({ store, paused: () => false, now: () => clock, relay: (id, text) => {
+      effects.enqueue('relay', id, { text })
+      if (fail) throw new Error('commit failed')
+    } })
+    expect(() => first.tick()).toThrow('commit failed')
+    expect(effects.pending('relay')).toBe(false)
+    expect(first.status).toBeUndefined()
+    fail = false
+    first.tick()
+    const incident = first.status!.active[0]!
+    expect(effects.pending('relay')).toBe(true)
+    store.close()
+    store = new Store(file)
+    const relay = vi.fn()
+    const second = new Watchdog({ store, paused: () => false, now: () => clock, relay })
+    second.tick()
+    expect(relay).not.toHaveBeenCalled()
+    clock += 30 * 60_000
+    second.tick()
+    second.tick(true)
+    expect(relay).toHaveBeenCalledTimes(1)
+    expect(second.status!.active[0]).toMatchObject({ id: incident.id, level: 1 })
+    store.tickets.save(makeTicket('t', { attention: { id: 'q', at: new Date(clock - BASE - 3 * 60 * 60_000).toISOString(), question: '?' } }))
+    second.tick(true)
+    expect(second.status!.recent[0]?.id).toBe(incident.id)
+    store.tickets.save(makeTicket('t'))
+    second.tick(true)
+    expect(second.status!.active[0]?.id).not.toBe(incident.id)
+    // A later attention is a distinct actionable condition with its own incident.
+    expect(relay).toHaveBeenCalledTimes(3)
+  })
+
+  it('follows overdue candidate delivery and unsent text or artifact after Ticket completion', () => {
+    const threadKey = 'chat:1'
+    store.threads.save({ key: threadKey, ref: { source: 'chat', id: '1' }, subscriptions: [], correlated: [], pending: [],
+      meta: {}, createdAt: iso(0), evaluating: { id: 'ev', triggerIds: ['tr'], threadKey, startedAt: iso(0), deadline: iso(60_000),
+        policyVersion: 'v1', basis: { via: 'followup' }, strength: 'explicit', actor: { source: 'chat', id: 'a' } } })
+    store.tickets.save(makeTicket('t', { ended: { by: 'executor', at: iso(1), outcome: 'completed' } }))
+    const effects = new Effects(store, new HealthBoard(), () => BASE)
+    for (const [id, artifact] of [['text', false], ['image', true]] as const) {
+      const message = { id, channel: { source: 'chat', thread: 'c', address: {} }, kind: 'reply' as const, text: 'private body',
+        ticketId: 't', ...(artifact ? { reportVersion: 'v1', artifact: { id: 'a', reportVersion: 'v1', parentId: 'parent' } } : {}) }
+      store.receipts.add(message)
+      effects.enqueue('reply', id, {})
+    }
+    const watchdog = new Watchdog({ store, paused: () => false, now: () => BASE + 11 * 60_000, relay: () => {} })
+    expect(watchdog.tick(true).map(item => item.kind).sort()).toEqual(['artifact_waiting', 'assessment_waiting', 'reply_waiting'])
+    expect(watchdog.status?.active.every(item => !item.detail.includes('private body'))).toBe(true)
   })
 })

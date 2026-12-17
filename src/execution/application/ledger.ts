@@ -453,7 +453,7 @@ export class ExecutionLedgerStore {
       const error = executionError('STOP_MANUALLY_CONFIRMED', 'An operator verified that the previous worker process tree is stopped', 'recover')
       const observation: AttemptObservation = {
         ...current.observation, ref: attemptReference(current), state: 'terminal', ownedWork: 'confirmed-stopped',
-        lastEventSeq: this.nextEventSeq(ref.attemptId), exit: { kind: 'failure', at: resolution.at, error },
+        lastEventSeq: this.latestEventSeq(ref.attemptId) + 1, exit: { kind: 'failure', at: resolution.at, error },
       }
       this.retireAttempt(current, error)
       this.appendEvent(observation.ref, `manual-stop-resolution:${ref.attemptId}:${ref.fence}`, { kind: 'attempt.terminal', observation }, resolution.at)
@@ -586,6 +586,31 @@ export class ExecutionLedgerStore {
   getCommandRecord(commandId: string): CommandRecord | undefined {
     const row = this.db.prepare('SELECT * FROM execution_command WHERE command_id = ?').get(commandId) as Record<string, unknown> | undefined
     return row ? this.rowToCommandRecord(row) : undefined
+  }
+
+  /** Validate early tool callbacks against the last dispatched turn, even before its input evidence arrives. */
+  verifiedTurnInputs(ref: AttemptRef, turnId: string): string[] | undefined {
+    const attempt = this.getAttempt(ref.attemptId)
+    if (!attempt || !sameAttemptRef(attempt, ref) || !this.isCurrentAttempt(ref)) return undefined
+    const turn = this.latestDispatchedTurn(ref)
+    return turn && turn.id === turnId ? turn.inputs.map(input => input.id) : undefined
+  }
+
+  /** Recovery also needs the last command after a terminal transition has closed tool access. */
+  latestDispatchedTurn(ref: AttemptRef) {
+    const row = this.db.prepare(`SELECT * FROM execution_command WHERE attempt_id = ? AND kind IN ('start', 'submit')
+      AND status != 'rejected' ORDER BY ordinal DESC LIMIT 1`).get(ref.attemptId) as Record<string, unknown> | undefined
+    if (!row) return undefined
+    const { command, status } = this.rowToCommandRecord(row)
+    if (!command || !['executing', 'unknown', 'settled'].includes(status)) return undefined
+    if (!sameAttemptRef(command.ref, ref)) {
+      // Legacy embedded commands omitted nodeId. Only the persisted local Run can supply 'self'.
+      if (command.ref.scope.nodeId !== undefined || ref.scope.nodeId !== 'self') return undefined
+      const run = this.getRun(ref.runId)
+      if (run?.target.placement !== 'local' || run.scope.nodeId !== 'self' || run.target.nodeId !== 'self'
+        || !sameAttemptRef({ ...command.ref, scope: { ...command.ref.scope, nodeId: 'self' } }, ref)) return undefined
+    }
+    return command.kind === 'start' ? command.initialTurn : command.kind === 'submit' ? command.turn : undefined
   }
 
   /** The controller serializes submissions per attempt and resumes the same command after restart. */
@@ -722,14 +747,14 @@ export class ExecutionLedgerStore {
     return Number(res.changes ?? 0)
   }
 
-  private nextEventSeq(attemptId: string): number {
+  latestEventSeq(attemptId: string): number {
     const seqRow = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS max_seq FROM execution_event WHERE attempt_id = ?')
       .get(attemptId) as { max_seq: number }
-    return seqRow.max_seq + 1
+    return seqRow.max_seq
   }
 
   appendEvent(ref: AttemptRef, eventId: string, payload: ExecutionEventPayload, occurredAt = nowIso(), nativeEventId?: string): ExecutionEvent {
-    const seq = this.nextEventSeq(ref.attemptId)
+    const seq = this.latestEventSeq(ref.attemptId) + 1
     const recordedAt = nowIso()
     const event: ExecutionEvent = { version: 1, eventId, ref, seq, occurredAt, recordedAt, ...(nativeEventId ? { nativeEventId } : {}), payload }
     this.db.prepare(`

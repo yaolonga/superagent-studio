@@ -15,6 +15,7 @@ import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
 import { Store } from '../src/app/store.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { AttemptRef, ExecutionCommand, StartSpec, ToolBinding } from '../src/execution/contracts/hosted.ts'
 
@@ -545,12 +546,12 @@ it('cancels a running Codex process tree cleanly and blocks spoofed ticket tool 
   }
 })
 
-it('routes new tickets per configured driver, pins existing tickets immutably across toggles, and enforces shared WorkerSlots cap', () => {
+it('routes new tickets to the profile default, pins existing tickets across changes, and enforces shared WorkerSlots cap', () => {
   const store = new Store(join(dir, 'orchestrator.sqlite'))
-  let currentDriver: 'embedded-dsh' | 'codex' = 'embedded-dsh'
+  let routing = SettingsSchema.parse({}).executor.routing
   const settings = () => SettingsSchema.parse({
     executor: {
-      driver: currentDriver,
+      routing,
       maxWorkers: 1,
       codex: { model: 'codex-mini', sandbox: 'workspace-write' },
     },
@@ -594,17 +595,20 @@ it('routes new tickets per configured driver, pins existing tickets immutably ac
     ledger: store.execution,
   })
 
-  const tOld = makeTicket('t-old')
+  const accept = { kind: 'accept', title: 'Task', scope: 'Test', reason: 'Accepted' } as const
+  const tOld = service.prepare(makeTicket('t-old'), accept)
+  expect(tOld.executionRoute?.kind).toBe('embedded-dsh')
   service.start(tOld, tOld.assignments[0]!)
   expect(dshCalls).toEqual(['start:t-old'])
   expect(service.workerRef('t-old')).toBe('worker-t-old')
 
-  currentDriver = 'codex'
+  routing = hostedRouting('codex')
   service.deliver(tOld, tOld.assignments[0]!)
   expect(dshCalls).toEqual(['start:t-old', 'deliver:t-old'])
   expect(hostedCalls).toEqual([])
 
-  const tNew = makeTicket('t-new', { assignments: [{ id: 'asg-new', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }] })
+  const tNew = service.prepare(makeTicket('t-new', { assignments: [{ id: 'asg-new', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }] }), accept)
+  expect(tNew.executionRoute).toMatchObject({ kind: 'hosted-agent', providerId: 'codex', nodeId: 'self' })
   store.execution.saveRun({
     runId: 'run-new',
     scope: { profileId: 'default', ticketId: 't-new', assignmentId: 'asg-new' },

@@ -281,7 +281,7 @@ describe('DingTalk source', () => {
         get: (k: string) => kv.get(k),
         set: (k: string, v: unknown) => { kv.set(k, v) },
       },
-      receive: async (t: { id: string }) => { received.push(t.id) },
+      receive: async (t: { id: string }) => { received.push(t.id); return 'stored' },
       threads: {
         describe: (key: string) => { described.push(key) },
       },

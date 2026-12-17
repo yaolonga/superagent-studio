@@ -205,6 +205,8 @@ export interface AttemptObservation {
   lastEventSeq: number
   /** Display metadata reported by the AgentHost after preparing its worktree. */
   workspaceDirectory?: string
+  /** Revision of the execution settings actually used on the remote node. */
+  nodeConfigRevision?: string
   conversation?: ConversationRef
   ownedWork: 'active' | 'confirmed-stopped' | 'unknown'
   exit?: { kind: 'success' | 'failure' | 'cancelled'; at: Timestamp; error?: ExecutionError }
@@ -222,6 +224,10 @@ export interface StartSpec {
   target: ExecutionTarget
   effectiveConfigDigest: Digest
   runtimeOptions?: JsonValue
+  /** Explicit overrides beside the legacy runtimeOptions. Enabled by the execution handshake. */
+  nodeOptionOverrides?: { version: 1; values: Record<string, string | boolean | number> }
+  /** Written by Agent Host in its prepared attempt only. Never trusted from the controller. */
+  nodeRuntimeConfig?: { revision: string; values: Record<string, string | boolean | number> }
   workspace: WorkspaceBinding
   brief: ExecutionBrief
   requirements: CapabilityRequirements
@@ -378,6 +384,8 @@ export interface ExecutionGateway {
 export type WorkerControlCall = {
   callId: string
   turnId?: string
+  /** Bound by AgentHost to the submitted turn. Never taken from MCP arguments. */
+  inputIds?: string[]
 } & (
   | { kind: 'tool'; name: string; arguments: JsonValue }
   | { kind: 'approval'; category: 'command' | 'file' | 'other'; description: string; details: JsonValue }
@@ -418,6 +426,8 @@ export interface AgentOpenSpec {
   runtime: AgentRuntime
   workspace: WorkspaceBinding
   spec: StartSpec
+  /** Set by the host for a standalone response check outside the Ticket lifecycle. */
+  purpose?: 'model-test'
 }
 
 export interface AgentSession {

@@ -74,7 +74,8 @@ export function createDshWorkerPolicy(): WorkerSessionPolicy {
         const version = helpers.promptFor(agent, (systemCtx as { signal?: unknown }).signal !== undefined)
         const current = host.store.tickets.get(ticket.id)
         const composed = host.prompts.compose(version.config, 'worker', current ? host.environment(current) : undefined)
-        return `[dsh-superagent prompt revision ${version.revision}]\n${host.skillEnvFile ? `${SKILL_ENV_GUIDANCE}\n` : ''}${composed}\n${current ? mandateInstructions(current.mandate) : ''}`
+        const checks = current?.coverage ? `\nRead ticket/${ticket.id}/coverage before updating its checklist or reporting ready.` : ''
+        return `[dsh-superagent prompt revision ${version.revision}]\n${host.skillEnvFile ? `${SKILL_ENV_GUIDANCE}\n` : ''}${composed}\n${current ? mandateInstructions(current.mandate) : ''}${checks}`
       } }))
       const skillScope = agent.ctx.inject(['skills'], (scope: Context) => {
         binding.scope = scope

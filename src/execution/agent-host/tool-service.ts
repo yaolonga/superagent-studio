@@ -9,6 +9,7 @@ import { liveTicket, runningAssignment, type Ticket } from '../../core/index.ts'
 import { defaultCredentialPaths, guardAllowPaths, guardDecision, repositoryCredentialPaths } from '../../app/guard.ts'
 import type { Store } from '../../app/store.ts'
 import { executorTools, type ExecutorToolsHost } from '../../app/tools/executor.ts'
+import { requestToolApproval } from './approval.ts'
 import { skillEnvPendingDir, skillEnvTools } from '../../app/tools/skill-env.ts'
 import type { Tool } from '../../app/tools/tool.ts'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
@@ -26,7 +27,7 @@ import type {
 } from '../contracts/hosted.ts'
 
 export interface ControlToolHost {
-  readonly store: Pick<Store, 'tickets' | 'settings' | 'execution'>
+  readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'execution'>
   readonly ledger: ExecutionLedgerStore
   readonly executorToolsHost: ExecutorToolsHost
   readonly stateDir: string
@@ -56,10 +57,11 @@ export class ControlToolService implements ToolService {
   constructor(private readonly host: ControlToolHost) {}
 
   /** Builds the authorized tool definitions and JSON schemas for `ticket` (used both for MCP `tools/list` and invocation). */
-  toolsFor(ticket: Ticket, remote = false, ref?: AttemptRef): { tools: Map<string, Tool>; schemas: ToolSchemaInfo[] } {
+  toolsFor(ticket: Ticket, remote = false, ref?: AttemptRef, turnId?: string): { tools: Map<string, Tool>; schemas: ToolSchemaInfo[] } {
     const list: Tool[] = [
       ...executorTools(this.host.executorToolsHost, ticket, ref ? {
-        ref, isCurrent: () => this.host.ledger.isCurrentAttempt(ref)
+        ref, turnId, isCurrent: () => this.host.ledger.isCurrentAttempt(ref)
+          && (!turnId || this.host.ledger.verifiedTurnInputs(ref, turnId) !== undefined)
           && runningAssignment(this.host.store.tickets.get(ticket.id) ?? ticket)?.id === ref.scope.assignmentId,
       } : undefined),
       ...remote ? [] : skillEnvTools(
@@ -100,16 +102,13 @@ export class ControlToolService implements ToolService {
     if (context.kind !== 'agent-host') {
       return { callId: call.callId, state: 'denied', error: toolError('INVALID_CONTEXT', 'Hosted ToolService requires agent-host context') }
     }
-    if (call.kind !== 'tool') {
-      return { callId: call.callId, state: 'denied', error: toolError('UNSUPPORTED_CONTROL_CALL', `Unsupported control call kind: ${call.kind}`) }
-    }
     const { ref, deadline } = context
     const request: ControlRequest = { ...call, version: 1, ref, deadline }
     const preDenied = this.validateOwnership(ref, deadline)
     if (preDenied) {
       return { callId: call.callId, state: 'denied', error: toolError('ATTEMPT_INVALID', preDenied) }
     }
-    if (!binding.toolNames.includes(call.name)) {
+    if (call.kind === 'tool' && !binding.toolNames.includes(call.name)) {
       return { callId: call.callId, state: 'denied', error: toolError('TOOL_NOT_BOUND', `Tool ${call.name} is not in binding ${binding.bindingId}`) }
     }
 
@@ -142,13 +141,41 @@ export class ControlToolService implements ToolService {
       })
     }
 
-    const execPromise = this.executeAcquired(ref, deadline, call, signal)
+    const execPromise = call.kind === 'approval' ? this.executeApproval(ref, deadline, call, signal) : this.executeAcquired(ref, deadline, call, signal)
     this.inFlight.set(call.callId, execPromise)
     try {
       return await execPromise
     } finally {
       if (this.inFlight.get(call.callId) === execPromise) this.inFlight.delete(call.callId)
     }
+  }
+
+  private async executeApproval(ref: AttemptRef, deadline: string, call: Extract<WorkerControlCall, { kind: 'approval' }>, signal: AbortSignal): Promise<ControlResponse> {
+    const controller = new AbortController()
+    const combined = AbortSignal.any([signal, this.host.lifetime, AbortSignal.timeout(Math.max(1, Date.parse(deadline) - Date.now())), controller.signal])
+    let active = this.activeAborts.get(ref.attemptId)
+    if (!active) { active = new Set(); this.activeAborts.set(ref.attemptId, active) }
+    active.add(controller)
+    const valid = () => {
+      if (combined.aborted || this.validateOwnership(ref, deadline)) return false
+      const ids = call.turnId ? this.host.ledger.verifiedTurnInputs(ref, call.turnId) : undefined
+      return !!call.turnId && !!ids && Array.isArray(call.inputIds) && ids.length === call.inputIds.length
+        && ids.every((id, index) => id === call.inputIds?.[index])
+    }
+    let response: ControlResponse
+    try {
+      const approved = valid() && await requestToolApproval(this.host, ref, call, combined, valid)
+      response = valid() ? { callId: call.callId, state: 'ok', result: { approved } }
+        : { callId: call.callId, state: 'cancelled', error: toolError('APPROVAL_EXPIRED', 'Approval was cancelled, expired or superseded') }
+    } catch {
+      response = { callId: call.callId, state: combined.aborted ? 'cancelled' : 'error',
+        error: toolError('APPROVAL_FAILED', 'Could not complete the scoped tool approval') }
+    } finally {
+      active.delete(controller)
+      if (!active.size) this.activeAborts.delete(ref.attemptId)
+    }
+    const receipt = this.host.ledger.completeControlCall(call.callId, ref, deadline, response, digestOf(response))
+    return receipt.state === 'rejected' ? { callId: call.callId, state: receipt.reason === 'revoked' ? 'cancelled' : 'error', error: receipt.error } : response
   }
 
   private async executeAcquired(
@@ -159,7 +186,7 @@ export class ControlToolService implements ToolService {
   ): Promise<ControlResponse> {
 
     const ticket = this.host.store.tickets.get(ref.scope.ticketId)!
-    const { tools } = this.toolsFor(ticket, !!ref.scope.nodeId && ref.scope.nodeId !== 'self', ref)
+    const { tools } = this.toolsFor(ticket, !!ref.scope.nodeId && ref.scope.nodeId !== 'self', ref, call.turnId)
     const selected = tools.get(call.name)
     if (!selected) {
       const resp: ControlResponse = { callId: call.callId, state: 'denied', error: toolError('UNKNOWN_TOOL', `Unknown tool ${call.name}`) }
@@ -194,6 +221,13 @@ export class ControlToolService implements ToolService {
       return resp
     }
 
+    const ids = call.turnId ? this.host.ledger.verifiedTurnInputs(ref, call.turnId) : undefined
+    if ((call.turnId !== undefined || call.inputIds !== undefined) && (!ids || !Array.isArray(call.inputIds)
+      || ids.length !== call.inputIds.length || ids.some((id, index) => id !== call.inputIds?.[index]))) {
+      const resp: ControlResponse = { callId: call.callId, state: 'denied', error: toolError('STALE_TURN', 'Tool call does not match the dispatched turn') }
+      this.host.ledger.completeControlCall(call.callId, ref, deadline, resp, digestOf(resp))
+      return resp
+    }
     const controller = new AbortController()
     const remainingMs = Math.max(1, Date.parse(deadline) - Date.now())
     const timer = AbortSignal.timeout(remainingMs)
@@ -204,9 +238,23 @@ export class ControlToolService implements ToolService {
 
     let response: ControlResponse
     try {
+      combined.throwIfAborted()
+      // A callback from the verified active turn can arrive before the submit receipt or the consumed event.
+      // Only stamped inputs from this command may advance. Never infer consumption of a newer ticket input.
+      if (call.turnId && ids?.length) {
+        const { engine, store } = this.host.executorToolsHost
+        const { assignmentId } = ref.scope, turnId = call.turnId
+        const unread = ticket.inputs.flatMap(input => input.kind === 'trigger' && !input.readAt && ids.includes(input.id) ? [input.id] : [])
+        if (unread.length) store.atomic(() => {
+          const pending = unread.filter(id => ticket.undelivered.includes(id))
+          if (pending.length) engine.inputsDelivered(ticket.id, assignmentId, pending)
+          engine.inputsRead(ticket.id, unread, undefined, { assignmentId, turnId })
+        })
+      }
       const result = await selected.execute(parsedArgs, combined)
       // Re-verify ownership, revocation, and deadline AFTER await before recording completion!
       const postDenied = this.validateOwnership(ref, deadline)
+        ?? (call.turnId && !this.host.ledger.verifiedTurnInputs(ref, call.turnId) ? 'Tool turn was superseded' : undefined)
       if (combined.aborted || postDenied) {
         response = {
           callId: call.callId,

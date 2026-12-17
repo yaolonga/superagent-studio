@@ -1,14 +1,18 @@
 /** Ticket detail page: stage and actions, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. */
 import { useState, type ReactNode } from 'react'
+import { cliTitle } from '../execution/providers/shared/cli-presentation.ts'
 import { ApiError, usePoll, type TicketPageView } from './api.ts'
 import { Button, DisclosureRow, Dot, Icon, Input, Tag, type IconName } from './controls.tsx'
 import { decisionMark, reportDot, ticketMark } from './marks.ts'
-import { usePanel } from './provider.tsx'
+import { useAction, usePanel } from './provider.tsx'
 import { settingsRoute } from './route.ts'
+import { DispatchRecord } from './dispatch-record.tsx'
 import { Earlier, ThreadLine, automatedRuns } from './rows.tsx'
+import { CliIcon } from './settings/cli-workers.tsx'
 import { actorName, localized, readableMarkers, reasonLabel, threadSource, valueLabel, when } from './text.ts'
 import { ReportArtifacts } from './ticket/artifacts.tsx'
 import { TicketQuestions } from './ticket/questions.tsx'
+import { RemoteReview } from './ticket/review.tsx'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
   StageMark, When } from './widgets.tsx'
 
@@ -24,7 +28,9 @@ function InputLine({ input, earlier = [] }: { input: Input; earlier?: { id: stri
         {actorName(t, trigger.actor)}{t('labelSeparator')}{readableMarkers(t, trigger.preview) || t('empty')}
       </button></div> : <div className="dt-row-title">{valueLabel(t, 'input', input.kind)}</div>}
       <div className="dt-row-meta">{input.kind === 'trigger' && <span>{valueLabel(t, 'input', input.kind)}</span>}<When
-        at={input.at} /></div>
+        at={input.at} />{input.kind === 'trigger' && input.delivered && input.readAt === null && <span>{t('inputUnread')}</span>}
+        {input.kind === 'trigger' && input.disposition && <Tag tone={input.disposition === 'accepted' ? 'info' : 'neutral'}>
+          {t(`inputDisposition.${input.disposition}`)}</Tag>}</div>
       {(input.kind === 'text' || input.kind === 'note') && input.text && <div className="dt-row-quote"><MarkdownLite text={input.text} /></div>}
       {trigger?.handback && <Hint>{t('inputHandedBack', { reason: trigger.handback.reason })}</Hint>}
       <Earlier items={earlier} />
@@ -45,6 +51,65 @@ function Details({ icon, title, open = false, children }: { icon: IconName; titl
     <div className="dt-disclosure-body">{children}</div>
   </DisclosureRow>
 }
+
+function AgentStage({ ticket }: { ticket: TicketPageView }) {
+  const { t } = usePanel()
+  if (ticket.deliveryWait && (ticket.stage === 'working' || ticket.stage === 'idle')) {
+    return <StageMark state="warning" icon="clock" label={t('executionRouteWaiting')} />
+  }
+  if (ticket.stage === 'working' && ticket.review?.state === 'pending' && !ticket.reportNeedsUpdate) {
+    return <StageMark state="warning" icon="review" label={t('stage.review')} />
+  }
+  const status = ticketMark(t, ticket)
+  return <StageMark state={status.dot} icon={status.icon} label={status.label} />
+}
+
+/** A route describes this Ticket's first dispatch. Current settings cannot fill in missing historical facts. */
+function TicketAgent({ ticket, actor }: { ticket: TicketPageView; actor: string }) {
+  const { t } = usePanel()
+  const { executionRoute: route, executor } = ticket
+  // Before an external run exists, the workspace projection still reports its built-in default.
+  const embedded = (route ?? executor).kind === 'embedded-dsh'
+  const unassigned = !route && embedded && !ticket.assignments.some(assignment => assignment.startedAt)
+  const provider = route?.providerId ?? (executor.kind === 'hosted-agent' ? executor.providerId : undefined)
+  const missing = t('executionRouteMissing')
+  const agent = embedded ? t('driverDsh') : provider ? cliTitle(provider) : missing
+  const name = unassigned ? (ticket.ended ? missing : t('executionRouteUnassigned')) : agent
+  const local = embedded || (route?.nodeId ? route.nodeId === 'self' : executor.placement === 'local')
+  const node = local ? t('executionRoutingLocal') : route?.nodeName || t('placementRemote')
+  const model = route?.model || (route?.connection ? t(embedded ? 'executionRouteDshDefault' : 'executionRouteInherit') : missing)
+  const rows: [string, ReactNode][] = [[t('workspaceNode'), node],
+    [t('executionRouteMethod'), route ? t(`executionRouteSelectedBy.${route.selectedBy}`) : missing]]
+  if (route?.selectedBy === 'policy') rows.push([t('executionRouteStrategy'), route.strategyInstruction || missing])
+  if (route?.selectedBy === 'rule') {
+    const match = route.ruleMatch
+    const sources = match?.sources?.map(source => valueLabel(t, 'source', source)).join(t('executionRouteOr'))
+    const strength = match?.mandateStrength && t(match.mandateStrength === 'explicit' ? 'executionRoutingExplicit' : 'executionRoutingInferred')
+    rows.push([t('executionRouteRule'), [sources, strength].filter(Boolean).join(' · ') || missing])
+  }
+  if (route?.fallbackReason) rows.push([t('executionRouteFallback'), t(`executionRouteFallback.${route.fallbackReason}`)])
+  rows.push([t('executionRouteModel'), model])
+  const details: [string, ReactNode][] = []
+  if (route?.connection) details.push([t('executionRouteConnection'), valueLabel(t, 'executionConnection', route.connection)])
+  if (route) details.push([t('executionRouteTarget'), route.targetId])
+  if (route?.nodeId && !local) details.push([t('executionRouteNode'), route.nodeId])
+  if (route?.selectedBy === 'rule' && route.ruleId) details.push([t('executionRouteRuleId'), route.ruleId])
+  if (route) details.push([t('executionRouteVersion'), route.policyVersion])
+  return <section className="dt-card dt-ticket-agent" aria-label={t('executionRouteAgent')}>
+    <div className="dt-row-meta dt-status-line">
+      <h3 className="dt-row-title">{!embedded && provider ? <CliIcon id={provider} /> : <Icon name={unassigned ? 'queue' : 'session'} />}{name}</h3>
+      <AgentStage ticket={ticket} />
+      {ticket.paused && !ticket.ended && <Tag tone="warning">{t('processingPaused')}</Tag>}
+      <LabelValue label={t('ticketMandateLabel')} value={valueLabel(t, 'strength', ticket.mandate.strength)} />
+      <LabelValue label={t('ticketActorLabel')} value={`${valueLabel(t, 'source', ticket.mandate.actor.source)} · ${actor}`} />
+      <LabelValue label={t('ticketUpdatedLabel')} value={when(ticket.updatedAt, t('lang'))} />
+    </div>
+    {!unassigned && <KeyValues rows={rows} />}
+    {route?.trace && <Details icon="history" title={t('dispatchRecord')}><DispatchRecord route={route} /></Details>}
+    {!!details.length && <Details icon="settings" title={t('executionRouteDetails')}><KeyValues rows={details} /></Details>}
+  </section>
+}
+
 function Assignments({ ticket }: { ticket: TicketPageView }) {
   const { t } = usePanel()
   const report = (state: string) => t('assignmentReportShort', { state: valueLabel(t, 'report', state) })
@@ -67,6 +132,58 @@ function Assignments({ ticket }: { ticket: TicketPageView }) {
       sessionId={item.ref} /></div>}
   </li>)}</ul>
 }
+
+/** A checklist describes the Worker’s claim. A ready version must keep its own evidence during review. */
+function RequirementChecks({ ticket }: { ticket: TicketPageView }) {
+  const { t, navigate } = usePanel()
+  const assignment = ticket.assignments.at(-1), report = assignment?.report
+  const ready = report?.state === 'ready' && report.version === ticket.reportVersion
+  const frozen = ready && report.coverage?.length ? { version: report.version, assignmentId: report.assignmentId,
+    at: report.at, items: report.coverage } : report?.state === 'waiting' && ticket.heldCoverage?.version === assignment?.heldReportVersion
+      ? ticket.heldCoverage : undefined
+  const items = frozen?.items ?? ticket.coverage?.items
+  if (!items?.length) return null
+  const owner = frozen ? frozen.assignmentId ?? assignment?.id : ticket.coverage?.assignmentId
+  const index = ticket.assignments.findIndex(item => item.id === owner)
+  const blocked = items.filter(item => item.status === 'blocked').length
+  const open = blocked + items.filter(item => item.status === 'pending').length
+  const withdrawn = items.filter(item => item.status === 'withdrawn').length
+  const done = items.filter(item => item.status === 'done').length
+  const rejected = ticket.review?.state === 'rejected' && ticket.review.reportVersion === frozen?.version
+  return <Section title={t('coverageTitle')} count={t('coverageTotal', { done, total: items.length })} icon="review">
+    <Hint>{t('coverageHint')}</Hint>
+    <div className="dt-row-meta">
+      {index >= 0 && <span>{t('assignmentNumber', { number: index + 1 })}</span>}
+      {frozen?.version && <span>{t('coverageSnapshot', { version: frozen.version })}</span>}
+      <When at={frozen?.at ?? ticket.coverage?.updatedAt} />
+      {!!open && <Tag tone={blocked ? 'warning' : 'info'}>{t('coverageOpen', { open, blocked })}</Tag>}
+      {!!withdrawn && <Tag tone="neutral">{t('coverageWithdrawn', { count: withdrawn })}</Tag>}
+    </div>
+    {owner !== assignment?.id && <p className="dt-banner">{t('coverageEarlier')}</p>}
+    {!frozen && (ready || assignment?.heldReportVersion) && <Hint>{t('coverageUnbound')}</Hint>}
+    {ticket.reportNeedsUpdate ? <p className="dt-banner">{t(ticket.reportNeedsUpdate === 'pending' ? 'coverageHeld' : 'coverageExpired')}</p>
+      : frozen && rejected && <p className="dt-banner">{t('coverageRejected')}</p>}
+    <ul className="dt-list">{items.map(item => {
+      const input = item.withdrawalTriggerId && ticket.inputs.find(candidate => candidate.kind === 'trigger'
+        && candidate.trigger?.id === item.withdrawalTriggerId)
+      const source = input && input.kind === 'trigger' ? input.trigger : undefined
+      return <li key={item.key} className="dt-row">
+        <Tag tone={item.status === 'blocked' ? 'warning' : item.status === 'pending' ? 'info' : 'neutral'}>{t(`coverage.${item.status}`)}</Tag>
+        <div className="dt-row-main">
+          <div className="dt-event-text">{item.requirement}</div>
+          {item.criterion !== undefined && <Hint>{t('coverageCriterion', { number: item.criterion })}</Hint>}
+          {item.evidence && <div className="dt-event-text">{t('coverageEvidence')}{t('labelSeparator')}{item.evidence}</div>}
+          {item.status === 'withdrawn' && item.withdrawalTriggerId && <div className="dt-row-meta">
+            <span>{t('coverageSource')}</span>
+            {source ? <button type="button" className="dt-textlink" onClick={() => navigate({ page: 'trigger', id: source.thread,
+              query: { trigger: source.id } })}>{readableMarkers(t, source.preview) || source.id}</button> : <span>{item.withdrawalTriggerId}</span>}
+          </div>}
+        </div>
+      </li>
+    })}</ul>
+  </Section>
+}
+
 function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: string }) {
   const { t, navigate } = usePanel()
   const { mandate, decision } = ticket
@@ -113,10 +230,14 @@ export function TicketPage({ id }: { id: string }) {
   const [rejection, setRejection] = useState<{ version?: string; note: string }>({ note: '' })
   const rejectNote = rejection.version === data?.reportVersion ? rejection.note : ''
   const after = async (request: Promise<unknown>) => { await request; await reload() }
+  const reject = useAction(async () => {
+    await after(call('POST tickets/:id/review', { id, body: { decision: 'reject', note: rejectNote.trim(), reportVersion: data?.reportVersion } }))
+    setRejection({ note: '' })
+  })
   if (!data) return <><PageHead
     title={t('term.ticket')} />{error instanceof ApiError && error.missing ? <Hint>{t('ticketNotFound')}</Hint> : <LoadState
       error={error} loading />}</>
-  const status = ticketMark(t, data)
+  const hosted = (data.executionRoute ?? data.executor).kind === 'hosted-agent'
   const actor = actorName(t, data.mandate.actor)
   const { legacy } = data.basis
   const undelivered = data.inputs.filter(input => !input.delivered)
@@ -134,30 +255,39 @@ export function TicketPage({ id }: { id: string }) {
       {data.actions.retry && <ConfirmButton variant="outline" icon="refresh" label={t('retry')} title={t('retryTitle')}
         message={t('retryConfirm', { title: data.title })}
         onConfirm={() => after(call('POST tickets/:id/retry', { id }))} />}
-      {data.actions.review && <ConfirmButton key={data.reportVersion} variant="outline" icon="review" label={t('reviewApprove')} title={t('reviewApproveTitle')}
+      {data.actions.review && !data.reviewEvidenceRequired && <ConfirmButton key={data.reportVersion} variant="outline" icon="review" label={t('reviewApprove')} title={t('reviewApproveTitle')}
         message={t('reviewApproveConfirm', { title: data.title })}
         onConfirm={() => after(call('POST tickets/:id/review', { id, body: { decision: 'approve', reportVersion: data.reportVersion } }))} />}
-      {data.executor.kind !== 'hosted-agent' && data.sessionId && (
+      {!hosted && data.sessionId && (
         <SessionButton variant="outline" sessionId={data.sessionId} label={t('openBuiltinSession')} />
       )}
       {data.directory && (
-        <Button variant="outline" size="sm" icon={<Icon name={data.executor.kind === 'hosted-agent' ? 'session' : 'queue'} size={14} />}
+        <Button variant="outline" size="sm" icon={<Icon name={hosted ? 'session' : 'queue'} size={14} />}
           onClick={() => navigate({ page: 'workspaces', id: data.id })}>
-          {t(data.executor.kind === 'hosted-agent' ? 'openWorkspace' : 'openWorkspaceSession')}
+          {t(hosted ? 'openWorkspace' : 'openWorkspaceSession')}
         </Button>
       )}
     </PageHead>
     {error && <LoadState error={error} loading={false} />}
-    <div className="dt-row-meta dt-status-line">
-      <StageMark state={status.dot} icon={status.icon} label={status.label} />
-      <LabelValue label={t('ticketMandateLabel')} value={valueLabel(t, 'strength', data.mandate.strength)} />
-      <LabelValue label={t('ticketActorLabel')} value={`${valueLabel(t, 'source', data.mandate.actor.source)} · ${actor}`} />
-      {data.executionRoute && <LabelValue label={t('executionRouteTarget')}
-        value={`${data.executionRoute.targetId} · ${t(`executionRouteSelectedBy.${data.executionRoute.selectedBy}`)}`} />}
-      <LabelValue label={t('ticketUpdatedLabel')} value={when(data.updatedAt, t('lang'))} />
-    </div>
+    <TicketAgent key={data.id} ticket={data} actor={actor} />
     {ended && <Hint>{ended}</Hint>}
+    {data.diagnosis && <Section title={t('diagnosticEnabled')}>
+      <strong>{t(`diagnosis.${data.diagnosis.category}`)}</strong>
+      <p>{data.diagnosis.issue ? t(`diagnosisIssue.${data.diagnosis.issue}`) : data.diagnosis.reason}</p>
+      {data.diagnosis.suggestion && <p>{t('diagnosticSuggestion', { text: data.diagnosis.suggestion })}</p>}
+      {!!data.diagnosis.evidence.length && <Hint>{t('diagnosticEvidence', { ids: data.diagnosis.evidence.join(', ') })}</Hint>}
+      <div className="dt-row-meta">
+        <span>{t('watchdogLastChecked', { at: new Date(data.diagnosis.at).toLocaleString() })}</span>
+        <span>{t('diagnosticNext', { at: new Date(data.diagnosis.nextCheckAt).toLocaleString() })}</span>
+        {data.diagnosis.model && <span>{data.diagnosis.model}</span>}
+        {data.diagnosis.usage && <span>{t('diagnosticUsage', { input: data.diagnosis.usage.inputTokens, output: data.diagnosis.usage.outputTokens })}</span>}
+      </div>
+    </Section>}
+    {data.reportNeedsUpdate && <p className="dt-banner">{t(`reportNeedsUpdate.${data.reportNeedsUpdate}`)}</p>}
     <TicketQuestions ticket={data} />
+    {data.reviewEvidenceRequired && !data.reportVersion && <p className="dt-banner">{t('reviewLegacyEvidence')}</p>}
+    {data.actions.review && data.reviewEvidenceRequired && data.reportVersion && <RemoteReview key={`${data.id}:${data.reportVersion}`}
+      id={data.id} title={data.title} version={data.reportVersion} reload={reload} />}
     {data.reportVersion && !!data.artifacts?.length && <ReportArtifacts ticket={data.id} version={data.reportVersion} items={data.artifacts} deliveries={data.artifactDeliveries ?? []} reload={reload} />}
     {/* Ordinary progress stays in the Session/Channels; only a report that halted work (blocked/failed) is shown here. */}
     {data.actions.retry && data.summary && <p className={`dt-banner${failed ? ' dt-danger' : ''}${failedText ? ' dt-mono' : ''}`}>
@@ -166,27 +296,29 @@ export function TicketPage({ id }: { id: string }) {
     {data.deliveryError && <p className="dt-banner dt-danger dt-mono">
       <span className="dt-banner-label">{t('deliveryFailedPrefix')}</span>{data.deliveryError}
     </p>}
-    {data.review && <div className={`dt-banner${data.review.state === 'rejected' ? ' dt-danger' : ''}`}>
-      <span className="dt-banner-label">{t(data.review.state === 'pending' ? 'reviewPendingLabel'
+    {(data.review || data.reviewEvidenceRequired) && !data.reportNeedsUpdate && <div className={`dt-banner${data.review?.state === 'rejected' ? ' dt-danger' : ''}`}>
+      <span className="dt-banner-label">{t(!data.review || data.review.state === 'pending' ? 'reviewPendingLabel'
         : data.review.state === 'approved' ? 'reviewApprovedLabel' : 'reviewRejectedLabel')}</span>
-      {data.review.note ?? data.summary}
+      {data.review?.note ?? data.summary}
       {data.actions.review && !data.ended && <form className="dt-banner-actions" onSubmit={event => {
         event.preventDefault()
         if (!rejectNote.trim()) return
-        void after(call('POST tickets/:id/review', { id, body: { decision: 'reject', note: rejectNote.trim(), reportVersion: data.reportVersion } }))
-          .then(() => { setRejection({ note: '' }) })
+        void reject.run()
       }}>
         <Input value={rejectNote} placeholder={t('reviewRejectPlaceholder')}
           onChange={event => setRejection({ version: data.reportVersion, note: event.target.value })} />
-        <Button type="submit" variant="outline" disabled={!rejectNote.trim()}>{t('reviewReject')}</Button>
+        <Button type="submit" variant="outline" disabled={reject.busy || !rejectNote.trim()}>{t('reviewReject')}</Button>
       </form>}
     </div>}
     {data.acceptanceCriteria && data.acceptanceCriteria.length > 0 && <Section title={t('acceptanceCriteriaLabel')} icon="review">
       <ul className="dt-list">{data.acceptanceCriteria.map((criterion, index) => <li key={index} className="dt-row">{criterion}</li>)}</ul>
     </Section>}
+    <RequirementChecks ticket={data} />
     <MandateDetails ticket={data} actor={actor} />
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
-      <Hint>{data.deliveryError ? t('inputRetryHint') : data.paused ? t('inputPausedHint') : t('inputWaitingHint')}</Hint>
+      <Hint>{data.paused ? t('inputPausedHint') : data.deliveryWait ? t('inputNodeWait', { node: data.executionRoute?.nodeName || data.deliveryWait.nodeId,
+        since: when(data.deliveryWait.since, t('lang')) }) : data.deliveryError ? t('inputRetryHint') : hosted
+        ? t('inputNextTurn') : t('inputWaitingHint')}</Hint>
       <InputList inputs={undelivered} />
     </Section>}
     {data.threads.length > 0 && <Section title={t('subscribedThreads')} count={data.threads.length}>

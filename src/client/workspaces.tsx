@@ -1,20 +1,20 @@
 /** Workspaces tab: browse execution workspaces categorized by driver, inspect worker sessions, and view conversational transcripts. */
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { cliTitle } from '../execution/providers/shared/cli-presentation.ts'
 import { usePoll, type TranscriptEntry, type WorkspaceItem, type WorkspaceSessionItem } from './api.ts'
 import { Button, Icon, Pill, StateDot, Tag } from './controls.tsx'
 import { usePanel } from './provider.tsx'
 import { ticketMark } from './marks.ts'
-import { errorText, valueLabel } from './text.ts'
-import { ClampText, Hint, KeyValues, LoadState, MarkdownLite, Section, SessionButton, StageMark, StatusHead, When } from './widgets.tsx'
+import { valueLabel } from './text.ts'
+import { ClampText, Hint, LoadState, MarkdownLite, Section, SessionButton, StageMark, StatusHead, When } from './widgets.tsx'
+import { directoryHint, SessionMetadata, TranscriptIssue } from './workspaces/session.tsx'
 
 type T = ReturnType<typeof usePanel>['t']
 
 function executorLabel(t: T, executor: { kind: string; providerId: string; placement: string }): string {
   if (executor.kind === 'embedded-dsh') return t('driverDsh')
-  if (executor.providerId === 'codex' && executor.placement === 'local') return t('driverCodex')
-  if (executor.providerId === 'claude-code' && executor.placement === 'local') return t('driverClaude')
   return t('workspaceExecutorOther', {
-    provider: executor.providerId,
+    provider: cliTitle(executor.providerId),
     placement: valueLabel(t, 'placement', executor.placement),
   })
 }
@@ -33,31 +33,6 @@ function sessionStateLabel(t: T, state: string): string {
 function sessionTone(state: string): 'info' | 'neutral' | 'danger' | 'success' {
   if (state === 'running' || state === 'starting') return 'info'
   return 'neutral'
-}
-
-function formatSessionExitReason(t: T, reason: string | undefined, workspace: WorkspaceItem): string | undefined {
-  if (!reason || reason === 'completed') return undefined
-  if (reason === 'dsh-superagent stopped') {
-    return workspace.state === 'ended' ? undefined : t('workspaceHostStopped')
-  }
-  return reason
-}
-
-function CopyValue({ value, label }: { value: string; label: string }) {
-  const { t } = usePanel()
-  const [copied, setCopied] = useState(false)
-  const copy = () => {
-    void navigator.clipboard?.writeText(value).then(() => {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    }).catch(() => {})
-  }
-  return <span className="dt-ws-copy">
-    <span className="dt-mono dt-ws-copy-text" title={value}>{value}</span>
-    <button type="button" className="dt-textlink dt-ws-copy-btn" aria-label={label} title={copied ? t('workspaceCopied') : label} onClick={copy}>
-      <Icon name={copied ? 'decision' : 'copy'} size={13} />
-    </button>
-  </span>
 }
 
 interface ToolNormalized {
@@ -330,7 +305,7 @@ function TranscriptViewer({
   const [earlierEntries, setEarlierEntries] = useState<TranscriptEntry[]>([])
   const [earlierCursor, setEarlierCursor] = useState<string | undefined>(undefined)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
-  const [moreError, setMoreError] = useState<string>()
+  const [moreError, setMoreError] = useState<Error>()
   const [showJumpBottom, setShowJumpBottom] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -339,23 +314,13 @@ function TranscriptViewer({
   const prevHeightRef = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined)
 
   const attemptId = session?.kind === 'hosted-attempt' ? session.id : undefined
-  const { data, error } = usePoll(
+  const { data, error, reload } = usePoll(
     () => call('GET tickets/:id/transcript', {
       id: workspace.ticketId,
       query: attemptId ? { attemptId } : undefined,
     }),
     [workspace.ticketId, attemptId ?? 'latest'],
   )
-
-  useEffect(() => {
-    setEarlierEntries([])
-    setEarlierCursor(undefined)
-    setMoreError(undefined)
-    setShowJumpBottom(false)
-    stickToBottomRef.current = true
-    pendingScrollRef.current = 'bottom'
-    prevHeightRef.current = undefined
-  }, [workspace.ticketId, attemptId])
 
   useEffect(() => {
     if (earlierEntries.length === 0) setEarlierCursor(data?.nextCursor)
@@ -381,7 +346,7 @@ function TranscriptViewer({
     } catch (failure) {
       pendingScrollRef.current = 'auto'
       prevHeightRef.current = undefined
-      setMoreError(errorText(failure))
+      setMoreError(failure instanceof Error ? failure : new Error(String(failure)))
     } finally {
       setLoadingEarlier(false)
     }
@@ -430,17 +395,7 @@ function TranscriptViewer({
     setShowJumpBottom(false)
   }
   const status = ticketMark(t, { ...workspace, ended: workspace.ended })
-  const exitNote = formatSessionExitReason(t, session?.exitReason, workspace)
-
-  const kvRows: [string, ReactNode][] = [
-    ...(workspace.nodeId ? [[t('workspaceNode'), workspace.nodeId] as [string, ReactNode]] : []),
-    [t('workspaceDirectory'), workspace.directory
-      ? <CopyValue value={workspace.directory} label={t('workspaceCopyPath')} />
-      : t('workspaceDirectoryUnknown')],
-    ...(session?.nativeThreadId
-      ? [[t('workspaceNativeThread'), <CopyValue value={session.nativeThreadId} label={t('workspaceCopyThread')} />] as [string, ReactNode]]
-      : []),
-  ]
+  const executor = session?.location?.executor ?? workspace.executor
 
   return <div className="dt-ws-detail">
     <div className="dt-ws-detail-head">
@@ -451,7 +406,7 @@ function TranscriptViewer({
           </button>
         </div>
         <div className="dt-ws-title-actions">
-          {workspace.executor.kind === 'embedded-dsh' && session?.nativeThreadId && (
+          {executor.kind === 'embedded-dsh' && session?.nativeThreadId && (
             <SessionButton variant="outline" sessionId={session.nativeThreadId} label={t('openBuiltinSession')} />
           )}
           <Button variant="ghost" size="sm" icon={<Icon name="external" size={13} />}
@@ -462,16 +417,15 @@ function TranscriptViewer({
       </div>
       <div className="dt-row-meta">
         <StageMark state={status.dot} icon={status.icon} label={status.label} />
-        <Tag tone="neutral">{executorLabel(t, workspace.executor)}</Tag>
+        <Tag tone="neutral">{executorLabel(t, executor)}</Tag>
         {session && <Tag tone={sessionTone(session.state)}>{sessionDisplayName(t, session)} · {sessionStateLabel(t, session.state)}</Tag>}
       </div>
-      <KeyValues rows={kvRows} />
-      {exitNote && <p className="dt-banner">{exitNote}</p>}
+      <SessionMetadata workspace={workspace} session={session} />
     </div>
 
-    <Section title={t('executionTranscript')} count={data?.total ?? entries.length}>
-      <LoadState error={error} loading={!data} />
-      {moreError && <p className="dt-error">{moreError}</p>}
+    <Section title={t('executionTranscript')} count={data ? data.total ?? entries.length : undefined}>
+      {error ? <TranscriptIssue error={error} reload={reload} /> : <LoadState loading={!data} />}
+      {moreError && !error && <TranscriptIssue error={moreError} reload={loadEarlier} />}
       {data && (turns.length === 0
         ? <Hint>{t('executionTranscriptEmpty')}</Hint>
         : <div className="dt-ws-transcript-wrap">
@@ -564,6 +518,8 @@ export function WorkspacesPage({
           <div className="dt-ws-list">
             {filtered.map(ws => {
               const isSelectedWs = activeWorkspace?.ticketId === ws.ticketId
+              const summarySession = isSelectedWs ? activeSession : ws.sessions[0]
+              const { executor, directory } = summarySession?.location ?? ws
               const status = ticketMark(t, { ...ws, ended: ws.ended })
               return <div key={ws.ticketId} className={`dt-ws-card${isSelectedWs ? ' dt-ws-card-active' : ''}`}>
                 <button type="button" className="dt-ws-card-btn" onClick={() => {
@@ -573,15 +529,14 @@ export function WorkspacesPage({
                   <div className="dt-row-title">{ws.ticketTitle}</div>
                   <div className="dt-row-meta">
                     <StageMark state={status.dot} icon={status.icon} label={status.label} />
-                    <Tag tone="neutral">{executorLabel(t, ws.executor)}</Tag>
+                    <Tag tone="neutral">{executorLabel(t, executor)}</Tag>
                     <When at={ws.updatedAt} />
                   </div>
-                  <div className="dt-hint dt-mono dt-ellipsis" title={ws.directory}>{ws.directory || t('workspaceDirectoryUnknown')}</div>
+                  <div className="dt-hint dt-mono dt-ellipsis" title={directory}>{directory || directoryHint(t, summarySession)}</div>
                 </button>
                 <div className="dt-ws-sessions">
-                  {ws.sessions.length === 0 ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : (() => {
+                  {!summarySession ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : (() => {
                     const sessionsOpen = Boolean(expandedSessions[ws.ticketId])
-                    const summarySession = (isSelectedWs && activeSession) ? activeSession : ws.sessions[0]!
                     const summaryLabel = ws.sessions.length === 1
                       ? sessionDisplayName(t, summarySession)
                       : t('workspaceSessionsToggle', { count: ws.sessions.length })
@@ -617,7 +572,7 @@ export function WorkspacesPage({
           </div>
           <div>
             {activeWorkspace
-              ? <TranscriptViewer workspace={activeWorkspace} session={activeSession} />
+              ? <TranscriptViewer key={JSON.stringify([activeWorkspace.ticketId, activeSession?.id])} workspace={activeWorkspace} session={activeSession} />
               : <Hint>{t('workspaceSelectHint')}</Hint>}
           </div>
         </div>

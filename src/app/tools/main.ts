@@ -12,8 +12,9 @@ import { readResource, type MainResourceHost, type ResourceHost } from '../resou
 import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
-import { routeNaturalLanguageTarget, hasMatchingRouteRule } from '../../execution/application/route-policy.ts'
+import type { ExecutionRouter } from '../../execution/application/route-policy.ts'
 import { attachReportImage, reportArtifact } from '../report-artifacts.ts'
+import { needsReviewEvidence, verifyReviewEvidence } from '../review-evidence.ts'
 import { devlogTools } from './devlog.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
@@ -21,8 +22,9 @@ const RoutingNoteSchema = z.string().trim()
   .refine(text => wordCount(text) <= NOTE_WORDS, `Routing note must not exceed ${NOTE_WORDS} words (Chinese uses word segmentation). Shorten it; do not split it across deliveries.`)
   .describe(`Optional routing background or explicit human constraint, at most ${NOTE_WORDS} words. Never add implementation instructions or replace the original source.`)
 export interface MainToolsHost {
+  readonly router: ExecutionRouter
   readonly context: Context
-  readonly engine: Pick<EngineForMainSession, 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note' | 'reviewTicket'> & EngineForPeople
+  readonly engine: Pick<EngineForMainSession, 'prepareAcceptance' | 'decide' | 'attach' | 'reply' | 'requestStatus' | 'note' | 'reviewTicket'> & EngineForPeople
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'threads' | 'atomic' | 'replyStatus' | 'settings'> & { readonly devlog?: Store['devlog'] }
   readonly prompts: Pick<Prompts, 'preview' | 'save'>
   readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'modelRetry'>
@@ -91,7 +93,7 @@ type Routed = { decision?: DecisionKind; reason: string; ticketId?: string | und
  * Carry out one routing decision as its Engine command, in a transaction of its own. `decided` holds the Triggers that this
  * call's earlier items decided, with their batches.
  */
-async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string, string>): Promise<Routed | { refused: string }> {
+async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string, string>, signal: AbortSignal): Promise<Routed | { refused: string }> {
   const note = item.note ? { note: item.note } : {}
   // A Trigger an earlier item decided went with that item's Decision, also as a member of its batch.
   // A stop of it for another ticket is the Engine's to judge.
@@ -99,21 +101,13 @@ async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<
   if (earlier && item.kind === 'ignore') return { refused: `Decided in this call with ${earlier}, whose Decision took its batch` }
   switch (item.kind) {
     case 'accept': {
-      const before = host.store.triggers.disposition(item.trigger_id)?.decisionId
       const criteria = item.acceptance_criteria?.length ? { acceptanceCriteria: item.acceptance_criteria } : {}
-      const settings = host.store.settings()
-      const trigger = host.store.triggers.get(item.trigger_id)
-      const source = trigger?.source
-      const routeTicket = { channels: source ? [{ source }] : [], mandate: { strength: 'explicit' } }
-      const selectedTargetId = settings.executor.routing && !hasMatchingRouteRule(routeTicket, settings) &&
-        settings.executor.routing.targets.some(target => target.strategy.kind === 'natural-language')
-        ? await routeNaturalLanguageTarget(host.context, settings, item.title!, item.title!, trigger?.text ?? item.title!)
-        : undefined
-      const decision = host.engine.decide(item.trigger_id, { kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
-        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...(selectedTargetId ? { routeTargetId: selectedTargetId } : {}), ...note, ...criteria })
+      const { decision, replay } = await host.router.accept(host.engine, item.trigger_id, {
+        kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
+        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, ...criteria }, signal)
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }
-      if (decision.id === before) {
+      if (replay) {
         return { decision: 'accept', reason: `Already accepted as ${decision.ticketId}; title and acknowledgement unchanged`, ticketId: decision.ticketId }
       }
       return { ...fromDecision(decision), triggerIds: decision.triggerIds }
@@ -142,7 +136,7 @@ function routeTool(host: MainToolsHost): Tool {
     name: 'orchestrator_route',
     description: 'Route candidates, one item each by the card\'s trigger_id, in one call: accept an explicit request as a new ticket, attach a trigger to an existing ticket, stop a ticket on a person\'s stop message, or ignore a candidate that needs no ticket or stop, as dispatch says. Items run in order and each is answered on its own; a refused item leaves the others. An inferred candidate may be ignored here; accepting one goes through orchestrator_eval_decide.',
     schema: z.object({ decisions: z.array(RouteItemSchema).min(1).max(20) }).strict(),
-    execute: async ({ decisions }) => {
+    execute: async ({ decisions }, signal) => {
       const decided = new Map<string, string>()
       const results = []
       for (const item of decisions) {
@@ -150,13 +144,14 @@ function routeTool(host: MainToolsHost): Tool {
         const problem = invalid(item)
         if (problem) { results.push({ ...head, refused: problem }); continue }
         try {
-          const result = await route(host, item, decided)
+          const result = await route(host, item, decided, signal)
           if ('refused' in result) { results.push({ ...head, ...result }); continue }
           for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
           const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
           results.push({ ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
             ...(ticket ? { ticket: ticketCard(ticket) } : {}) })
         } catch (error) {
+          signal?.throwIfAborted()
           if (error instanceof UserError) { results.push({ ...head, refused: error.message }); continue }
           host.context.logger.warn('dsh-superagent could not route trigger %s: %s', item.trigger_id, String(error))
           results.push({ ...head, refused: `Not recorded: ${error instanceof Error ? error.message : String(error)}; retry this item` })
@@ -224,11 +219,23 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         ticket_id: z.string(),
         decision: z.enum(['approve', 'reject']),
         report_version: z.string().optional().describe('Exact report_version from ticket/<id>/result; required for versioned reports.'),
+        evidence_fingerprint: z.string().optional().describe('For remote PR approval copy evidence_fingerprint from ticket/<id>/review/<report_version>. Re-read on any change.'),
         note: z.string().trim().max(2000).optional().describe('Required when rejecting; describes what the worker must fix.'),
       }).strict(),
-      execute: async args => {
+      execute: async (args, signal) => {
         const ticket = host.store.tickets.get(args.ticket_id)
         if (ticket && latestReport(ticket)?.version !== args.report_version) throw new UserError('reviewVersionStale')
+        if (ticket?.ended) throw new UserError('ticketEnded')
+        if (ticket && args.decision === 'approve' && needsReviewEvidence(ticket, resources.store)) {
+          if (!args.report_version) throw new Error('Reject this unversioned remote PR report and request a new ready report with commit_sha and pr_number')
+          const resource = `ticket/${ticket.id}/review/${args.report_version}`
+          const cached = resources.pages.get(`${resources.masterId}:${resource}`)
+          if (!cached || !args.evidence_fingerprint || JSON.parse(cached).fingerprint !== args.evidence_fingerprint) {
+            throw new Error(`Read ${resource} and provide its evidence_fingerprint before approving`)
+          }
+          await verifyReviewEvidence(resources, ticket.id, args.report_version, args.evidence_fingerprint, signal)
+          signal.throwIfAborted()
+        }
         host.engine.reviewTicket(args.ticket_id, args.decision, args.note, args.report_version)
         return routed(host, {
           reason: args.decision === 'approve' ? 'Approved at the review gate' : 'Rejected at the review gate; sent feedback to the worker',

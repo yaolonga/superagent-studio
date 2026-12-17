@@ -316,6 +316,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/core/memory.ts` | `MemoryRepositories`: the Store's repositories in memory, in the Store's order and with its nested rollback, for domain tests |
 | `src/core/index.ts` | The core's exports |
 | `src/core/interaction/answers.ts` | Interaction answer resolution helpers for Source-originated questions |
+| `src/core/interaction/coverage.ts` | 校验工单需求清单的全量修订、逐项证据、验收条件引用和用户撤回依据 |
 | `src/core/interaction/model.ts` | Domain types and models for pending user interaction questions |
 | `src/core/interaction/pending.ts` | Pending question extraction and expiration helpers |
 | `src/app/runtime.ts` | The Runtime, the composition root, with its start and stop |
@@ -332,11 +333,22 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/migrations/gitea-observations.ts` | 为旧版已开启的 Gitea 观察类型继承停机读取窗口，保留新开启类型的激活基线 |
 | `src/app/devlog.ts` | Persistent structured development log store for diagnostic events and passes |
 | `src/app/guard.ts` | Runtime safety guards and invariants across passes and deliveries |
-| `src/app/watchdog.ts` | Worker stall and timeout watchdog monitoring |
+| `src/app/watchdog.ts` | 独立于编排轮次定时巡检工单和队列，按异常的复查时间触发后续检查 |
+| `src/app/watchdog/queues.ts` | 核对当前执行尝试的输入等待，检查积压的评估、回复、附件投递和取消确认 |
+| `src/app/watchdog/incidents.ts` | 持久化每次异常的发现、升级和恢复记录，在同一事务内安排通知 |
+| `src/app/watchdog/evidence.ts` | 核对当前执行归属，提取有长度限制的脱敏证据供语义巡检比较 |
+| `src/app/watchdog/diagnosis.ts` | 调用无工具权限的模型，验证诊断结论及其证据引用，记录用量 |
+| `src/app/watchdog/semantic.ts` | 按预算和工单冷却时间抽样，丢弃过期结论，诊断仅供查看 |
+| `src/app/review-evidence.ts` | 将远端 PR、提交、检查结果和已发布产物绑定到工单报告版本，批准前重新核验 |
+| `src/app/ci-trial/contracts.ts` | 约定 CI 试跑请求、隔离执行接口和可返回的结构化证据 |
+| `src/app/ci-trial/policy.ts` | 面板与服务端共用的试跑授权规则，限定仓库、分支、检查项、命令参数和时限 |
+| `src/app/ci-trial/index.ts` | 核实失败检查的来源，管理试跑去重、预算和重启后的清理，只记录证据 |
+| `src/app/ci-trial/docker.ts` | 从本地 Git 镜像导出指定提交，在断网且有资源限制的 Linux 容器内执行授权命令 |
 | `src/app/effects.ts` | Effects |
 | `src/app/versions.ts` | `Versions`: a record kept as numbered snapshots with a pointer to the current one, for the settings and the prompts |
 | `src/app/cache.ts` | `TextCache`: texts kept in memory within a size, the least recently used dropped first |
 | `src/app/settings.ts` | Settings |
+| `src/app/executor-settings.ts` | 区分管理面板与模型可读的执行设置，按直连地址保留或清除凭据 |
 | `src/app/settings-history.ts` | `policyHistory`: each saved settings revision with what it changed from the one before |
 | `src/app/prompts.ts` | Prompts, `builtInParts`, the built-in parts a team may override, and `promptParts`, the order of a role's prompt sections |
 | `src/app/context.ts` | The built-in prompt text, read from `prompts/`, and the transcript entries Sessions read |
@@ -384,13 +396,16 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/hosted/transcript-reader.ts` | Hosted `ExecutionReadPort` / `LegacyExecutionResourcePort` projections and synthetic user-entry enrichment |
 | `src/execution/application/hosted/remote-start-command.ts` | Durable outbox and recovery for remote start commands whose RPC result may be lost |
 | `src/execution/application/hosted/remote-submit-command.ts` | 远程追加输入前持久化命令，丢失回执时按原命令重投，从原事件游标继续监督 |
-| `src/execution/application/hosted/watcher.ts` | `HostedAttemptWatcher` with fence/turn ownership checks, `consumed` input-read sync, and transient retry scheduling |
+| `src/execution/application/hosted/observations.ts` | 从远程事件计算执行状态，保留近期证据摘要，跟踪断线、告警升级和恢复通知 |
+| `src/execution/application/hosted/outcome.ts` | 按轮次判断报告是否有效，将结果回报与主会话通知一同提交 |
+| `src/execution/application/hosted/watcher.ts` | 核验执行归属与输入已读凭据，将远程轮次结束事件的游标与重试计划或处理结果一同提交 |
 | `src/execution/application/hosted/workspace-recovery.ts` | 派单前逐一核对历史写入者的执行身份和停止状态，阻止工作区并发写入 |
 | `src/execution/application/ledger.ts` | 持久化执行记录、命令、事件、输入、工具调用和本机停止核验记录，按执行代次隔离旧任务 |
 | `src/execution/application/cleanup.ts` | Workspace locking and stale worktree TTL cleanup re-exported cleanly for application layer |
 | `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
 | `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
-| `src/execution/application/route-policy.ts` | 新工单按规则、自然语言策略或默认配置选择执行器，后续输入沿用工单已保存的目标 |
+| `src/execution/application/route-policy.ts` | 首次派工只读取 `executor.routing`，按固定规则、自然语言策略、默认目标的顺序选择执行器。初始默认目标为内置 DSH，后续输入沿用工单已保存的目标 |
+| `src/execution/application/route-inventory.ts` | 按任务筛选可用的节点和智能体，汇总能力、模型与负载，提供派工时的展示信息 |
 | `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
 | `src/execution/application/target-resolver.ts` | Provider-agnostic `TargetResolver`, `negotiateCapabilities()`, and deterministic config revision digests (`R07`, `R10`) |
 | `src/execution/application/transcript-page.ts` | Shared transcript tail-window pagination, tool call/result merging, and argument formatting helpers |
@@ -405,7 +420,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/agent-host/tool-service.ts` | `ControlToolService` enforcing host-bound Ticket/Attempt ownership, fences, guard policy, and deduplication |
 | `src/execution/agent-host/transcript.ts` | Projects persisted `AgentHost` execution events and observation into paginated UI `TranscriptPage` entries |
 | `src/execution/remote/control-tool-service.ts` | Remote control tool calls routed through the agent host with ownership validation |
-| `src/execution/remote/connection-config.ts` | 统一解释监听、主动直连和 Hub 三个开关，兼容原来的单模式配置 |
+| `src/execution/remote/connection-config.ts` | 解释监听、主动直连和 Hub 开关，规范化 WebSocket 地址，将旧单地址解析成连接列表 |
+| `src/execution/remote/direct/client-pool.ts` | 按地址增删主动直连的 AgentHost，独立进行握手、重连和状态跟踪 |
 | `src/execution/remote/ownership.ts` | 比对认证连接和账本记录中的控制面、Profile、节点和执行尝试，判定远程操作权限 |
 | `src/execution/remote/endpoint-ownership.ts` | 将控制面和 Profile 持久绑定到直连端点或 Hub 客户端，按绑定选择回调通道 |
 | `src/execution/remote/hub-client.ts` | SuperAgent 轮询 Hub 的节点清单，按节点身份建立并维护执行连接 |
@@ -419,6 +435,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/remote/recover-interrupted.ts` | 独立 AgentHost 接收连接前核对上次中断的命令和执行，记录失败事件并保留未确认的工作区占用 |
 | `src/execution/remote/management/commands.ts` | 解析并分派 AgentHost 的进程、配置和本机管理命令 |
 | `src/execution/remote/management/config.ts` | 解析配置路径，读写节点配置并确定稳定的节点 ID |
+| `src/execution/remote/management/providers.ts` | 复用本机执行器目录，探测节点程序、约束远程参数并发布当前可用的执行器快照 |
 | `src/execution/remote/management/legacy-config.ts` | 将旧版启动参数转换为 AgentHost 配置 |
 | `src/execution/remote/management/process.ts` | 按配置启动和重启前台或后台进程 |
 | `src/execution/remote/management/process-control.ts` | 通过本机 IPC 注册、查询和停止指定实例，同时核对配置路径和实例标识 |
@@ -426,6 +443,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/remote/management/state-lock.ts` | 用独立的 SQLite 锁避免不同配置同时占用同一状态目录 |
 | `src/execution/remote/management/stop-resolution.ts` | 停机后列出占用未明的执行，并按原执行身份和工作区在本机登记人工核验结果 |
 | `src/execution/remote/management/web.ts` | AgentHost 的本机 Web 管理页面与配置、进程操作接口 |
+| `src/execution/remote/management/ui/page.ts`, `script.ts` | 管理页的监听、主动连接和 Hub 表单，展示可达地址并控制进程 |
 | `src/execution/remote/workspace/git-worktree.ts` | 在执行节点按归属准备仓库镜像和工作树，复用前检查仓库来源 |
 | `src/execution/remote/artifacts/protocol.ts` | 声明产物上传版本、工具参数、文件大小限制和传输状态 |
 | `src/execution/remote/artifacts/chunk.ts` | 编解码二进制分块并校验上传 ID、偏移和长度 |
@@ -435,6 +453,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/remote/artifacts/downloader.ts` | 在执行端按执行尝试请求输入附件，将校验后的文件放入目标目录 |
 | `src/execution/remote/routed-gateway.ts` | `RoutedExecutionGateway` routing `ExecutionGateway` calls between local `AgentHost` and remote nodes by `ExecutionTarget` |
 | `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
+| `src/execution/providers/acp/catalog.ts` | 节点可启动的 ACP 程序目录、固定参数、别名与探测选项 |
+| `src/execution/providers/acp/discovery.ts` | 从执行机环境中查找已安装的程序，按目录指定的方式检查版本和启动参数 |
+| `src/execution/providers/acp/adapter.ts` | 通过 ACP v1 在工单工作区执行一轮任务，绑定 MCP 工具、恢复会话并管理停止确认 |
+| `src/execution/providers/acp/transport.ts` | 处理双向 JSON-RPC 帧、响应匹配、流量控制和进程异常退出 |
+| `src/execution/providers/acp/updates.ts` | 将当前轮的 ACP 通知转换为输入回执、执行进展、工具记录与候选结果 |
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |
 | `src/execution/providers/codex/jsonl.ts` | `CodexJsonlDecoder` streaming UTF-8/CRLF JSONL decoder and event normalizer |
@@ -443,6 +466,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/providers/claude/stream-json.ts` | `ClaudeStreamJsonDecoder` normalizer for `system:init`, `thinking`, `text`, `tool_use`/`tool_result`, and `result` events |
 | `src/execution/providers/shared/canonical-digest.ts` | Deterministic canonical JSON hashing shared across `TargetResolver`, `LocalProviderCatalog`, and `AgentHost` (`R17`) |
 | `src/execution/providers/shared/cli-candidates.ts` | Shared OS-native CLI candidate lookup across env override, native `PATH`, and default install directories |
+| `src/execution/providers/shared/cli-presentation.ts` | 插件与 AgentHost 共用的执行器名称和内嵌 SVG 图标 |
+| `src/execution/providers/shared/cli-capabilities.ts` | 适配器和设置面板共用的 CLI 能力声明 |
 | `src/execution/providers/shared/discovery.ts` | Shared local CLI discovery vocabulary (`CliRuntimeStatusBase`), default `--version` probe, and `RuntimeStatusCache` with a shared in-flight probe |
 | `src/execution/providers/shared/jsonl-stream.ts` | Shared streaming UTF-8/CRLF JSONL line parser and bounded output formatting helpers |
 | `src/execution/providers/shared/turn-prompt.ts` | Shared external-agent prompt envelope and non-zero exit failure formatter |
@@ -461,6 +486,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/repo/provider.ts` | Forge provider strategy schema (`github` / `gitea`) and base URL normalization |
 | `src/sources/repo/identity.ts` | Canonical repository origin (`provider`, `baseUrl`, `repository`) extraction and comparison |
 | `src/sources/repo/common.ts` | Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers |
+| `src/sources/repo/review.ts` | 从部署指定的 GitHub 或 Gitea 读取差异与检查结果，前后核对 PR 以排除读取期间的变更 |
 | `src/sources/repo/github/index.ts` | GitHub polling round: notifications, pull requests of open Tickets with CI, and subscribed Threads |
 | `src/sources/repo/github/state.ts` | 按平台、站点与仓库身份隔离 GitHub 游标、通知重试、观察流及 CI 基线 |
 | `src/sources/repo/github/trigger.ts` | Repository comments, reviews, Issue bodies, CI changes as Triggers, and namespaced Thread/channel addresses |
@@ -502,10 +528,16 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/ticket/questions.tsx` | Pending interaction questions panel section on Ticket detail page |
 | `src/client/ticket/artifacts.tsx` | 按报告版本展示产物、下载文件并重试可恢复的投递 |
+| `src/client/ticket/review.tsx` | 按需加载远端 PR 审查证据，报告变更时重置批准确认框 |
 | `src/client/settings.tsx` | The Settings tab: the group navigation and the group on screen |
 | `src/client/settings-kit.tsx` | The building blocks of settings blocks: the settings the stage groups share, `useBlockDraft`, the fields, among them a Source kind's, and the history of saves |
 | `src/client/settings/secret.tsx` | 只写凭据输入控件：空白保留、输入替换、显式勾选删除及仅内存保存提示 |
 | `src/client/settings/execution-routing.tsx` | 编辑候选执行器、默认目标、自然语言策略和匹配规则 |
+| `src/client/settings/direct-clients.tsx` | 编辑多台 AgentHost 的直连地址，按地址保留凭据、匹配状态并排除草稿中的直连 Token |
+| `src/client/settings/cli-workers.tsx` | 本机和远程的 CLI 选择、可用状态、版本与刷新操作 |
+| `src/client/settings/native-workers.tsx` | 按所选执行机展示 Codex 与 Claude Code 的模型和运行选项 |
+| `src/client/settings/remote-nodes.tsx` | 远程连接设置、节点探测与所选节点的执行器列表 |
+| `src/client/settings/ci-trial.tsx` | 编辑分支 CI 试跑配置，单独启用授权或清除已保存的规则 |
 | `src/client/prompts.tsx` | The Prompts settings: the page owns the view it read and its editor the draft, and the Edit, Full prompt and History tabs render from them; a built-in part's editor shows a changed default and keeps or drops the override |
 | `src/client/prompt-config.ts` | The prompt configuration by section, by the team sections, skill names, built-in parts (`part/<key>`, with `withOverride`) and part headings the prompt views give, and the line diff of the full prompt, as pure functions |
 | `src/client/deployment.tsx` | The Deployment settings, also shown in DeepSeek Harness's Plugin Manager |
@@ -529,6 +561,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/core-engine.spec.ts` | Domain rules on in-memory repositories: receiving, Eval, fan-out, resume and stop, interrupted Assignments, the pause, Policy changes, reports and outcomes, attaching, replies, failed deliveries and dismissed problems |
 | `tests/stage.spec.ts` | The Ticket stages, row by row |
 | `tests/policy.spec.ts` | Source scope, the gate, the admission table, Mandate revalidation, the Policy version, settings migrations and assessment outcomes |
+| `tests/profile-proxy.spec.ts` | Profile identity checks, connection authorization and forwarding of JSON-RPC and binary frames |
 | `tests/registry.spec.ts` | `SourceRegistry`: instances, validation, Policy parts, Channels and Thread context |
 | `tests/sources.spec.ts` | The Feishu and GitHub Sources on a `SourceContext`: translation, polls and read positions, the pull request rules, health |
 | `tests/commands.spec.ts` | CLI calls as the deployment's accounts, the Channels' answers, and repository-scoped GitHub calls |
@@ -563,13 +596,20 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/service-script.spec.ts` | `scripts/dsh-superagent` against fake `ps`, `tmux` and `dsh` |
 | `tests/client.spec.tsx`, `tests/navigation.spec.ts`, `tests/controls.spec.tsx` | The client plugin's registration and polling, Session navigation and route memory, the local controls, and the panel's imports, which have no cycle |
 | `tests/panel-overview.spec.tsx`, `panel-source.spec.tsx`, `panel-trigger.spec.tsx`, `panel-eval.spec.tsx`, `panel-execution.spec.tsx` | Each page of the panel, against a fake management API answered by route |
+| `tests/panel-cli-workers.spec.tsx` | 本机与远程执行器选择、离线与过期状态、刷新及策略保存 |
 | `tests/panel-settings.spec.tsx`, `panel-prompts.spec.tsx`, `panel-deployment.spec.tsx`, `panel-panel.spec.tsx` | The settings groups, drafts and history, the prompts, the Deployment page, and the panel's search, glossary and route memory |
 | `tests/panel-secrets.spec.tsx` | 浏览器凭据输入、显式删除、只在内存保留替换值，以及旧草稿清理 |
+| `tests/panel-ci-trial.spec.tsx` | 试跑需单独授权，命令参数按原值保存，已保存的配置可清除 |
+| `tests/panel-ticket-review.spec.tsx` | 报告变化时重置批准状态，忽略迟到的旧证据，核对语义巡检建议与用量展示 |
 | `tests/draft.spec.ts`, `tests/prompt-config.spec.ts`, `tests/markdown.spec.ts`, `tests/marks.spec.ts` | Draft states, merges and the save bar's line; the prompt configuration by section and the line diff; the Markdown subset and its links; the mark of every state the views classify |
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |
 | `tests/docs.spec.ts` | Numbered documents link only to earlier ones, every local link resolves, no document has merge conflict markers, and this document's tables list every module and every test |
 | `tests/devlog.spec.ts`, `tests/guard.spec.ts`, `tests/reliability.spec.ts`, `tests/review-gate.spec.ts`, `tests/watchdog.spec.ts`, `tests/worktree-cleanup.spec.ts` | Devlog persistence, runtime guards, reliability checks, review gate, watchdog and worktree cleanup |
+| `tests/watchdog-semantic.spec.ts` | 巡检证据归属、模型失败隔离、跨重启预算、过期诊断及只读边界 |
+| `tests/requirement-coverage.spec.ts` | 多项需求的修订与验收、撤回后重提、PR 提前合并、重试和旧报告隔离 |
+| `tests/review-evidence.spec.ts` | GitHub 与 Gitea 的远端 PR 审查、报告和产物绑定、批准前复核以及旧报告退回 |
+| `tests/ci-trial.spec.ts` | 试跑来源与授权、预算、沙箱隔离、超时清理和重启恢复 |
 | `tests/dingtalk.spec.ts`, `tests/gitea.spec.ts`, `tests/gitea-cancel.spec.ts`, `tests/repository-origin.spec.ts`, `tests/sessions-skills.spec.ts` | DingTalk Source, Gitea strategy & cancellation, repository origin isolation, and dynamic Source skill registration |
 | `tests/repository-isolation.spec.ts` | 仓库范围内的事件、Thread、PR 与状态隔离，以及 schema 13 只迁移有证据历史的边界 |
 | `tests/execution-origin-migration.spec.ts` | 旧工单从历史配置和触发冻结执行身份，无法识别的 IM 工作区禁止自动复用 |
@@ -577,11 +617,14 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
 | `tests/execution-routing.spec.ts` | 工单首次路由的规则优先级、默认目标和后续输入沿用已保存目标 |
 | `tests/execution-hosted-profile.spec.ts` | 远程任务排队前必须保存明确的 Profile，本机运行兼容旧配置 |
-| `tests/execution-hosted-resilience.spec.ts` | 终止与延迟启动的竞态、丢失确认后的重试和运行恢复 |
+| `tests/execution-hosted-resilience.spec.ts` | 终止与延迟启动的竞态、丢失确认后的重试、断线告警和重启后未结算轮次的恢复 |
 | `tests/execution-ledger-ownership.spec.ts` | 账本持久化与读取执行归属，旧记录缺失身份时保持未知 |
 | `tests/execution-connection-config.spec.ts` | 独立连接开关和旧模式的解析 |
 | `tests/execution-hub-client.spec.ts` | Hub 节点发现、身份绑定、协议不兼容及避免与直连节点争用 |
 | `tests/execution-agent-host-management.spec.ts` | 本机多配置进程管理、实例身份和残留 PID 防误停 |
+| `tests/execution-agent-host-web.spec.ts` | 通过本机 HTTP 管理页编辑、停用和保存三种连接配置 |
+| `tests/execution-multi-direct.spec.ts` | 通过真实 WebSocket 验证多节点并发、单独重连、同名冲突和不同 Profile 的权限隔离 |
+| `tests/execution-remote-providers.spec.ts` | 远程节点执行器发布、探测刷新、选项边界与跨连接派工 |
 | `tests/execution-agent-host-recovery.spec.ts` | 独立节点启动时处理受理后中断的命令，覆盖追加输入崩溃、结果补报和工作区防双写 |
 | `tests/execution-agent-host-stop-resolution.spec.ts` | 人工核验的身份、目录和独占约束，审计记录持久化及重启后禁止旧命令重放 |
 | `tests/execution-agent-host-routes.spec.ts` | Hub 地址变更、停机迁移和状态目录互斥，禁止其他客户端接管或迁移仍在运行的任务 |
@@ -601,18 +644,23 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-claude-runtime.spec.ts` | Claude Code stream-json decoding, CLI/catalog discovery, MCP loopback config without argv token leaks, session resume, timeout/cleanup, and target resolution |
 | `tests/execution-phase-a.spec.ts` | Phase A invariants (`R01`–`R06`), >500-event stream recovery, and `ControlToolService` guard boundaries |
 | `tests/execution-phase-b.spec.ts` | Phase B executor verification (`R07`–`R10`): provider-agnostic adapter routing, capability rejection, command recovery, watcher filtering, and config consistency |
+| `tests/execution-acp.spec.ts` | ACP 子进程握手、会话与进展、交互请求、错误、取消和停止确认 |
+| `tests/execution-acp-matrix.spec.ts` | 对照命令目录，逐项通过模拟 CLI 子进程核对启动参数、环境和 ACP 执行结果 |
+| `tests/execution-local-acp.spec.ts` | 从本机派工到 MCP 回报和待审查，覆盖原生会话加载与宿主上下文续轮 |
+| `tests/execution-cli-providers.spec.ts` | 本机和远端注册表的一致性、安装探测、图标、路由绑定与刷新 |
 | `tests/execution-remote-protocol.spec.ts` | Stage 3 remote JSON-RPC 2.0 protocol, node registry handshake/discovery, `control.call`, `events.batch`, and offline `RemoteExecutionGateway` tests |
 | `tests/execution-hosted-codex.spec.ts` | End-to-end hosted turn lifecycle: waiting semantics, transient retries, attachments, hard timeout, input read sync, transcript pagination, and child cleanup |
 | `tests/base-branch.spec.ts` | Base branch resolution rules across GitHub and Gitea configurations |
 | `tests/panel-env.spec.tsx`, `tests/skill-env.spec.ts` | Skill environment UI editing, secret masking, manifest isolation, and `run_skill_command` execution |
 | `tests/dingtalk/text.spec.ts` | DingTalk message text extraction and formatting |
+| `tests/dingtalk/threads.spec.ts` | 多层引用在重启后仍直通原订阅工单，覆盖乱序、重复回调和会话隔离 |
 | `tests/interaction/core.spec.ts`, `tests/interaction/integration.spec.ts`, `tests/interaction/transport.spec.ts` | Core pending-question lifecycle, transport adapter, and end-to-end interaction flows |
 | `tests/sources/interaction-context.spec.ts` | Interaction context extraction across Sources |
 | `tests/gitea/api.spec.ts` | CI 状态与评论分页、同一 context 最新状态归并，以及跨分页取消 |
 | `tests/gitea/poll.spec.ts` | 通知失败隔离、持久重试、各观察流启用基线与取消后游标不前移 |
 | `tests/gitea/upgrade.spec.ts` | schema 13 为已启用的旧观察流继承停机窗口，保留新增启用类型、站点及子路径边界 |
 
-`tests/fixtures/` holds what several tests share: `host.ts`, a simulated DeepSeek Harness host; `panel-server.ts` and `panel.tsx`, the fake management API and the panel around a page; `deployment.ts`, a resolved deployment; `git.ts`, the environment of every git the tests start, which names no repository; and `async.ts`.
+`tests/fixtures/` contains the simulated DeepSeek Harness host in `host.ts`, the fake management API and page wrapper in `panel-server.ts` and `panel.tsx`, a resolved deployment in `deployment.ts`, and hosted routing tables in `execution-routing.ts`. Tests share the Git environment from `git.ts`, which names no repository, and the helpers in `async.ts`.
 
 ## Persistence
 

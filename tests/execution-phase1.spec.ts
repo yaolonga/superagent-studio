@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
+import { SettingsSchema } from '../src/policy.ts'
 import { EmbeddedDshDriver } from '../src/execution/builtin-dsh/driver.ts'
 import type { ExecutionDriver } from '../src/execution/contracts/index.ts'
 import type { Ticket, Assignment, AssessmentOutcome } from '../src/core/index.ts'
@@ -38,7 +39,7 @@ describe('Stage 1 execution boundary', () => {
       prepare, start, deliver, stop, install, resume, activeCount, shutdown, dispose,
     }
 
-    const service = new ExecutionService(driver)
+    const service = new ExecutionService({ embedded: driver, settings: () => SettingsSchema.parse({}) })
     expect(service.kind).toBe('embedded-dsh')
     expect(service.activeCount()).toBe(2)
     expect(service.workerRef('t1')).toBe('worker-t1')

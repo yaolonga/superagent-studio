@@ -78,6 +78,13 @@ export class RemoteExecutionGateway implements ExecutionGateway {
         },
       }
     }
+    if (command.kind === 'start' && command.spec.nodeOptionOverrides && this.registry.getNode(this.nodeId)?.nodeOptionOverridesVersion !== 1) {
+      // Preserve the original command in the outbox if the node reconnects on an older version.
+      return {
+        commandId: command.commandId, ref: command.ref, requestDigest: 'unavailable', state: 'rejected',
+        error: { code: 'NODE_UNAVAILABLE', phase: 'start', retryable: true, message: '节点当前连接不支持该启动命令的配置版本。' },
+      }
+    }
     try {
       return await peer.request<ControlToHostRequests['gateway.dispatch']['params'], ControlToHostRequests['gateway.dispatch']['result']>(
         'gateway.dispatch',
@@ -163,7 +170,7 @@ export class RemoteExecutionGateway implements ExecutionGateway {
   }
 
   readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
-    return this.peerOrThrow().request('gateway.readTranscript', { ref, ...(cursor ? { cursor } : {}) }, this.requestTimeoutMs)
+    return this.peerOrThrow().request('gateway.readTranscript', { ref: attemptReference(ref), ...(cursor ? { cursor } : {}) }, this.requestTimeoutMs)
   }
 
   async getCommand(commandId: string): Promise<CommandRecord | undefined> {

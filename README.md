@@ -29,6 +29,9 @@ Read the numbered documents in order; each builds only on the ones before it.
 - [006 Deployment](docs/006-deployment.md): manual setup, configuration, upgrades and troubleshooting
 - [007 Architecture](docs/007-architecture.md)
 - [008 Cookbook](docs/008-cookbook.md): adding a Source
+- [本机和远程 CLI Worker](docs/integrations/cli-workers.md)
+- [巡检与故障恢复](docs/integrations/watchdog.md)
+- [静默复现分支 CI 失败](docs/integrations/ci-trial.md)
 
 ## Development
 

@@ -13,6 +13,7 @@ import { DefaultTargetResolver } from '../src/execution/application/target-resol
 import { Store } from '../src/app/store.ts'
 import { Effects, Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type { AttemptObservation, AttemptRef, ExecutionEventPayload, ExecutionGateway, StartSpec } from '../src/execution/contracts/hosted.ts'
 
@@ -127,7 +128,7 @@ it('HostedAgentDriver marks Codex exit 0 without orchestrator_report as waiting 
 
   store.saveSettings(SettingsSchema.parse({
     executor: {
-      driver: 'codex',
+      routing: hostedRouting('codex'),
       maxWorkers: 2,
       codex: { model: 'o4-mini', sandbox: 'workspace-write' },
     },
@@ -299,7 +300,7 @@ process.exit(0)
 `, 'utf8')
   const binFile = writeFakeWrapper(join(dir, 'parity-codex'), jsFile)
 
-  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
+  store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
   store.triggers.save({
     id: 'trig-parent', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'bob' },
     human: true, at: '2026-01-01T00:00:00Z', text: 'Parent context message', meta: {},
@@ -445,7 +446,7 @@ process.exit(0)
 `, 'utf8')
   const binFile = writeFakeWrapper(join(dir, 'attach-codex'), jsFile)
 
-  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
+  store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), maxWorkers: 2, codex: { model: 'o4-mini', sandbox: 'workspace-write' } } }))
   store.triggers.save({
     id: 'trig-att', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'cid1' }], actor: { source: 'dingtalk', id: 'u1' },
     human: true, at: '2026-01-01T00:00:00Z', text: 'Review screenshot and spec [dingtalk-image:c1] [dingtalk-file:spec.md|c2]', meta: {},
@@ -540,7 +541,7 @@ setInterval(() => {}, 1000)
 `, 'utf8')
   const binFile = writeFakeWrapper(join(dir, 'hang-codex'), jsFile)
 
-  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), maxWorkers: 2 } }))
   store.triggers.save({
     id: 'trig-to', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'u1' },
     human: true, at: '2026-01-01T00:00:00Z', text: 'Timeout test', meta: {},
@@ -640,7 +641,7 @@ it('HostedAgentDriver records inputsRead on turn-observed evidence and heals alr
   const logFile = join(dir, 'read-sync-codex.jsonl')
   const binFile = writeFakeCodex(logFile, { threadId: 'ffffffff-1111-4222-8333-666666666666' })
 
-  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), maxWorkers: 2 } }))
   store.triggers.save({
     id: 'trig-init', source: 'dingtalk', threads: [{ source: 'dingtalk', id: 'cid1' }], actor: { source: 'dingtalk', id: 'u1' },
     human: true, at: '2026-01-01T00:00:00Z', text: 'Initial request', meta: {},
@@ -891,7 +892,7 @@ if (!isResume) {
 `, 'utf8')
   const binFile = writeFakeWrapper(join(dir, 'timeout-then-ok-codex'), jsFile)
 
-  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), maxWorkers: 2 } }))
   store.triggers.save({
     id: 'trig-tr', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'u1' },
     human: true, at: '2026-01-01T00:00:00Z', text: 'Timeout retry test', meta: {},
@@ -989,7 +990,7 @@ process.exit(0)
 `, 'utf8')
   const binFile = writeFakeWrapper(join(dir, 'ok-codex-offline'), jsFile)
 
-  store.saveSettings(SettingsSchema.parse({ executor: { driver: 'codex', maxWorkers: 2 } }))
+  store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex'), maxWorkers: 2 } }))
   store.triggers.save({
     id: 'trig-off', source: 'github', threads: [{ source: 'github', id: '1' }], actor: { source: 'github', id: 'u1' },
     human: true, at: '2026-01-01T00:00:00Z', text: 'Watcher offline test', meta: {},

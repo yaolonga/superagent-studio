@@ -11,16 +11,23 @@ import { sourceSkills } from './context.ts'
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInParts, defaultPrompts, savePrompts, type Prompts }
   from './prompts.ts'
-import { policyVersion } from '../policy.ts'
+import { policyVersion, type RoleModel } from '../policy.ts'
 import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
-import { latestReport, UserError, type Engine, type EngineForPeople, type Ticket } from '../core/index.ts'
+import { heldReport, latestAssignment, latestReport, UserError, type Engine, type EngineForPeople, type Ticket } from '../core/index.ts'
+import { reportNeedsUpdate } from './cards.ts'
+import { currentDeliveryWait } from './watchdog/queues.ts'
+import type { Watchdog } from './watchdog.ts'
+import { currentDiagnosis } from './watchdog/semantic.ts'
 import type { Deployment, Machine } from '../deployment.ts'
 import type { ExecutionService } from '../execution/application/execution-service.ts'
+import { ExecutionReadDenied } from './remote-execution-authorization.ts'
+import { JsonRpcRemoteError } from '../execution/remote/json-rpc-peer.ts'
 import type { RemoteNodeRecord } from '../execution/contracts/remote-protocol.ts'
 import type { HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
-import type { CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
-import type { ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
+import type { ProviderRuntimeFilter } from '../execution/providers/runtime-inventory.ts'
+import type { ProviderRegistrationView } from '../execution/providers/shared/registration.ts'
+import { agentConfigurations } from '../execution/providers/configurations.ts'
 import type { Health } from '../sources/host.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import type { Sessions } from './sessions.ts'
@@ -39,9 +46,11 @@ import { ticketExecutorMeta, workspacesView } from './views/workspaces.ts'
 
 import { listReportArtifacts, reportArtifact } from './report-artifacts.ts'
 import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
+import { needsReviewEvidence, readReviewEvidence, verifyReviewEvidence, type ReviewEvidenceHost } from './review-evidence.ts'
 
 export interface HttpHost {
   readonly artifacts?: ArtifactStore
+  readonly commands?: ReviewEvidenceHost['commands']
   retryArtifact?(ticketId: string, receiptId: string): boolean
   readonly store: Store
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
@@ -55,6 +64,8 @@ export interface HttpHost {
   readonly health: Record<string, Health>
   readonly machine: Machine
   readonly masterId: string
+  readonly lastPassAt: string | null
+  readonly watchdog: Pick<Watchdog, 'summary'>
   /** Resolves once startup finishes or setup determines what is still missing. */
   readonly ready: Promise<void>
   /** Resolved deployment; throws if read while waiting for setup (`!configured()`). */
@@ -67,16 +78,19 @@ export interface HttpHost {
   checkSetup(): void
   requestPass(): void
   models(): Promise<ModelCatalog>
-  codexRuntime(refresh?: boolean): Promise<CodexRuntimeStatus>
-  claudeRuntime(refresh?: boolean): Promise<ClaudeRuntimeStatus>
+  dshDefaultModel?(): RoleModel | null
+  previewDispatch?: import('../execution/application/route-policy.ts').ExecutionRouter['preview']
+  executionProviders?(): ProviderRegistrationView[]
+  providerRuntimes?(refresh?: boolean, filter?: ProviderRuntimeFilter): Promise<ApiResponse<'GET execution/provider-runtimes'>>
   remoteNodes?(refresh?: boolean): Promise<RemoteNodeRecord[]> | RemoteNodeRecord[]
+  directClients?(): ApiResponse<'GET execution/direct-clients'>
   hubNodes?(): HubNodeInventoryItem[]
 }
 /**
  * Represents a client-facing 400 or 404 error raised during management route parsing or lookup.
  * Route handlers throw it when request bodies are malformed or target records are missing, and registerHttp serializes its status and message in the HTTP response.
  */
-class RouteError extends Error { constructor(readonly status: 400 | 404, message: string) { super(message) } }
+class RouteError extends Error { constructor(readonly status: 400 | 404 | 429, message: string) { super(message) } }
 async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<unknown> {
   let size = 0; const chunks: Buffer[] = []
   for await (const chunk of req) {
@@ -103,6 +117,12 @@ function failure(error: unknown): [number, Record<string, unknown>] {
   }
   if (error instanceof SetupError) return [400, { error: error.message, setup: error.problem }]
   if (error instanceof RouteError) return [error.status, { error: error.message }]
+  if (error instanceof ExecutionReadDenied) return [403, { error: error.message, executionCode: error.code }]
+  if (error instanceof JsonRpcRemoteError && error.executionError) {
+    const { code } = error.executionError
+    const status = code === 'UNAUTHORIZED' ? 403 : code === 'NODE_UNAVAILABLE' ? 503 : code === 'REQUEST_TIMEOUT' ? 504 : 502
+    return [status, { error: error.message, executionCode: code }]
+  }
   if (error instanceof UserError) return [error.missing ? 404 : 400, { error: error.message, code: error.code, values: error.values }]
   if (error instanceof SettingsConflict || error instanceof PromptConflict || error instanceof SkillEnvConflict) return [409, { error: error.message }]
   return [500, { error: error instanceof Error ? error.message : String(error) }]
@@ -124,7 +144,9 @@ export function stateView(runtime: HttpHost) {
   const settings = runtime.store.settings()
   return { setup: setupView(runtime), load: { ...executorLoad(runtime.store, runtime.executor.activeCount()),
     maxWorkers: settings.executor.maxWorkers },
-    masterId: runtime.masterId, paused: settings.paused, health: runtime.health }
+    masterId: runtime.masterId, paused: settings.paused, health: runtime.health,
+    watchdog: { intervalMinutes: settings.executor.watchdogMinutes, ...runtime.watchdog.summary },
+    lastPassAt: runtime.configured() ? runtime.lastPassAt : null }
 }
 const views = (runtime: HttpHost): ViewHost => ({ store: runtime.store, sources: runtime.sources, links: runtime.links(),
   workerRef: id => runtime.executor.workerRef(id) })
@@ -138,12 +160,24 @@ function ticketPage(runtime: HttpHost, id: string) {
   const evidence: { reportVersion?: string; artifacts?: ReturnType<typeof listReportArtifacts> } = {
     reportVersion: latestReport(ticket)?.version, artifacts: listReportArtifacts(runtime.artifacts, ticket),
   }
+  const update = reportNeedsUpdate(ticket)
+  // The detail view omits readyReports. Include only the exact snapshot held for an incoming follow-up.
+  const held = heldReport(latestAssignment(ticket))
+  const wait = currentDeliveryWait(runtime.store, ticket)
+  const diagnosis = currentDiagnosis(runtime.store, ticket, { controllerId: runtime.masterId, profileId: runtime.machine.profileId })
   const artifactDeliveries = runtime.store.receipts.forTicket(id).filter(receipt => !!receipt.artifact).map(receipt => ({
     id: receipt.id, artifactId: receipt.artifact!.id, reportVersion: receipt.artifact!.reportVersion,
-    source: receipt.channel.source, status: receipt.status, reason: receipt.dropped?.reason, externalId: receipt.externalId, retryable: runtime.store.receipts.retryableArtifact(receipt.id),
+    source: receipt.channel.source, status: receipt.status, reason: receipt.dropped?.reason, externalId: receipt.externalId,
+    retryable: !update && runtime.store.receipts.retryableArtifact(receipt.id),
   }))
   const delivery: { artifactDeliveries?: typeof artifactDeliveries } = { artifactDeliveries }
-  return { ...detail, ...evidence, ...delivery, executor: ticketExecutorMeta(runtime.store, id),
+  return { ...detail, ...evidence, ...delivery, ...(update && { reportNeedsUpdate: update }),
+    ...(ticket.coverage?.items.length ? { coverage: ticket.coverage } : {}),
+    ...(held?.coverage?.length ? { heldCoverage: { version: held.version, assignmentId: held.assignmentId,
+      at: held.at, items: held.coverage } } : {}),
+    ...(diagnosis ? { diagnosis } : {}),
+    ...(detail.actions.review && needsReviewEvidence(ticket, runtime.store) ? { reviewEvidenceRequired: true } : {}),
+    ...(wait ? { deliveryWait: { nodeId: wait.nodeId, since: wait.since } } : {}), executor: ticketExecutorMeta(runtime.store, id),
     environment: runtime.configured() ? runtime.ticketEnvironment(ticket) : [] }
 }
 export type TicketPageView = ReturnType<typeof ticketPage>
@@ -170,7 +204,10 @@ export type SkillEnvPageView = ReturnType<typeof skillEnvPage>
 
 interface Input<K extends keyof Api> {
   params: RouteParams<K>; query: Record<string, string>; body: (maxBytes?: number) => Promise<unknown>
+  signal?: AbortSignal
 }
+const DispatchSample = z.object({ request: z.string().trim().min(1).max(6000), source: z.string().trim().min(1).max(120),
+  strength: z.enum(['explicit', 'inferred']), requireImages: z.boolean() }).strict()
 type Routes = { [K in keyof Api]: (input: Input<K>) => ApiResponse<K> | Promise<ApiResponse<K>> }
 const offset = z.coerce.number().int().nonnegative().catch(0)
 const limit = (fallback: number, max: number) => z.coerce.number().int().positive().catch(fallback).transform(value => Math.min(max, value))
@@ -206,17 +243,34 @@ function listBindableInterfaces(): NetworkInterfaceOption[] {
   return out
 }
 
+function wantsRefresh(query: { refresh?: string }) { return query.refresh === '1' || query.refresh === 'true' }
+
+/** Preserve the two older client response shapes without making the Runtime aware of their URLs. */
+async function nativeRuntimeView(runtime: HttpHost, id: string, homeKey: string, refresh: boolean) {
+  const inventory = await runtime.providerRuntimes?.(refresh, { id })
+  const { id: _id, title: _title, capabilities: _caps, connection: _connection, configuration: _config, homeDir, ...status } =
+    inventory?.providers[0] ?? { state: 'missing' as const, source: 'none' as const, authentication: 'unknown' as const, checkedAt: '' }
+  return { ...status, ...(homeDir ? { [homeKey]: homeDir } : {}) }
+}
+
 function routes(runtime: HttpHost): Routes {
+  let previewing = false
   const { store } = runtime
+  const reviewHost = (): ReviewEvidenceHost => {
+    if (!runtime.commands || !runtime.configured()) throw new RouteError(400, 'Repository review is unavailable until setup completes')
+    return { store, commands: runtime.commands, artifacts: runtime.artifacts }
+  }
   const ticket = (id: string) => { if (!store.tickets.get(id)) throw new RouteError(404, 'Ticket not found'); return id }
   const promptBody = (input: { body: (maxBytes?: number) => Promise<unknown> }) => input.body(4 * runtime.machine.promptMaxChars.get() + 4096)
   return {
     'GET state': () => stateView(runtime),
     'GET overview': () => overview(views(runtime), runtime.health, policyVersion(store.settings()),
-      executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.feishuProblem),
+      executorLoad(store, runtime.executor.activeCount()), runtime.setupProblem ?? runtime.feishuProblem,
+      { controllerId: runtime.masterId, profileId: runtime.machine.profileId }),
     'GET search': ({ query }) => search(views(runtime), query.q ?? '', runtime.sourceLinks),
     'GET sources': () => sourcesStatus(views(runtime), runtime.health, setupState(runtime)),
-    'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir),
+    'GET settings': () => settingsView(store, runtime.sources, runtime.health, setupState(runtime), runtime.machine.stateDir,
+      runtime.executionProviders?.(), runtime.dshDefaultModel?.()),
     'POST sources/:id/labels': ({ params }) => runtime.settings.refreshLabels(params.id),
     'GET threads': ({ query }) => {
       const { filter, offset, limit } = ThreadsQuery.parse(query)
@@ -248,23 +302,51 @@ function routes(runtime: HttpHost): Routes {
       return ticketList(views(runtime), state, offset, limit)
     },
     'GET tickets/:id': ({ params }) => ticketPage(runtime, params.id),
+    'GET tickets/:id/review/:version': ({ params }) => readReviewEvidence(reviewHost(), ticket(params.id), params.version, AbortSignal.timeout(30_000)),
     'GET tickets/:id/transcript': ({ params, query }) =>
       runtime.executor.readAttemptTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.attemptId || undefined, query.cursor),
     'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
-    'GET execution/codex-runtime': ({ query }) => runtime.codexRuntime(query.refresh === '1' || query.refresh === 'true'),
-    'GET execution/claude-runtime': ({ query }) => runtime.claudeRuntime(query.refresh === '1' || query.refresh === 'true'),
+    'GET execution/provider-runtimes': ({ query }) => runtime.providerRuntimes?.(wantsRefresh(query)) ?? { providers: [] },
+    'POST execution/dispatch-preview': async ({ body, signal }) => {
+      if (!runtime.previewDispatch) throw new RouteError(404, 'Dispatch preview is unavailable')
+      const sample = DispatchSample.parse(await body(40 * 1024))
+      if (previewing) throw new RouteError(429, 'Dispatch preview already in progress')
+      previewing = true
+      try { return await runtime.previewDispatch(sample, signal) }
+      finally { previewing = false }
+    },
+    'GET execution/codex-runtime': ({ query }) => nativeRuntimeView(runtime, 'codex', 'codexHome', wantsRefresh(query)),
+    'GET execution/claude-runtime': ({ query }) => nativeRuntimeView(runtime, 'claude-code', 'claudeHome', wantsRefresh(query)),
+    'GET execution/cli-runtimes': async ({ query }) => {
+      const { providers } = await runtime.providerRuntimes?.(wantsRefresh(query), { connection: 'acp' }) ?? { providers: [] }
+      return { providers: providers.map(({ id, title, state, binaryPath, binaryVersion, source, detail, checkedAt, models, defaultModel, configuration }) => ({
+        id, title, available: state === 'available', binary: binaryPath, version: binaryVersion,
+        source: source === 'none' ? undefined : source, error: detail, checkedAt, models, defaultModel, configuration,
+      })) }
+    },
     'GET execution/remote-nodes': ({ query }) => runtime.remoteNodes?.(query.refresh === '1' || query.refresh === 'true') ?? [],
+    'GET execution/direct-clients': () => runtime.directClients?.() ?? [],
     'GET execution/hub-nodes': () => runtime.hubNodes?.() ?? [],
     'GET execution/network-interfaces': () => listBindableInterfaces(),
     'POST tickets/:id/retry': ({ params }) => { const id = ticket(params.id); runtime.engine.retryTicket(id); return { retried: true } },
     'POST tickets/:id/stop': ({ params }) => { const id = ticket(params.id); runtime.engine.stopTicket(id); return { stopped: true } },
     'POST tickets/:id/review': async ({ params, body }) => {
       const id = ticket(params.id)
-      const { decision, note, reportVersion } = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().optional(), reportVersion: z.string().optional() }).parse(await body())
+      const { decision, note, reportVersion, fingerprint } = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().optional(),
+        reportVersion: z.string().optional(), fingerprint: z.string().max(256).optional() }).parse(await body())
       const current = store.tickets.get(id)
       if (!current) throw new RouteError(404, 'Ticket not found')
       if (latestReport(current)?.version !== reportVersion) throw new UserError('reviewVersionStale')
-      if (current.ended) {
+      if (decision === 'approve' && needsReviewEvidence(current, store)) {
+        if (!reportVersion || !fingerprint) throw new UserError('reviewEvidenceRequired')
+        try { await verifyReviewEvidence(reviewHost(), id, reportVersion, fingerprint, AbortSignal.timeout(30_000)) }
+        catch { throw new UserError('reviewEvidenceRequired') }
+      }
+      const reviewed = store.tickets.get(id)
+      if (!reviewed || latestReport(reviewed)?.version !== reportVersion || !!reviewed.ended !== !!current.ended) {
+        throw new UserError('reviewVersionStale')
+      }
+      if (reviewed.ended) {
         if (decision !== 'approve' || !reportVersion) throw new UserError('ticketEnded')
         runtime.engine.approveClosedReport(id, reportVersion, note)
       } else runtime.engine.reviewTicket(id, decision, note, reportVersion)
@@ -272,6 +354,23 @@ function routes(runtime: HttpHost): Routes {
     },
     'POST tickets/:id/artifact-deliveries/:receipt/retry': ({ params }) => ({ retried: runtime.retryArtifact?.(ticket(params.id), params.receipt) ?? false }),
     'POST executor/pause': async ({ body }) => runtime.settings.pause(z.object({ paused: z.boolean() }).parse(await body()).paused, 'panel'),
+    'GET execution/agent-defaults': () => {
+      const { executor } = store.settings()
+      return { revision: store.blockRevision('executor'), supported: agentConfigurations.supportedVersions,
+        defaults: executor.managerAgentDefaults ?? [], overrides: agentConfigurations.overrides(executor) }
+    },
+    'PUT execution/agent-defaults': async ({ body }) => {
+      const request = z.strictObject({ revision: z.number().int().nonnegative(), defaults: agentConfigurations.snapshots }).parse(await body())
+      const { remoteServer: _connection, ...executor } = store.settings().executor
+      const defaults = new Map(executor.managerAgentDefaults?.map(snapshot => [snapshot.agentId, snapshot]))
+      for (const snapshot of request.defaults) {
+        if (Object.keys(snapshot.values).length) defaults.set(snapshot.agentId, snapshot)
+        else defaults.delete(snapshot.agentId)
+      }
+      const next = [...defaults.values()].sort((a, b) => a.agentId.localeCompare(b.agentId))
+      return runtime.settings.save('executor', { ...executor,
+        ...(next.length || executor.managerAgentDefaults ? { managerAgentDefaults: next } : {}) }, request.revision, 'panel')
+    },
     'PUT settings/:block': async ({ params, body }) => {
       const block = SettingsBlockSchema.parse(params.block)
       const known = !block.startsWith('source:') || runtime.sources.instances().some(instance => `source:${instance.id}` === block)
@@ -349,8 +448,14 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         const route = match(table, req.method ?? 'GET', segments)
         if (!route) throw new RouteError(404, 'Unknown operation')
         const query = Object.fromEntries(url.searchParams)
-        json(res, 200, await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes) }))
-      } catch (error) { if (res.headersSent) res.destroy(); else json(res, ...failure(error)) }
+        const controller = new AbortController()
+        const cancel = () => controller.abort()
+        res.once?.('close', cancel)
+        try {
+          const result = await route.run({ params: route.params as never, query, body: maxBytes => readBody(req, maxBytes), signal: controller.signal })
+          if (!res.destroyed) json(res, 200, result)
+        } finally { res.off?.('close', cancel) }
+      } catch (error) { if (res.destroyed) return; if (res.headersSent) res.destroy(); else json(res, ...failure(error)) }
     } })]
   return () => { for (const dispose of disposers) dispose() }
 }

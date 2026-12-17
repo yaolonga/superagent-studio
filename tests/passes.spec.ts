@@ -20,9 +20,15 @@ it('reports a failed pass as an error of the runtime, which the next pass that s
   h.passes.request()
   await h.passes.idle()
   expect(h.health.get()).toMatchObject({ state: 'error', detail: 'A pass failed: Error: database is locked' })
+  expect(h.passes.lastPassAt).toBeNull()
   h.passes.request()
   await h.passes.idle()
   expect(h.health.get()).toMatchObject({ state: 'ready', detail: 'Orchestrator is ready' })
+  const completed = h.passes.lastPassAt
+  expect(Date.parse(completed!)).toBeGreaterThan(0)
+  h.engine.evaluateDue.mockImplementationOnce(() => { throw new Error('lost work') })
+  await expect(h.passes.pump()).rejects.toThrow('lost work')
+  expect(h.passes.lastPassAt).toBe(completed)
 })
 
 it('runs the passes asked for during a pass as one pass after it', async () => {

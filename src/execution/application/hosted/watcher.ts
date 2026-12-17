@@ -2,21 +2,22 @@
  * Hosted attempt watcher, `consumed` input-read synchronization, and exponential backoff transient retry scheduler (`R03`, `R09`).
  */
 import { randomUUID } from 'node:crypto'
-import { latestAssignment, latestReport, liveTicket, runningAssignment, type EngineForExecutor } from '../../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type EngineForExecutor } from '../../../core/index.ts'
 import { Later, type Effects } from '../../../app/effects.ts'
-import { resultRelay } from '../../../app/notices.ts'
 import type { Sessions } from '../../../app/sessions.ts'
 import type { Store } from '../../../app/store.ts'
 import { KV } from '../../../kv.ts'
 import { transient } from '../transient-error.ts'
-import { attemptReference, matchesCommandReceipt, sameAttemptRef, type AttemptRef, type ExecutionEvent, type ExecutionGateway, type ExecutionTurn } from '../../contracts/hosted.ts'
+import { attemptReference, matchesCommandReceipt, sameAttemptRef, type AttemptObservation, type AttemptRef, type ExecutionEvent, type ExecutionGateway, type ExecutionTurn } from '../../contracts/hosted.ts'
 import { stageRemoteSubmit, type SubmitCommand } from './remote-submit-command.ts'
+import { sequenceHostedInputs } from './inputs.ts'
+import { currentHostedReport, hostedHandedOff, settleHostedOutcome } from './outcome.ts'
+import { projectRemoteEvents, recordHostedObservations, RecoveryNotices, RemoteContact, REMOTE_READ_RETRIES_BEFORE_NOTICE } from './observations.ts'
 import type { WorkerSlots } from '../slots.ts'
 
 const nowIso = (): string => new Date().toISOString()
 const TRANSIENT_TRIES = 3, DEFAULT_TRANSIENT_BACKOFF_MS = 15_000, SLOT_WAIT_MS = 5000
-const REMOTE_READ_RETRIES_BEFORE_NOTICE = 3, REMOTE_READ_MAX_BACKOFF_MS = 15_000
-const REMOTE_UNAVAILABLE_ESCALATIONS_MS = [0, 60_000, 5 * 60_000, 15 * 60_000] as const
+const REMOTE_READ_MAX_BACKOFF_MS = 15_000
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
@@ -55,28 +56,6 @@ export interface RetryDiagnostic {
   error: string
 }
 
-/** Records hosted turn end and optionally settles an un-reported Assignment outcome (`waiting` / `failed`) atomically with main-Session relay. */
-export function settleHostedOutcome(
-  deps: Pick<HostedWatcherDeps, 'store' | 'engine' | 'sessions'>,
-  ticketId: string,
-  assignmentId: string,
-  outcome?: { state: 'waiting' | 'failed'; summary: string },
-  relayOutcome = true,
-): void {
-  deps.engine.turnEnded(ticketId, assignmentId)
-  if (!outcome) return
-  const current = deps.store.tickets.get(ticketId)
-  const latestAsg = current ? latestAssignment(current) : undefined
-  if (!current || !liveTicket(current) || latestAsg?.id !== assignmentId || latestAsg.state === 'ended') return
-  deps.store.atomic(() => {
-    const updated = deps.engine.report(ticketId, outcome)
-    if (relayOutcome) {
-      const relay = resultRelay(updated, outcome.state, outcome.summary)
-      deps.sessions.relay(relay.id, relay.text)
-    }
-  })
-}
-
 /**
  * Synchronizes `inputsRead` domain state strictly from verified `consumed` evidence.
  * `includeCompletedTurnObserved` is restricted to historical pre-`consumed` attempts that have no native `consumed` events (`R16`).
@@ -103,7 +82,7 @@ export function syncObservedInputsRead(
     const matched = inputIds.filter(id => unread.has(id))
     if (!matched.length) continue
     for (const id of matched) unread.delete(id)
-    deps.engine.inputsRead(ticketId, matched, at)
+    deps.engine.inputsRead(ticketId, matched, at, { turnId, assignmentId: ev.ref.scope.assignmentId })
   }
 }
 
@@ -115,20 +94,18 @@ export class HostedAttemptWatcher {
   private readonly retryTimers = new Map<string, ReturnType<typeof setTimeout>>()
   private readonly modelRetries = new Map<string, RetryDiagnostic>()
 
-  constructor(private readonly deps: HostedWatcherDeps & { store: Pick<Store, 'get' | 'set' | 'delete'> }) {}
+  readonly recoveries: RecoveryNotices
+  constructor(private readonly deps: HostedWatcherDeps & { store: Pick<Store, 'get' | 'set' | 'delete'> }) {
+    this.recoveries = new RecoveryNotices(deps.store, (id, text) => deps.sessions.relay(id, text),
+      error => this.diagnostic(error), () => deps.closing() || deps.lifetime.aborted)
+  }
 
   getRetry(ticketId?: string): RetryDiagnostic | undefined {
     return ticketId ? this.modelRetries.get(ticketId) : undefined
   }
 
-  private relaySafely(id: string, payload: unknown): void {
-    try {
-      this.deps.sessions.relay(id, JSON.stringify(payload))
-    } catch (error) {
-      // A notification transport failure must not tear down the watcher that is
-      // responsible for reconnecting and reconciling the remote attempt.
-      try { this.deps.onError?.(error) } catch { /* diagnostics are best effort too */ }
-    }
+  private diagnostic(error: unknown): void {
+    try { this.deps.onError?.(error) } catch { /* Diagnostics must never stop reconciliation. */ }
   }
 
   hasRetry(ticketId: string): boolean {
@@ -171,11 +148,11 @@ export class HostedAttemptWatcher {
     if (!pending || !sameAttemptRef(ref, pending.ref) || store.execution.pendingSubmit(ref.attemptId)) return false
     const ticket = store.tickets.get(ticketId)
     const asg = ticket && runningAssignment(ticket)
-    if (asg?.id !== assignmentId || (asg.report && !['progress', 'waiting'].includes(asg.report.state))) {
+    if (asg?.id !== assignmentId || hostedHandedOff(asg, pending.turnId)) {
       this.clearAssignmentRetry(assignmentId)
       return false
     }
-    this.scheduleRetry(pending.kind, ref, pending.afterSeq, pending.error, saved.tries, Math.max(0, pending.due - Date.now()))
+    this.scheduleRetry(pending.kind, ref, pending.afterSeq, pending.error, saved.tries, pending.turnId, Math.max(0, pending.due - Date.now()))
     return true
   }
 
@@ -203,6 +180,7 @@ export class HostedAttemptWatcher {
     const signal = AbortSignal.any([this.deps.lifetime, controller.signal])
 
     let afterSeq = startAfterSeq
+    let observedTurnId = expectedTurnId
     let candidateText = ''
     let finished = false
     let failedMsg: string | undefined
@@ -211,10 +189,22 @@ export class HostedAttemptWatcher {
     let failedRetryable = false
     let checkRecoveredIdle = recovering && !expectedTurnId
     let checkStart = startAfterSeq === 0
-    let consecutiveReadErrors = 0
-    let remoteUnavailableSince: number | undefined
+    const contact = this.deps.store.execution.getAttempt(ref.attemptId)?.nodeIncarnation === 'remote'
+      ? new RemoteContact(this.deps.store, ref, (id, text) => this.deps.sessions.relay(id, text), error => this.diagnostic(error), this.recoveries) : undefined
+    let consecutiveReadErrors = contact?.failures ?? 0
     let remoteReadErrorReported = false
-    const reportedUnavailableLevels = new Set<number>()
+
+    // Poll with afterSeq, but leave the durable cursor before the result until its retry or
+    // settlement commits. Reopening after a failed inspect then replays the unresolved tail.
+    let projected: AttemptObservation | undefined
+    const commitOutcome = (apply: () => void) => {
+      const checkpoint = projected
+      if (!checkpoint) return apply()
+      this.deps.store.atomic(() => {
+        this.deps.store.execution.updateAttemptObservation(ref.attemptId, checkpoint)
+        apply()
+      })
+    }
 
     const stillOwnsWatch = (): boolean => {
       if (signal.aborted || this.deps.closing()) return false
@@ -232,26 +222,13 @@ export class HostedAttemptWatcher {
           page = await this.deps.gateway.readEvents(ref, afterSeq, 100)
         } catch (error) {
           // An unreachable node does not prove its process stopped; keep ownership and report uncertainty.
+          if (!stillOwnsWatch()) break
           consecutiveReadErrors++
-          const attempt = this.deps.store.execution.getAttempt(ref.attemptId)
-          if (attempt?.nodeIncarnation === 'remote' && consecutiveReadErrors >= REMOTE_READ_RETRIES_BEFORE_NOTICE) {
-            remoteUnavailableSince ??= Date.now()
-            const unavailableForMs = Date.now() - remoteUnavailableSince
-            for (const [level, thresholdMs] of REMOTE_UNAVAILABLE_ESCALATIONS_MS.entries()) {
-              if (unavailableForMs < thresholdMs || reportedUnavailableLevels.has(level)) continue
-              const durationMinutes = Math.floor(unavailableForMs / 60_000)
-              this.relaySafely(`hosted-remote:${ref.attemptId}:unavailable:${level}`, {
-                kind: 'hosted_execution_unavailable',
-                ticket_id: ticketId,
-                attempt_id: ref.attemptId,
-                unavailable_minutes: durationMinutes,
-                detail: `远端执行节点已连续不可达 ${durationMinutes} 分钟，执行结果仍未知。系统会继续重连并对账，不会盲目启动新的写入任务。`,
-              })
-              reportedUnavailableLevels.add(level)
-            }
+          try { contact?.unavailable() } catch (failure) { this.diagnostic(failure) }
+          if (contact && consecutiveReadErrors >= REMOTE_READ_RETRIES_BEFORE_NOTICE) {
             if (!remoteReadErrorReported) {
               remoteReadErrorReported = true
-              try { this.deps.onError?.(error) } catch { /* diagnostics are best effort */ }
+              this.diagnostic(error)
             }
             const delay = Math.min(1000 * 2 ** Math.min(consecutiveReadErrors - REMOTE_READ_RETRIES_BEFORE_NOTICE, 4), REMOTE_READ_MAX_BACKOFF_MS)
             await wait(delay, signal)
@@ -260,17 +237,14 @@ export class HostedAttemptWatcher {
           }
           continue
         }
+        if (!stillOwnsWatch()) break
         consecutiveReadErrors = 0
         remoteReadErrorReported = false
-        if (remoteUnavailableSince !== undefined) {
-          this.relaySafely(`hosted-remote:${ref.attemptId}:reconnected`, {
-            kind: 'hosted_execution_reconnected',
-            ticket_id: ticketId,
-            attempt_id: ref.attemptId,
-            detail: '已重新连接远端执行节点，正在继续对账。',
-          })
-          remoteUnavailableSince = undefined
-          reportedUnavailableLevels.clear()
+        if (contact) {
+          try {
+            contact.connected()
+            if (page.events.length) recordHostedObservations(this.deps.store, ref, page.events)
+          } catch (error) { this.diagnostic(error) }
         }
         if (!stillOwnsWatch()) break
         afterSeq = page.throughSeq
@@ -279,25 +253,16 @@ export class HostedAttemptWatcher {
           this.deps.onStartObserved?.(ref)
         }
         syncObservedInputsRead(this.deps, ticketId, page.events)
+        if (!stillOwnsWatch()) break
+        if (contact && page.events.length) {
+          const previous = projected ?? this.deps.store.execution.getAttempt(ref.attemptId)?.observation
+          if (previous) projected = projectRemoteEvents(previous, page.events)
+        }
 
         for (const ev of page.events) {
-          if (ev.payload.kind === 'attempt.started') {
-            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
-            if (cur && cur.nodeIncarnation === 'remote' && ev.seq >= cur.observation.lastEventSeq) {
-              this.deps.store.execution.updateAttemptObservation(ref.attemptId, {
-                ...cur.observation,
-                state: 'running',
-                lastEventSeq: Math.max(cur.observation.lastEventSeq, ev.seq),
-                conversation: ev.payload.conversation,
-              })
-            }
-          } else if (ev.payload.kind === 'attempt.status') {
-            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
-            if (cur && cur.nodeIncarnation === 'remote' && ev.seq >= cur.observation.lastEventSeq) {
-              this.deps.store.execution.updateAttemptObservation(ref.attemptId, { ...ev.payload.observation, lastEventSeq: ev.seq })
-            }
-          } else if (ev.payload.kind === 'turn.started') {
+          if (ev.payload.kind === 'turn.started') {
             if (!expectedTurnId) {
+              observedTurnId = ev.payload.turnId
               finished = false
               failedMsg = undefined
               failedCode = undefined
@@ -305,19 +270,13 @@ export class HostedAttemptWatcher {
               failedRetryable = false
               candidateText = ''
             }
-            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
-            if (cur && cur.nodeIncarnation === 'remote' && ev.seq > cur.observation.lastEventSeq) {
-              const { exit: _exit, ...observation } = cur.observation
-              this.deps.store.execution.updateAttemptObservation(ref.attemptId, {
-                ...observation, state: 'running', ownedWork: 'active', lastEventSeq: ev.seq,
-              })
-            }
           } else if (ev.payload.kind === 'result.candidate') {
             if (!expectedTurnId || ev.payload.turnId === expectedTurnId) {
               candidateText = ev.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
             }
           } else if (ev.payload.kind === 'turn.ended') {
             if (!expectedTurnId || ev.payload.turnId === expectedTurnId) {
+              observedTurnId = ev.payload.turnId
               finished = true
               if (ev.payload.status === 'failed') {
                 failedMsg = ev.payload.error?.message || 'Hosted execution turn failed'
@@ -325,17 +284,6 @@ export class HostedAttemptWatcher {
                 failedProviderCode = ev.payload.error?.providerCode
                 failedRetryable = ev.payload.error?.retryable === true
               }
-            }
-            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
-            if (cur && cur.nodeIncarnation === 'remote' && ev.seq >= cur.observation.lastEventSeq) {
-              this.deps.store.execution.updateAttemptObservation(ref.attemptId, {
-                ...cur.observation,
-                state: 'idle',
-                lastEventSeq: Math.max(cur.observation.lastEventSeq, ev.seq),
-                ...(ev.payload.status === 'failed'
-                  ? { exit: { kind: 'failure', at: ev.occurredAt, error: ev.payload.error } }
-                  : {}),
-              })
             }
           } else if (ev.payload.kind === 'attempt.terminal') {
             finished = true
@@ -346,13 +294,13 @@ export class HostedAttemptWatcher {
               failedProviderCode = exit.error?.providerCode
               failedRetryable = exit.error?.retryable === true
             }
-            const cur = this.deps.store.execution.getAttempt(ref.attemptId)
-            if (cur && cur.nodeIncarnation === 'remote' && ev.seq >= cur.observation.lastEventSeq) {
-              this.deps.store.execution.updateAttemptObservation(ref.attemptId, { ...ev.payload.observation, lastEventSeq: ev.seq })
-            }
           }
         }
 
+        if (projected && !finished && !candidateText) {
+          this.deps.store.execution.updateAttemptObservation(ref.attemptId, projected)
+          projected = undefined
+        }
         if (page.hasMore) continue
         if (checkRecoveredIdle && !finished && !page.events.length) {
           // A reconnect can be caught up already: the previous turn ended before the control plane stopped.
@@ -365,7 +313,8 @@ export class HostedAttemptWatcher {
               continue
             }
             if (!stillOwnsWatch()) break
-            if (obs.state === 'unknown' || obs.ownedWork === 'unknown' || obs.lastEventSeq > afterSeq) {
+            if (!sameAttemptRef(ref, obs.ref) || !Number.isSafeInteger(obs.lastEventSeq) || obs.lastEventSeq !== afterSeq
+              || obs.state === 'unknown' || obs.ownedWork === 'unknown') {
               await wait(1000, signal)
               continue
             }
@@ -388,11 +337,13 @@ export class HostedAttemptWatcher {
           const current = this.deps.store.tickets.get(ticketId)
           const latestAsg = current ? latestAssignment(current) : undefined
           if (current && liveTicket(current) && latestAsg?.id === assignmentId && latestAsg.state !== 'ended') {
-            const report = latestAsg.report
-            const handedOff = report && report.state !== 'progress' && report.state !== 'waiting'
+            const handedOff = hostedHandedOff(latestAsg, observedTurnId)
             const failureDetails = { code: failedCode, providerCode: failedProviderCode, message: failedMsg }
-            const retryableTurnFailure = failedCode === 'CODEX_TURN_TIMEOUT' || failedCode === 'CLAUDE_TURN_TIMEOUT'
-              || ((failedCode === 'CODEX_TURN_FAILED' || failedCode === 'CLAUDE_TURN_FAILED') && failedRetryable && transient(failureDetails))
+            // ACP adapters use the same transport/process lifecycle as the built-in
+            // CLIs, but keep provider-specific error codes so diagnostics stay useful.
+            // Only timeout and explicitly transient ACP failures may be retried here.
+            const retryableTurnFailure = failedCode === 'CODEX_TURN_TIMEOUT' || failedCode === 'CLAUDE_TURN_TIMEOUT' || failedCode === 'ACP_TURN_TIMEOUT'
+              || ((failedCode === 'CODEX_TURN_FAILED' || failedCode === 'CLAUDE_TURN_FAILED' || failedCode === 'ACP_TURN_FAILED') && failedRetryable && transient(failureDetails))
               || (failedCode === 'COMMAND_PREPARATION_FAILED' && failedRetryable && transient(failureDetails))
             const retryableStartFailure = (failedCode === 'COMMAND_PREPARATION_FAILED' && failedRetryable)
               || (failedCode === 'START_FAILED' && failedRetryable && transient(failureDetails))
@@ -403,36 +354,42 @@ export class HostedAttemptWatcher {
               try {
                 obs = await this.deps.gateway.inspect(ref)
               } catch (error) {
-                this.deps.onError?.(error)
-                await new Promise(resolve => setTimeout(resolve, 1000).unref?.())
+                this.diagnostic(error)
+                await wait(1000, signal)
                 continue
               }
               if (!stillOwnsWatch()) break
-              if (obs.conversation?.nativeThreadId && obs.state === 'idle' && obs.ownedWork === 'confirmed-stopped') {
-                this.transientTries.set(assignmentId, tries)
-                this.scheduleRetry('submit', ref, page.throughSeq, failedMsg, tries)
-                break
+              if (!sameAttemptRef(ref, obs.ref) || !Number.isSafeInteger(obs.lastEventSeq) || obs.lastEventSeq !== afterSeq) {
+                await wait(1000, signal)
+                continue
               }
-              if (retryableStartFailure && obs.state === 'terminal' && obs.ownedWork === 'confirmed-stopped') {
-                this.transientTries.set(assignmentId, tries)
-                this.scheduleRetry('start', ref, page.throughSeq, failedMsg, tries)
+              const kind = obs.conversation?.nativeThreadId && obs.state === 'idle' ? 'submit'
+                : retryableStartFailure && obs.state === 'terminal' ? 'start' : undefined
+              if (kind && obs.ownedWork === 'confirmed-stopped') {
+                const reason = failedMsg
+                commitOutcome(() => {
+                  this.transientTries.set(assignmentId, tries)
+                  this.scheduleRetry(kind, ref, page.throughSeq, reason, tries, observedTurnId)
+                })
                 break
               }
             }
             if (!stillOwnsWatch()) break
-            this.clearAssignmentRetry(assignmentId)
-            this.modelRetries.delete(ticketId)
-            const summary = failedMsg || candidateText || latestReport(current)?.summary || 'Hosted execution ended without a status report.'
-            settleHostedOutcome(
-              this.deps,
-              ticketId,
-              assignmentId,
-              handedOff ? undefined : { state: failedMsg ? 'failed' : 'waiting', summary },
-              !recovering || Boolean(failedMsg || candidateText),
-            )
-            if (current.undelivered.length) {
-              this.deps.effects.enqueue('hosted-delivery', ticketId, { ticketId })
-            }
+            const summary = failedMsg || candidateText || currentHostedReport(latestAsg, observedTurnId)?.summary || 'Hosted execution ended without a status report.'
+            commitOutcome(() => {
+              this.clearAssignmentRetry(assignmentId)
+              this.modelRetries.delete(ticketId)
+              settleHostedOutcome(
+                this.deps,
+                ticketId,
+                assignmentId,
+                handedOff ? undefined : { state: failedMsg ? 'failed' : 'waiting', summary },
+                !recovering || Boolean(failedMsg || candidateText),
+              )
+              if (current.undelivered.length) {
+                this.deps.effects.enqueue('hosted-delivery', ticketId, { ticketId })
+              }
+            })
           } else {
             this.clearAssignmentRetry(assignmentId)
             this.modelRetries.delete(ticketId)
@@ -446,7 +403,7 @@ export class HostedAttemptWatcher {
         })
       }
     })().catch(error => {
-      if (!signal.aborted && !this.deps.closing()) this.deps.onError?.(error)
+      if (!signal.aborted && !this.deps.closing()) this.diagnostic(error)
     }).finally(() => {
       if (this.watchers.get(ticketId) === controller) {
         this.watchers.delete(ticketId)
@@ -461,6 +418,7 @@ export class HostedAttemptWatcher {
     afterSeq: number,
     failedMsg: string,
     tries: number,
+    turnId?: string,
     remainingMs?: number,
   ): void {
     const { ticketId, assignmentId } = ref.scope
@@ -475,7 +433,7 @@ export class HostedAttemptWatcher {
     const baseMs = this.deps.transientBackoffMs ?? DEFAULT_TRANSIENT_BACKOFF_MS
     const schedule = (delayMs: number) => {
       if (remote) store.set(retryKey, { tries, pending: {
-        ref: attemptReference(ref), kind, afterSeq, due: Date.now() + delayMs, error: failedMsg.slice(0, 200),
+        ref: attemptReference(ref), kind, afterSeq, due: Date.now() + delayMs, error: failedMsg.slice(0, 200), turnId,
       } })
       this.modelRetries.set(ticketId, { attempt: tries, delayMs, at: nowIso(), error: failedMsg.slice(0, 200) })
       const timer = setTimeout(() => {
@@ -484,7 +442,7 @@ export class HostedAttemptWatcher {
         const ticket = store.tickets.get(ticketId)
         const asg = ticket && runningAssignment(ticket)
         if (!ticket || !liveTicket(ticket) || asg?.id !== assignmentId || !store.execution.isCurrentFence(ref)
-          || (asg.report && !['progress', 'waiting'].includes(asg.report.state))) {
+          || hostedHandedOff(asg, turnId)) {
           this.clearAssignmentRetry(assignmentId)
           this.modelRetries.delete(ticketId)
           return
@@ -513,11 +471,11 @@ export class HostedAttemptWatcher {
           mode: 'next-turn',
           inputs: [{
             id: `retry:${assignmentId}:${tries}`,
-            ticketSeq: ticket.inputs.length + tries,
+            ticketSeq: 0,
             source: 'system-note',
             content: [{ kind: 'text', text: `Your last turn failed for a passing reason (${failedMsg.slice(0, 200)}). Continue the assignment where it stopped.` }],
           }],
-          providedThroughSeq: ticket.inputs.length + tries,
+          providedThroughSeq: 0,
         }
         const current = () => {
           if (this.deps.closing() || this.deps.lifetime.aborted || !this.deps.runningTickets.has(ticketId)) return false
@@ -531,6 +489,7 @@ export class HostedAttemptWatcher {
           this.failTransient(ticketId, assignmentId, err instanceof Error ? err.message : String(err))
         }
         try {
+          turn.providedThroughSeq = sequenceHostedInputs(store, ticket, turn.inputs)
           const command: SubmitCommand = {
             version: 1, kind: 'submit', commandId: `retry:${ref.attemptId}:${turn.id}`,
             ordinal: store.execution.nextCommandOrdinal(ref.attemptId), ref: attemptReference(ref), issuedAt: nowIso(), turn,

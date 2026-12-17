@@ -1405,7 +1405,8 @@ describe('observing the GitHub repository', () => {
     await pollRound(h)
     expect(texts()).toEqual(['CI failed 1/2 on main at bbb2222: lint; 1 still running', 'CI passed 2/2 on main at ccc3333'])
     expect(h.receive.mock.calls[0]![0]).toMatchObject({ human: false, actor: { id: '' }, threads: [{ source: 'github', id: repoThreadId('ci:main', GH_ORIGIN) }],
-      meta: { ci: true, branch: 'main', sha: 'bbb2222' }, url: 'https://github.com/acme/widgets/commit/bbb2222' })
+      meta: { ci: true, branch: 'main', sha: 'bbb2222', failedChecks: ['lint'] }, url: 'https://github.com/acme/widgets/commit/bbb2222' })
+    expect(h.receive.mock.calls[1]![0].meta.failedChecks).toEqual([])
     expect(h.receive.mock.calls[0]![0].text).toContain('Read github/commits/bbb2222/checks for every check.')
     h.store.close()
   })

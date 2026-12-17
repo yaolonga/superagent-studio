@@ -1,6 +1,10 @@
 node_modules/
 lib/
 .artifacts/
+.dsh-agent-host/
+/agent-host.config.json
+/agent-host.config.json.pid
+/agent-host.pid
 .env
 coverage/
 references/

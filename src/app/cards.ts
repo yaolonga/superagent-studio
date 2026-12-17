@@ -1,6 +1,6 @@
 /** Compact, bounded model-facing projections of triggers, tickets, threads, and decisions; full texts stay behind readable resources. */
-import { latestReport, pendingAttentions, reasonText, threadKey, ticketStage, type Decision, type Mandate, type Thread, type Ticket, type TicketInput,
-  type Trigger, type TriggerDisposition } from '../core/index.ts'
+import { heldReport, latestAssignment, latestReport, pendingAttentions, reasonText, reportFreshness, threadKey, ticketStage,
+  type Decision, type Mandate, type Thread, type Ticket, type TicketInput, type Trigger, type TriggerDisposition } from '../core/index.ts'
 import { pullOf } from '../sources/repo/github/pull.ts'
 import { batchLine, inputResource } from '../execution/application/messages.ts'
 
@@ -23,12 +23,21 @@ function cardState(ticket: Ticket): TicketCardState {
   if (stage.stage === 'person') return `person/${stage.action}`
   return stage.stage === 'idle' ? 'idle' : stage.stage === 'working' && stage.action ? 'working/queued' : 'working'
 }
+/** An automatic idle report hides the ready version without lifting its review or delivery hold. */
+export function reportNeedsUpdate(ticket: Ticket) {
+  const assignment = latestAssignment(ticket)
+  if (assignment?.report?.state !== 'ready' && !heldReport(assignment)) return
+  const freshness = reportFreshness(ticket)
+  return freshness === 'current' ? undefined : freshness
+}
 export function ticketCard(ticket: Ticket) {
+  const update = reportNeedsUpdate(ticket)
   const ended = ticket.ended && { at: ticket.ended.at, by: ticket.ended.by, reason: ticket.ended.reason ?? ticket.ended.outcome }
   const { attention } = ticket
   const attentions = pendingAttentions(ticket).map(item => ({ id: item.id, question: item.question,
     ...(item.options ? { options: item.options } : {}), ...(item.triggerId ? { trigger_id: item.triggerId } : {}) }))
   return { ticket_id: ticket.id, title: ticket.title, state: cardState(ticket), strength: ticket.mandate.strength,
+    ...(update && { report_needs_update: update }),
     ...(pullOf(ticket) ? { pr_number: pullOf(ticket) } : {}), ...(ended ? { ended } : {}),
     ...(ticket.review ? { review: ticket.review } : {}),
     ...(attention ? { attention: { id: attention.id, question: attention.question, ...(attention.options ? { options: attention.options } : {}),
@@ -47,7 +56,11 @@ export function inputLine(ticket: Ticket, input: TicketInput, worker = false) {
     : input.kind !== 'text' ? read
     : input.text.length <= INPUT_TEXT ? { text: input.text }
     : { preview: preview(input.text).slice(0, INPUT_TEXT), chars: input.text.length, ...read }
-  return { kind: input.kind, at: input.at, ...names, ...ticket.undelivered.includes(input.id) ? { undelivered: true } : {} }
+  const humanInput = input.kind === 'trigger' && input.human ? {
+    ...(input.disposition ? { disposition: input.disposition } : {}),
+    ...(input.readAt ? { read_at: input.readAt } : {}),
+  } : {}
+  return { kind: input.kind, at: input.at, ...names, ...humanInput, ...ticket.undelivered.includes(input.id) ? { undelivered: true } : {} }
 }
 export function assignmentLine(ticket: Ticket, item: Ticket['assignments'][number]) {
   return { id: item.id, state: item.state, at: item.createdAt, ...(item.endedReason ? { ended_reason: reasonText({ code: item.endedReason }) } : {}),
@@ -67,6 +80,9 @@ export function ticketDetails(ticket: Ticket, threads: TicketThread[], batch: re
   return { ...card, trigger_id: ticket.origin.triggerId, ...batch.length ? { batch: batch.map(batchLine) } : {},
     ...worker ? {} : { decision_id: ticket.decisionId }, threads, directory: ticket.execution?.directory,
     ...ticket.acceptanceCriteria?.length ? { acceptance_criteria: ticket.acceptanceCriteria } : {},
+    ...(ticket.coverage ? { coverage: { read: `ticket/${ticket.id}/coverage`, revision: ticket.coverage.revision,
+      done: ticket.coverage.items.filter(item => item.status === 'done').length,
+      total: ticket.coverage.items.filter(item => item.status !== 'withdrawn').length } } : {}),
     scope: ticket.mandate.scope, requested_by: ticket.mandate.actor.id,
     assignments: newestPage(ticket.assignments, 0, ASSIGNMENTS, item => assignmentLine(ticket, item), `ticket/${ticket.id}/assignments`),
     inputs: newestPage(ticket.inputs, 0, INPUTS, input => inputLine(ticket, input, worker), `ticket/${ticket.id}/inputs`),

@@ -6,43 +6,35 @@
 import { randomUUID } from 'node:crypto'
 import { delimiter } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
+import { z } from 'zod'
 import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
-import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
+import { startMcpBridge } from '../../agent-host/mcp-bridge.ts'
 import { execCliCommand, requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
+import { runtimeSchemaOf } from '../shared/agent-defaults.ts'
+import { CODEX_CAPABILITIES } from '../shared/cli-capabilities.ts'
 import { extractTurnImagePaths, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
 import type {
   AgentAdapter,
   AgentHostServices,
   AgentOpenSpec,
   AgentProvider,
+  JsonValue,
   AgentRuntime,
   AgentSession,
   AttemptObservation,
   ConversationRef,
-  ExecutionCapabilities,
   ExecutionTurn,
   InputReceipt,
   RecoveryObservation,
   RuntimeProbe,
 } from '../../contracts/hosted.ts'
+import { codexConfiguration, type CodexExecutionOptions } from './configuration.ts'
 import { CodexJsonlDecoder } from './jsonl.ts'
 
 const nowIso = (): string => new Date().toISOString()
 
-export const CODEX_CAPABILITIES: ExecutionCapabilities = {
-  inputModes: ['next-turn'],
-  inputEvidence: ['host-queued', 'process-started', 'turn-observed', 'consumed'],
-  resume: ['native-session', 'host-context'],
-  reattach: false,
-  cancellation: 'process-tree',
-  toolBridges: ['mcp'],
-  images: ['local-file'],
-  promptUpdate: 'next-turn',
-  background: 'none',
-  subagents: 'uncontrolled',
-  usage: ['tokens'],
-}
+export { CODEX_CAPABILITIES }
 
 export interface CodexAdapterHost {
   readonly stateDir: string
@@ -51,12 +43,7 @@ export interface CodexAdapterHost {
   environmentForTicket(ticketId: string): Record<string, string>
 }
 
-interface CodexRuntimeOptions {
-  binary?: string
-  model?: string
-  reasoningEffort?: string
-  sandbox?: 'workspace-write' | 'read-only' | 'danger-full-access'
-}
+type CodexRuntimeOptions = Partial<CodexExecutionOptions> & { binary?: string }
 
 const tomlString = (value: string): string => JSON.stringify(value)
 const tomlKey = (value: string): string => (/^[A-Za-z0-9_-]+$/.test(value) ? value : JSON.stringify(value))
@@ -69,8 +56,9 @@ function buildCodexExecArgs(options: {
   mcpOverrides: string[]
   images?: readonly string[]
   resumeUuid?: string
+  ephemeral?: boolean
 }): string[] {
-  const { directory, sandbox, model, reasoningEffort, mcpOverrides, images = [], resumeUuid } = options
+  const { directory, sandbox, model, reasoningEffort, mcpOverrides, images = [], resumeUuid, ephemeral } = options
   // Non-interactive `codex exec` rejects interactive approval requests (including MCP tool calls) unless `approval_policy="never"`.
   const nonInteractivePolicy = ['-c', `approval_policy=${tomlString('never')}`]
   const effortFlag = reasoningEffort ? ['-c', `model_reasoning_effort=${tomlString(reasoningEffort)}`] : []
@@ -80,7 +68,7 @@ function buildCodexExecArgs(options: {
     // `codex exec resume` has no `-s` flag, so enforce sandbox via `-c sandbox_mode=...`.
     return ['exec', 'resume', '--json', '--skip-git-repo-check', ...nonInteractivePolicy, '-c', `sandbox_mode=${tomlString(sandbox)}`, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, resumeUuid, '-']
   }
-  return ['exec', '--json', '--skip-git-repo-check', '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, '-']
+  return ['exec', '--json', '--skip-git-repo-check', ...(ephemeral ? ['--ephemeral'] : []), '-C', directory, '-s', sandbox, ...nonInteractivePolicy, ...modelFlag, ...effortFlag, ...imageFlags, ...mcpOverrides, '-']
 }
 
 function formatCodexExitFailure(turnFailedMessage: string | undefined, stderrText: string, exitCode: number | null, spawnError?: string): string {
@@ -98,18 +86,11 @@ export class CodexAdapter implements AgentAdapter {
 
   describe(): AgentProvider {
     return {
-      id: 'codex',
+      id: codexConfiguration.providerId,
       title: 'OpenAI Codex CLI',
       adapterVersion: '1.0.0',
       configSchemaVersion: 1,
-      configSchema: {
-        type: 'object',
-        properties: {
-          model: { type: 'string' },
-          reasoningEffort: { type: 'string' },
-          sandbox: { type: 'string', enum: ['workspace-write', 'read-only', 'danger-full-access'] },
-        },
-      },
+      configSchema: z.toJSONSchema(runtimeSchemaOf(codexConfiguration)) as JsonValue,
       connections: ['exec-jsonl'],
       capabilities: CODEX_CAPABILITIES,
     }
@@ -156,15 +137,17 @@ export class CodexAdapter implements AgentAdapter {
       ...(Object.fromEntries(Object.entries(specOpts).filter(([, v]) => v !== undefined && v !== '')) as Partial<CodexRuntimeOptions>),
     }
     const binary = opts.binary?.trim() || openSpec.runtime.installationRef || 'codex'
-    const sandbox = opts.sandbox ?? 'workspace-write'
-    const model = opts.model?.trim() || ''
-    const reasoningEffort = opts.reasoningEffort?.trim() || ''
+    const { defaults } = codexConfiguration
+    const modelTest = openSpec.purpose === 'model-test'
+    const sandbox = modelTest ? 'read-only' : opts.sandbox ?? defaults.sandbox
+    const model = opts.model?.trim() || defaults.model
+    const reasoningEffort = opts.reasoningEffort?.trim() || defaults.reasoningEffort
 
     const ticketId = openSpec.ref.scope.ticketId
-    const schemas = openSpec.spec.tools.toolSchemas?.map(schema => ({
+    const schemas = modelTest ? [] : openSpec.spec.tools.toolSchemas?.map(schema => ({
       ...schema, parameters: (schema.parameters ?? {}) as Record<string, unknown>,
     })) ?? this.host.toolsForTicket(ticketId)
-    const bridge: McpBridgeHandle = await startMcpBridge(
+    const bridge = modelTest ? undefined : await startMcpBridge(
       openSpec.ref,
       schemas,
       (request, callSignal) => services.controlCall(request, callSignal),
@@ -197,7 +180,7 @@ export class CodexAdapter implements AgentAdapter {
     const defaultCodexHome = this.host.codexHome
     const hostEnv = () => this.host.environmentForTicket(ticketId)
 
-    const mcpOverrides = (): string[] => [
+    const mcpOverrides = (): string[] => bridge ? [
       '-c', `mcp_servers.dsh_worker.command=${tomlString(bridge.command)}`,
       '-c', `mcp_servers.dsh_worker.args=[${bridge.args.map(tomlString).join(', ')}]`,
       // Forward the per-attempt bridge credentials by variable name. Values stay out of argv.
@@ -209,6 +192,11 @@ export class CodexAdapter implements AgentAdapter {
         '-c',
         `mcp_servers.dsh_worker.tools.${tomlKey(schema.name)}.approval_mode=${tomlString('approve')}`,
       ]),
+    ] : [
+      '-c', 'features.hooks=false',
+      '-c', 'features.plugins=false',
+      '-c', 'features.apps=false',
+      '-c', 'features.shell_tool=false',
     ]
 
     return {
@@ -216,7 +204,7 @@ export class CodexAdapter implements AgentAdapter {
         if (closed || cancelling) throw new Error('Codex session is closed or cancelling')
         if (activeProcess?.isRunning()) throw new Error('Codex CLI turn already running')
 
-        const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn)
+        const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn, ticketId, openSpec.purpose)
         firstTurn = false
         const images = extractTurnImagePaths(turn.inputs)
         if (images.length > MAX_TURN_IMAGES) {
@@ -231,6 +219,7 @@ export class CodexAdapter implements AgentAdapter {
           mcpOverrides: mcpOverrides(),
           images,
           resumeUuid: conversation?.nativeThreadId,
+          ephemeral: modelTest,
         })
 
         // `agentVariables(stateDir)` isolates git config, GH_TOKEN, and prepends `workerBin(stateDir)` so gh/gitea-api shims enforce DSH_SUPERAGENT_BASE_BRANCH.
@@ -241,7 +230,7 @@ export class CodexAdapter implements AgentAdapter {
           ...scrubbed,
           ...hostEnv(),
           ...agentVariables(stateDir),
-          ...bridge.env,
+          ...bridge?.env,
           ...(codexHome ? { CODEX_HOME: codexHome } : {}),
           PATH: [stateDirBin, withoutDirectory(scrubbed.PATH ?? process.env.PATH ?? '', stateDirBin)].filter(Boolean).join(delimiter),
         }
@@ -250,6 +239,7 @@ export class CodexAdapter implements AgentAdapter {
         ownedWork = 'active'
         const decoder = new CodexJsonlDecoder()
         let latestCandidateText = ''
+        let nativeTurnCompleted = false
         let turnFailedMessage: string | undefined
         let turnFailedCode: string | undefined
         let timedOut = false
@@ -326,6 +316,7 @@ export class CodexAdapter implements AgentAdapter {
               },
             })
           } else if (ev.kind === 'turn.completed') {
+            nativeTurnCompleted = true
             await emitConsumed()
             if (ev.usage !== undefined) {
               await services.emit({ localEventId: randomUUID(), payload: { kind: 'usage', metricId: randomUUID(), basis: 'delta', tokens: ev.usage } })
@@ -373,16 +364,19 @@ export class CodexAdapter implements AgentAdapter {
           state = (cancelling || unconfirmedOwned) ? 'terminal' : 'idle'
           if (closed) return
 
-          if (latestCandidateText) {
+          if (latestCandidateText && (!modelTest || nativeTurnCompleted)) {
             await services.emit({
               localEventId: randomUUID(),
               payload: { kind: 'result.candidate', turnId: turn.id, content: [{ kind: 'text', text: latestCandidateText }] },
             })
           }
           if (closed) return
-          const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
+          const missingCompletion = modelTest && !nativeTurnCompleted && exitCode === 0 && turnFailedMessage === undefined
+          const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || exitCode !== 0 || missingCompletion)
           const failureError = unconfirmedOwned
             ? { code: 'OWNED_WORK_UNKNOWN', message: 'Codex exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
+            : missingCompletion
+              ? { code: 'MODEL_TEST_INCOMPLETE', message: 'Codex exited before confirming turn completion.', phase: 'observe' as const, retryable: false }
             : {
                 code: timedOut ? 'CODEX_TURN_TIMEOUT' : 'CODEX_TURN_FAILED',
                 message: formatCodexExitFailure(turnFailedMessage, stderrText, exitCode, spawnError),
@@ -430,7 +424,7 @@ export class CodexAdapter implements AgentAdapter {
           ownedWork = 'confirmed-stopped'
         }
         state = 'terminal'
-        await bridge.close()
+        await bridge?.close()
         return {
           ...observation(),
           state: 'terminal',
@@ -452,7 +446,7 @@ export class CodexAdapter implements AgentAdapter {
           lastProcess = undefined
         }
         await activeExitPromise?.catch(() => {})
-        await bridge.close()
+        await bridge?.close()
       },
     }
   }

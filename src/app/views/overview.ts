@@ -8,6 +8,9 @@ import { awaitingEval, dayAgo, newestFirst, ownersOf, snapshot, threadSummary, t
 import { sourceHealth, type HealthMap } from './sources.ts'
 import { ticketRow, type ExecutorLoad } from './tickets.ts'
 import { preview } from './text.ts'
+import { KV } from '../../kv.ts'
+import { currentDiagnosis } from '../watchdog/semantic.ts'
+import type { Owner } from '../watchdog/evidence.ts'
 
 /** Threads whose latest decision since `since` is an undismissed `unavailable` eval and that are neither evaluating nor queued. */
 function unjudged(store: Store, since: string): { thread: Thread; decision: Decision }[] {
@@ -35,10 +38,11 @@ export function evalsHealth(store: Store, now = Date.now()): Health {
  * Builds the operator overview: active system problems, tickets awaiting human action, executor load, and 24-hour trigger flow.
  * @param setup - Setup problem to surface first (where setup stopped, or a Source paused by setup).
  */
-export function overview(host: ViewHost, health: HealthMap, policyVersionValue: string, load: ExecutorLoad, setup?: SetupProblem) {
+export function overview(host: ViewHost, health: HealthMap, policyVersionValue: string, load: ExecutorLoad, setup?: SetupProblem, owner?: Owner) {
   const { store, sources } = host
   const view = snapshot(host)
   const settings = store.settings()
+  const watchdog = store.get(KV.watchdog.incidents)
   const now = new Date().toISOString(), since = dayAgo()
   const evaluating = store.threads.active().filter(thread => thread.evaluating)
   const instances = sources.instances()
@@ -68,8 +72,21 @@ export function overview(host: ViewHost, health: HealthMap, policyVersionValue: 
   const stats = Object.values(store.read.triggerStats(since))
   const received = stats.reduce((sum, item) => sum + item.received, 0), filtered = stats.reduce((sum, item) => sum + item.filtered, 0)
   const judgement = store.read.flow(since)
+  const diagnoses = owner && settings.executor.semanticWatchdog?.enabled && settings.executor.watchdogMinutes ? open.flatMap(ticket => {
+    const result = currentDiagnosis(store, ticket, owner)
+    if (!result || !['diverged', 'stalled', 'insufficient'].includes(result.category)) return []
+    return [{ id: ticket.id, title: ticket.title, at: result.at, category: result.category }]
+  }) : []
   return {
     problems,
+    ...(diagnoses.length ? { diagnoses } : {}),
+    watchdogIncidents: (watchdog?.active ?? []).map(item => {
+      const ticket = item.ticketId ? store.tickets.get(item.ticketId) : undefined
+      const thread = item.threadKey ? store.threads.get(item.threadKey) : undefined
+      return { id: item.id, kind: item.kind, nodeId: item.nodeId, level: item.level, firstSeenAt: item.firstSeenAt,
+        lastSeenAt: item.lastSeenAt, ...(ticket ? { ticket: { id: ticket.id, title: ticket.title } } : {}),
+        ...(thread ? { thread: { key: thread.key, title: threadSummary(view, thread).title } } : {}) }
+    }),
     person: open.filter(ticket => ticketStage(ticket).stage === 'person').map(ticket => ticketRow(view, ticket)),
     executor: { ...load, maxWorkers: settings.executor.maxWorkers, idle: open.filter(ticket => ticketStage(ticket).stage === 'idle').length },
     flow: { received, filtered, triggers: received - filtered, judged: judgement.judged, accepted: judgement.accepted,

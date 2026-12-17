@@ -1,7 +1,7 @@
 /** The Engine's messages to Channels, each by the rule that allows it. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { canDeliverResult, latestAssignment, liveTicket, reviewBlocksResult, waitsForPerson } from './model.ts'
+import { canDeliverResult, latestAssignment, liveTicket, reportFreshness, reviewBlocksResult, waitsForPerson } from './model.ts'
 import type { ChannelRef, Ticket, Trigger } from './model.ts'
 import type { ReplyStatus } from './ports.ts'
 import { EnginePart } from './part.ts'
@@ -61,7 +61,8 @@ export class Replies extends EnginePart {
     if (!existing && !trigger.human) throw new UserError('ackNotPerson')
     // Preserve the automatic or first queued acknowledgement.
     if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', ticketId: ticket.id })
-    this.takeUp(ticket.id, trigger.id)
+    this.takeUp(ticket, trigger.id)
+    this.repo.tickets.save(ticket)
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
   }
   private answer(request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
@@ -79,6 +80,7 @@ export class Replies extends EnginePart {
     }
     if (delivering) {
       if (!ticket) throw new UserError('notReady')
+      if (report?.state === 'ready' && reportFreshness(ticket) !== 'current') throw new UserError('reportInputsChanged')
       if (ticket.review?.state === 'rejected') throw new UserError('reviewRejected')
       if (reviewBlocksResult(ticket)) throw new UserError('reviewPending')
       if (!canDeliverResult(ticket)) throw new UserError('notReady')

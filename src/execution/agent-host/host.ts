@@ -80,13 +80,13 @@ export interface AgentHostConfig {
   readonly verifyConfigRevision?: boolean
   readonly prepareCommand?: (command: ExecutionCommand) => Promise<ExecutionCommand>
   canRecoverCommand?(command: ExecutionCommand): Promise<{ ok: true } | { ok: false; code?: string; reason: string }> | { ok: true } | { ok: false; code?: string; reason: string }
-  resolveRuntime(runtimeId: string, spec: StartSpec): AgentRuntime | undefined
+  resolveRuntime(runtimeId: string, spec: StartSpec): AgentRuntime | undefined | Promise<AgentRuntime | undefined>
   resolveBinding(ref: AttemptRef, bindingId: string): ToolBinding | undefined
 }
 
 /** Node-local AgentHost orchestrating command idempotency, attempt sessions, reconciliation, and event persistence. */
 export class AgentHost implements ExecutionGateway {
-  private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime; services: AgentHostServices }>()
+  private readonly sessions = new Map<string, { session: AgentSession; adapter: AgentAdapter; ref: AttemptRef; spec: StartSpec; runtime: AgentRuntime; services: AgentHostServices; turn?: ExecutionTurn }>()
   private readonly activeCommands = new Set<string>()
   private readonly inFlightCommands = new Set<Promise<void>>()
   private readonly inFlightRecoveries = new Set<Promise<unknown>>()
@@ -96,6 +96,12 @@ export class AgentHost implements ExecutionGateway {
 
   constructor(private readonly config: AgentHostConfig) {
     this.incarnation = config.nodeIncarnation ?? `self-${randomUUID().slice(0, 8)}`
+  }
+
+  runningCount(): number {
+    let count = 0
+    for (const active of this.sessions.values()) if (active.turn) count++
+    return count
   }
 
   private commandFailureContext(): CommandFailureContext {
@@ -118,11 +124,14 @@ export class AgentHost implements ExecutionGateway {
     }
   }
 
-  private servicesFor(ref: AttemptRef, binding: ToolBinding): AgentHostServices {
+  private servicesFor(ref: AttemptRef, binding: ToolBinding, nodeConfigRevision?: string): AgentHostServices {
     const { ledger, toolService } = this.config
     return {
       emit: async ({ localEventId, payload, nativeEventId, occurredAt }) => {
         if (this.closed) return
+        if (nodeConfigRevision && (payload.kind === 'attempt.status' || payload.kind === 'attempt.terminal')) {
+          payload = { ...payload, observation: { ...payload.observation, nodeConfigRevision } }
+        }
         const event = ledger.appendEvent(ref, localEventId, payload, occurredAt ?? nowIso(), nativeEventId)
         const existing = ledger.getAttempt(ref.attemptId)
         if (existing) {
@@ -131,10 +140,16 @@ export class AgentHost implements ExecutionGateway {
             observation = { ...observation, state: 'running', conversation: payload.conversation, ownedWork: 'active' }
           } else if (payload.kind === 'turn.started') {
             observation = { ...observation, state: 'running', ownedWork: 'active' }
-          } else if (payload.kind === 'attempt.status') {
+          } else if (payload.kind === 'attempt.status' || payload.kind === 'attempt.terminal') {
             observation = { ...payload.observation, lastEventSeq: event.seq }
-          } else if (payload.kind === 'attempt.terminal') {
-            observation = { ...payload.observation, lastEventSeq: event.seq, state: 'terminal' }
+            if (payload.kind === 'attempt.terminal') observation.state = 'terminal'
+            if (observation.state === 'terminal' || (observation.state === 'idle' && observation.ownedWork === 'confirmed-stopped')) {
+              const active = this.sessions.get(ref.attemptId)
+              if (active) delete active.turn
+            }
+          } else if (payload.kind === 'turn.ended') {
+            const active = this.sessions.get(ref.attemptId)
+            if (active?.turn?.id === payload.turnId) delete active.turn
           } else if (payload.kind === 'input.evidence') {
             for (const inputId of payload.receipt.inputIds) {
               ledger.recordInput(ref, inputId, 0, payload.receipt.turnId, payload.receipt.evidence, payload.receipt.nativeMessageIds?.[0])
@@ -144,10 +159,15 @@ export class AgentHost implements ExecutionGateway {
         }
       },
       controlCall: async (request: ControlRequest, signal: AbortSignal) => {
-        // Re-anchor identity strictly from the host's bound AttemptRef (never trusting caller-supplied scope).
+        // A tool call can precede the first streamed model event. Bind it to the actual submitted turn.
+        const turn = this.sessions.get(ref.attemptId)?.turn
+        if (!turn || (request.turnId && request.turnId !== turn.id)) {
+          return { callId: request.callId, state: 'denied', error: { code: 'STALE_TURN', phase: 'tool', retryable: false, message: 'No matching active turn' } }
+        }
+        const identity = { callId: request.callId, turnId: turn.id, inputIds: turn.inputs.map(input => input.id) }
         const call = request.kind === 'tool'
-          ? { callId: request.callId, ...(request.turnId ? { turnId: request.turnId } : {}), kind: 'tool' as const, name: request.name, arguments: request.arguments }
-          : { callId: request.callId, ...(request.turnId ? { turnId: request.turnId } : {}), kind: 'approval' as const, category: request.category, description: request.description, details: request.details }
+          ? { ...identity, kind: 'tool' as const, name: request.name, arguments: request.arguments }
+          : { ...identity, kind: 'approval' as const, category: request.category, description: request.description, details: request.details }
         return toolService.invoke(
           { kind: 'agent-host', ref, bindingId: binding.bindingId, deadline: request.deadline },
           binding,
@@ -188,6 +208,9 @@ export class AgentHost implements ExecutionGateway {
       }
       this.config.ledger.settleCommand(command.commandId)
     } catch (error) {
+      const active = this.sessions.get(command.ref.attemptId)
+      const submitted = command.kind === 'start' ? command.initialTurn : command.kind === 'submit' ? command.turn : undefined
+      if (active && submitted && active.turn?.id === submitted.id) delete active.turn
       if (this.config.ledger.getCommandRecord(command.commandId)?.status !== 'failed') {
         const failure = commandFailure(error, command)
         this.config.ledger.failCommand(command.commandId, failure)
@@ -331,6 +354,7 @@ export class AgentHost implements ExecutionGateway {
   }
 
   private async handleStart(ref: AttemptRef, spec: StartSpec, initialTurn: Extract<ExecutionCommand, { kind: 'start' }>['initialTurn']): Promise<void> {
+    const configRevision = nodeConfigObservation(spec)
     // Older embedded commands omitted the local node. Bind the live session to the same identity
     // that saveAttempt obtains from its local Run, without changing the persisted command or receipt.
     if (!ref.scope.nodeId && spec.target.placement === 'local' && spec.target.nodeId === 'self') {
@@ -339,11 +363,11 @@ export class AgentHost implements ExecutionGateway {
         ref = { ...ref, scope: { ...ref.scope, nodeId: 'self' } }
       }
     }
-    const runtime = this.config.resolveRuntime(spec.target.runtimeId, spec)
+    const runtime = await this.config.resolveRuntime(spec.target.runtimeId, spec)
     const adapter = runtime ? this.config.registry.get(runtime.providerId, runtime.connection) : undefined
     if (!runtime || !adapter) {
       const error: ExecutionError = { code: 'ADAPTER_UNAVAILABLE', message: `No adapter for provider ${spec.target.providerId}`, phase: 'start', retryable: false }
-      const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error } }
+      const obs: AttemptObservation = { ref, ...configRevision, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error } }
       this.config.ledger.saveAttempt({ ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: 'missing', observation: obs }, spec)
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
       return
@@ -352,14 +376,14 @@ export class AgentHost implements ExecutionGateway {
     const provider = adapter.describe()
     const negotiated = negotiateCapabilities(spec.requirements, provider.capabilities ?? spec.negotiated)
     if (!negotiated.ok) {
-      const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: negotiated.error } }
+      const obs: AttemptObservation = { ref, ...configRevision, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: negotiated.error } }
       this.config.ledger.saveAttempt({ ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: provider.adapterVersion, observation: obs }, spec)
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
       return
     }
     const imgCheck = validateTurnImages(initialTurn.inputs, negotiated.negotiated, spec.target.providerId, initialTurn.id)
     if (!imgCheck.ok) {
-      const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: imgCheck.error } }
+      const obs: AttemptObservation = { ref, ...configRevision, nodeIncarnation: this.incarnation, state: 'terminal', lastEventSeq: 0, ownedWork: 'confirmed-stopped', exit: { kind: 'failure', at: nowIso(), error: imgCheck.error } }
       this.config.ledger.saveAttempt({ ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: provider.adapterVersion, observation: obs }, spec)
       this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: obs })
       return
@@ -377,12 +401,14 @@ export class AgentHost implements ExecutionGateway {
       return
     }
 
-    const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'starting', lastEventSeq: 0, ownedWork: 'active' }
+    const obs: AttemptObservation = { ref, nodeIncarnation: this.incarnation, state: 'starting', lastEventSeq: 0, ownedWork: 'active',
+      ...configRevision,
+    }
     const attempt: ExecutionAttempt = { ...ref, nodeIncarnation: this.incarnation, createdAt: nowIso(), adapterVersion: provider.adapterVersion, observation: obs }
     this.config.ledger.saveAttempt(attempt, spec)
 
     const binding = this.config.resolveBinding(ref, spec.tools.bindingId) ?? spec.tools
-    const services = this.servicesFor(ref, binding)
+    const services = this.servicesFor(ref, binding, configRevision.nodeConfigRevision)
     if (spec.target.placement === 'remote' && this.config.prepareCommand) {
       await services.emit({ localEventId: randomUUID(), payload: {
         kind: 'attempt.status', observation: { ...obs, workspaceDirectory: spec.workspace.directory },
@@ -403,12 +429,13 @@ export class AgentHost implements ExecutionGateway {
           ownedWork: 'confirmed-stopped',
           exit: { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: stopReason, phase: 'stop', retryable: false } },
         }
-        this.config.ledger.updateAttemptObservation(ref.attemptId, { ...obsNow, state: 'terminal' })
-        this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: { ...obsNow, state: 'terminal' } })
+        const terminal = { ...obsNow, ...configRevision, state: 'terminal' as const }
+        this.config.ledger.updateAttemptObservation(ref.attemptId, terminal)
+        this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: terminal })
       }
       return
     }
-    this.sessions.set(ref.attemptId, { session, adapter, ref, spec, runtime, services })
+    this.sessions.set(ref.attemptId, { session, adapter, ref, spec, runtime, services, turn: initialTurn })
     const userText = extractTurnInputText(initialTurn.inputs, spec.brief.assignment)
     if (userText) {
       this.config.ledger.appendEvent(ref, randomUUID(), {
@@ -464,6 +491,7 @@ export class AgentHost implements ExecutionGateway {
     const submitSignal = active.spec.budget.maxTurnMs > 0
       ? AbortSignal.any([AbortSignal.timeout(active.spec.budget.maxTurnMs), this.shutdownAbort.signal])
       : this.shutdownAbort.signal
+    active.turn = turn
     const receipt = await active.session.submit(turn, submitSignal)
     for (const input of turn.inputs) {
       this.config.ledger.recordInput(ref, input.id, input.ticketSeq, turn.id, receipt.evidence, receipt.nativeMessageIds?.[0])
@@ -491,7 +519,8 @@ export class AgentHost implements ExecutionGateway {
     const obs = await active.session.cancel(reason, deadline)
     await active.session.close()
     this.sessions.delete(ref.attemptId)
-    const terminalObs: AttemptObservation = { ...obs, state: 'terminal', exit: obs.exit ?? { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: reason, phase: 'stop', retryable: false } } }
+    const terminalObs: AttemptObservation = { ...obs, ...nodeConfigObservation(active.spec), state: 'terminal',
+      exit: obs.exit ?? { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: reason, phase: 'stop', retryable: false } } }
     this.config.ledger.updateAttemptObservation(ref.attemptId, terminalObs)
     this.config.ledger.appendEvent(ref, randomUUID(), { kind: 'attempt.terminal', observation: terminalObs })
   }
@@ -501,11 +530,10 @@ export class AgentHost implements ExecutionGateway {
     if (active) {
       const observation = await active.session.inspect()
       // Adapters report process state. Only the ledger knows the sequence assigned to their events.
-      const seq = this.config.ledger.getAttempt(ref.attemptId)?.observation.lastEventSeq ?? 0
-      return { ...observation, lastEventSeq: Math.max(seq, observation.lastEventSeq) }
+      return { ...observation, ...nodeConfigObservation(active.spec), lastEventSeq: this.config.ledger.latestEventSeq(ref.attemptId) }
     }
     const stored = this.config.ledger.getAttempt(ref.attemptId)
-    if (stored) return stored.observation
+    if (stored) return { ...stored.observation, lastEventSeq: this.config.ledger.latestEventSeq(ref.attemptId) }
     return { ref, nodeIncarnation: this.incarnation, state: 'unknown', lastEventSeq: 0, ownedWork: 'unknown' }
   }
 
@@ -535,24 +563,25 @@ export class AgentHost implements ExecutionGateway {
         evidence: ['no-ledger-record'],
       }
     }
-    if (stored.observation.state === 'starting' || stored.observation.state === 'running' || stored.observation.state === 'stopping' || stored.observation.ownedWork === 'unknown') {
+    const observation = { ...stored.observation, lastEventSeq: this.config.ledger.latestEventSeq(ref.attemptId) }
+    if (observation.state === 'starting' || observation.state === 'running' || observation.state === 'stopping' || observation.ownedWork === 'unknown') {
       // Persisted as active or unconfirmed without a live handle in this process -> cannot confirm old writer stopped.
       return {
         ref,
         disposition: 'orphaned',
-        observation: { ...stored.observation, ownedWork: 'unknown' },
+        observation: { ...observation, ownedWork: 'unknown' },
         evidence: ['no-live-process-in-current-incarnation'],
       }
     }
-    if (stored.observation.state === 'idle' && stored.observation.ownedWork === 'confirmed-stopped') {
-      const disposition = stored.observation.conversation?.nativeThreadId ? 'native-resumable' : 'needs-context-rebuild'
-      return { ref, disposition, observation: stored.observation, evidence: ['idle-ledger-observation'] }
+    if (observation.state === 'idle' && observation.ownedWork === 'confirmed-stopped') {
+      const disposition = observation.conversation?.nativeThreadId ? 'native-resumable' : 'needs-context-rebuild'
+      return { ref, disposition, observation, evidence: ['idle-ledger-observation'] }
     }
     return {
       ref,
-      disposition: !stored.cancelled && stored.observation.conversation?.nativeThreadId && stored.observation.exit?.kind !== 'cancelled'
+      disposition: !stored.cancelled && observation.conversation?.nativeThreadId && observation.exit?.kind !== 'cancelled'
         ? 'native-resumable' : 'terminal',
-      observation: stored.observation,
+      observation,
       evidence: ['ledger-observation'],
     }
   }
@@ -573,12 +602,16 @@ export class AgentHost implements ExecutionGateway {
       const deadline = new Date(Date.now() + 5000).toISOString()
       const obs = await entry.session.cancel('dsh-superagent stopped', deadline)
       await entry.session.close()
-      const terminal = { ...obs, ref: entry.ref, nodeIncarnation: this.incarnation, state: 'terminal' as const }
+      const terminal = { ...obs, ...nodeConfigObservation(entry.spec), ref: entry.ref, nodeIncarnation: this.incarnation, state: 'terminal' as const }
       const event = this.config.ledger.appendEvent(entry.ref, randomUUID(), { kind: 'attempt.terminal', observation: terminal })
       this.config.ledger.updateAttemptObservation(attemptId, { ...terminal, lastEventSeq: event.seq })
       this.sessions.delete(attemptId)
     }))
   }
+}
+
+function nodeConfigObservation(spec: StartSpec): Pick<AttemptObservation, 'nodeConfigRevision'> {
+  return spec.nodeRuntimeConfig ? { nodeConfigRevision: spec.nodeRuntimeConfig.revision } : {}
 }
 
 /** In-process ExecutionGateway implementation backed by a local AgentHost instance. */

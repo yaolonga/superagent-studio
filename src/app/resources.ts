@@ -21,13 +21,17 @@ import type { Settings } from './settings.ts'
 import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
 import { listReportArtifacts } from './report-artifacts.ts'
+import { currentReviewTicket, needsReviewEvidence, readReviewEvidence } from './review-evidence.ts'
 import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
 import type { TextCache } from './cache.ts'
+import type { CiTrials } from './ci-trial/index.ts'
 
 /** Resource descriptors exposed via orchestrator_read, marking which resources worker sessions may also read for their own ticket. */
 export const RESOURCES: readonly { name: string; holds: string; executor?: true }[] = [
   { name: 'tickets', holds: 'ticket cards, newest first; a card\'s state is person/review after a ready report, person/blocked or person/failed after those reports, person/answer with a question, person/delivery when an input could not reach the worker, working or working/queued while it works, idle once the worker ended its turn without a report, else how the ticket ended' },
   { name: 'triggers', holds: 'trigger cards with where each went, newest first' },
+  { name: 'ci-trial/commit/<full-sha>', holds: 'read-only evidence for a prior isolated CI check under the current repository and recipe. Reuse it before repeating work. It grants no permission to act' },
+  { name: 'ci-trial/trigger/<id>', holds: 'the same check evidence by default-branch CI trigger ID, when available' },
   { name: 'threads', holds: 'subscribed threads, newest activity first, with their labels, tickets, current assessment and polling errors' },
   { name: 'thread/<key>', holds: 'one thread: its label and link, its tickets and latest decisions, and its triggers, newest first', executor: true },
   { name: 'decisions', holds: 'decisions, newest first' },
@@ -37,7 +41,9 @@ export const RESOURCES: readonly { name: string; holds: string; executor?: true 
   { name: 'ticket/<id>/assignment', holds: 'its assignment text', executor: true },
   { name: 'ticket/<id>/assignments', holds: 'its assignments, newest first, with the start of each report', executor: true },
   { name: 'ticket/<id>/inputs', holds: 'its inputs, newest first', executor: true },
+  { name: 'ticket/<id>/coverage', holds: 'the latest worker-declared requirement checklist and revision for this ticket', executor: true },
   { name: 'ticket/<id>/artifacts', holds: 'metadata of artifacts attached to the latest report' },
+  { name: 'ticket/<id>/review/<report_version>', holds: 'the current ready report, covered inputs, criteria, published artifacts, and independently fetched PR diff and checks. Read from offset 0 for a new evidence fingerprint' },
   { name: 'ticket/<id>/result', holds: 'its latest report', executor: true },
   { name: 'ticket/<id>/report/<id>', holds: 'the report of one of its assignments', executor: true },
   { name: 'ticket/<id>/transcript', holds: 'its Executor Session\'s messages, newest first', executor: true },
@@ -63,7 +69,7 @@ export const resourceGrammar = (executor: boolean): string => RESOURCES.filter(r
   .map(resource => `${resource.name}: ${resource.holds}`).join('; ')
 
 export interface ResourceHost {
-  readonly store: Pick<Store, 'get' | 'settings' | 'triggers' | 'tickets' | 'threads' | 'read' | 'decisions' | 'replyStatus'>
+  readonly store: Pick<Store, 'get' | 'settings' | 'triggers' | 'tickets' | 'threads' | 'read' | 'decisions' | 'replyStatus'> & Partial<Pick<Store, 'execution'>>
   readonly pages: TextCache
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'skills' | 'defaultChanged'>
   readonly commands: Commands
@@ -77,6 +83,7 @@ export interface ResourceHost {
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
   readonly artifacts?: ArtifactStore
   readonly execution?: LegacyExecutionResourcePort
+  readonly ciTrials?: Pick<CiTrials, 'forCommit' | 'forTrigger'>
 }
 export interface MainResourceHost extends ResourceHost {
   readonly sessions: Pick<Sessions, 'status' | 'modelRetry'>
@@ -125,6 +132,17 @@ const triggerLine = (trigger: Trigger) => ({ trigger_id: trigger.id, actor: trig
   preview: preview(trigger.text), chars: trigger.text.length, read: `trigger/${trigger.id}` })
 
 const ROUTES: readonly Route[] = [
+  ['ci-trial/', read => {
+    const { ciTrials } = main(read)
+    const [kind, id, ...suffix] = read.rest.split('/')
+    if (!id || suffix.length || (kind !== 'commit' && kind !== 'trigger')) throw new Error('Unknown context resource')
+    const result = kind === 'commit' ? ciTrials?.forCommit(id) : ciTrials?.forTrigger(id)
+    if (!result) return { available: false }
+    const { state, triggerId, branch, sha, check, startedAt, endedAt, reason, evidence, cleanupPending } = result
+    return { available: true, state, trigger_id: triggerId, branch, sha, check, started_at: startedAt, ended_at: endedAt,
+      reason, cleanup_pending: !!cleanupPending, ...(evidence ? { exit_code: evidence.exitCode, output_bytes: evidence.outputBytes,
+        output_sha256: evidence.outputSha256 } : {}) }
+  }],
   ['tickets', read => {
     const host = main(read), tickets = host.store.tickets.list()
     const card = (ticket: Ticket) => ({ ...ticketCard(ticket),
@@ -281,9 +299,42 @@ const ROUTES: readonly Route[] = [
         : newestPage(ticket.inputs, read.offset, size, input => inputLine(ticket, input, !!ticketId), resource)
       return { items, next_offset: next_offset ?? null }
     }
+    if (section === 'coverage' && part === undefined) {
+      const items = ticket.coverage?.items ?? []
+      const end = read.offset + Math.min(read.limit ?? 8, 10)
+      const revision = ticket.coverage?.revision ?? 0
+      // Pin a revision per Session so a newer last page cannot authorize resubmitting older first-page data.
+      // Direct offsets still work after a restart or cache eviction.
+      const cacheKey = `${read.sessionId}:${resource}`
+      const pinned = host.pages.get(cacheKey)
+      if (read.offset && pinned !== undefined && pinned !== String(revision)) throw new UserError('staleCoverage')
+      if (end < items.length || pinned !== undefined) host.pages.set(cacheKey, String(revision))
+      return {
+        ticket_id: ticket.id,
+        assignment_id: ticket.coverage?.assignmentId ?? null,
+        revision,
+        updated_at: ticket.coverage?.updatedAt ?? null,
+        items: items.slice(read.offset, end).map(({ withdrawalTriggerId, ...item }) => ({ ...item,
+          ...(withdrawalTriggerId ? { withdrawal_trigger_id: withdrawalTriggerId } : {}) })),
+        next_offset: end < items.length ? end : null,
+      }
+    }
     if (section === 'artifacts' && part === undefined) {
       main(read)
       return { report_version: latestReport(ticket)?.version, items: listReportArtifacts(host.artifacts, ticket) }
+    }
+    if (section === 'review' && part) {
+      main(read)
+      currentReviewTicket(host, id, part)
+      const cacheKey = `${read.sessionId}:${resource}`
+      if (read.offset === 0) {
+        const evidence = await readReviewEvidence(host, id, part, signal)
+        host.pages.set(cacheKey, JSON.stringify(evidence))
+      }
+      const body = host.pages.get(cacheKey)
+      if (!body) throw new Error('Read this review resource from offset 0 first')
+      const { fingerprint, problems, warnings } = JSON.parse(body)
+      return { ...text(read, body), report_version: part, evidence_fingerprint: fingerprint, problems, warnings }
     }
     let body: string
     if (section === 'input' && part) {
@@ -312,6 +363,8 @@ const ROUTES: readonly Route[] = [
       const report = latestReport(ticket)
       const page = text(read, report?.summary ?? '')
       return report?.version ? { ...page, report_version: report.version, ...(report.answerTo ? { answer_to: report.answerTo } : {}),
+        ...(!ticketId && report.state === 'ready' ? { evidence: `ticket/${id}/review/${report.version}`,
+          evidence_required: needsReviewEvidence(ticket, host.store) } : {}),
         artifact_ids: report.artifactIds ?? [], commit_sha: report.commitSha } : page
     }
     else if (section === 'transcript') {

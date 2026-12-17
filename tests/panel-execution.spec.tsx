@@ -3,6 +3,7 @@
 import { act } from 'react'
 import { expect, it, onTestFinished, vi } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
+import { SettingsSchema } from '../src/policy.ts'
 import { usePanel, mount, remount, all, find, tab, click, type, text, field, at, settle } from './fixtures/panel.tsx'
 import { MEMBER, server, ticketSummary, threadSummary } from './fixtures/panel-server.ts'
 
@@ -176,6 +177,167 @@ it('keeps what a person types in the Execution settings, converting it once on s
   expect(server.settings.executor).toMatchObject({ blockedCommands: ['gh-personal', 'gh-other'], directory: '/srv/my work', maxWorkers: 2 })
 })
 
+it('requires a dedicated semantic Watchdog model, persists its budget and clears it on disable without changing the Worker', async () => {
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  const watchdog = (name: string) => document.querySelector<HTMLInputElement>(`input[list="dt-watchdog-model-${name}s"]`)!
+  const worker = () => document.querySelector<HTMLInputElement>('input[list="dt-worker-model-providers"]')!
+  const saves = () => server.requests.filter(request => request.path === 'settings/executor' && request.method === 'PUT')
+  expect(find(zh.diagnosticEnabled).getAttribute('aria-checked')).toBe('false')
+  expect(worker().required).toBe(false)
+  expect(worker().placeholder).toBe(zh.modelInherit)
+  await click(zh.diagnosticEnabled)
+  expect(text()).toContain(zh.diagnosticModelHint)
+  expect(watchdog('provider').placeholder).not.toBe(zh.modelInherit)
+  expect(watchdog('model').required).toBe(true)
+  expect(watchdog('effort').required).toBe(false)
+  await click(zh.save)
+  expect(saves()).toHaveLength(0)
+  await type(watchdog('provider'), 'worker-provider')
+  await type(watchdog('model'), '  ')
+  await click(zh.save)
+  expect(saves()).toHaveLength(0)
+  await type(watchdog('model'), 'worker-model')
+  await type(field<HTMLInputElement>(zh.diagnosticLimit), '7')
+  await click(zh.save)
+  expect(server.settings.executor.semanticWatchdog).toEqual({ enabled: true, dailyLimit: 7,
+    model: { provider: 'worker-provider', model: 'worker-model' } })
+  expect(server.settings.executor.model).toBeNull()
+  await remount(en)
+  expect(find(en.diagnosticEnabled).getAttribute('aria-checked')).toBe('true')
+  expect(watchdog('model').value).toBe('worker-model')
+  expect(field<HTMLInputElement>(en.diagnosticLimit).value).toBe('7')
+  await click(en.diagnosticEnabled)
+  await click(en.save)
+  expect(saves().at(-1)?.body).toMatchObject({ value: { semanticWatchdog: null } })
+  expect(server.settings.executor.semanticWatchdog).toBeUndefined()
+  await remount()
+  await click(zh.diagnosticEnabled)
+  expect(watchdog('model').value).toBe('')
+  expect(field<HTMLInputElement>(zh.diagnosticLimit).value).toBe('12')
+})
+
+it('edits several direct AgentHost connections, keeps saved tokens write-only, and routes live status by saved URL', async () => {
+  server.settings = SettingsSchema.parse({ ...server.settings, executor: { ...server.settings.executor, remoteServer: {
+    enabled: true, mode: 'client', serverEnabled: false, clientEnabled: true, host: '127.0.0.1', port: 19830, tokens: [],
+    clients: [
+      { url: 'ws://agent-one:19840/ws/nodes', token: 'saved-secret-one' },
+      { url: 'wss://agent-two.example/ws/nodes?zone=west', token: 'saved-secret-two' },
+    ],
+  } } })
+  server.directClients = [
+    { index: 0, state: 'online', nodeId: 'worker-one' },
+    { index: 1, state: 'conflict', nodeId: 'worker-two' },
+  ]
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  await click(zh.placementRemote)
+  expect(all('.dt-direct-client')).toHaveLength(2)
+  expect(all('.dt-direct-client input[type="password"]').map(input => (input as HTMLInputElement).value)).toEqual(['', ''])
+  expect(all('.dt-direct-client input[type="password"]').map(input => (input as HTMLInputElement).placeholder))
+    .toEqual([zh.remoteClientKeepToken, zh.remoteClientKeepToken])
+  expect(all('.dt-direct-client .dt-tag').map(tag => tag.textContent)).toEqual(['在线 · worker-one', '节点 ID 冲突 · worker-two'])
+  expect(text()).not.toContain('saved-secret-one')
+  expect(text()).not.toContain('saved-secret-two')
+
+  const secondToken = all('.dt-direct-client input[type="password"]')[1] as HTMLInputElement
+  await type(secondToken, 'replacement-secret-two')
+  const secondSwitch = all('.dt-direct-client [role="switch"]')[1]!
+  await click(secondSwitch)
+  await click(zh.remoteClientAdd)
+  const added = all('.dt-direct-client')[2]!
+  const addedInputs = [...added.querySelectorAll<HTMLInputElement>('input')]
+  await type(addedInputs.find(input => input.type === 'text')!, 'ws://agent-three:19840/ws/nodes')
+  await type(addedInputs.find(input => input.type === 'password')!, 'new-secret-three')
+  await settle()
+
+  const draft = [...Array(sessionStorage.length)].map((_, index) => sessionStorage.getItem(sessionStorage.key(index)!) ?? '').join('\n')
+  expect(draft).not.toContain('replacement-secret-two')
+  expect(draft).not.toContain('new-secret-three')
+  await click(zh.save)
+
+  const savedRequest = server.requests.filter(request => request.path === 'settings/executor' && request.method === 'PUT').at(-1)
+  expect(JSON.stringify(savedRequest?.body)).not.toContain('saved-secret')
+  expect(savedRequest?.body).toMatchObject({ value: { remoteServer: { clients: [
+    { url: 'ws://agent-one:19840/ws/nodes', enabled: true },
+    { url: 'wss://agent-two.example/ws/nodes?zone=west', token: 'replacement-secret-two', enabled: false },
+    { url: 'ws://agent-three:19840/ws/nodes', token: 'new-secret-three', enabled: true },
+  ] } } })
+  const savedRemote = server.settings.executor.remoteServer!
+  expect(savedRemote.clients?.[0]?.token).toBe('saved-secret-one')
+  expect(savedRemote.endpointUrl).toBe('')
+  expect(savedRemote.clientToken).toBe('')
+  expect(savedRemote.clients?.map(client => client.url)).toEqual([
+    'ws://agent-one:19840/ws/nodes', 'wss://agent-two.example/ws/nodes?zone=west', 'ws://agent-three:19840/ws/nodes',
+  ])
+})
+
+it('migrates a legacy single direct endpoint without exposing its saved token and rejects duplicate client addresses', async () => {
+  server.settings = SettingsSchema.parse({ ...server.settings, executor: { ...server.settings.executor, remoteServer: {
+    enabled: true, mode: 'client', serverEnabled: false, clientEnabled: true,
+    endpointUrl: 'ws://legacy-agent:19840/ws/nodes', clientToken: 'legacy-secret',
+  } } })
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  await click(zh.placementRemote)
+  expect(all('.dt-direct-client')).toHaveLength(1)
+  expect((all('.dt-direct-client input[type="password"]')[0] as HTMLInputElement).value).toBe('')
+  expect(field<HTMLInputElement>(zh.remoteClientEndpoint).value).toBe('ws://legacy-agent:19840/ws/nodes')
+  await click(zh.remoteClientAdd)
+  const secondUrl = all('.dt-direct-client')[1]!.querySelector<HTMLInputElement>('input')!
+  await type(secondUrl, 'WS://LEGACY-AGENT:19840/ws/nodes')
+  expect(all('.dt-direct-client [role="alert"]').map(item => item.textContent)).toEqual([
+    zh.remoteClientDuplicate, zh.remoteClientDuplicate,
+  ])
+  await click(zh.save)
+  expect(server.requests.some(request => request.path === 'settings/executor' && request.method === 'PUT')).toBe(false)
+  expect(text()).toContain(zh.remoteClientDuplicate)
+  expect(text()).not.toContain('legacy-secret')
+  await type(secondUrl, 'ws://other-agent:19840/ws/nodes')
+  await click(zh.save)
+  expect(server.settings.executor.remoteServer).toMatchObject({ endpointUrl: '', clientToken: '', clients: [
+    { url: 'ws://legacy-agent:19840/ws/nodes', token: 'legacy-secret' }, { url: 'ws://other-agent:19840/ws/nodes' },
+  ] })
+  expect(JSON.stringify(server.requests)).not.toContain('legacy-secret')
+})
+
+it('keeps direct connections by address through removal, stops carrying tokens to new hosts and clears the final entry', async () => {
+  server.settings = SettingsSchema.parse({ ...server.settings, executor: { ...server.settings.executor, remoteServer: {
+    clientEnabled: true, clients: [
+      { url: 'ws://agent-one/ws/nodes', token: 'saved-one', enabled: false },
+      { url: 'ws://agent-two/ws/nodes', token: 'saved-two' },
+      { url: 'ws://agent-three/ws/nodes', token: 'saved-three' },
+    ],
+  } } })
+  server.directClients = [{ index: 1, state: 'online', nodeId: 'worker-two' }]
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  await click(zh.placementRemote)
+  await click('删除连接 1')
+  expect(all('.dt-direct-client')[0]!.textContent).toContain('worker-two')
+  await type(field<HTMLInputElement>(zh.remoteClientEndpoint), 'ws://new-host/ws/nodes')
+  expect(all('.dt-direct-client')[0]!.textContent).not.toContain('worker-two')
+  await click(all('.dt-direct-client input[type="checkbox"]')[0]!)
+  await click(zh.save)
+  expect(server.settings.executor.remoteServer?.clients).toEqual([
+    { url: 'ws://new-host/ws/nodes', enabled: true }, { url: 'ws://agent-three/ws/nodes', token: '', enabled: true },
+  ])
+  await click('删除连接 1')
+  await click('删除连接 1')
+  await click(zh.save)
+  expect(server.settings.executor.remoteServer?.clients).toEqual([])
+})
+
+it('retains the first direct connection even with the global switch off', async () => {
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  await click(zh.placementRemote)
+  await click(zh.remoteClientAdd)
+  await type(field<HTMLInputElement>(zh.remoteClientEndpoint), 'ws://first-host/ws/nodes')
+  await click(zh.save)
+  expect(server.settings.executor.remoteServer).toMatchObject({ clientEnabled: false, clients: [{ url: 'ws://first-host/ws/nodes' }] })
+})
+
 it('says why an Input was not delivered on its Ticket\'s page, in either language', async () => {
   const t1 = server.ticketDetails.t1!
   server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'delivery', deliveryError: 'feishu: message recalled' }
@@ -279,9 +441,9 @@ it('probes each selected runtime only once on manual refresh and resumes cached 
   await check('remote-nodes')
   await click(zh.placementLocal)
   await click(zh.driverCodex)
-  await check('codex-runtime')
+  await check('provider-runtimes')
   await click(zh.driverClaude)
-  await check('claude-runtime')
+  await check('provider-runtimes')
 })
 
 it('links built-in DSH tickets to both native session & workspace, hosted Codex tickets to Workspaces tab, and supports Codex reasoningEffort', async () => {
@@ -357,7 +519,8 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   await click(zh.openWorkspace)
   expect(tab(zh['tab.workspaces']).getAttribute('aria-selected')).toBe('true')
   expect(document.querySelector('.dt-ws-detail .dt-open')).toBeNull()
-  expect(text()).toContain(zh.driverCodex)
+  const workspaceExecutorLabel = zh.workspaceExecutorOther.replace('{provider}', 'Codex').replace('{placement}', zh['placement.local'])
+  expect(text()).toContain(workspaceExecutorLabel)
   expect(text()).toContain('Patched the failing check')
   expect(server.requests.some(r => r.path === 'workspaces')).toBe(true)
   expect(server.requests.some(r => r.path === 'tickets/t5/transcript?attemptId=att-5')).toBe(true)
@@ -369,12 +532,12 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   expect(server.requests.some(r => r.path === 'tickets/t1/transcript')).toBe(true)
 
   // Switching executor category filters out non-matching workspaces and updates the active detail view.
-  await click(find(`${zh.driverCodex} (1)`, '.dt-filters button'))
+  await click(find(`${workspaceExecutorLabel} (1)`, '.dt-filters button'))
   expect(all('.dt-ws-card')).toHaveLength(1)
   expect(text()).toContain('Patched the failing check')
   expect(text()).not.toContain('DSH worker inspected regression')
 
-  // Switch settings to Local node -> Codex driver and verify runtime status, model, reasoningEffort, and sandbox fields.
+  const originalRouting = structuredClone(server.settings.executor.routing)
   await click(zh['tab.settings'])
   await click(find(zh['settingsGroup.execution'], '.dt-settings-link'))
   expect(text()).toContain(zh.placementEmbedded)
@@ -389,13 +552,14 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   expect(text()).not.toContain('Codex 可执行文件')
   expect(text()).toContain(zh.codexModel)
   expect(text()).toContain(zh.codexReasoningEffort)
-  expect(all('#dt-codex-models option').map(opt => opt.getAttribute('value'))).toEqual(['gpt-5-codex', 'o4-mini'])
+  expect(Array.from(field<HTMLInputElement>(zh.codexModel).list!.options, option => option.value)).toEqual(['gpt-5-codex', 'o4-mini'])
   await type(field<HTMLInputElement>(zh.codexModel), 'gpt-5-codex')
   await type(field<HTMLInputElement>(zh.codexReasoningEffort), 'high')
   await click(zh.save)
   expect(server.requests.find(r => r.path === 'settings/executor' && r.method === 'PUT')?.body).toMatchObject({
-    value: { driver: 'codex', codex: { model: 'gpt-5-codex', reasoningEffort: 'high', sandbox: 'workspace-write' } },
+    value: { routing: originalRouting },
   })
+  expect(server.settings.executor.codex).toEqual({ model: 'gpt-5-codex', reasoningEffort: 'high' })
 
   // Switch settings to Claude Code driver and verify runtime probe, model list, effort level, and permissionMode saving.
   await click(zh.driverClaude)
@@ -404,8 +568,8 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   expect(text()).toContain(zh.claudeModel)
   expect(text()).toContain(zh.claudeEffort)
   expect(text()).toContain(zh.claudePermissionMode)
-  expect(all('#dt-claude-models option').map(opt => opt.getAttribute('value'))).toEqual(['sonnet', 'opus', 'haiku'])
-  expect(all('#dt-claude-efforts option').map(opt => opt.getAttribute('value'))).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
+  expect(Array.from(field<HTMLInputElement>(zh.claudeModel).list!.options, option => option.value)).toEqual(['sonnet', 'opus', 'haiku'])
+  expect(Array.from(field<HTMLInputElement>(zh.claudeEffort).list!.options, option => option.value)).toEqual(['low', 'medium', 'high', 'xhigh', 'max'])
   await type(field<HTMLInputElement>(zh.claudeModel), 'opus')
   await type(field<HTMLInputElement>(zh.claudeEffort), 'high')
   await click('acceptEdits')
@@ -413,7 +577,7 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   await click(zh.save)
   const claudePut = server.requests.filter(r => r.path === 'settings/executor' && r.method === 'PUT').at(-1)
   expect(claudePut?.body).toMatchObject({
-    value: { driver: 'claude-code', allowInternalSubagents: false, claude: { model: 'opus', effort: 'high', permissionMode: 'acceptEdits' } },
+    value: { routing: originalRouting, allowInternalSubagents: false, claude: { model: 'opus', effort: 'high', permissionMode: 'acceptEdits' } },
   })
 })
 

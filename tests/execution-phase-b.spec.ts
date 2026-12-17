@@ -15,9 +15,12 @@ import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
 import { CLAUDE_CAPABILITIES } from '../src/execution/providers/claude/adapter.ts'
 import { LocalProviderCatalog, createBuiltinLocalProviderCatalog } from '../src/execution/providers/registry.ts'
+import { codexConfiguration } from '../src/execution/providers/codex/configuration.ts'
+import { resolveAgentOptions } from '../src/execution/providers/shared/agent-defaults.ts'
 import { Effects } from '../src/app/effects.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema, type Settings } from '../src/policy.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
 import { Store } from '../src/app/store.ts'
 import type { Ticket } from '../src/core/index.ts'
 import type {
@@ -74,6 +77,7 @@ const makeRef = (ticketId: string, attemptId: string, fence = 1): AttemptRef => 
 describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, and config consistency', () => {
   it('R07: drives a non-Codex custom adapter through HostedAgentDriver without touching HostedAgentDriver/Engine and rejects unsupported capabilities before open()', async () => {
     const store = new Store(join(dir, 'r07.sqlite'))
+    store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('mock-acp') } }))
     mkdirSync(join(dir, '.git'), { recursive: true })
     const customCaps: ExecutionCapabilities = {
       inputModes: ['next-turn'],
@@ -829,7 +833,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
     const store = new Store(join(dir, 'r10.sqlite'))
     mkdirSync(join(dir, '.git'), { recursive: true })
     let liveSettings: Settings = SettingsSchema.parse({
-      executor: { driver: 'codex', codex: { model: 'o4-mini', reasoningEffort: 'low', sandbox: 'workspace-write' } },
+      executor: { routing: hostedRouting('codex'), codex: { model: 'o4-mini', reasoningEffort: 'low', sandbox: 'workspace-write' } },
     })
     store.settings = () => liveSettings
 
@@ -878,8 +882,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
       toolService,
       verifyConfigRevision: true,
       resolveRuntime: runtimeId => {
-        const codex = liveSettings.executor.codex!
-        const publicOpts = { model: codex.model, reasoningEffort: codex.reasoningEffort, sandbox: codex.sandbox }
+        const publicOpts = resolveAgentOptions(codexConfiguration, liveSettings.executor)
         return {
           id: runtimeId,
           nodeId: 'self',
@@ -940,7 +943,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
 
       // Settings change between start/prepare and launchQueued execution
       liveSettings = SettingsSchema.parse({
-        executor: { driver: 'codex', codex: { model: 'gpt-5', reasoningEffort: 'high', sandbox: 'read-only' } },
+        executor: { routing: hostedRouting('codex'), codex: { model: 'gpt-5', reasoningEffort: 'high', sandbox: 'read-only' } },
       })
       autoFlush = true
       for (const item of queuedPayloads.splice(0)) {
@@ -989,7 +992,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
     }
     const fakeProviderCatalog = new LocalProviderCatalog([{
       id: 'fake-provider',
-      optionsFromSettings: s => ({ tag: ((s.executor as Record<string, unknown>)['fake-provider'] ?? 'default') as JsonValue }),
+      optionsFromSettings: s => ({ tag: (s['fake-provider'] ?? 'default') as JsonValue }),
       createAdapter: () => ({
         describe: () => ({
           id: 'fake-provider',
@@ -1020,7 +1023,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
         providerId: 'fake-provider',
         connection: 'acp',
         installationRef: 'fake-bin',
-        configRevision: canonicalDigest({ providerId: 'fake-provider', runtimeId, options: { tag: (s.executor as Record<string, unknown>)['fake-provider'] ?? 'default' } }),
+        configRevision: canonicalDigest({ providerId: 'fake-provider', runtimeId, options: { tag: s['fake-provider'] ?? 'default' } }),
         options: { tag: 'v1' },
       }),
     }])
@@ -1032,12 +1035,12 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
 
     const resolver = new DefaultTargetResolver({
       registry,
-      resolveProviderOptions: (id, s) => fakeProviderCatalog.resolveOptions(id, s),
+      resolveProviderOptions: (id, s, placement) => fakeProviderCatalog.resolveOptions(id, s.executor, placement),
     })
 
     // R13: Unknown provider fails closed instead of falling back to Codex.
     const unknownRes = resolver.resolve({
-      settings: SettingsSchema.parse({ executor: { driver: 'nonexistent-provider' } }),
+      settings: SettingsSchema.parse({ executor: { routing: hostedRouting('nonexistent-provider') } }),
       ticket: makeTicket('t-unk'),
       promptRevision: '1',
       promptDigest: 'pd',
@@ -1047,7 +1050,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
     if (!unknownRes.ok) expect(unknownRes.error.code).toBe('ADAPTER_UNAVAILABLE')
 
     // R13: Custom registered FakeProvider resolves end-to-end without editing TargetResolver or AgentHost.
-    const fakeSettings = SettingsSchema.parse({ executor: { driver: 'fake-provider', allowInternalSubagents: false } })
+    const fakeSettings = SettingsSchema.parse({ executor: { routing: hostedRouting('fake-provider'), allowInternalSubagents: false } })
     const fakeRes = resolver.resolve({
       settings: fakeSettings,
       ticket: makeTicket('t-fake'),
@@ -1069,7 +1072,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
       ledger: store.execution,
       registry,
       toolService,
-      resolveRuntime: (runtimeId, spec) => fakeProviderCatalog.resolveRuntime(spec.target.providerId, runtimeId, fakeSettings, { stateDir: dir }),
+      resolveRuntime: (runtimeId, spec) => fakeProviderCatalog.resolveRuntime(spec.target.providerId, runtimeId, fakeSettings.executor, { stateDir: dir }),
       resolveBinding: () => undefined,
     })
 
@@ -1246,7 +1249,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
 
     let currentSettings = SettingsSchema.parse({
       executor: {
-        driver: 'codex',
+        routing: hostedRouting('codex'),
         codex: { model: 'o4-mini', reasoningEffort: 'medium', sandbox: 'workspace-write' },
         claude: { model: 'sonnet', effort: 'high', permissionMode: 'bypassPermissions' },
       },
@@ -1263,7 +1266,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
       registry,
       toolService,
       verifyConfigRevision: true,
-      resolveRuntime: (runtimeId, spec) => catalog.resolveRuntime(spec.target.providerId, runtimeId, currentSettings, {
+      resolveRuntime: (runtimeId, spec) => catalog.resolveRuntime(spec.target.providerId, runtimeId, currentSettings.executor, {
         stateDir: dir,
         cachedBinaryPath: p => join(dir, `${p}-bin`),
       }),
@@ -1272,7 +1275,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
 
     try {
       for (const providerId of ['codex', 'claude-code'] as const) {
-        currentSettings = SettingsSchema.parse({ ...currentSettings, executor: { ...currentSettings.executor, driver: providerId } })
+        currentSettings = SettingsSchema.parse({ ...currentSettings, executor: { ...currentSettings.executor, routing: hostedRouting(providerId) } })
         const res = resolver.resolve({
           settings: currentSettings,
           ticket: makeTicket(`t-r17-${providerId}`),
@@ -1355,7 +1358,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
       subprocess: { spawn: () => { throw new Error('unused') } }, lifetime: ac.signal,
     })
 
-    const settings = SettingsSchema.parse({ executor: { driver: 'codex' } })
+    const settings = SettingsSchema.parse({ executor: { routing: hostedRouting('codex') } })
     const resolver = new DefaultTargetResolver({ registry })
     const resolved = resolver.resolve({ settings, ticket: makeTicket('t-r18'), promptRevision: '1', promptDigest: 'pd', skillsDigest: 'sd' })
     expect(resolved.ok).toBe(true)

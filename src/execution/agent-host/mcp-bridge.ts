@@ -100,10 +100,12 @@ export async function startMcpBridge(
       res.end('Forbidden')
       return
     }
-    let raw = ''
-    for await (const chunk of req) raw += String(chunk)
     let parsed: { callId?: string; name?: string; arguments?: JsonValue }
     try {
+      // Keep UTF-8 code points intact when a client splits them across network packets.
+      req.setEncoding('utf8')
+      let raw = ''
+      for await (const chunk of req) raw += chunk
       parsed = JSON.parse(raw) as { callId?: string; name?: string; arguments?: JsonValue }
     } catch {
       res.statusCode = 400
@@ -145,7 +147,10 @@ export async function startMcpBridge(
     closed = true
     for (const controller of active) controller.abort()
     active.clear()
-    await new Promise<void>(resolve => server.close(() => resolve()))
+    await new Promise<void>(resolve => {
+      server.close(() => resolve())
+      server.closeAllConnections()
+    })
     if (scriptDir) {
       try { rmSync(scriptDir, { recursive: true, force: true }) } catch {}
     }

@@ -1,0 +1,254 @@
+import { createHash } from 'node:crypto'
+import { execFile } from 'node:child_process'
+import { existsSync, lstatSync, readdirSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { promisify } from 'node:util'
+
+const execFileAsync = promisify(execFile)
+const MAX_WORKSPACES = 200
+
+interface LedgerAttempt {
+  attemptId: string
+  runId: string
+  ticketId: string
+  assignmentId: string
+  profileId: string
+  controllerId?: string
+  attemptNumber: number
+  fence: number
+  createdAt: string
+  lastEventAt?: string
+  observation: Record<string, unknown>
+  startSpec?: {
+    target?: Record<string, unknown>
+    workspace?: {
+      directory?: unknown
+      repository?: { providerId?: unknown; repository?: unknown } | null
+    }
+  }
+  currentAttemptId?: string
+  target?: Record<string, unknown>
+}
+
+export interface AgentHostWorkspace {
+  id: string
+  directory: string
+  exists: boolean
+  ownership: 'ledger' | 'unverified'
+  state: 'starting' | 'running' | 'idle' | 'stopping' | 'terminal' | 'unknown' | 'missing'
+  ownedWork?: 'active' | 'confirmed-stopped' | 'unknown'
+  currentAttempt?: boolean
+  ticketId?: string
+  assignmentId?: string
+  profileId?: string
+  controllerId?: string
+  attemptId?: string
+  attemptNumber?: number
+  providerId?: string
+  runtimeId?: string
+  repository?: { providerId?: string; name: string }
+  branch?: string
+  git?: { kind: 'clean' | 'dirty' | 'not-git' | 'unavailable'; changed: number; staged: number; untracked: number; branch?: string }
+  createdAt?: string
+  lastActivityAt?: string
+}
+
+export interface AgentHostWorkspaceInventory {
+  stateDir: string
+  ledgerAvailable: boolean
+  truncated: boolean
+  workspaces: AgentHostWorkspace[]
+}
+
+function isWithin(path: string, root: string): boolean {
+  const rel = relative(resolve(root), resolve(path))
+  return rel !== '' && rel !== '..' && !rel.startsWith(`..${sep}`) && !isAbsolute(rel)
+}
+
+function normalizePath(path: string): string {
+  const normalized = resolve(path)
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+function approvedWorkspacePath(directory: string, stateDir: string): boolean {
+  return [join(stateDir, 'work-by-owner'), join(stateDir, 'work')].some(root => isWithin(directory, root))
+}
+
+function safeParse<T>(value: unknown): T | undefined {
+  if (typeof value !== 'string' || !value) return undefined
+  try { return JSON.parse(value) as T } catch { return undefined }
+}
+
+function readLedger(stateDir: string): { available: boolean; attempts: LedgerAttempt[] } {
+  const file = join(stateDir, 'agent-host.sqlite')
+  if (!existsSync(file)) return { available: false, attempts: [] }
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const table = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'execution_attempt'").get()
+    if (!table) return { available: false, attempts: [] }
+    const rows = db.prepare(`SELECT a.attempt_id, a.run_id, a.ticket_id, a.assignment_id, a.profile_id, a.controller_id,
+      a.attempt_number, a.fence, a.observation_json, a.start_spec_json, a.created_at,
+      r.current_attempt_id, r.target_json,
+      (SELECT MAX(e.recorded_at) FROM execution_event e WHERE e.attempt_id = a.attempt_id) AS last_event_at
+      FROM execution_attempt a LEFT JOIN execution_run r ON r.run_id = a.run_id ORDER BY a.fence DESC`).all() as Array<Record<string, unknown>>
+    const attempts = rows.map(row => ({
+      attemptId: String(row.attempt_id), runId: String(row.run_id), ticketId: String(row.ticket_id),
+      assignmentId: String(row.assignment_id), profileId: String(row.profile_id ?? ''),
+      ...(row.controller_id ? { controllerId: String(row.controller_id) } : {}),
+      attemptNumber: Number(row.attempt_number), fence: Number(row.fence), createdAt: String(row.created_at),
+      ...(row.last_event_at ? { lastEventAt: String(row.last_event_at) } : {}),
+      observation: safeParse<Record<string, unknown>>(row.observation_json) ?? {},
+      ...(safeParse<LedgerAttempt['startSpec']>(row.start_spec_json) ? { startSpec: safeParse<LedgerAttempt['startSpec']>(row.start_spec_json) } : {}),
+      ...(row.current_attempt_id ? { currentAttemptId: String(row.current_attempt_id) } : {}),
+      ...(safeParse<Record<string, unknown>>(row.target_json) ? { target: safeParse<Record<string, unknown>>(row.target_json) } : {}),
+    }))
+    return { available: true, attempts }
+  } finally { db.close() }
+}
+
+function collectDirectories(root: string, depth: number): string[] {
+  let current = [root]
+  for (let level = 0; level < depth; level++) {
+    const next: string[] = []
+    for (const parent of current) {
+      try {
+        if (lstatSync(parent).isSymbolicLink()) continue
+        for (const entry of readdirSync(parent, { withFileTypes: true, encoding: 'utf8' })) {
+          if (entry.isDirectory()) next.push(join(parent, entry.name))
+        }
+      } catch { continue }
+    }
+    current = next
+  }
+  return current
+}
+
+function gitSummary(directory: string): Promise<NonNullable<AgentHostWorkspace['git']>> {
+  return execFileAsync('git', ['-C', directory, 'status', '--porcelain=v1', '--branch', '--untracked-files=normal'], {
+    windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+  }).then(({ stdout }) => {
+    const lines = stdout.split(/\r?\n/)
+    const header = lines.shift() ?? ''
+    const branch = header.startsWith('## ') ? header.slice(3).split('...')[0] : undefined
+    const statuses = lines.filter(line => line.length >= 3)
+    let staged = 0, untracked = 0
+    for (const line of statuses) {
+      const index = line[0]
+      const worktree = line[1]
+      if (index === '?' && worktree === '?') untracked++
+      else if (index !== ' ') staged++
+    }
+    const changed = statuses.length
+    const kind: 'dirty' | 'clean' = changed ? 'dirty' : 'clean'
+    return { kind, changed, staged, untracked, ...(branch ? { branch } : {}) }
+  }).catch((error: unknown) => {
+    const failure = error as { code?: unknown; stderr?: unknown; killed?: unknown }
+    const detail = typeof failure.stderr === 'string' ? failure.stderr.toLowerCase() : ''
+    const kind = detail.includes('not a git repository') ? 'not-git' : 'unavailable'
+    return { kind, changed: 0, staged: 0, untracked: 0 }
+  })
+}
+
+async function mapLimit<T, R>(items: readonly T[], limit: number, fn: (item: T) => Promise<R>): Promise<R[]> {
+  const results = new Array<R>(items.length)
+  let next = 0
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const index = next++
+      results[index] = await fn(items[index]!)
+    }
+  }))
+  return results
+}
+
+function attemptDirectory(attempt: LedgerAttempt): string | undefined {
+  const path = attempt.startSpec?.workspace?.directory
+  if (typeof path === 'string' && path) return path
+  const observed = attempt.observation.workspaceDirectory
+  return typeof observed === 'string' && observed ? observed : undefined
+}
+
+function currentAttemptForDirectory(attempts: LedgerAttempt[], stateDir: string): Map<string, LedgerAttempt> {
+  const result = new Map<string, LedgerAttempt>()
+  for (const attempt of attempts) {
+    const directory = attemptDirectory(attempt)
+    if (!directory || !approvedWorkspacePath(directory, stateDir)) continue
+    const key = normalizePath(directory)
+    if (!result.has(key)) result.set(key, attempt)
+  }
+  return result
+}
+
+function makeWorkspace(directory: string, attempt?: LedgerAttempt): AgentHostWorkspace {
+  const observation = attempt?.observation ?? {}
+  const rawState = observation.state
+  const knownStates = ['starting', 'running', 'idle', 'stopping', 'terminal', 'unknown'] as const
+  const state = attempt ? knownStates.includes(rawState as typeof knownStates[number])
+    ? rawState as AgentHostWorkspace['state'] : 'unknown' : 'unknown'
+  const spec = attempt?.startSpec
+  const target = spec?.target ?? attempt?.target
+  const repository = spec?.workspace?.repository
+  const repoName = [repository?.providerId, repository?.repository]
+    .filter((value): value is string => typeof value === 'string' && !!value).join(' · ')
+  const activity = [attempt?.lastEventAt, typeof observation.exit === 'object' && observation.exit
+    ? (observation.exit as Record<string, unknown>).at : undefined, attempt?.createdAt]
+    .find(value => typeof value === 'string')
+  return {
+    id: createHash('sha256').update(normalizePath(directory)).digest('hex').slice(0, 20),
+    directory, exists: existsSync(directory), ownership: attempt ? 'ledger' : 'unverified', state,
+    ...(typeof observation.ownedWork === 'string' ? { ownedWork: observation.ownedWork as AgentHostWorkspace['ownedWork'] } : {}),
+    ...(attempt ? {
+      currentAttempt: attempt.currentAttemptId === attempt.attemptId,
+      ticketId: attempt.ticketId, assignmentId: attempt.assignmentId, profileId: attempt.profileId,
+      ...(attempt.controllerId ? { controllerId: attempt.controllerId } : {}),
+      attemptId: attempt.attemptId, attemptNumber: attempt.attemptNumber,
+      ...(typeof target?.providerId === 'string' ? { providerId: target.providerId } : {}),
+      ...(typeof target?.runtimeId === 'string' ? { runtimeId: target.runtimeId } : {}),
+      ...(repoName ? { repository: { name: repoName } } : {}),
+      createdAt: attempt.createdAt,
+      ...(typeof activity === 'string' ? { lastActivityAt: activity } : {}),
+    } : {}),
+  }
+}
+
+/** Lists only the AgentHost's local work roots and reads execution metadata from a read-only ledger connection. */
+export async function listAgentHostWorkspaces(inputStateDir: string): Promise<AgentHostWorkspaceInventory> {
+  const stateDir = resolve(inputStateDir)
+  const { available, attempts } = readLedger(stateDir)
+  const roots = [join(stateDir, 'work-by-owner'), join(stateDir, 'work')]
+  const directories = [...new Set([
+    ...collectDirectories(roots[0]!, 3),
+    ...collectDirectories(roots[1]!, 2),
+  ].map(directory => resolve(directory)))]
+  const known = currentAttemptForDirectory(attempts, stateDir)
+  const entries = directories.map(directory => makeWorkspace(directory, known.get(normalizePath(directory))))
+  const knownDirectories = new Set(entries.map(entry => normalizePath(entry.directory)))
+  for (const attempt of attempts) {
+    const directory = attemptDirectory(attempt)
+    if (!directory || !approvedWorkspacePath(directory, stateDir)) continue
+    const key = normalizePath(directory)
+    if (knownDirectories.has(key) || attempt.currentAttemptId !== attempt.attemptId) continue
+    const state = attempt.observation.state
+    if (state !== 'starting' && state !== 'running' && state !== 'idle' && state !== 'stopping' && state !== 'unknown'
+      && attempt.observation.ownedWork !== 'unknown') continue
+    entries.push({ ...makeWorkspace(directory, attempt), exists: false, state: 'missing' })
+    knownDirectories.add(key)
+  }
+  entries.sort((left, right) => (right.lastActivityAt ?? right.createdAt ?? '').localeCompare(left.lastActivityAt ?? left.createdAt ?? '')
+    || left.directory.localeCompare(right.directory))
+  const truncated = entries.length > MAX_WORKSPACES
+  const workspaces = entries.slice(0, MAX_WORKSPACES)
+  const gitStates = await mapLimit(workspaces, 4, async workspace => workspace.exists
+    ? { git: await gitSummary(workspace.directory) }
+    : { git: undefined })
+  for (let index = 0; index < workspaces.length; index++) {
+    const status = gitStates[index]?.git
+    if (status) {
+      workspaces[index]!.git = status
+      const branch = status.branch
+      if (branch) workspaces[index]!.branch = branch
+    }
+  }
+  return { stateDir, ledgerAvailable: available, truncated, workspaces }
+}

@@ -26,6 +26,41 @@ it('leads the overview with the pending Tickets, then problems, the last day and
   expect(tab(zh['tab.execution']).getAttribute('aria-selected')).toBe('true')
 })
 
+it('opens the original ticket from an outstanding node delivery incident without retrying it', async () => {
+  server.watchdogIncidents = [{ id: 'i1', kind: 'input_waiting', level: 1, nodeId: 'worker-west',
+    firstSeenAt: '2026-12-12T12:00:00Z', lastSeenAt: '2026-12-12T12:30:00Z', ticket: { id: 't1', title: '修复登录' } }]
+  await mount()
+  expect(text()).toContain('等待原节点 worker-west 确认执行状态')
+  expect(text()).toContain('提醒级别 2')
+  await click('输入等待执行器处理 · 修复登录')
+  expect(server.requests.some(request => request.path === 'tickets/t1')).toBe(true)
+  expect(server.requests.some(request => request.method === 'POST')).toBe(false)
+})
+
+it('opens the selected semantic Watchdog finding in its own ticket without retrying the worker', async () => {
+  const at = '2026-12-12T12:34:00Z'
+  server.diagnoses = [
+    { id: 't1', title: '修复回归', at: '2026-12-12T12:00:00Z', category: 'diverged' },
+    { id: 't8', title: '核对账单', at, category: 'stalled' },
+  ]
+  server.ticketDetails.t8 = { ...server.ticketDetails.t1!, id: 't8', title: '核对账单', diagnosis: {
+    category: 'stalled', at, nextCheckAt: '2026-12-12T13:04:00Z', durationMs: 280,
+    reason: '两次核对均遇到同一个字段缺失', suggestion: '检查账单字段定义', evidence: ['previous', 'report'],
+  } }
+  await mount()
+  expect(all('.dt-section-title').map(item => item.textContent)).toContain(`${zh.diagnosticEnabled}2`)
+  const row = find(`${zh['diagnosis.stalled']} · 核对账单`)
+  expect(row.closest('li')?.textContent).toContain(zh.watchdogLastChecked.replace('{at}', new Date(at).toLocaleString()))
+  expect(text()).toContain(`${zh['diagnosis.diverged']} · 修复回归`)
+  expect(text()).not.toContain('检查账单字段定义')
+  await click(row)
+  expect(tab(zh['tab.execution']).getAttribute('aria-selected')).toBe('true')
+  expect(document.querySelector('.dt-page-title h2')?.textContent).toBe('核对账单')
+  expect(text()).toContain('两次核对均遇到同一个字段缺失')
+  expect(server.requests.filter(r => r.path.startsWith('tickets/'))).toEqual([{ path: 'tickets/t8', method: 'GET' }])
+  expect(server.requests.every(r => r.method === 'GET')).toBe(true)
+})
+
 it('re-evaluates or dismisses an unjudged Eval from the problem list', async () => {
   await mount()
   await click(zh.requeue)

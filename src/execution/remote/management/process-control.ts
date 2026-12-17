@@ -3,10 +3,19 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, 
 import { createConnection, createServer, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
-import { resolveConfigPath } from './config.ts'
+import { resolveConfigPath, type AgentHostUiAddress } from './config.ts'
 
 interface Owner { pid: number; instance: string }
 type Action = 'status' | 'stop'
+export type AgentHostExecutionState = 'needs-config' | 'starting' | 'running' | 'failed'
+interface StatusDetails { ui: AgentHostUiAddress; execution: AgentHostExecutionState }
+type ProcessState = 'starting' | 'running' | 'stopping' | 'stopped'
+export interface AgentHostProcessStatus extends Partial<StatusDetails> {
+  state: ProcessState
+  running: boolean
+  pid: number | null
+  configPath: string
+}
 const invalidOwner = 'AgentHost 实例信息不匹配，已拒绝操作。请核对配置文件和运行实例。'
 
 function endpoint(input?: string) {
@@ -58,31 +67,50 @@ export async function registerAgentHostProcess(input?: string) {
   const owner = { pid: process.pid, instance: randomUUID() }
   let stop: (() => Promise<void>) | undefined
   let onStopped: (() => void) | undefined
+  let statusDetails: (() => StatusDetails) | undefined
   let stopping = false
   let released = false
+  let closePromise = Promise.resolve()
+  const sockets = new Set<Socket>()
   const server = createServer(socket => {
+    sockets.add(socket)
+    socket.once('close', () => sockets.delete(socket))
     void message(socket, 2000).then(async request => {
-      const { action, pid, instance } = JSON.parse(request)
+      const { action, pid, instance, includeDetails } = JSON.parse(request)
       if (released || pid !== owner.pid || instance !== owner.instance) return socket.end('mismatch\n')
-      if (action === 'status') return socket.end(stopping ? 'stopping\n' : stop ? 'running\n' : 'starting\n')
+      if (action === 'status') {
+        const state = stopping ? 'stopping' : stop ? 'running' : 'starting'
+        const status = includeDetails && statusDetails ? JSON.stringify({ state, ...statusDetails() }) : state
+        return socket.end(`${status}\n`)
+      }
       if (action !== 'stop' || !stop || stopping) return socket.end('busy\n')
       stopping = true
       try {
         await stop()
-        release()
-        socket.end('stopped\n', onStopped)
+        const closed = release()
+        socket.end('stopped\n', () => {
+          socket.destroy()
+          void closed.then(() => onStopped?.())
+        })
       } catch { stopping = false; socket.end('failed\n') }
     }).catch(() => socket.destroy())
   })
   const clear = () => {
     try { if (readOwner(file)?.instance === owner.instance) rmSync(file, { force: true }) } catch { /* An outdated record is never a kill target. */ }
   }
-  function release() {
-    if (released) return
-    released = true
+  function release(closeConnections = false): Promise<void> {
     process.off('exit', clear)
     clear()
-    server.close()
+    if (!released) {
+      released = true
+      closePromise = server.listening
+        ? new Promise<void>(resolve => server.close(() => resolve()))
+        : Promise.resolve()
+    }
+    if (closeConnections) {
+      for (const socket of sockets) socket.destroy()
+    }
+    return closePromise
   }
   mkdirSync(dirname(file), { recursive: true })
   await new Promise<void>((resolve, reject) => {
@@ -101,10 +129,17 @@ export async function registerAgentHostProcess(input?: string) {
     rmSync(temporary, { force: true })
     throw error
   }
-  return { ready(handler: () => Promise<void>, afterStop?: () => void) { stop = handler; onStopped = afterStop }, release }
+  return {
+    ready(handler: () => Promise<void>, afterStop?: () => void, details?: () => StatusDetails) {
+      stop = handler
+      onStopped = afterStop
+      statusDetails = details
+    },
+    release,
+  }
 }
 
-async function request(input: string | undefined, action: Action) {
+async function request(input: string | undefined, action: Action): Promise<AgentHostProcessStatus> {
   const { file, address, configPath } = endpoint(input)
   const owner = readOwner(file)
   const offline = { state: 'stopped' as const, running: false, pid: null, configPath }
@@ -112,11 +147,14 @@ async function request(input: string | undefined, action: Action) {
   const socket = createConnection(address)
   try {
     const response = message(socket, action === 'stop' ? 30_000 : 2000)
-    socket.write(`${JSON.stringify({ action, ...owner })}\n`)
-    const state = await response
+    // Older Agent Host processes ignore the extra flag and reply with the original state string.
+    socket.write(`${JSON.stringify({ action, ...owner, includeDetails: action === 'status' })}\n`)
+    const reply = await response
+    const { state, ui, execution }: { state: string } & Partial<StatusDetails> = reply.startsWith('{')
+      ? JSON.parse(reply) : { state: reply }
     if (action === 'stop' && state === 'stopped') return { ...offline, pid: owner.pid }
     if (action === 'status' && (state === 'running' || state === 'starting' || state === 'stopping')) {
-      return { state, running: state === 'running', pid: owner.pid, configPath }
+      return { state, running: state === 'running', pid: owner.pid, configPath, ...(ui && { ui, execution }) }
     }
     if (state === 'failed' || state === 'busy') throw new Error('AgentHost 无法完成停止，请检查当前状态后重试')
     throw new Error(invalidOwner)

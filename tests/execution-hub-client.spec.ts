@@ -23,7 +23,7 @@ it('discovers nodes, signals Hub readiness, and binds each connection to its nod
   const bindTransport = vi.fn()
   const client = new HubDiscoveryClient({
     endpointUrl: 'wss://manager.example/ws/execution-hub/controller', token: 'controller-token',
-    registry: { bindTransport, getNode: () => undefined } as unknown as RemoteNodeRegistry,
+    registry: { bindTransport, getNode: () => undefined, hasDirectBinding: () => false } as unknown as RemoteNodeRegistry,
     pollIntervalMs: 60_000,
     fetcher,
     connect: connect as unknown as typeof import('../src/execution/remote/ws-transport.ts').connectWebSocketTransport,
@@ -48,7 +48,7 @@ it('reports incompatible old relays without competing for a connection', async (
   const fetcher = vi.fn(async () => new Response(JSON.stringify({ nodes: [{ nodeId: 'worker-a', controllerConnected: true, node: { nodeIncarnation: 'inc-2', hostname: 'busy-host', platform: 'win32', arch: 'x64', agentHostVersion: '2.0.0', providers: [] } }] }), { status: 200 }))
   const client = new HubDiscoveryClient({
     endpointUrl: 'wss://manager.example/ws/execution-hub/controller', token: 'controller-token',
-    registry: {} as RemoteNodeRegistry, pollIntervalMs: 60_000,
+    registry: { hasDirectBinding: () => false } as unknown as RemoteNodeRegistry, pollIntervalMs: 60_000,
     fetcher,
     connect: connect as unknown as typeof import('../src/execution/remote/ws-transport.ts').connectWebSocketTransport,
   })
@@ -79,13 +79,27 @@ it('keeps an online direct node and does not open a competing Hub route', async 
   const fetcher = vi.fn(async () => discoveryResponse())
   const client = new HubDiscoveryClient({
     endpointUrl: 'wss://manager.example', token: 'token',
-    registry: { getNode } as unknown as RemoteNodeRegistry, fetcher, connect,
+    registry: { getNode, hasDirectBinding: () => false } as unknown as RemoteNodeRegistry, fetcher, connect,
   })
   client.start()
   try {
     await vi.waitFor(() => expect(getNode).toHaveBeenCalledWith('worker-a'))
     expect(connect).not.toHaveBeenCalled()
   } finally { client.stop() }
+})
+
+it('skips a pinned direct node while offline and starts attaching after its address is removed', async () => {
+  const registry = new RemoteNodeRegistry({ directBindings: { initial: [['worker-a', 'original-url']], save: vi.fn() } })
+  const connect = vi.fn(async () => fakeTransport())
+  const client = new HubDiscoveryClient({ endpointUrl: 'wss://manager.example', token: 'dummy', registry,
+    fetcher: async () => discoveryResponse(), connect, pollIntervalMs: 25 })
+  client.start()
+  try {
+    await vi.waitFor(() => expect(client.listInventory()[0]?.status).toBe('direct'))
+    expect(connect).not.toHaveBeenCalled()
+    registry.retainDirectClients(new Set())
+    await vi.waitFor(() => expect(connect).toHaveBeenCalledOnce())
+  } finally { client.stop(); registry.closeAll() }
 })
 
 it('closes a pending Hub socket if a direct node becomes online while it opens', async () => {
@@ -97,7 +111,7 @@ it('closes a pending Hub socket if a direct node becomes online while it opens',
   const connect = vi.fn(() => pending.promise)
   const client = new HubDiscoveryClient({
     endpointUrl: 'wss://manager.example', token: 'token',
-    registry: { getNode, bindTransport } as unknown as RemoteNodeRegistry,
+    registry: { getNode, bindTransport, hasDirectBinding: () => false } as unknown as RemoteNodeRegistry,
     fetcher: vi.fn(async () => discoveryResponse()), connect,
   })
   client.start()
@@ -119,7 +133,7 @@ it('closes a socket that finishes opening after stop without binding it', async 
   const connect = vi.fn(() => pending.promise)
   const client = new HubDiscoveryClient({
     endpointUrl: 'wss://manager.example', token: 'token',
-    registry: { getNode: () => undefined, bindTransport } as unknown as RemoteNodeRegistry,
+    registry: { getNode: () => undefined, bindTransport, hasDirectBinding: () => false } as unknown as RemoteNodeRegistry,
     fetcher: vi.fn(async () => discoveryResponse()), connect,
   })
   client.start()
@@ -139,7 +153,7 @@ it('ignores discovery from a previous start and makes repeated start idempotent'
     .mockImplementation(async () => discoveryResponse('new-worker'))
   const client = new HubDiscoveryClient({
     endpointUrl: 'wss://manager.example', token: 'token', pollIntervalMs: 60_000,
-    registry: { getNode: () => undefined, bindTransport } as unknown as RemoteNodeRegistry,
+    registry: { getNode: () => undefined, bindTransport, hasDirectBinding: () => false } as unknown as RemoteNodeRegistry,
     fetcher, connect: vi.fn(async () => transport),
   })
   client.start()
@@ -168,14 +182,24 @@ it('requires a fresh remote ownership confirmation even when another Profile is 
     await vi.waitFor(() => expect(client.listInventory()[0]?.status).toBe('connecting'))
     const hello = { nodeId: 'worker-a', nodeIncarnation: 'first', protocolVersion: 1, minSupportedVersion: 1, providers: [], activeAttempts: [] }
     const ack = await peer.request<typeof hello, { controlPlaneIncarnation: string }>('node.hello', hello)
+    const incoming = () => {
+      const [server, agent] = createLoopbackTransportPair()
+      registry.bindTransport(server)
+      return new JsonRpcPeer(agent).request('node.hello', { ...hello, nodeIncarnation: 'another' })
+    }
+    const conflict = { accepted: false, error: { code: 'NODE_IDENTITY_CONFLICT' } }
+    await expect(incoming()).resolves.toMatchObject(conflict)
     expect(registry.getPeer('worker-a')).toBeUndefined()
     expect(registry.getNode('worker-a')).toBeUndefined()
     peer.notify('hub.bound', { ...hello, controlPlaneIncarnation: ack.controlPlaneIncarnation })
     await vi.waitFor(() => expect(client.listInventory()[0]?.status).toBe('connected-here'))
+    await expect(incoming()).resolves.toMatchObject(conflict)
+    expect(registry.getNode('worker-a')?.nodeIncarnation).toBe('first')
     expect(registry.getPeer('worker-a')).toBeDefined()
     peer.close()
     expect(registry.getNode('worker-a')?.status).toBe('offline')
     expect(client.listInventory()[0]?.status).toBe('failed')
+    await expect(incoming()).resolves.toMatchObject({ accepted: true })
   } finally { client.stop(); registry.closeAll() }
 })
 

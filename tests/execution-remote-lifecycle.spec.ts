@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import type { RemoteTransport } from '../src/execution/contracts/remote-protocol.ts'
 import * as websocket from '../src/execution/remote/ws-transport.ts'
 import { HubDiscoveryClient } from '../src/execution/remote/hub-client.ts'
+import { DirectClientPool } from '../src/execution/remote/direct/client-pool.ts'
 import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
 import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
 import { createLoopbackTransportPair, JsonRpcPeer } from '../src/execution/remote/json-rpc-peer.ts'
@@ -44,7 +45,8 @@ it('enables three routes together and stops only the path whose switch changed',
   const clear = vi.spyOn(host.runtime.remoteRegistry, 'clear')
 
   await configure({ serverEnabled: true, clientEnabled: true, hubEnabled: true })
-  await vi.waitFor(() => expect(bind).toHaveBeenCalledWith(direct))
+  await vi.waitFor(() => expect(bind.mock.calls[0]?.[0]).toBe(direct))
+  expect(connect).toHaveBeenCalledWith('ws://direct.example/ws/nodes', 'direct-token')
   expect(serverStart).toHaveBeenCalledOnce()
   expect(hubStart).toHaveBeenCalledOnce()
   await configure({ serverEnabled: false, clientEnabled: true, hubEnabled: true })
@@ -60,6 +62,85 @@ it('enables three routes together and stops only the path whose switch changed',
   expect(serverStart).toHaveBeenCalledTimes(2)
   expect(hubStart).toHaveBeenCalledTimes(2)
   expect(clear).not.toHaveBeenCalled()
+})
+
+it('never forwards a legacy credential to a new address or binds a socket after removing its row', async () => {
+  const registry = new RemoteNodeRegistry()
+  const pool = new DirectClientPool(registry, new AbortController().signal)
+  const late = transport()
+  const bind = vi.spyOn(registry, 'bindTransport')
+  let opened!: (socket: RemoteTransport) => void
+  const connect = vi.spyOn(websocket, 'connectWebSocketTransport').mockReturnValue(new Promise(resolve => { opened = resolve }))
+  const legacy = { clientEnabled: true, endpointUrl: 'ws://old/ws/nodes', clientToken: 'old-token' }
+  try {
+    pool.sync({ ...legacy, clients: [{ url: 'ws://new/ws/nodes' }] })
+    expect(connect).toHaveBeenCalledExactlyOnceWith('ws://new/ws/nodes', undefined)
+    pool.sync({ ...legacy, clients: [] })
+    opened(late)
+    await vi.waitFor(() => expect(late.close).toHaveBeenCalledOnce())
+    expect(bind).not.toHaveBeenCalled()
+    expect(connect).toHaveBeenCalledOnce()
+  } finally { pool.stop(); registry.clear() }
+})
+
+it.each([true, false])('reserves a pending handshake in either direction (outbound: %s) until disconnect', async firstOutbound => {
+  const registry = new RemoteNodeRegistry({ owner: { controllerId: 'controller', profileId: 'project' } })
+  const hello = { protocolVersion: 1, minSupportedVersion: 1, directBindingVersion: 1,
+    nodeId: 'same-id', nodeIncarnation: 'one', providers: [], activeAttempts: [] }
+  const connect = (outbound: boolean) => {
+    const [control, worker] = createLoopbackTransportPair()
+    registry.bindTransport(control, undefined, undefined, outbound ? { directClientId: 'node-address' } : {})
+    return new JsonRpcPeer(worker)
+  }
+  try {
+    const first = connect(firstOutbound)
+    await expect(first.request('node.hello', hello)).resolves.toMatchObject({ accepted: true })
+    for (const outbound of [true, false]) {
+      const second = connect(outbound)
+      await expect(second.request('node.hello', { ...hello, nodeIncarnation: 'two' })).resolves.toMatchObject({
+        accepted: false, error: { code: 'NODE_IDENTITY_CONFLICT', retryable: true },
+      })
+    }
+    expect(registry.getPeer(hello.nodeId)).toBeUndefined()
+    first.close()
+    await expect(connect(true).request('node.hello', hello)).resolves.toMatchObject({ accepted: true })
+  } finally { registry.clear() }
+})
+
+it('restores a confirmed node after restart and refuses both a changed identity and a different address', async () => {
+  const hello = { protocolVersion: 1, minSupportedVersion: 1, directBindingVersion: 1,
+    nodeId: 'worker-a', nodeIncarnation: 'first', providers: [], activeAttempts: [] }
+  const bindings = { initial: [] as [string, string][], save(entries: [string, string][]) { this.initial = entries } }
+  const create = () => new RemoteNodeRegistry({ controlPlaneIncarnation: 'cp', directBindings: bindings,
+    owner: { controllerId: 'controller', profileId: 'project' } })
+  let registry = create()
+  const connect = (directClientId: string) => {
+    const [control, worker] = createLoopbackTransportPair()
+    registry.bindTransport(control, undefined, undefined, { directClientId })
+    return new JsonRpcPeer(worker)
+  }
+  try {
+    const first = connect('address-a')
+    await expect(first.request('node.hello', hello)).resolves.toMatchObject({ accepted: true })
+    expect(bindings.initial).toEqual([])
+    first.notify('node.bound', { ...hello, controlPlaneIncarnation: 'cp' })
+    await vi.waitFor(() => expect(bindings.initial).toEqual([['worker-a', 'address-a']]))
+    registry.clear()
+    registry = create()
+    registry.retainDirectClients(new Set(['address-b', 'address-a']))
+    const conflict = { accepted: false, error: { code: 'NODE_IDENTITY_CONFLICT' } }
+    await expect(connect('address-b').request('node.hello', hello)).resolves.toMatchObject(conflict)
+    await expect(connect('address-a').request('node.hello', { ...hello, nodeId: 'worker-b' })).resolves.toMatchObject(conflict)
+    await expect(connect('address-b').request('node.hello', { ...hello, nodeId: 'self' })).resolves.toMatchObject({
+      accepted: false, error: { code: 'INVALID_NODE_IDENTITY' },
+    })
+    const original = connect('address-a')
+    await expect(original.request('node.hello', { ...hello, nodeIncarnation: 'second' })).resolves.toMatchObject({ accepted: true })
+    original.close()
+    registry.retainDirectClients(new Set(['address-b']))
+    expect(bindings.initial).toEqual([])
+    await expect(connect('address-b').request('node.hello', hello)).resolves.toMatchObject({ accepted: true })
+  } finally { registry.clear() }
 })
 
 it('waits for a pending listener start on shutdown and prevents later routes from starting', async () => {
@@ -118,6 +199,7 @@ it('waits for direct ownership binding before routing work, including after a no
     const peer = registry.bindTransport(control)
     const bridge = new RemoteHostBridge(worker, {
       nodeId: 'direct', nodeIncarnation, hostname: 'node', platform: 'linux', arch: 'x64', agentHostVersion: 'test',
+      runningCount: () => nodeIncarnation === 'first' ? 1 : 2,
       directBindingVersion: 1, probeRuntime: () => [],
       gateway: { dispatch: vi.fn(), inspect: vi.fn(), readEvents: vi.fn(), reconcile: vi.fn(), readTranscript: vi.fn() },
     })
@@ -136,11 +218,13 @@ it('waits for direct ownership binding before routing work, including after a no
     await expect(invalid.bridge.peer.request('control.call', {})).rejects.toMatchObject({ executionError: { code: 'NODE_UNAVAILABLE' } })
     expect(registry.getPeer('direct')).toBe(first.peer)
     const second = await connect('second')
-    expect(registry.getNode('direct')?.nodeIncarnation).toBe('first')
+    second.bridge.peer.notify('heartbeat', { runningCount: 90 })
+    await Promise.resolve()
+    expect(registry.getNode('direct')).toMatchObject({ nodeIncarnation: 'first', runningCount: 1 })
     expect(registry.getPeer('direct')).toBe(first.peer)
     second.confirm()
     await vi.waitFor(() => expect(registry.getPeer('direct')).toBe(second.peer))
-    expect(registry.getNode('direct')).toMatchObject({ status: 'online', nodeIncarnation: 'second' })
+    expect(registry.getNode('direct')).toMatchObject({ status: 'online', nodeIncarnation: 'second', runningCount: 2 })
   } finally { registry.closeAll() }
 })
 

@@ -26,7 +26,7 @@ interface HubDiscoveryResponse {
 export interface HubNodeInventoryItem {
   nodeId: string
   controllerConnected: boolean
-  status: 'connected-here' | 'available' | 'connecting' | 'failed'
+  status: 'connected-here' | 'available' | 'connecting' | 'failed' | 'direct'
   error?: string
   node?: RemoteNodeRecord
 }
@@ -59,6 +59,7 @@ export class HubDiscoveryClient {
     if (this.discoveryError && !this.inventory.length) throw new Error(this.discoveryError)
     return this.inventory.map(item => {
       const nodeId = item.nodeId
+      if (this.options.registry.hasDirectBinding(nodeId)) return { ...item, status: 'direct' }
       const error = this.errors.get(nodeId) ?? this.discoveryError
       const status = this.ready.has(nodeId) && this.options.registry.getPeer(nodeId) ? 'connected-here'
         : this.transports.has(nodeId) || this.connecting.has(nodeId) ? 'connecting' : error ? 'failed' : 'available'
@@ -159,9 +160,8 @@ export class HubDiscoveryClient {
   }
 
   private async connectNode(nodeId: string, generation: number): Promise<void> {
-    // A direct connection already registered for this node is a healthy route.
-    // Do not compete with it for the same registry slot and trigger reconnect churn.
-    if (this.options.registry.getNode(nodeId)?.status === 'online' && !this.transports.has(nodeId)) return
+    // A pinned direct node keeps its route through outages and Profile restarts.
+    if (this.options.registry.hasDirectBinding(nodeId) || this.options.registry.getNode(nodeId)?.status === 'online') return
     if (!this.current(generation) || this.transports.has(nodeId) || this.connecting.has(nodeId)
       || Date.now() < (this.retryAt.get(nodeId) ?? 0)) return
     this.connecting.add(nodeId)
@@ -173,7 +173,7 @@ export class HubDiscoveryClient {
       transport = await (this.options.connect ?? connectWebSocketTransport)(endpoint.toString(), this.options.token)
       if (!this.current(generation)) return transport.close(1000, 'Hub client stopped')
       // A direct route can complete its handshake while the Hub socket opens.
-      if (this.options.registry.getNode(nodeId)?.status === 'online') {
+      if (this.options.registry.hasDirectBinding(nodeId) || this.options.registry.getNode(nodeId)?.status === 'online') {
         transport.close(1000, 'Node already connected directly')
         return
       }

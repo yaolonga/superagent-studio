@@ -236,6 +236,8 @@ export interface SpawnTreeOptions {
   cwd: string
   env: Record<string, string | undefined>
   stdinText?: string
+  /** Keep stdin open for bidirectional protocols such as ACP. Defaults to false for legacy JSONL CLIs. */
+  keepStdinOpen?: boolean
   closeGraceMs?: number
   onStdoutChunk?: (chunk: Buffer) => void
   onStderrChunk?: (chunk: Buffer) => void
@@ -328,11 +330,8 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
     })
   })
 
-  if (options.stdinText !== undefined) {
-    child.stdin?.end(options.stdinText)
-  } else {
-    child.stdin?.end()
-  }
+  if (!options.keepStdinOpen) child.stdin?.end(options.stdinText)
+  else if (options.stdinText !== undefined) child.stdin?.write(options.stdinText)
 
   const terminate = async (graceMs = 1500): Promise<'confirmed-stopped' | 'unknown'> => {
     const pid = child.pid

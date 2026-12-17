@@ -215,16 +215,36 @@ export type AssignmentState = 'pending' | 'running' | 'ended'
  * ready (`ready`), a person must act to unblock or recover it (`blocked` or `failed`), or nothing is left to do (`dropped`).
  */
 export type ReportState = 'progress' | 'waiting' | 'ready' | 'blocked' | 'failed' | 'dropped'
+/** Worker claims about requested outcomes. The reviewer independently checks their evidence. */
+export interface RequirementCheck {
+  key: string
+  requirement: string
+  status: 'pending' | 'done' | 'blocked' | 'withdrawn'
+  evidence?: string
+  /** One-based position in the ticket's original acceptance criteria. */
+  criterion?: number
+  withdrawalTriggerId?: string
+}
 /** Binding between a ticket and one executor instance. */
 export interface AssignmentReport {
   state: ReportState
   summary: string
   at: string
   version?: string
+  /** Host-owned evidence frozen when the worker submits this ready version. Origin Triggers have no TicketInput. */
+  assignmentId?: string
+  turnId?: string
+  originTriggerIds?: string[]
+  coveredInputIds?: string[]
+  /** Frozen for this ready version, independent of subsequent progress. */
+  coverage?: RequirementCheck[]
   /** Question answered by this ready version. Its answer follows the same review decision. */
   answerTo?: string
   artifactIds?: string[]
   commitSha?: string
+  /** Forge identity observed by the host at submission, independent of the worker's commit claim. */
+  pullNumber?: number
+  pullHead?: string
 }
 
 export interface Assignment {
@@ -239,6 +259,14 @@ export interface Assignment {
   readyReports?: AssignmentReport[]
   /** When Inputs last reached the worker; one at or after `report.at` means the worker has been busy with Inputs since that report. */
   deliveredAt?: string
+  /** Native execution turn, or the local turn shared by steps until the worker becomes idle. */
+  turnId?: string
+  /** An explicit disposition released a held ready report. Cleared by the next delivery or report. */
+  followupsResolved?: boolean
+  /** A PR closed before the worker could decide a follow-up. Never send the old result after that handoff. */
+  withheldReportVersion?: string
+  /** Automatic idle is a worker status. Retain the ready version until the pending follow-up is classified. */
+  heldReportVersion?: string
   /**
    * When a turn of its worker last ended with nothing left to run for it and nothing waiting for it: what its Session took
    * into a step before, the worker read.
@@ -256,9 +284,16 @@ export type TicketInput =
      * it waits in the Session. One delivered before reads were recorded has none, and counts as read from `deliveredAt`.
      */
     readAt?: string | null
+    readTurnId?: string
+    /** Only a person's messages on this ticket's own threads can change its result. */
+    disposition?: 'pending' | 'accepted' | 'unaffected' | 'handed-back' | 'released'
+    dispositionAt?: string
+    dispositionReason?: string
+    /** Resolved on a previous completion. A later reopening has its own follow-ups. */
+    resolvedAt?: string
     /** The Assignment it was last delivered to. */
     deliveredTo?: string
-    /** When an earlier version handed it to the worker. */
+    /** First delivery to this assignment. Further deliveries must not postpone the unread deadline. */
     deliveredAt?: string }
   /** The Policy changed in a way that bears on the ticket, as `effect` says; Inputs written before effects have none. */
   | { id: string; kind: 'policy-changed'; from: string; to: string; at: string; effect?: PolicyEffect }
@@ -292,6 +327,17 @@ export interface Attention {
 }
 /** Orchestrator review gate record for a worker's `ready` report. */
 export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string; reportVersion?: string }
+export type RouteExclusion = 'offline' | 'unavailable' | 'missing' | 'misconfigured' | 'login' | 'restricted'
+  | 'incompatible' | 'images' | 'probe-timeout' | 'probe-failed'
+/** A bounded dispatch snapshot. Never store prompts, model output, raw probe results or provider errors here. */
+export interface DispatchTrace {
+  elapsedMs: number
+  sources: string[]
+  strength: Strength
+  requireImages: boolean
+  assessor?: { source: 'configured' | 'inherited'; provider: string; model: string; reasoningEffort?: string }
+  candidates: Array<{ targetId: string; providerId?: string; nodeId: string; excluded?: RouteExclusion; lost?: RouteExclusion }>
+}
 /** Profile-scoped execution target frozen for this Ticket; separate from its Mandate and authorization. */
 export interface TicketExecutionRoute {
   targetId: string
@@ -299,8 +345,17 @@ export interface TicketExecutionRoute {
   providerId?: string
   nodeId?: string
   policyVersion: string
-  selectedBy: 'rule' | 'default' | 'policy' | 'legacy'
+  selectedBy: 'rule' | 'default' | 'policy'
   ruleId?: string
+  ruleMatch?: { sources?: string[]; mandateStrength?: Strength }
+  strategyInstruction?: string
+  model?: string
+  connection?: string
+  nodeName?: string
+  fallbackReason?: 'no-model' | 'no-candidates' | 'no-match' | 'evaluation-failed' | 'target-unavailable' | 'policy-changed'
+    | 'evaluation-timeout' | 'model-unavailable' | 'output-truncated' | 'invalid-output' | 'invalid-target' | 'probe-timeout'
+    | 'model-access-denied' | 'model-rate-limited'
+  trace?: DispatchTrace
 }
 /** Ticket aggregate: an authorized work item with its assignments, channels, thread bindings, and inputs. */
 export interface Ticket {
@@ -323,6 +378,12 @@ export interface Ticket {
   reportReviews?: TicketReview[]
   /** Optional structured acceptance criteria set when accepting the ticket. */
   acceptanceCriteria?: string[]
+  /** Latest complete checklist across assignments. Only a content change advances updatedAt. */
+  coverage?: {
+    items: RequirementCheck[]; updatedAt: string; assignmentId: string; revision?: number
+    /** First eligible follow-up index since each item was declared or reinstated. Host-owned. */
+    inputFloors?: Record<string, number>
+  }
   assignments: Assignment[]
   inputs: TicketInput[]
   /** Inputs not yet handed to a running assignment. */
@@ -380,10 +441,86 @@ export function reached(ticket: Ticket, trigger: Trigger, thread: (key: string) 
 export const latestAssignment = (ticket: Ticket): Assignment | undefined => ticket.assignments.at(-1)
 /** The latest report any of a ticket's Assignments made, which is what the ticket last said. */
 export const latestReport = (ticket: Pick<Ticket, 'assignments'>): Assignment['report'] => ticket.assignments.findLast(assignment => assignment.report)?.report
+export function heldReport(assignment?: Assignment): AssignmentReport | undefined {
+  if (!assignment?.heldReportVersion || assignment.report?.state !== 'waiting') return
+  return assignment.readyReports?.findLast(report => report.version === assignment.heldReportVersion)
+}
+export type HumanInput = Extract<TicketInput, { kind: 'trigger' }>
+/** The reportable set is captured before any asynchronous PR lookup. Delivery alone does not prove consumption. */
+export function reportableInputIds(ticket: Ticket): string[] {
+  const assignment = latestAssignment(ticket)
+  const waiting = new Set(ticket.undelivered)
+  return ticket.inputs.flatMap(input => input.kind === 'trigger' && input.human && !input.context
+    && !input.resolvedAt && !waiting.has(input.id) && !!assignment && input.deliveredTo === assignment.id && !!input.readAt
+    && input.disposition !== 'handed-back' && input.disposition !== 'unaffected' && input.disposition !== 'released' ? [input.id] : [])
+}
+/** Historical reports predate input snapshots. Reproduce their old read-before-report rule once, then carry that coverage forward. */
+export function legacyCoveredInputIds(ticket: Ticket): string[] {
+  const reports = ticket.assignments.flatMap(assignment => [assignment.report, ...assignment.readyReports ?? []]
+    .filter((report): report is AssignmentReport => !!report && report.state === 'ready' && !report.coveredInputIds)
+    .map(report => ({ assignment, report })))
+  if (!reports.length) return []
+  const waiting = new Set(ticket.undelivered)
+  return ticket.inputs.flatMap(input => {
+    if (input.kind !== 'trigger' || !input.human || input.context || input.disposition || input.resolvedAt || waiting.has(input.id)
+      || input.readAt === null || (!input.readAt && !input.deliveredAt)) return []
+    const inputAt = Date.parse(input.at), readAt = Date.parse(input.readAt ?? input.deliveredAt!)
+    const deliveredAt = input.deliveredAt === undefined ? undefined : Date.parse(input.deliveredAt)
+    if (!Number.isFinite(inputAt) || !Number.isFinite(readAt) || (deliveredAt !== undefined && !Number.isFinite(deliveredAt))) return []
+    const matched = reports.some(({ assignment, report }) => {
+      const reportAt = Date.parse(report.at), createdAt = Date.parse(assignment.createdAt)
+      const endedAt = assignment.endedAt === undefined ? undefined : Date.parse(assignment.endedAt)
+      if (!Number.isFinite(reportAt) || !Number.isFinite(createdAt) || (endedAt !== undefined && !Number.isFinite(endedAt))) return false
+      if (report.assignmentId && report.assignmentId !== assignment.id) return false
+      // A legacy ready report covers only inputs that had already arrived and been read before that report.
+      // Strict ordering leaves same-timestamp records unresolved because they have no provable order.
+      if (inputAt >= reportAt || readAt >= reportAt || (deliveredAt !== undefined && deliveredAt >= reportAt)) return false
+      if (readAt < createdAt || (endedAt !== undefined && readAt > endedAt) || reportAt < createdAt
+        || (endedAt !== undefined && reportAt > endedAt)) return false
+      if (input.readTurnId && report.turnId && input.readTurnId !== report.turnId) return false
+      if (input.deliveredTo) return input.deliveredTo === assignment.id
+
+      // Older records without deliveredTo can be migrated only when their read time falls in one unambiguous Assignment.
+      const owners = ticket.assignments.filter(item => {
+        const start = Date.parse(item.createdAt), end = item.endedAt === undefined ? undefined : Date.parse(item.endedAt)
+        return Number.isFinite(start) && start <= readAt && (end === undefined || (Number.isFinite(end) && readAt <= end))
+      })
+      return owners.length === 1 && owners[0]?.id === assignment.id
+    })
+    return matched ? [input.id] : []
+  })
+}
+/** Ready versions are cumulative. The last snapshot of each Assignment already includes its earlier versions. */
+export function priorCoveredInputIds(ticket: Ticket): Set<string> {
+  const covered = new Set(legacyCoveredInputIds(ticket))
+  for (const assignment of ticket.assignments) {
+    const snapshot = assignment.report?.coveredInputIds ?? assignment.readyReports?.findLast(report => report.coveredInputIds)?.coveredInputIds
+    for (const id of snapshot ?? []) covered.add(id)
+  }
+  return covered
+}
+/** Inputs that still need a decision or a fresh report. Older reports lack a snapshot, so use their historical read facts. */
+export function uncoveredInputs(ticket: Ticket): HumanInput[] {
+  const covered = priorCoveredInputIds(ticket)
+  return ticket.inputs.filter((input): input is HumanInput => {
+    if (input.kind !== 'trigger' || !input.human || input.context || input.resolvedAt || input.disposition === 'handed-back'
+      || input.disposition === 'unaffected' || input.disposition === 'released') return false
+    return !covered.has(input.id)
+  })
+}
+/** Pending input can prove unrelated. Once the worker takes up a change, only a new ready version can cover it. */
+export function reportFreshness(ticket: Ticket): 'current' | 'pending' | 'superseded' {
+  const assignment = latestAssignment(ticket), report = assignment?.report
+  if (report?.assignmentId && report.assignmentId !== assignment?.id) return 'superseded'
+  if (assignment?.withheldReportVersion && (!report?.version || report.version === assignment.withheldReportVersion)) return 'superseded'
+  const open = uncoveredInputs(ticket)
+  if (open.some(input => input.disposition === 'accepted')) return 'superseded'
+  return open.length ? 'pending' : 'current'
+}
 /** One decision per ready report, whether or not it includes artifacts. */
 export function canReviewReport(ticket: Ticket): boolean {
   const report = latestAssignment(ticket)?.report
-  return liveTicket(ticket) && report?.state === 'ready'
+  return liveTicket(ticket) && report?.state === 'ready' && reportFreshness(ticket) === 'current'
     && (!ticket.review || (ticket.review.state === 'pending' && ticket.review.reportVersion === report.version))
 }
 /** Earlier releases ended some tickets on PR close before the panel could approve their report. */
@@ -391,15 +528,17 @@ export function canApproveClosedReport(ticket: Ticket): boolean {
   const report = latestAssignment(ticket)?.report
   return ticket.ended?.by === 'executor' && (ticket.ended.outcome === 'merged' || ticket.ended.outcome === 'closed')
     && report?.state === 'ready' && !!report.version && ticket.review?.state === 'pending' && ticket.review.reportVersion === report.version
+    && reportFreshness(ticket) === 'current'
 }
 /** A follow closing and a result being sent must respect the same review decision. */
 export function reviewBlocksResult(ticket: Ticket): boolean {
-  const review = ticket.review
-  return !!review && (review.state !== 'approved' || review.reportVersion !== latestAssignment(ticket)?.report?.version)
+  const review = ticket.review, assignment = latestAssignment(ticket)
+  return !!review && (review.state !== 'approved' || review.reportVersion !== (heldReport(assignment) ?? assignment?.report)?.version)
 }
 /** Check again at delivery time in case a newer report or a stop overtook the queued message. */
 export function canDeliverResult(ticket: Ticket): boolean {
-  if (reviewBlocksResult(ticket)) return false
+  if (reviewBlocksResult(ticket) || reportFreshness(ticket) !== 'current') return false
+  if (ticket.coverage && (latestAssignment(ticket)?.report?.state !== 'ready' || !latestAssignment(ticket)?.report?.coverage?.length)) return false
   const outcome = ticketOutcome(ticket)
   const ready = latestAssignment(ticket)?.report?.state === 'ready'
   return outcome === 'merged' || outcome === 'completed' || outcome === 'dropped'

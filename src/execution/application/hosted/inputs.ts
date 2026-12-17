@@ -6,6 +6,7 @@ import type { DevlogStore } from '../../../app/devlog.ts'
 import type { Prompts } from '../../../app/prompts.ts'
 import type { Store } from '../../../app/store.ts'
 import { type Variable } from '../../../app/execution-environment.ts'
+import { KV } from '../../../kv.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchOf, capped, inputMessage, inputResource, triggerMessage } from '../messages.ts'
 import type { ExecutionBrief, ExecutionInput, ExecutionTurn } from '../../contracts/hosted.ts'
 import { canonicalDigest } from '../target-resolver.ts'
@@ -35,6 +36,24 @@ export function composeHostedContext(
     name, revision: String(version.revision), content: [{ kind: 'text' as const, text: content }],
   }))
   return { promptBody, skills }
+}
+
+/** The delivery queue can prepend a resume marker or reclaimed inputs ahead of older ticket history. */
+export function pendingHostedInputs(ticket: Ticket): TicketInput[] {
+  const byId = new Map(ticket.inputs.map(input => [input.id, input]))
+  return [...new Set(ticket.undelivered)].flatMap(id => byId.get(id) ?? [])
+}
+
+/** Allocate in delivery order across turns, retries and Assignments. A replay reuses the frozen command. */
+export function sequenceHostedInputs(store: Pick<Store, 'get' | 'set' | 'atomic'>, ticket: Ticket, inputs: ExecutionInput[]): number {
+  if (!inputs.length) return 0
+  const key = KV.hosted.inputSeq(ticket.id)
+  return store.atomic(() => {
+    let seq = store.get(key) ?? Math.max(0, ticket.inputs.length - ticket.undelivered.length)
+    for (const input of inputs) input.ticketSeq = ++seq
+    store.set(key, seq)
+    return seq
+  })
 }
 
 /** Converts domain `TicketInput` items into bounded, multimodal `ExecutionInput` records. */
@@ -115,15 +134,15 @@ export async function buildInitialHostedTurnInputs(
     at: t.at,
     ...(t.human ? { human: true as const } : {}),
   })
-  const originCards: TicketInput[] = [
-    ...(origin ? [asTriggerInput(origin)] : []),
-    ...batchTriggers.map(asTriggerInput),
+  const batch = [...(origin ? [origin] : []), ...batchTriggers]
+  const originCards = [...new Map(batch.map(item => [item.id, item])).values()].map(asTriggerInput)
+  // A queued correction must augment the original request. Reuse a real pending input's ID for read evidence.
+  const pendingIds = new Set(pendingInputs.map(input => input.id))
+  const pendingTriggers = new Set(pendingInputs.flatMap(input => input.kind === 'trigger' ? [input.triggerId] : []))
+  const initialTicketInputs = continuityKind === 'resume' ? pendingInputs : [
+    ...originCards.filter(input => !pendingIds.has(input.id) && input.kind === 'trigger' && !pendingTriggers.has(input.triggerId)),
+    ...pendingInputs,
   ]
-  const initialTicketInputs = pendingInputs.length
-    ? pendingInputs
-    : continuityKind === 'new'
-      ? originCards
-      : []
 
   const turnInputs = await formatHostedInputs(deps, ticket, initialTicketInputs)
   if (!turnInputs.length && continuityKind === 'resume') {

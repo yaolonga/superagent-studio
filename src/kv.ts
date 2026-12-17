@@ -7,6 +7,8 @@ import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/repo/index.ts'
 import type { AttemptRef } from './execution/contracts/hosted.ts'
+import type { WatchdogState } from './app/watchdog/incidents.ts'
+import type { CiTrialRecord } from './app/ci-trial/contracts.ts'
 
 /** Key of a KV record whose value has type `V`; a plain string represents an untyped key. */
 export type Key<V> = string & { readonly __value?: V }
@@ -22,6 +24,12 @@ export function family<V, A extends unknown[] = [string]>(prefix: string, format
 export const KV = {
   /** Store: current database schema version. */
   store: { schema: record<number>('schema') },
+  watchdog: {
+    incidents: record<WatchdogState>('watchdog:incidents'),
+    diagnostic: family<import('./app/watchdog/semantic.ts').DiagnosticRecord>('watchdog:diagnostic:'),
+    starts: record<number[]>('watchdog:starts'),
+  },
+  ciTrial: { run: family<CiTrialRecord>('ci-trial:'), active: record<string>('ci-trial-active'), starts: record<number[]>('ci-trial-starts') },
   /** Settings: current revision, per-block revision, and saved settings snapshots (including the current one). */
   settings: { revision: record<number>('settings-revision'),
     block: family<number, [block: SettingsSave]>('settings-block-revision:'),
@@ -30,14 +38,25 @@ export const KV = {
   prompts: { revision: record<number>('prompt-revision'), version: family<PromptVersion, [revision: number]>('prompt-version:'),
     /** The built-in text of a prompt part an override was edited from, by its `base`, which shows what an upgrade changed. */
     builtIn: family<string, [base: string]>('prompt-built-in:') },
-  /** Runtime: the main Session's ID. */
-  runtime: { masterId: record<string>('master-id') },
-  /** Controller-only backoff and retry budget for the current remote Assignment. */
-  hosted: { retry: family<{ tries: number; pending?: {
-    ref: AttemptRef; kind: 'submit' | 'start'; afterSeq: number; due: number; error: string
-  } }, [assignmentId: string]>('hosted-retry:') },
+  /** Runtime: the main Session's ID and confirmed [node ID, direct address fingerprint] pairs. */
+  runtime: { masterId: record<string>('master-id'), directClients: record<[string, string][]>('direct-client-bindings') },
+  /** Controller-only retry, delivery and sequencing state. */
+  hosted: {
+    observations: family<import('./execution/application/hosted/observations.ts').HostedObservation[]>('hosted-observations:'),
+    outages: family<import('./execution/application/hosted/observations.ts').RemoteOutage[]>('hosted-outages:'),
+    pendingRecoveries: record<import('./execution/application/hosted/observations.ts').PendingRecovery[]>('hosted-pending-recoveries'),
+    retry: family<{ tries: number; pending?: {
+      ref: AttemptRef; kind: 'submit' | 'start'; afterSeq: number; due: number; error: string; turnId?: string
+    } }, [assignmentId: string]>('hosted-retry:'),
+    deliveryWait: family<{
+      ticketId: string; assignmentId: string; attemptId: string; nodeId: string; since: string; at: string; reason: string
+    }, [assignmentId: string]>('hosted-delivery-wait:'),
+    inputSeq: family<number, [ticketId: string]>('hosted-input-seq:'),
+  },
   /** Sessions: prompt revisions each Session has worked under, ordered oldest first; the last entry (`.at(-1)`) is its active revision. */
-  sessions: { prompts: family<number[], [session: string]>('session-prompts:') },
+  sessions: { prompts: family<number[], [session: string]>('session-prompts:'),
+    /** A Trigger can be signalled by intake and resume. Retain its batch receipt with the Trigger. */
+    followup: family<true, [triggerId: string]>('session-followup:') },
   /** Schema 11 migration: legacy main-Session queues imported into the effect table. */
   queues: { relays: record<{ id: string; text: string }[]>('relay-queue'), unsubscribed: record<string[]>('subscription-results'),
     prompts: record<number | null>('prompt-notification'), settings: record<number | null>('settings-notification') },

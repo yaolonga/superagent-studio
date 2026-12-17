@@ -2,7 +2,7 @@
 import type { Trigger } from '../../core/index.ts'
 import { family } from '../../kv.ts'
 import { dingtalkImageKeys, readDingTalkAdmissionImage } from './image.ts'
-import { dingtalkRef, SOURCE, type DingTalkRef } from './trigger.ts'
+import { DINGTALK_REPLY_THREAD_TTL_MS, dingtalkRef, lookupDingTalkReplyThread, SOURCE, type DingTalkRef } from './trigger.ts'
 import type { ContextMessage, ThreadContext } from '../kind.ts'
 
 export interface DingTalkStoredMessage {
@@ -10,6 +10,7 @@ export interface DingTalkStoredMessage {
   chatId: string
   from: string
   at: string
+  receivedAt?: number
   text: string
   rootId?: string
   parentId?: string
@@ -27,6 +28,7 @@ const memoryChats = new Map<string, DingTalkStoredMessage[]>()
 let boundState: DingTalkStateReader | undefined
 
 export function bindDingTalkState(state: DingTalkStateReader | undefined): void {
+  if (boundState !== state) clearDingTalkHistory()
   boundState = state
 }
 
@@ -37,6 +39,7 @@ export function clearDingTalkHistory(): void {
 }
 
 function readChat(chatId: string, state = boundState): DingTalkStoredMessage[] {
+  if (state && state !== boundState) return state.get(dingtalkChatKey(chatId)) ?? []
   const fromMemory = memoryChats.get(chatId)
   if (fromMemory?.length) return fromMemory
   const fromState = state?.get(dingtalkChatKey(chatId))
@@ -47,12 +50,35 @@ function readChat(chatId: string, state = boundState): DingTalkStoredMessage[] {
   return []
 }
 
+/** Resolve only new replies. A late parent can extend a known chain without moving earlier deliveries. */
+export function resolveDingTalkReplyThread(state: DingTalkStateReader, chatId: string, parentId: string, now = Date.now()): string | undefined {
+  const prefix = `${SOURCE}:${chatId}:`
+  const sent = lookupDingTalkReplyThread(state, parentId, now)
+  if (sent?.startsWith(prefix)) return sent
+
+  const cutoff = now - DINGTALK_REPLY_THREAD_TTL_MS
+  const roots = new Map<string, string>()
+  for (const item of readChat(chatId, state)) {
+    if (item.chatId === chatId && item.rootId && (item.receivedAt ?? Date.parse(item.at)) >= cutoff) roots.set(item.id, item.rootId)
+  }
+  const seen = new Set<string>()
+  let id = parentId
+  while (roots.has(id)) {
+    if (seen.has(id)) return undefined
+    seen.add(id)
+    id = roots.get(id)!
+  }
+  return id === parentId ? undefined : prefix + id
+}
+
 /** Persists a normalized DingTalk message into the per-chat local history index for later context reads. */
 export function recordDingTalkTrigger(trigger: Trigger, state = boundState): void {
   if (trigger.source !== SOURCE) return
   const chatId = typeof trigger.meta.chatId === 'string' ? trigger.meta.chatId : ''
   const messageId = typeof trigger.meta.messageId === 'string' ? trigger.meta.messageId : ''
   if (!chatId || !messageId) return
+  const current = readChat(chatId, state)
+  if (current.some(item => item.id === messageId)) return
 
   const from = typeof trigger.meta.senderNick === 'string' && trigger.meta.senderNick
     ? trigger.meta.senderNick
@@ -62,18 +88,17 @@ export function recordDingTalkTrigger(trigger: Trigger, state = boundState): voi
     chatId,
     from,
     at: trigger.at,
+    receivedAt: Date.now(),
     text: trigger.text,
     ...(typeof trigger.meta.rootId === 'string' ? { rootId: trigger.meta.rootId } : {}),
     ...(typeof trigger.meta.parentId === 'string' ? { parentId: trigger.meta.parentId } : {}),
     ...(typeof trigger.meta.replySummary === 'string' ? { replySummary: trigger.meta.replySummary } : {}),
   }
 
-  const current = readChat(chatId, state).filter(item => item.id !== messageId)
-  current.push(entry)
-  current.sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
-  const trimmed = current.length > MAX_CHAT_HISTORY ? current.slice(current.length - MAX_CHAT_HISTORY) : current
-  memoryChats.set(chatId, trimmed)
+  const updated = [...current, entry].sort((a, b) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id))
+  const trimmed = updated.length > MAX_CHAT_HISTORY ? updated.slice(updated.length - MAX_CHAT_HISTORY) : updated
   state?.set(dingtalkChatKey(chatId), trimmed)
+  if (state === boundState) memoryChats.set(chatId, trimmed)
 }
 
 export function dingtalkReferences(ref: DingTalkRef) {

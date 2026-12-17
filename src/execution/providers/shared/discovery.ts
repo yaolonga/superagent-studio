@@ -3,6 +3,8 @@
  * refreshable status cache, so each provider's discovery module only holds what is specific to that CLI.
  */
 import { execCliCommand } from '../../agent-host/process-tree.ts'
+import type { RemoteModelOption } from '../../contracts/remote-protocol.ts'
+import type { CliConfigurationCapabilities } from './agent-defaults.ts'
 import type { CliRuntimeSource } from './cli-candidates.ts'
 
 /** Whether a local CLI could be run: found and answering, not found, or found but failing (for example a bad override). */
@@ -21,14 +23,23 @@ export interface CliRuntimeStatusBase {
   readonly checkedAt: string
 }
 
+/** Runtime metadata known to a provider's discovery strategy. It is projected separately for each audience. */
+export interface ProviderRuntimeStatus extends CliRuntimeStatusBase {
+  readonly homeDir?: string
+  readonly defaultModel?: string
+  readonly defaultEffort?: string
+  readonly models?: readonly RemoteModelOption[]
+  readonly configuration?: CliConfigurationCapabilities
+}
+
 /** Runs a CLI with arguments and returns its stdout; injectable so tests can avoid spawning real binaries. */
 export type CliExecProbe = (binaryPath: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string }>
 
-/** Builds the default probe: runs the binary through the cross-platform process helper with an 8 second timeout and optional extra env. */
-export function defaultCliExecProbe(env?: NodeJS.ProcessEnv): CliExecProbe {
+/** Runs a version check with a bounded timeout, defaulting to eight seconds. */
+export function defaultCliExecProbe(env?: NodeJS.ProcessEnv, timeout = 8000): CliExecProbe {
   return async (binaryPath, args, signal) => {
     const { stdout } = await execCliCommand(binaryPath, args, {
-      timeout: 8000,
+      timeout,
       ...(signal ? { signal } : {}),
       ...(env ? { env } : {}),
     })
@@ -40,25 +51,41 @@ export function defaultCliExecProbe(env?: NodeJS.ProcessEnv): CliExecProbe {
  * Caches the latest status of one provider's discovery and shares a single in-flight probe between callers.
  * Runtime holds one per provider; a refresh starts a new probe even while one is already running.
  */
-export class RuntimeStatusCache<T extends { readonly state: CliRuntimeState }> {
+export class RuntimeStatusCache<T> {
   private latest?: T
   private inFlight?: Promise<T>
   private generation = 0
+  private completedAt = 0
 
   constructor(private readonly discover: () => Promise<T>) {}
 
   /** The last completed status, if any probe has finished yet. */
   get cached(): T | undefined { return this.latest }
 
+  get pending(): boolean { return this.inFlight !== undefined }
+  get settled(): T | undefined { return this.inFlight ? undefined : this.latest }
+
+  fresh(maxAgeMs: number): Promise<T> {
+    return this.get(!this.inFlight && Date.now() - this.completedAt > maxAgeMs)
+  }
+
   /** Returns the cached status, or probes when none exists or `refresh` is set; concurrent callers share one probe. */
   get(refresh = false): Promise<T> {
-    if (!refresh && this.latest) return Promise.resolve(this.latest)
+    if (!refresh && this.inFlight) return this.inFlight
+    if (!refresh && this.latest !== undefined) return Promise.resolve(this.latest)
     if (!this.inFlight || refresh) {
       const generation = ++this.generation
       const probe = this.discover()
         .then(status => {
-          if (generation === this.generation) this.latest = status
+          if (generation === this.generation) {
+            this.latest = status
+            this.completedAt = Date.now()
+          }
           return status
+        }, error => {
+          // A rejected refresh cannot authorize a later dispatch using the previous installation.
+          if (generation === this.generation) this.latest = undefined
+          throw error
         })
         .finally(() => { if (this.inFlight === probe) this.inFlight = undefined })
       this.inFlight = probe

@@ -1,7 +1,8 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from './ids.ts'
 import { UserError } from './errors.ts'
-import { canApproveClosedReport, canReviewReport, latestAssignment, liveTicket, readUntil, reviewBlocksResult, runningAssignment, settled, threadKey, waitsForPerson } from './model.ts'
+import { canApproveClosedReport, canReviewReport, heldReport, latestAssignment, liveTicket, readUntil, reportableInputIds, reportFreshness,
+  reviewBlocksResult, runningAssignment, settled, threadKey, uncoveredInputs, waitsForPerson } from './model.ts'
 import type { Assignment, ChannelRef, Evaluation, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
   Trigger, TriggerDisposition } from './model.ts'
 import type { AssessmentOutcome } from './ports.ts'
@@ -50,6 +51,9 @@ export class Tickets extends EnginePart {
     }
     ticket = this.options.prepareTicket?.(ticket, outcome) ?? ticket
     const assignment = this.newAssignment(ticket)
+    // Seed only newly accepted criteria. Historical tickets may still have a running worker with the old tool schema.
+    if (ticket.acceptanceCriteria?.length) ticket.coverage = { assignmentId: assignment.id, updatedAt: at, revision: 1,
+      items: ticket.acceptanceCriteria.map((requirement, index) => ({ key: `criterion-${index + 1}`, requirement, criterion: index + 1, status: 'pending' })) }
     this.repo.tickets.save(ticket)
     for (const triggerId of triggerIds) for (const ref of this.repo.triggers.get(triggerId)?.threads ?? []) this.subscribe(id, ref)
     if (outcome.acknowledgement && primary) this.replies.acknowledgeAccepted(id, primary, outcome.acknowledgement)
@@ -84,9 +88,26 @@ export class Tickets extends EnginePart {
       follow.closed = { at, outcome }
       this.repo.tickets.save(ticket)
       const done = this.followsDone(ticket)
-      if (!done || this.unfinished(ticket, at)) continue
+      if (!done) continue
+      // Preserve the old PR-close handoff only for messages the worker never read or accepted.
+      // Once a worker has read a request the disposition must be explicit, even after an idle turn.
+      const assignment = latestAssignment(ticket)
+      const resumed = Date.parse(assignment?.createdAt ?? '') > Date.parse(at)
+      const held = heldReport(assignment)
+      const closable = assignment?.report?.state === 'ready' || (held && (!this.policy().reviewGate || ticket.review?.state === 'approved'))
+      if (!resumed && !reviewBlocksResult(ticket) && closable && reportFreshness(ticket) === 'pending') {
+        const inputs = uncoveredInputs(ticket)
+        const left = this.untaken(ticket, inputs.map(input => input.id))
+        if (inputs.every(input => !input.readAt && left.some(trigger => trigger.id === input.triggerId))) {
+          for (const input of inputs) { input.disposition = 'released'; input.dispositionAt = this.now() }
+          // Restore the exact reviewed version for PR closure. end() withholds it permanently once the inputs pass to Eval.
+          if (held && assignment) { assignment.report = held; delete assignment.heldReportVersion }
+          this.repo.tickets.save(ticket)
+          this.letGo(ticket.id, [], left)
+        }
+      }
+      if (this.unfinished(ticket, at)) continue
       // Work resumed after the close and finished ends now.
-      const resumed = Date.parse(latestAssignment(ticket)?.createdAt ?? '') > Date.parse(at)
       this.end(ticket.id, 'executor', done.outcome, resumed ? this.now() : done.at)
     }
   }
@@ -194,6 +215,7 @@ export class Tickets extends EnginePart {
     for (const trigger of this.triggersOf(ticket)) {
       if (trigger.threads.some(ref => threadKey(ref) === thread) && this.owners(trigger).includes(ticketId)) this.handBack(ticketId, trigger, reason)
     }
+    this.finishReady(ticketId)
   }
   /**
    * Tell each open ticket a Policy change bears on how it does, oldest first, so their deliveries queue in the order they
@@ -235,6 +257,9 @@ export class Tickets extends EnginePart {
    */
   addInput(ticket: Ticket, input: TicketInput): void {
     if (ticket.inputs.some(existing => existing.id === input.id)) return
+    if (input.kind === 'trigger' && input.human && !input.context) input.disposition ??= 'pending'
+    const assignment = runningAssignment(ticket)
+    if (assignment) delete assignment.followupsResolved
     ticket.inputs.push(input); ticket.updatedAt = this.now()
     // Hold back automated inputs while the worker is waiting on a person.
     const held = liveTicket(ticket) && automatic(input) && waitsForPerson(ticket)
@@ -312,6 +337,9 @@ export class Tickets extends EnginePart {
   /** An ended ticket that cannot resume takes none of the messages that waited for it (see `letGo`). */
   private refuse(ticket: Ticket): void {
     const waiting = this.triggersOf(ticket, ticket.undelivered), left = this.untaken(ticket, ticket.undelivered)
+    for (const input of uncoveredInputs(ticket)) if (ticket.undelivered.includes(input.id)) {
+      input.disposition = 'released'; input.resolvedAt = input.dispositionAt = this.now()
+    }
     ticket.undelivered = []
     this.repo.tickets.save(ticket)
     this.letGo(ticket.id, waiting, left)
@@ -333,8 +361,11 @@ export class Tickets extends EnginePart {
    * in the Session out, so its delivery is the only one. An earlier end let go of what earlier Assignments left.
    */
   private requeueUntaken(ticket: Ticket, replaced: Assignment): void {
-    const untaken = ticket.inputs.filter(input => input.kind === 'trigger' && input.readAt === null && input.deliveredTo === replaced.id
+    const unresolved = new Set(uncoveredInputs(ticket).map(input => input.id))
+    const untaken = ticket.inputs.filter(input => input.kind === 'trigger' && !input.resolvedAt
+      && ((!input.disposition && input.readAt === null) || unresolved.has(input.id)) && input.deliveredTo === replaced.id
       && !ticket.undelivered.includes(input.id))
+    for (const input of untaken) if (input.kind === 'trigger') { input.readAt = null; delete input.readTurnId; delete input.deliveredTo }
     ticket.undelivered.unshift(...untaken.map(input => input.id))
   }
   /**
@@ -347,12 +378,19 @@ export class Tickets extends EnginePart {
   end(ticketId: string, by: TicketEndBy, outcome: TicketOutcome, at = this.now(), reason?: string): void {
     const ticket = this.require(ticketId)
     if (!liveTicket(ticket)) return
+    if (by === 'executor' && latestAssignment(ticket)?.report?.state !== 'dropped' && reportFreshness(ticket) !== 'current') return
     const stopping = ticket.assignments.filter(assignment => assignment.state !== 'ended')
     const why = reason && reason !== outcome ? { reason } : {}
     const until = readUntil(ticket)
     const waiting = this.triggersOf(ticket, ticket.undelivered)
-    const left = this.untaken(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger'
+    const left = this.untaken(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !input.resolvedAt && input.disposition !== 'accepted'
+      && input.disposition !== 'unaffected' && input.disposition !== 'handed-back' && input.disposition !== 'released'
       && (!readBefore(input, until) || ticket.undelivered.includes(input.id)) ? [input.id] : []))
+    const latest = latestAssignment(ticket)
+    for (const input of ticket.inputs) if (input.kind === 'trigger' && input.disposition && !input.resolvedAt) {
+      if (input.disposition === 'released' && latest) latest.withheldReportVersion = latest.report?.version ?? latest.heldReportVersion
+      input.resolvedAt = ticket.updatedAt > at ? ticket.updatedAt : at
+    }
     // An end dated earlier, such as a PR's merge, does not move the ticket's last change back.
     ticket.ended = { at, by, outcome, ...why }; ticket.undelivered = []; ticket.updatedAt = this.now()
     for (const attention of pendingAttentions(ticket)) this.replies.withdrawAttention(attention.id)
@@ -374,15 +412,46 @@ export class Tickets extends EnginePart {
   unfinished(ticket: Ticket, at: string): boolean {
     // A PR can merge before the worker reports, while review is pending, or during rework.
     // Preserve the close fact, but let the accepted report finish the ticket.
-    if (reviewBlocksResult(ticket) || (this.policy().reviewGate && latestAssignment(ticket)?.report?.state !== 'ready')) return true
+    if (reportFreshness(ticket) !== 'current' || reviewBlocksResult(ticket) || ((ticket.coverage || this.policy().reviewGate) && latestAssignment(ticket)?.report?.state !== 'ready')) return true
     const until = readUntil(ticket, false)
-    const taken = this.triggersOf(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !readBefore(input, until) ? [input.id] : []))
+    const taken = this.triggersOf(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !input.disposition && !readBefore(input, until) ? [input.id] : []))
       .some(trigger => this.owners(trigger).includes(ticket.id) && this.takenUp(ticket, trigger))
     const latest = latestAssignment(ticket)
     if (taken || !(Date.parse(latest?.createdAt ?? '') > Date.parse(at))) return taken
     const report = latest?.report
-    const later = ticket.inputs.some(input => input.kind !== 'policy-changed' && Date.parse(input.at) > Date.parse(report?.at ?? ''))
+    const later = ticket.inputs.some(input => input.kind !== 'policy-changed' && !(input.kind === 'trigger' && input.disposition)
+      && Date.parse(input.at) > Date.parse(report?.at ?? ''))
     return report?.state !== 'ready' || ticket.undelivered.length > 0 || later
+  }
+  /** A disposition can release a held report even after a PR closed or with the review gate off. */
+  finishReady(ticketId: string): void {
+    const ticket = this.require(ticketId)
+    const assignment = runningAssignment(ticket)
+    if (!liveTicket(ticket) || !assignment || reportFreshness(ticket) !== 'current') return
+    const held = heldReport(assignment)
+    if (held) { assignment.report = held; delete assignment.heldReportVersion }
+    if (assignment.report?.state !== 'ready') return
+    assignment.followupsResolved = true
+    this.repo.tickets.save(ticket)
+    if (reviewBlocksResult(ticket)) return
+    const outcome = !ticket.follows?.length ? 'completed' : this.followsDone(ticket)?.outcome
+    if (outcome) this.end(ticketId, 'executor', outcome)
+  }
+  /** No new scope, no external response and no re-evaluation. A previously accepted change cannot be dismissed this way. */
+  unaffected(ticketId: string, assignmentId: string, triggerId: string, reason: string): void {
+    const ticket = this.require(ticketId)
+    if (!liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId) throw new UserError('assignmentEnded')
+    const inputs = uncoveredInputs(ticket).filter(input => input.triggerId === triggerId)
+    const seen = new Set(reportableInputIds(ticket))
+    if (!inputs.length || !reason.trim() || inputs.some(input => input.disposition === 'accepted' || !seen.has(input.id))
+      || this.repo.triggers.disposition(triggerId)?.acked?.includes(ticketId)) throw new UserError('inputNotDecidable')
+    const at = this.now()
+    for (const input of inputs) {
+      input.disposition = 'unaffected'; input.dispositionAt = at; input.dispositionReason = reason.trim()
+    }
+    ticket.updatedAt = at
+    this.repo.tickets.save(ticket)
+    this.finishReady(ticketId)
   }
   /** Add a pending Assignment; a failed delivery to the one before it no longer concerns the ticket. */
   private newAssignment(ticket: Ticket): Assignment {
@@ -418,6 +487,7 @@ export class Tickets extends EnginePart {
     const report = latestAssignment(ticket)?.report
     if (report?.state !== 'ready') throw new UserError('notReadyForReview')
     if ((reportVersion !== undefined || report.artifactIds?.length) && reportVersion !== report.version) throw new UserError('reviewVersionStale')
+    if (reportFreshness(ticket) !== 'current') throw new UserError('reportInputsChanged')
     if (!canReviewReport(ticket)) throw new UserError('notReadyForReview')
     const at = this.now()
     const trimmed = note?.trim()

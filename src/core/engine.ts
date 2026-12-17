@@ -96,6 +96,9 @@ export class Engine {
 
   /** The candidate of the Eval that holds a Trigger, as its assessor sees it; undefined while no Eval holds it. */
   candidate(triggerId: string): Candidate | undefined { return this.evals.candidate(triggerId) }
+  prepareAcceptance(triggerId: string, outcome: Extract<Outcome, { kind: 'accept' }>) {
+    return this.evals.prepareAcceptance(triggerId, outcome)
+  }
   /**
    * Decide a Trigger: the Eval that holds it, or a direct Eval of it alone when none does, such as a person's explicit
    * request the main Session routes. A proactive candidate is accepted only in `auto` mode with enabled rules its assessment
@@ -194,8 +197,8 @@ export class Engine {
    * which its model reads them: a report or the end of a turn after that counts them as read at the ticket's end.
    * @throws UserError when the ticket is unknown.
    */
-  inputsRead(ticketId: string, inputIds: string[], at?: string): void {
-    this.repo.atomic(() => { this.assignments.read(ticketId, inputIds, at) })
+  inputsRead(ticketId: string, inputIds: string[], at?: string, turn?: { assignmentId: string; turnId: string }): void {
+    this.repo.atomic(() => { this.assignments.read(ticketId, inputIds, at, turn) })
   }
   /** The Executor's fact that a turn of the worker of the Assignment that runs the ticket ended, after a report too. */
   turnEnded(ticketId: string, assignmentId: string): void {
@@ -244,7 +247,15 @@ export class Engine {
    * @throws UserError when the ticket or trigger is unknown, the trigger did not reach the ticket, or the ticket already handed it back.
    */
   handback(ticketId: string, triggerId: string, reason: string): boolean {
-    return this.repo.atomic(() => this.evals.handback(ticketId, triggerId, reason))
+    return this.repo.atomic(() => {
+      const queued = this.evals.handback(ticketId, triggerId, reason)
+      this.tickets.finishReady(ticketId)
+      return queued
+    })
+  }
+  /** Resolve an already read, unrelated follow-up without asking Eval to start new work. */
+  unaffected(ticketId: string, assignmentId: string, triggerId: string, reason: string): void {
+    this.repo.atomic(() => { this.tickets.unaffected(ticketId, assignmentId, triggerId, reason) })
   }
   /**
    * Record a report on an open ticket's current Assignment. Its question for a person (`attention`) is asked, kept, or
@@ -279,7 +290,7 @@ export class Engine {
 /** What Sources ask and tell the Engine. */
 export type EngineForSources = Pick<Engine, 'receive' | 'bindThread' | 'threadClosed' | 'answerAttention'>
 /** What the main Session asks of the Engine. */
-export type EngineForMainSession = Pick<Engine, 'candidate' | 'candidateDelivered' | 'decide' | 'attach' | 'reply' | 'requestStatus'
+export type EngineForMainSession = Pick<Engine, 'candidate' | 'candidateDelivered' | 'prepareAcceptance' | 'decide' | 'attach' | 'reply' | 'requestStatus'
   | 'note' | 'reviewTicket'>
 /** What people ask of the Engine, through the panel or the main Session. */
 export type EngineForPeople = Pick<Engine, 'stopTicket' | 'retryTicket' | 'reevaluate' | 'unsubscribe' | 'dismiss'>
@@ -287,4 +298,4 @@ export type EngineForPeople = Pick<Engine, 'stopTicket' | 'retryTicket' | 'reeva
 export type EngineForSettings = Pick<Engine, 'policyChanged'>
 /** What the Executor tells the Engine, and what its workers ask of it. */
 export type EngineForExecutor = Pick<Engine, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed'
-  | 'assignmentInterrupted' | 'report' | 'markUnrelated' | 'handback' | 'followForContext' | 'reply'>
+  | 'assignmentInterrupted' | 'report' | 'markUnrelated' | 'handback' | 'unaffected' | 'followForContext' | 'reply'>

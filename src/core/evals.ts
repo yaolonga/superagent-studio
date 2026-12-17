@@ -9,7 +9,8 @@ import { EnginePart, type EngineOptions } from './part.ts'
 import type { Tickets } from './tickets.ts'
 
 /** An outcome for the Eval that holds a Trigger; `evalId` names the Eval it was judged for, so a later Eval refuses it. */
-export type Outcome = AssessmentOutcome & { evalId?: string }
+export type Outcome = AssessmentOutcome & { evalId?: string; acceptanceKey?: string }
+type Accept = Extract<Outcome, { kind: 'accept' }>
 /** What an Eval ends with, as its Decision records it. */
 interface Finished { kind: DecisionKind; reason: Reason[]; audit?: Record<string, unknown>; ticketId?: string; mandate?: Mandate }
 /** An outcome's reason: a code it carries, else the words its assessor or person wrote. */
@@ -122,6 +123,14 @@ export class Evals extends EnginePart {
     const thread = this.holding(triggerId)
     return thread && this.candidateOf(thread)
   }
+  /** Read-only. Pin the exact batch (including the absence of a queued Eval) before asynchronous dispatch. */
+  prepareAcceptance(triggerId: string, outcome: Accept) {
+    const state = this.resolve(triggerId, outcome)
+    if (state.earlier) return { earlier: state.earlier }
+    const { evaluation, acceptanceKey } = state
+    const triggers = evaluation.triggerIds.flatMap(id => this.repo.triggers.get(id) ?? [])
+    return { acceptanceKey, evalId: state.held?.evaluating?.id, strength: evaluation.strength, triggers }
+  }
   /**
    * Decide a Trigger: the Eval that holds it, or a direct Eval of it alone when none does.
    * @throws UserError when the Trigger is unknown or not admissible, `outcome.evalId` names an Eval that has finished, a
@@ -129,12 +138,7 @@ export class Evals extends EnginePart {
    * mode or without enabled matching rules.
    */
   decide(triggerId: string, outcome: Outcome): Decision {
-    const trigger = this.repo.triggers.get(triggerId)
-    if (!trigger) throw new UserError('unknownTrigger')
-    const held = this.holding(triggerId)
-    if (outcome.evalId && held?.evaluating?.id !== outcome.evalId) throw new UserError('evalFinished', { eval: outcome.evalId })
-    // Prevent a replayed trigger that already created a ticket from spawning a second one.
-    const earlier = outcome.kind === 'accept' ? this.accepted(threadKey(trigger.threads[0]!)).get(triggerId) : undefined
+    const { earlier, held, thread, evaluation, trigger } = this.resolve(triggerId, outcome)
     if (earlier) {
       // Only an Eval started by an earlier version can still hold it; reassess the remaining triggers without it, or ignore it if alone.
       const others = held?.evaluating?.triggerIds.filter(id => id !== triggerId) ?? []
@@ -144,15 +148,37 @@ export class Evals extends EnginePart {
       }
       return earlier
     }
+    if (!held && thread.pending.includes(trigger.id)) {
+      thread.pending = thread.pending.filter(id => id !== trigger.id)
+      this.repo.threads.save(thread)
+    }
+    return this.decideEval(thread, evaluation, outcome)
+  }
+  private resolve(triggerId: string, outcome: Outcome) {
+    const trigger = this.repo.triggers.get(triggerId)
+    if (!trigger) throw new UserError('unknownTrigger')
+    const held = this.holding(triggerId)
+    if (outcome.evalId && held?.evaluating?.id !== outcome.evalId) throw new UserError('evalFinished', { eval: outcome.evalId })
+    // Prevent a replayed trigger that already created a ticket from spawning a second one.
+    const earlier = outcome.kind === 'accept' ? this.accepted(threadKey(trigger.threads[0]!)).get(triggerId) : undefined
+    if (earlier) return { earlier, held }
     // A follow-up that reached a ticket is its worker's to judge: the main Session may only stop the work on it.
     if (outcome.kind !== 'stop') this.leftToWorkers(trigger)
     const thread = held ?? this.thread(trigger.threads[0]!)
     const evaluation = held?.evaluating ?? this.directEval(thread, trigger, outcome.kind, outcome.kind === 'stop' ? outcome.ticketId : undefined)
-    // An inferred candidate is accepted only on enabled rules its assessment matched, while assessments may accept.
-    if (outcome.kind === 'accept' && evaluation.strength !== 'explicit' && !this.policy().admitsInferred(outcome.rules ?? [])) {
-      throw new UserError('notExplicit')
+    let acceptanceKey: string | undefined
+    if (outcome.kind === 'accept') {
+      const policy = this.policy()
+      const prior = held ? undefined : this.repo.triggers.disposition(triggerId)
+      acceptanceKey = key('accept', held?.evaluating?.id ?? 'direct', policy.version, evaluation.strength,
+        prior?.evalId ?? '', prior?.decisionId ?? '', ...evaluation.triggerIds)
+      if ((outcome.acceptanceKey && acceptanceKey !== outcome.acceptanceKey) ||
+        (held && evaluation.delivered && !policy.paused && !evaluation.pausedAt && evaluation.deadline <= this.now())) {
+        throw new UserError('evalFinished', { eval: outcome.evalId ?? evaluation.id })
+      }
+      if (evaluation.strength !== 'explicit' && !policy.admitsInferred(outcome.rules ?? [])) throw new UserError('notExplicit')
     }
-    return this.decideEval(thread, evaluation, outcome)
+    return { thread, held, evaluation, trigger, acceptanceKey }
   }
   /**
    * Queue a stored Trigger for a fresh Eval on its primary Thread and emit `trigger.requeued`; returns false while an Eval holds it.
@@ -265,7 +291,7 @@ export class Evals extends EnginePart {
   }
   /**
    * A gate-only Eval of one Trigger, for an outcome decided without a queued Eval, such as on a follow-up that reached a
-   * ticket. It is decided at once, beside an Eval its Thread may have in progress, and takes the Trigger out of the queue.
+   * ticket. Only decide removes it from the queue; preflight must leave the stored Thread untouched.
    * Its id names the outcome's kind, so a stop and an accept of one message at the same moment are two Decisions.
    */
   private directEval(thread: Thread, trigger: Trigger, kind: AssessmentOutcome['kind'], ticketId?: string): Evaluation {
@@ -273,7 +299,6 @@ export class Evals extends EnginePart {
     const gate = policy.gate(trigger, thread, this.ticketsOnThread(thread))
     if (!gate.admissible) throw new UserError('notAdmissible', { reason: gate.reason })
     const at = this.now()
-    if (thread.pending.includes(trigger.id)) { thread.pending = thread.pending.filter(id => id !== trigger.id); this.repo.threads.save(thread) }
     const id = key('eval', thread.key, 'direct', trigger.id, kind, ...ticketId ? [ticketId] : [], at)
     return { id, threadKey: thread.key, triggerIds: [trigger.id], primary: trigger.id,
       strength: gate.strength, actor: trigger.actor, basis: gate.basis, policyVersion: policy.version, startedAt: at, deadline: at }

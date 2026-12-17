@@ -1,7 +1,8 @@
 /** Outbox delivery when processing is paused or a Source kind registers late. */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
-import type { OutboundMessage } from '../src/core/index.ts'
+import { ticketCard } from '../src/app/cards.ts'
+import { key, type OutboundMessage } from '../src/core/index.ts'
 import { Commands } from '../src/infra/commands.ts'
 import type { SourceKind } from '../src/sources/kind.ts'
 import { feishu, startRuntime, type Host } from './fixtures/host.ts'
@@ -59,6 +60,108 @@ it('drops a queued text reply if a newer report overtakes it before delivery', a
   expect(h.runtime.store.receipts.get(old.id)).toMatchObject({ status: 'dropped', dropped: { reason: 'reportSuperseded' } })
   expect(h.runtime.store.receipts.get(current.id)).toMatchObject({ status: 'sent', localMarkdown: true })
   expect(send.mock.calls.filter(([args]) => args.includes('Fixed.'))).toHaveLength(1)
+})
+
+async function queuedResult() {
+  const { ticket } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
+  const { engine, store } = h.runtime
+  const pr = { source: 'github', id: '42' }
+  engine.bindThread(ticket.id, pr, true)
+  await h.runtime.settings.pause(true, 'panel')
+  const ready = engine.report(ticket.id, { state: 'ready', summary: '旧版本', artifactIds: ['screen'] })
+  const reportVersion = ready.assignments.at(-1)!.report!.version!
+  engine.reviewTicket(ticket.id, 'approve', undefined, reportVersion)
+  const body = engine.reply({ purpose: 'result', ticketId: ticket.id, text: '旧版本', reportVersion }).id
+  const attachment = key('artifact-reply', body, 'screen')
+  const message = feishu('2', '需要追加一点内容', { mentions: [], root_id: 'om_1' })
+  const add = (read = true) => {
+    engine.receive(message)
+    const assignmentId = ticket.assignments.at(-1)!.id
+    const inputId = store.tickets.get(ticket.id)!.inputs.at(-1)!.id
+    engine.inputsDelivered(ticket.id, assignmentId, [inputId])
+    if (read) engine.inputsRead(ticket.id, [inputId])
+    return assignmentId
+  }
+  const resume = async () => { await h.runtime.settings.pause(false, 'panel'); await h.runtime.pump(); await h.runtime.sendReplies() }
+  const receipts = () => [body, attachment].map(id => store.receipts.get(id))
+  const idle = () => engine.report(ticket.id, { state: 'waiting', idle: true, summary: '等待下一轮' })
+  return { ticket, body, attachment, reportVersion, pr, message, add, idle, resume, receipts }
+}
+
+it.each(['ready', 'waiting'])('holds the approved result without blocking a new acknowledgement while %s', async state => {
+  const { ticket, message, add, idle, resume, receipts } = await queuedResult()
+  add()
+  if (state === 'waiting') idle()
+  await resume()
+  expect(receipts().map(item => item?.status)).toEqual(['pending', 'pending'])
+  const ack = h.runtime.engine.reply({ purpose: 'acknowledgement', ticketId: ticket.id, triggerId: message.id, text: '正在处理补充要求' })
+  await h.runtime.sendReplies()
+  expect(h.runtime.outbox.status(ack.id)).toBe('sent')
+  expect(ticketCard(h.runtime.store.tickets.get(ticket.id)!)).toMatchObject({ report_needs_update: 'superseded' })
+  expect(await h.api('GET', `tickets/${ticket.id}`)).toMatchObject({ status: 200, body: { reportNeedsUpdate: 'superseded' } })
+  await at(6000)
+  for (const item of receipts()) expect(item).toMatchObject({ status: 'dropped', dropped: { reason: 'reportSuperseded' } })
+})
+
+it('keeps an already sent body and drops only the pending attachment after the worker submits a replacement', async () => {
+  const { ticket, message, body, attachment, add, resume } = await queuedResult()
+  const { engine, store } = h.runtime
+  store.receipts.settle(store.receipts.get(body)!, 'sent')
+  add()
+  await resume()
+  expect(h.runtime.outbox.status(attachment)).toBe('pending')
+  engine.report(ticket.id, { state: 'ready', summary: '新版本', processedTriggerIds: [message.id] })
+  await at(6000)
+  expect(h.runtime.outbox.status(body)).toBe('sent')
+  expect(store.receipts.get(attachment)).toMatchObject({ status: 'dropped', dropped: { reason: 'reportSuperseded' } })
+})
+
+it.each(['stop', 'merge', 'merge-while-idle', 'resume'] as const)('does not deliver obsolete queued receipts on %s', async action => {
+  const { ticket, pr, add, idle, resume, receipts } = await queuedResult()
+  const { engine, store } = h.runtime
+  if (action !== 'resume') add(action === 'stop')
+  if (action === 'merge-while-idle') idle()
+  if (action === 'stop') engine.stopTicket(ticket.id)
+  else engine.threadClosed(pr, 'merged', new Date(Date.now() + 1000).toISOString())
+  if (action === 'resume') engine.receive(feishu('3', '重新处理', { mentions: [], root_id: 'om_1' }))
+  await resume()
+  if (action === 'resume') {
+    expect(store.tickets.get(ticket.id)?.assignments).toHaveLength(2)
+    // The first delivery attempt can see the paused ticket before the resumed assignment is started.
+    await at(6000)
+  }
+  if (action === 'merge' || action === 'merge-while-idle') {
+    expect(store.tickets.get(ticket.id)).toMatchObject({ ended: { outcome: 'merged' }, inputs: [{ disposition: 'released' }] })
+    expect(ticketCard(store.tickets.get(ticket.id)!)).toMatchObject({ state: 'merged', report_needs_update: 'superseded' })
+    expect(await h.api('GET', `tickets/${ticket.id}`)).toMatchObject({ status: 200, body: { reportNeedsUpdate: 'superseded' } })
+  }
+  for (const item of receipts()) expect(item).toMatchObject({ status: 'dropped', dropped: { reason: 'reportSuperseded' } })
+})
+
+it.each(['ready', 'waiting'])('resumes an approved result after an explicit unrelated decision while %s', async state => {
+  const { ticket, message, add, idle, resume, receipts, reportVersion } = await queuedResult()
+  const assignment = add()
+  vi.spyOn(h.runtime.artifacts, 'published').mockImplementation(id => ({
+    artifactId: id, key: id, fileName: 'screen.png', sha256: '', size: 1, path: '/fake',
+    ref: { runId: 'r', attemptId: 'a', fence: 1, attemptNumber: 1, scope: { profileId: 'test', ticketId: ticket.id, assignmentId: assignment } },
+  }))
+  const media = vi.spyOn(h.runtime.sources, 'sendArtifact').mockResolvedValue({ state: 'sent', externalId: 'screen-1' })
+  if (state === 'waiting') idle()
+  await resume()
+  expect(receipts().map(r => r?.status)).toEqual(['pending', 'pending'])
+  const latest = () => h.runtime.store.tickets.get(ticket.id)!
+  const page = () => h.api('GET', `tickets/${ticket.id}`)
+  expect(ticketCard(latest())).toMatchObject({ report_needs_update: 'pending' })
+  expect(await page()).toMatchObject({ status: 200, body: { reportNeedsUpdate: 'pending',
+    assignments: [{ report: { state } }], artifactDeliveries: [{ retryable: false }] } })
+  h.runtime.engine.unaffected(ticket.id, assignment, message.id, '仅是致谢')
+  expect(ticketCard(latest())).not.toHaveProperty('report_needs_update')
+  const released = await page()
+  expect(released).toMatchObject({ status: 200, body: { reportVersion, review: { state: 'approved', reportVersion } } })
+  expect(released.body).not.toHaveProperty('reportNeedsUpdate')
+  await at(6000)
+  expect(receipts().map(item => item?.status)).toEqual(['sent', 'sent'])
+  expect(media).toHaveBeenCalledTimes(1)
 })
 
 it('retries only the failed report attachment after the body and another attachment went out', async () => {

@@ -9,6 +9,9 @@ import { key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffe
   type Trigger, type ActorRef, type GateResult } from './core/index.ts'
 import { sameName } from './infra/text.ts'
 import { WORKER_COMMANDS } from './infra/environment.ts'
+import { remoteClientUrlKey } from './execution/remote/connection-config.ts'
+import { CiTrialPolicySchema } from './app/ci-trial/policy.ts'
+import { agentConfigurations } from './execution/providers/configurations.ts'
 
 export const RuleIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
 export const RuleMatchSchema = z.object({ rule_id: RuleIdSchema, reason: z.string().trim().min(1).max(500) }).strict()
@@ -87,18 +90,6 @@ export const EvalConfigSchema = z.object({
 }).strict()
 const CommandNameSchema = z.string().regex(/^[A-Za-z0-9._-]+$/).refine(name => name !== '.' && name !== '..', 'Not a command name')
   .refine(name => !WORKER_COMMANDS.includes(name), `${WORKER_COMMANDS.join(', ')} cannot be blocked`)
-export const CodexOptionsSchema = z.object({
-  model: z.string().trim().default(''),
-  reasoningEffort: z.string().trim().default(''),
-  sandbox: z.enum(['workspace-write', 'read-only', 'danger-full-access']).default('workspace-write'),
-}).strict()
-
-export const ClaudeOptionsSchema = z.object({
-  model: z.string().trim().default(''),
-  effort: z.string().trim().default(''),
-  permissionMode: z.enum(['bypassPermissions', 'acceptEdits', 'dontAsk']).default('bypassPermissions'),
-}).strict()
-
 export const RemoteServerSchema = z.object({
   /** Legacy aggregate switch. New configurations use the per-transport switches below. */
   enabled: z.boolean().default(false),
@@ -112,6 +103,20 @@ export const RemoteServerSchema = z.object({
   nodeCredentials: z.array(z.object({ nodeId: z.string().trim().min(1), token: z.string().trim().min(1) }).strict())
     .refine(entries => new Set(entries.map(entry => entry.token)).size === entries.length, 'Each node credential token must be unique')
     .optional(),
+  clients: z.array(z.object({
+    url: z.string().trim(),
+    token: z.string().trim().optional(),
+    enabled: z.boolean().optional(),
+  }).strict()).superRefine((clients, ctx) => {
+    const seen = new Set<string>()
+    for (const [index, client] of clients.entries()) {
+      const key = remoteClientUrlKey(client.url)
+      if (!key || seen.has(key)) ctx.addIssue({ code: 'custom', path: [index, 'url'],
+        message: key ? 'Duplicate AgentHost address' : 'Enter a ws:// or wss:// URL without credentials or fragment' })
+      if (key) seen.add(key)
+    }
+  }).optional(),
+  /** Legacy single outbound connection. Read only when clients is absent. */
   endpointUrl: z.string().trim().default(''),
   clientToken: z.string().trim().default(''),
   hub: z.object({
@@ -146,7 +151,7 @@ const ExecutorRouteRuleSchema = z.object({
   targetId: z.string().trim().min(1).max(100),
 }).strict()
 
-/** Optional per-Profile routing table. Absence preserves the legacy single-driver setting. */
+/** Every Profile has a routing table, including Profiles with just one agent. */
 export const ExecutorRoutingSchema = z.object({
   schemaVersion: z.literal(1).default(1),
   targets: z.array(ExecutorRouteTargetSchema).min(1),
@@ -187,12 +192,18 @@ export const ExecutorConfigSchema = z.object({
   allowInternalSubagents: z.boolean().optional(),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
+  semanticWatchdog: z.object({
+    enabled: z.boolean().default(false),
+    model: RoleModelSchema.nullable().default(null),
+    dailyLimit: z.number().int().min(1).max(96).default(12),
+  }).strict().refine(value => !value.enabled || !!value.model, 'Select a dedicated Watchdog model before enabling').optional(),
+  ciTrial: CiTrialPolicySchema.optional(),
   turnTimeoutMinutes: z.number().int().min(0).max(1440).optional(),
-  driver: z.string().trim().min(1).optional(),
-  nodeId: z.string().trim().min(1).optional(),
-  routing: ExecutorRoutingSchema.optional(),
-  codex: CodexOptionsSchema.optional(),
-  claude: ClaudeOptionsSchema.optional(),
+  routing: ExecutorRoutingSchema.default(() => ExecutorRoutingSchema.parse({
+    defaultTargetId: 'builtin-dsh', targets: [{ id: 'builtin-dsh', kind: 'embedded-dsh' }],
+  })),
+  ...agentConfigurations.profileOptions,
+  managerAgentDefaults: agentConfigurations.snapshots.optional(),
   remoteServer: RemoteServerSchema.optional(),
 }).strict()
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()

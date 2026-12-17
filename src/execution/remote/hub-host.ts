@@ -1,13 +1,22 @@
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
+import { AGENT_MODEL_TEST_VERSION, agentModelTestInput, modelTestFailure, type AgentModelTestResult } from '../contracts/agent-model-test.ts'
 import type { ExecutionCommand, ExecutionGateway } from '../contracts/hosted.ts'
 import type { NodeLifecycleResult, RemoteTransport } from '../contracts/remote-protocol.ts'
 import { createEndpointGateway, type EndpointOwnership } from './endpoint-ownership.ts'
 import { RemoteHostBridge, type RemoteHostBridgeConfig } from './host-bridge.ts'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
 import { connectWebSocketTransport } from './ws-transport.ts'
+import { bindHubAgentConfig } from './management/agent-config-hub.ts'
+import type { AgentConfigAccess } from './management/agent-config-protocol.ts'
+import type { NodeAgentConfigService } from './management/agent-config.ts'
+import { modelTestProviders, runAgentModelTest } from './management/model-test.ts'
+import { AgentAuthTerminalManager } from './management/auth-terminal.ts'
+import { AGENT_AUTH_TERMINAL_VERSION, splitAgentAuthTerminalOutput, type AgentAuthTerminalEvent } from '../contracts/agent-auth-terminal.ts'
+import { defaultLocalProviderCatalog } from '../providers/registry.ts'
 
 interface RegistrationOptions {
-  hub: { endpointUrl: string; token: string }
+  hub: { endpointUrl: string; token: string; agentConfigAccess?: AgentConfigAccess; agentModelTestEnabled?: boolean }
+  nodeAgentConfig?: NodeAgentConfigService
   host: Omit<RemoteHostBridgeConfig, 'gateway' | 'lifecycle'>
   lifecycle: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>
   bridges: Map<string, RemoteHostBridge>
@@ -20,14 +29,17 @@ interface RegistrationOptions {
 
 interface Attachment { channelId: string; clientId: string }
 
-export function registerHubHost(options: RegistrationOptions): () => void {
+export function registerHubHost(options: RegistrationOptions): () => Promise<void> {
   const { host, hub, ownership, bridges, delays } = options
   const endpoint = new URL('/ws/execution-hub/node', hub.endpointUrl).toString()
+  const authTerminal = new AgentAuthTerminalManager(defaultLocalProviderCatalog)
   let stopped = false
   let registration: RemoteTransport | undefined
   let retry: ReturnType<typeof setTimeout> | undefined
   let heartbeat: ReturnType<typeof setInterval> | undefined
   let failures = 0
+  let activeModelTest: Promise<AgentModelTestResult> | undefined
+  let testConnection: AbortController | undefined
   const channels = new Set<RemoteTransport>()
 
   const disconnect = () => {
@@ -49,6 +61,89 @@ export function registerHubHost(options: RegistrationOptions): () => void {
       registration = transport
       transport.onClose(() => { if (registration === transport) disconnect() })
       const peer = new JsonRpcPeer(transport)
+      const configBinding = options.nodeAgentConfig && hub.agentConfigAccess
+        ? bindHubAgentConfig(peer, options.nodeAgentConfig, hub.agentConfigAccess, endpoint, hub.token, providers.map(item => item.providerId))
+        : undefined
+      if (configBinding) transport.onClose(() => configBinding.close())
+      const testController = new AbortController()
+      testConnection = testController
+      const modelTestReady = Promise.withResolvers<boolean>()
+      const authenticationReady = Promise.withResolvers<boolean>()
+      transport.onClose(() => {
+        testController.abort()
+        modelTestReady.resolve(false)
+        authenticationReady.resolve(false)
+        authTerminal.closeAll('AgentHost Hub connection closed')
+      })
+      const binaries = new Map(providers.map(({ providerId, binaryPath }) => [providerId, binaryPath]))
+      const nodeAgentConfig = options.nodeAgentConfig
+      const testProviders = hub.agentModelTestEnabled !== false && nodeAgentConfig
+        ? modelTestProviders().filter(provider => !!binaries.get(provider.providerId)) : []
+      if (nodeAgentConfig && testProviders.length > 0) peer.onRequest('node.agentModelTest.run', async (params, signal) => {
+        const request = agentModelTestInput.safeParse(params)
+        if (!request.success) return modelTestFailure('', 'invalidRequest')
+        const { providerId } = request.data
+        const negotiated = await modelTestReady.promise
+        if (stopped || transport !== registration || !negotiated) {
+          return modelTestFailure(providerId, 'forbidden')
+        }
+        if (signal.aborted || testController.signal.aborted) return modelTestFailure(providerId, 'cancelled')
+        const binary = binaries.get(providerId)
+        if (!binary || !testProviders.some(item => item.providerId === providerId)) return modelTestFailure(providerId, 'unsupportedProvider')
+        if (activeModelTest || authTerminal.activeCount > 0) return modelTestFailure(providerId, 'busy')
+        activeModelTest = runAgentModelTest(request.data, {
+          binary, nodeId: host.nodeId,
+          resolveNodeOptions: spec => nodeAgentConfig.resolve(spec)?.values,
+        }, AbortSignal.any([signal, testController.signal]))
+        try { return await activeModelTest }
+        finally { activeModelTest = undefined }
+      })
+      const authProviders = authTerminal.capability(providers, new URL(hub.endpointUrl).protocol === 'wss:')
+      if (authProviders) peer.onRequest<{ sessionId: string; providerId: string }, { sessionId: string; instructions: string }>(
+        'node.agentAuthTerminal.start', async ({ sessionId, providerId }, signal) => {
+          const negotiated = await authenticationReady.promise
+          if (stopped || transport !== registration || !negotiated || signal.aborted) throw new Error('Authentication terminal is unavailable')
+          if (activeModelTest) throw new Error('Agent is running a model test')
+          const binary = binaries.get(providerId)
+          if (!binary || !authProviders.providers.some(item => item.providerId === providerId)) {
+            throw new Error('Agent does not advertise Manager authentication')
+          }
+          const abort = () => authTerminal.close(sessionId, 'Authentication start cancelled')
+          signal.addEventListener('abort', abort, { once: true })
+          try {
+            const result = await authTerminal.start(sessionId, providerId, binary, event => {
+              if (transport !== registration) return authTerminal.close(sessionId, 'Hub connection changed')
+              try {
+                const events: AgentAuthTerminalEvent[] = event.type === 'output'
+                  ? splitAgentAuthTerminalOutput(event.data).map(data => ({ type: 'output', data }))
+                  : [event]
+                for (const item of events) {
+                  peer.notify('node.agentAuthTerminal.event', { sessionId, ...item } satisfies { sessionId: string } & AgentAuthTerminalEvent)
+                }
+              } catch {
+                authTerminal.close(sessionId, 'Authentication terminal transport failed')
+              }
+            })
+            signal.throwIfAborted()
+            return { sessionId, instructions: result.instructions }
+          } catch (error) {
+            authTerminal.close(sessionId, 'Authentication start cancelled')
+            throw error
+          } finally { signal.removeEventListener('abort', abort) }
+        })
+      peer.onNotification<{ sessionId: string; data: string }>('hub.agentAuthTerminal.input', message => {
+        if (typeof message?.sessionId === 'string' && typeof message.data === 'string' && message.data.length <= 8192) {
+          try { authTerminal.input(message.sessionId, message.data) } catch { /* stale or over-limit session */ }
+        }
+      })
+      peer.onNotification<{ sessionId: string; cols: number; rows: number }>('hub.agentAuthTerminal.resize', message => {
+        if (typeof message?.sessionId === 'string') {
+          try { authTerminal.resize(message.sessionId, message.cols, message.rows) } catch { /* stale or invalid session */ }
+        }
+      })
+      peer.onNotification<{ sessionId: string; reason?: string }>('hub.agentAuthTerminal.close', message => {
+        if (typeof message?.sessionId === 'string') authTerminal.close(message.sessionId, message.reason)
+      })
       peer.onRequest<{ action: 'start' | 'restart' | 'stop' }, NodeLifecycleResult>('node.lifecycle', ({ action }) => options.lifecycle(action))
       peer.onNotification<Attachment>('hub.attach', attachment => {
         if (attachment?.clientId && attachment.channelId && transport && transport === registration) {
@@ -56,11 +151,17 @@ export function registerHubHost(options: RegistrationOptions): () => void {
         }
       })
       const { nodeId, nodeIncarnation, hostname, platform, arch, agentHostVersion, stateDir } = host
-      const ack = await peer.request<unknown, { version: number }>('hub.register', {
+      const ack = await peer.request<unknown, { version: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
         version: 2, nodeId, nodeIncarnation, hostname, platform, arch, agentHostVersion, stateDir, providers,
+        ...(configBinding?.capability.providers.length ? { agentConfig: configBinding.capability } : {}),
+        ...(testProviders.length ? { agentModelTest: { version: AGENT_MODEL_TEST_VERSION, providers: testProviders } } : {}),
+        ...(authProviders ? { agentAuthTerminal: authProviders } : {}),
       }, 10_000)
       if (ack?.version !== 2) throw new Error('Unsupported Hub version')
       if (transport !== registration) return
+      configBinding?.start(ack.agentConfigVersion)
+      modelTestReady.resolve(ack.agentModelTestVersion === AGENT_MODEL_TEST_VERSION)
+      authenticationReady.resolve(ack.agentAuthTerminalVersion === AGENT_AUTH_TERMINAL_VERSION)
       failures = 0
       heartbeat = setInterval(() => {
         void peer.request('hub.ping', {}, 10_000).catch(() => {
@@ -112,10 +213,13 @@ export function registerHubHost(options: RegistrationOptions): () => void {
   }
 
   void connect()
-  return () => {
+  return async () => {
     stopped = true
     clearTimeout(retry)
+    testConnection?.abort()
+    authTerminal.closeAll('AgentHost stopped')
     registration?.close(1000, 'AgentHost stopped')
     disconnect()
+    await activeModelTest
   }
 }

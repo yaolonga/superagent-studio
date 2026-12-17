@@ -1,6 +1,6 @@
 /** Workspace and worker-session projections grouped by repository worktree and execution driver. */
 import { latestAssignment, liveTicket, ticketStage, type Ticket, type TicketStage } from '../../core/index.ts'
-import type { Placement } from '../../execution/contracts/hosted.ts'
+import type { ExecutionTarget, Placement } from '../../execution/contracts/hosted.ts'
 import type { Store } from '../store.ts'
 import { newestFirst } from './records.ts'
 
@@ -18,6 +18,9 @@ export interface WorkspaceSessionItem {
   state: string
   nativeThreadId: string
   createdAt: string
+  /** Location at the time of this attempt, independent of the ticket's latest route. */
+  location?: { executor: WorkspaceExecutorMeta; nodeId?: string; directory: string }
+  hostStop?: 'confirmed' | 'unconfirmed'
   exitReason?: string
 }
 
@@ -48,14 +51,12 @@ export interface WorkspacesView {
 }
 
 export function ticketExecutorMeta(store: Pick<Store, 'execution'>, ticketId: string): WorkspaceExecutorMeta {
-  const runs = store.execution.listRunsForTicket(ticketId)
-  const latestRun = runs.at(-1)
-  if (!latestRun) return { kind: 'embedded-dsh', providerId: 'dsh', placement: 'local' }
-  return {
-    kind: 'hosted-agent',
-    providerId: latestRun.target.providerId,
-    placement: latestRun.target.placement,
-  }
+  return executorMeta(store.execution.listRunsForTicket(ticketId).at(-1)?.target)
+}
+
+function executorMeta(target?: ExecutionTarget): WorkspaceExecutorMeta {
+  if (!target) return { kind: 'embedded-dsh', providerId: 'dsh', placement: 'local' }
+  return { kind: 'hosted-agent', providerId: target.providerId, placement: target.placement }
 }
 
 export function workspacesView(
@@ -71,15 +72,29 @@ export function workspacesView(
 
   for (const ticket of tickets) {
     const stage = ticketStage(ticket)
-    const executor = ticketExecutorMeta(store, ticket.id)
+    const runs = store.execution.listRunsForTicket(ticket.id)
+    const latestRun = runs.at(-1)
+    const executor = executorMeta(latestRun?.target)
     const sessions: WorkspaceSessionItem[] = []
 
     if (executor.kind === 'hosted-agent') {
       const attempts = store.execution.listAttemptsForTicket(ticket.id).slice().reverse()
       const newestAttemptId = attempts[0]?.attemptId
+      const targets = new Map(runs.map(run => [run.runId, run.target]))
       const assignmentsById = new Map(ticket.assignments.map(a => [a.id, a]))
       for (const attempt of attempts) {
-        const exitMessage = attempt.observation.exit?.error?.message
+        const { observation, startSpec } = attempt
+        const exitMessage = observation.exit?.error?.message
+        const hostStop = observation.exit?.kind === 'cancelled' &&
+          (exitMessage === 'Cancelled all active workers' || exitMessage === 'dsh-superagent stopped')
+        const target = startSpec?.target ?? targets.get(attempt.runId)
+        // The remote start spec on this side contains the controller's directory, never the node's.
+        const location = target && {
+          executor: executorMeta(target),
+          ...(target.placement === 'remote'
+            ? { nodeId: target.nodeId, directory: typeof observation.workspaceDirectory === 'string' ? observation.workspaceDirectory : '' }
+            : { directory: startSpec?.workspace?.directory ?? ticket.execution?.directory ?? '' }),
+        }
         const asg = assignmentsById.get(attempt.scope.assignmentId)
         const isCurrent = attempt.attemptId === newestAttemptId
         let state = attempt.observation.state
@@ -98,6 +113,9 @@ export function workspacesView(
           state,
           nativeThreadId: attempt.observation.conversation?.nativeThreadId ?? '',
           createdAt: attempt.createdAt,
+          ...(location ? { location } : {}),
+          ...(hostStop ? { hostStop: observation.ownedWork === 'confirmed-stopped' && observation.state === 'terminal'
+            ? 'confirmed' : 'unconfirmed' } : {}),
           ...(exitMessage ? { exitReason: exitMessage } : {}),
         })
       }
@@ -119,11 +137,10 @@ export function workspacesView(
       }
     }
 
-    const latestRun = store.execution.listRunsForTicket(ticket.id).at(-1)
     const nodeId = latestRun?.target.placement === 'remote' ? latestRun.target.nodeId : undefined
-    const latestAttempt = nodeId && latestRun?.currentAttemptId ? store.execution.getAttempt(latestRun.currentAttemptId) : undefined
+    const latestSession = sessions.find(session => session.id === latestRun?.currentAttemptId)
     const directory = executor.placement === 'remote'
-      ? latestAttempt?.observation.workspaceDirectory ?? ''
+      ? latestSession?.location?.directory ?? ''
       : ticket.execution?.directory ?? ''
 
     items.push({

@@ -8,6 +8,7 @@ import type { SourceHost } from '../sources/host.ts'
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { clearsSourceSecret, redactSourceConfig, resolveSecretEdits, sourceSecretStatus, sourceSecretsChanged } from '../sources/secrets.ts'
+import { modelExecutorSettings, resolveExecutorEdit } from './executor-settings.ts'
 import { resolveRoleModel } from './role-models.ts'
 import { changedPaths, settingsNotice } from './notices.ts'
 import type { Sessions } from './sessions.ts'
@@ -109,8 +110,7 @@ export class Settings {
   /** Returns the current validated settings from `Store`. */
   current(): SettingsValue { return this.host.store.settings() }
   /**
-   * Returns an overview of all settings blocks with their current block revisions: full values for `pause`, `eval`, and
-   * `executor`; rule summaries and allowed-sender counts for `policy`; and instance status switches for `sources` (with `read: 'settings/<block>'` paths for full block reads).
+   * Returns model-visible settings with their current revisions. Executor connection settings stay in the panel.
    */
   view() {
     const { store, sources } = this.host
@@ -119,7 +119,7 @@ export class Settings {
     return { revision: store.get(KV.settings.revision) ?? 0,
       pause: { revision: revision('pause'), value: { paused: settings.paused } },
       eval: { revision: revision('eval'), value: settings.eval },
-      executor: { revision: revision('executor'), value: settings.executor },
+      executor: { revision: revision('executor'), value: modelExecutorSettings(settings.executor) },
       policy: { revision: revision('policy'), rules: rules.map(rule => ({ id: rule.id, name: rule.name, enabled: rule.enabled })),
         allowed: Object.fromEntries(Object.entries(parts).map(([id, part]) => [id, part.allowed.length])), read: 'settings/policy' },
       sources: sources.instances(settings).map(({ id, kind, enabled, installed }) =>
@@ -134,7 +134,8 @@ export class Settings {
     const { store, sources } = this.host
     const settings = store.settings(), id = block.startsWith('source:') ? block.slice('source:'.length) : undefined
     const instance = id === undefined ? undefined : sources.instances(settings).find(item => item.id === id)
-    const value = block === 'pause' ? { paused: settings.paused } : block === 'policy' || block === 'eval' || block === 'executor' ? settings[block]
+    const value = block === 'pause' ? { paused: settings.paused } : block === 'executor' ? modelExecutorSettings(settings.executor)
+      : block === 'policy' || block === 'eval' ? settings[block]
       : instance ? { enabled: instance.enabled, config: redactSourceConfig(instance.config, sources.kind(instance.kind)?.fields) } : undefined
     if (value === undefined) throw new UserError('unknownBlock', { block })
     return { block, revision: store.blockRevision(block as SettingsSave), value,
@@ -162,13 +163,20 @@ export class Settings {
     const fields = kind === 'source' ? sources.kind(id)!.fields : []
     const incoming = kind === 'source' ? z.object({ enabled: z.boolean(), config: z.unknown() }).parse(value) : undefined
     const clear = clearsSourceSecret(incoming?.config, fields)
-    const input = incoming ? { ...incoming, config: resolveSecretEdits(incoming.config, current.sources[id]?.config ?? {}, fields) } : value
+    const input = incoming ? { ...incoming, config: resolveSecretEdits(incoming.config, current.sources[id]?.config ?? {}, fields) }
+      : kind === 'executor' ? resolveExecutorEdit(value, current.executor, origin) : value
     const parsed = rules.parse(input, sources, id)
     const candidate = rules.merge(current, parsed, id)
     if (kind === 'source' && origin !== 'panel' && sourceSecretsChanged(current.sources[id]?.config ?? {},
       candidate.sources[id]!.config, fields)) throw new UserError('panelOnlyAccounts')
     const model = block === 'eval' ? candidate.eval.model : block === 'executor' ? candidate.executor.model : null
     const previous = block === 'eval' ? current.eval.model : block === 'executor' ? current.executor.model : null
+    const diagnostic = candidate.executor.semanticWatchdog
+    if (block === 'executor' && diagnostic?.enabled && diagnostic.model
+      && JSON.stringify(diagnostic) !== JSON.stringify(current.executor.semanticWatchdog)) {
+      try { await resolveRoleModel(this.host.context, diagnostic.model) }
+      catch { throw new UserError('modelUnavailable', { block: 'Watchdog', error: 'Check the selected model and provider' }) }
+    }
     if (model && JSON.stringify(model) !== JSON.stringify(previous)) {
       try { await resolveRoleModel(this.host.context, model) }
       catch (error) { throw new UserError('modelUnavailable', { block, error: error instanceof Error ? error.message : String(error) }) }

@@ -8,44 +8,36 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
+import { z } from 'zod'
 import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
-import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
+import { startMcpBridge } from '../../agent-host/mcp-bridge.ts'
 import { execCliCommand, requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
+import { runtimeSchemaOf } from '../shared/agent-defaults.ts'
+import { CLAUDE_CAPABILITIES } from '../shared/cli-capabilities.ts'
 import { extractTurnImagePaths, formatCliExitFailure, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
 import type {
   AgentAdapter,
   AgentHostServices,
   AgentOpenSpec,
   AgentProvider,
+  JsonValue,
   AgentRuntime,
   AgentSession,
   AttemptObservation,
   ConversationRef,
-  ExecutionCapabilities,
   ExecutionTurn,
   InputReceipt,
   RecoveryObservation,
   RuntimeProbe,
 } from '../../contracts/hosted.ts'
+import { claudeConfiguration, type ClaudeExecutionOptions } from './configuration.ts'
 import { ClaudeStreamJsonDecoder } from './stream-json.ts'
 import { resolveClaudeHome } from './discovery.ts'
 
 const nowIso = (): string => new Date().toISOString()
 
-export const CLAUDE_CAPABILITIES: ExecutionCapabilities = {
-  inputModes: ['next-turn'],
-  inputEvidence: ['host-queued', 'process-started', 'turn-observed', 'consumed'],
-  resume: ['native-session', 'host-context'],
-  reattach: false,
-  cancellation: 'process-tree',
-  toolBridges: ['mcp'],
-  images: ['local-file'],
-  promptUpdate: 'next-turn',
-  background: 'none',
-  subagents: 'bounded',
-  usage: ['tokens'],
-}
+export { CLAUDE_CAPABILITIES }
 
 type ClaudeImageMediaType = 'image/png' | 'image/jpeg' | 'image/gif' | 'image/webp'
 
@@ -70,45 +62,42 @@ export interface ClaudeAdapterHost {
   environmentForTicket(ticketId: string): Record<string, string>
 }
 
-export type ClaudePermissionMode = 'bypassPermissions' | 'acceptEdits' | 'dontAsk'
+export type ClaudePermissionMode = ClaudeExecutionOptions['permissionMode']
 
-interface ClaudeRuntimeOptions {
-  binary?: string
-  model?: string
-  effort?: string
-  permissionMode?: ClaudePermissionMode
-}
+type ClaudeRuntimeOptions = Partial<ClaudeExecutionOptions> & { binary?: string }
 
 /** Strips trailing `/v1` from Anthropic-compatible base URLs so Claude Code CLI appends `/v1/messages` once. */
 export function normalizeAnthropicBaseUrl(url: string): string {
   return url.trim().replace(/\/v1\/?$/i, '')
 }
 
-function writeNormalizedSettingsOverride(claudeHome: string, tempDir: string): string | undefined {
-  const settingsFile = join(claudeHome, 'settings.json')
-  if (!existsSync(settingsFile)) return undefined
+function normalizedSettingsEnv(claudeHome: string): Record<string, unknown> | undefined {
   try {
-    const parsed = JSON.parse(readFileSync(settingsFile, 'utf8')) as Record<string, unknown>
+    const parsed = JSON.parse(readFileSync(join(claudeHome, 'settings.json'), 'utf8')) as Record<string, unknown>
     const rawEnv = parsed?.env
     if (!rawEnv || typeof rawEnv !== 'object' || Array.isArray(rawEnv)) return undefined
     const envRecord = rawEnv as Record<string, unknown>
     const rawBaseUrl = typeof envRecord.ANTHROPIC_BASE_URL === 'string' ? envRecord.ANTHROPIC_BASE_URL : ''
     if (!/\/v1\/?$/i.test(rawBaseUrl.trim())) return undefined
-    const overridePath = join(tempDir, 'settings.json')
-    writeFileSync(overridePath, JSON.stringify({
-      env: {
-        ...envRecord,
-        ANTHROPIC_BASE_URL: normalizeAnthropicBaseUrl(rawBaseUrl),
-      },
-    }), { mode: 0o600 })
-    return overridePath
+    return { ...envRecord, ANTHROPIC_BASE_URL: normalizeAnthropicBaseUrl(rawBaseUrl) }
   } catch {
     return undefined
   }
 }
 
+function writeSettingsOverride(claudeHome: string, tempDir: string, modelTest: boolean): string | undefined {
+  const env = normalizedSettingsEnv(claudeHome)
+  if (!env && !modelTest) return undefined
+  const path = join(tempDir, 'settings.json')
+  writeFileSync(path, JSON.stringify({
+    ...(env ? { env } : {}),
+    ...(modelTest ? { disableAllHooks: true, disableClaudeAiConnectors: true, disableSkillShellExecution: true } : {}),
+  }), { mode: 0o600 })
+  return path
+}
+
 export function buildClaudeExecArgs(options: {
-  permissionMode: ClaudePermissionMode
+  permissionMode: ClaudePermissionMode | 'default'
   model: string
   effort?: string
   inputFormat?: 'text' | 'stream-json'
@@ -116,8 +105,9 @@ export function buildClaudeExecArgs(options: {
   mcpConfigPath: string
   settingsPath?: string
   resumeSessionId?: string
+  modelTest?: boolean
 }): string[] {
-  const { permissionMode, model, effort, inputFormat, disallowedTools, mcpConfigPath, settingsPath, resumeSessionId } = options
+  const { permissionMode, model, effort, inputFormat, disallowedTools, mcpConfigPath, settingsPath, resumeSessionId, modelTest } = options
   const args = [
     '-p',
     '--verbose',
@@ -130,6 +120,7 @@ export function buildClaudeExecArgs(options: {
   ]
   if (inputFormat && inputFormat !== 'text') args.push('--input-format', inputFormat)
   if (disallowedTools?.length) args.push('--disallowedTools', disallowedTools.join(','))
+  if (modelTest) args.push('--strict-mcp-config', '--tools', '', '--no-session-persistence')
   if (settingsPath) args.push('--settings', settingsPath)
   if (model) args.push('--model', model)
   if (effort) args.push('--effort', effort)
@@ -143,18 +134,11 @@ export class ClaudeAdapter implements AgentAdapter {
 
   describe(): AgentProvider {
     return {
-      id: 'claude-code',
+      id: claudeConfiguration.providerId,
       title: 'Anthropic Claude Code CLI',
       adapterVersion: '1.0.0',
       configSchemaVersion: 1,
-      configSchema: {
-        type: 'object',
-        properties: {
-          model: { type: 'string' },
-          effort: { type: 'string' },
-          permissionMode: { type: 'string', enum: ['bypassPermissions', 'acceptEdits', 'dontAsk'] },
-        },
-      },
+      configSchema: z.toJSONSchema(runtimeSchemaOf(claudeConfiguration)) as JsonValue,
       connections: ['exec-jsonl'],
       capabilities: CLAUDE_CAPABILITIES,
     }
@@ -201,37 +185,50 @@ export class ClaudeAdapter implements AgentAdapter {
       ...(Object.fromEntries(Object.entries(specOpts).filter(([, v]) => v !== undefined && v !== '')) as Partial<ClaudeRuntimeOptions>),
     }
     const binary = opts.binary?.trim() || openSpec.runtime.installationRef || 'claude'
-    const permissionMode: ClaudePermissionMode = opts.permissionMode ?? 'bypassPermissions'
-    const model = opts.model?.trim() || ''
-    const effort = opts.effort?.trim() || ''
+    const { defaults } = claudeConfiguration
+    const modelTest = openSpec.purpose === 'model-test'
+    const permissionMode = modelTest ? 'default' : opts.permissionMode ?? defaults.permissionMode
+    const model = opts.model?.trim() || defaults.model
+    const effort = opts.effort?.trim() || defaults.effort
 
     const ticketId = openSpec.ref.scope.ticketId
-    const schemas = openSpec.spec.tools.toolSchemas?.map(schema => ({
-      ...schema, parameters: (schema.parameters ?? {}) as Record<string, unknown>,
-    })) ?? this.host.toolsForTicket(ticketId)
-    const bridge: McpBridgeHandle = await startMcpBridge(
+    const bridge = modelTest ? undefined : await startMcpBridge(
       openSpec.ref,
-      schemas,
+      openSpec.spec.tools.toolSchemas?.map(schema => ({
+        ...schema, parameters: (schema.parameters ?? {}) as Record<string, unknown>,
+      })) ?? this.host.toolsForTicket(ticketId),
       (request, callSignal) => services.controlCall(request, callSignal),
       openSpec.spec.budget.maxTurnMs > 0 ? openSpec.spec.budget.maxTurnMs : 600_000,
       signal,
     )
 
+    const defaultClaudeHome = this.host.claudeHome
+    const effectiveClaudeHome = openSpec.runtime.credentialRef || defaultClaudeHome || resolveClaudeHome()
     const mcpTempDir = mkdtempSync(join(tmpdir(), 'dsh-claude-mcp-'))
     const mcpConfigPath = join(mcpTempDir, 'mcp.json')
-    writeFileSync(mcpConfigPath, JSON.stringify({
-      mcpServers: {
+    const cleanupBridgeAndTemp = async () => {
+      try {
+        await bridge?.close()
+      } finally {
+        try { rmSync(mcpTempDir, { recursive: true, force: true }) } catch {}
+      }
+    }
+    let settingsOverridePath: string | undefined
+    try {
+      const mcpServers = bridge ? {
         dsh_worker: {
           command: bridge.command,
           args: bridge.args,
           env: bridge.env,
         },
-      },
-    }), { mode: 0o600 })
-
-    const cleanupBridgeAndTemp = async () => {
-      await bridge.close()
-      try { rmSync(mcpTempDir, { recursive: true, force: true }) } catch {}
+      } : {}
+      writeFileSync(mcpConfigPath, JSON.stringify({ mcpServers }), { mode: 0o600 })
+      try { settingsOverridePath = writeSettingsOverride(effectiveClaudeHome, mcpTempDir, modelTest) } catch (error) {
+        if (modelTest) throw error
+      }
+    } catch (error) {
+      await cleanupBridgeAndTemp().catch(() => {})
+      throw error
     }
 
     let conversation: ConversationRef | undefined = openSpec.spec.continuity.kind === 'resume'
@@ -256,9 +253,6 @@ export class ClaudeAdapter implements AgentAdapter {
     })
 
     const stateDir = this.host.stateDir
-    const defaultClaudeHome = this.host.claudeHome
-    const effectiveClaudeHome = openSpec.runtime.credentialRef || defaultClaudeHome || resolveClaudeHome()
-    const settingsOverridePath = writeNormalizedSettingsOverride(effectiveClaudeHome, mcpTempDir)
     const hostEnv = () => this.host.environmentForTicket(ticketId)
 
     return {
@@ -266,7 +260,7 @@ export class ClaudeAdapter implements AgentAdapter {
         if (closed || cancelling) throw new Error('Claude session is closed or cancelling')
         if (activeProcess?.isRunning()) throw new Error('Claude Code CLI turn already running')
 
-        const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn)
+        const promptText = formatExternalAgentTurnPrompt(openSpec.spec, turn, firstTurn, ticketId, openSpec.purpose)
         firstTurn = false
 
         const imagePaths = extractTurnImagePaths(turn.inputs)
@@ -305,7 +299,7 @@ export class ClaudeAdapter implements AgentAdapter {
             }) + '\n'
           : promptText
 
-        const disallowedTools = openSpec.spec.requirements.allowInternalSubagents ? undefined : ['Agent', 'Task']
+        const disallowedTools = modelTest ? ['mcp__*'] : openSpec.spec.requirements.allowInternalSubagents ? undefined : ['Agent', 'Task']
         const args = buildClaudeExecArgs({
           permissionMode,
           model,
@@ -315,6 +309,7 @@ export class ClaudeAdapter implements AgentAdapter {
           mcpConfigPath,
           ...(settingsOverridePath ? { settingsPath: settingsOverridePath } : {}),
           resumeSessionId: conversation?.nativeSessionId ?? conversation?.nativeThreadId,
+          modelTest,
         })
 
         const stateDirBin = workerBin(stateDir)
@@ -336,6 +331,7 @@ export class ClaudeAdapter implements AgentAdapter {
         ownedWork = 'active'
         const decoder = new ClaudeStreamJsonDecoder()
         let latestCandidateText = ''
+        let nativeTurnCompleted = false
         let turnFailedMessage: string | undefined
         let turnFailedCode: string | undefined
         let timedOut = false
@@ -429,6 +425,7 @@ export class ClaudeAdapter implements AgentAdapter {
               },
             })
           } else if (ev.kind === 'turn.completed') {
+            nativeTurnCompleted = true
             await emitTurnStarted()
             await emitConsumed()
             if (ev.usage !== undefined) {
@@ -477,16 +474,19 @@ export class ClaudeAdapter implements AgentAdapter {
           state = (cancelling || unconfirmedOwned) ? 'terminal' : 'idle'
           if (closed) return
 
-          if (latestCandidateText) {
+          if (latestCandidateText && (!modelTest || nativeTurnCompleted)) {
             await services.emit({
               localEventId: randomUUID(),
               payload: { kind: 'result.candidate', turnId: turn.id, content: [{ kind: 'text', text: latestCandidateText }] },
             })
           }
           if (closed) return
-          const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || (exitCode !== null && exitCode !== 0) || exitCode === null)
+          const missingCompletion = modelTest && !nativeTurnCompleted && exitCode === 0 && turnFailedMessage === undefined
+          const failed = !cancelling && (unconfirmedOwned || turnFailedMessage !== undefined || exitCode !== 0 || missingCompletion)
           const failureError = unconfirmedOwned
             ? { code: 'OWNED_WORK_UNKNOWN', message: 'Claude Code exited with unconfirmed child processes still active in workspace', phase: 'stop' as const, retryable: false }
+            : missingCompletion
+              ? { code: 'MODEL_TEST_INCOMPLETE', message: 'Claude Code exited before returning a result.', phase: 'observe' as const, retryable: false }
             : {
                 code: timedOut ? 'CLAUDE_TURN_TIMEOUT' : 'CLAUDE_TURN_FAILED',
                 message: formatCliExitFailure('claude', turnFailedMessage, stderrText, exitCode, [], spawnError),

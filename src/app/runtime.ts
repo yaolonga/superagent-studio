@@ -25,6 +25,8 @@ import { environmentOf, ticketEnvironment, type Variable } from './execution-env
 import type { SetupProblem } from '../setup.ts'
 import { WorktreeCleaner } from '../execution/application/cleanup.ts'
 import { ExecutionService } from '../execution/application/execution-service.ts'
+import { RouteInventory } from '../execution/application/route-inventory.ts'
+import { currentDshDefaultModel, ExecutionRouter } from '../execution/application/route-policy.ts'
 import { HostedAgentDriver } from '../execution/application/hosted-driver.ts'
 import { WorkerSlots } from '../execution/application/slots.ts'
 import { DefaultTargetResolver } from '../execution/application/target-resolver.ts'
@@ -33,13 +35,12 @@ import { createDshWorkerPolicy } from '../execution/builtin-dsh/worker-sessions.
 import { DefaultAgentRegistry } from '../execution/agent-host/agent-registry.ts'
 import { AgentHost, LocalExecutionGateway } from '../execution/agent-host/host.ts'
 import { ControlToolService } from '../execution/agent-host/tool-service.ts'
-import { discoverCodexRuntime, type CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
-import { RuntimeStatusCache } from '../execution/providers/shared/discovery.ts'
-import { discoverClaudeRuntime, type ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
 import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
+import { ProviderRuntimeInventory, type ProviderRuntimeFilter } from '../execution/providers/runtime-inventory.ts'
 import { RemoteNodeRegistry } from '../execution/remote/node-registry.ts'
+import { DirectClientPool } from '../execution/remote/direct/client-pool.ts'
 import { RoutedExecutionGateway } from '../execution/remote/routed-gateway.ts'
-import { connectWebSocketTransport, RemoteWsServer } from '../execution/remote/ws-transport.ts'
+import { RemoteWsServer } from '../execution/remote/ws-transport.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
@@ -62,6 +63,8 @@ import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
 import { Watchdog } from './watchdog.ts'
+import { SemanticWatchdog } from './watchdog/semantic.ts'
+import { CiTrials } from './ci-trial/index.ts'
 import { feishuSettings } from '../sources/feishu/index.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
@@ -105,6 +108,8 @@ export class Runtime extends Service implements SourceHost {
   readonly engine: Engine
   readonly passes: Passes
   readonly watchdog: Watchdog
+  readonly semanticWatchdog: SemanticWatchdog
+  readonly ciTrials: CiTrials
   readonly cleaner: WorktreeCleaner
   readonly ready: Promise<void>
   private readonly board = new HealthBoard()
@@ -117,18 +122,16 @@ export class Runtime extends Service implements SourceHost {
   private closingFlag = false
   private stopping?: Promise<void>
   private readonly sourceDeps: SourceContextDeps
+  private readonly router: ExecutionRouter
   private readonly toolHost: MainToolsHost & ExecutorToolsHost
   /** Non-zero while a main-Session tool is executing an Engine command, suppressing self-triggered domain event notices. */
   private quiet = 0
   private recovering?: Promise<void>
-  private readonly codexStatus = new RuntimeStatusCache<CodexRuntimeStatus>(() =>
-    discoverCodexRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
-  private readonly claudeStatus = new RuntimeStatusCache<ClaudeRuntimeStatus>(() =>
-    discoverClaudeRuntime({ stateDir: this.machine.stateDir, signal: this.lifetime }))
+  private readonly providerInventory: ProviderRuntimeInventory
   readonly remoteRegistry: RemoteNodeRegistry
   private remoteSync: Promise<void> = Promise.resolve()
   private remoteWsServer?: { server: RemoteWsServer; key: string }
-  private remoteWsClient?: { key: string; stop: () => void }
+  private readonly directClients: DirectClientPool
   private hubDiscovery?: HubDiscoveryClient
   private hubDiscoveryKey?: string
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
@@ -165,7 +168,12 @@ export class Runtime extends Service implements SourceHost {
       const links: LinkHost = { store, links: this.sourceLinks, commands, sources, lifetime: this.lifetime }
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
-      const resources: ResourceHost = { store, artifacts, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
+      const deploymentOf = () => (setup.configured() ? setup.deployment : undefined)
+      const ciTrials = this.ciTrials = new CiTrials({ store, deployment: deploymentOf, policy: () => {
+        const source = sources.instance('github')
+        return source?.enabled && source.config.observeCi === true ? store.settings().executor.ciTrial : undefined
+      }, paused: () => this.closing() || this.paused(), report })
+      const resources: ResourceHost = { store, artifacts, ciTrials, pages: new TextCache(4_000_000), prompts, commands, masterId, context: ctx,
         promptVersion: id => this.sessions.promptVersion(id), mayRead: (id, revision) => this.sessions.mayRead(id, revision),
         feishuPageSize: () => feishuSettings(sources).readPageSize,
         dingtalkPageSize: () => dingtalkSettings(sources).readPageSize, sourceLink: link,
@@ -191,7 +199,6 @@ export class Runtime extends Service implements SourceHost {
         () => [...dshDriver.runningTicketIds(), ...(hostedDriver?.runningTicketIds() ?? [])],
         () => store.settings().executor.maxWorkers,
       )
-      const deploymentOf = () => (setup.configured() ? setup.deployment : undefined)
       const resolveAttachments = async (_ticket: unknown, trigger: Parameters<typeof downloadTriggerAttachments>[0]['trigger'],
         text: string, workDir: string, signal?: AbortSignal) => downloadTriggerAttachments({
         trigger,
@@ -232,7 +239,15 @@ export class Runtime extends Service implements SourceHost {
       for (const provider of localProviders.list()) {
         agentRegistry.register(provider.createAdapter(adapterHost))
       }
-      const targetChecker = new DefaultTargetResolver({ registry: agentRegistry })
+      const providerRuntimes = this.providerInventory = new ProviderRuntimeInventory(localProviders, agentRegistry.list(), {
+        stateDir: machine.stateDir, signal: this.lifetime,
+      })
+      const targetResolver = new DefaultTargetResolver({
+        registry: agentRegistry,
+        supportsNodeOptionOverrides: id => this.remoteRegistry.getNode(id)?.nodeOptionOverridesVersion === 1,
+        resolveProviderOptions: (id, settings, placement) => localProviders.resolveOptions(id, settings.executor, placement),
+        resolveProviderOverrides: (id, settings) => localProviders.explicitOptions(id, settings.executor),
+      })
       const agentHost = new AgentHost({
         ledger: store.execution,
         registry: agentRegistry,
@@ -259,7 +274,7 @@ export class Runtime extends Service implements SourceHost {
             return { ok: false, code: 'MANDATE_INVALID', reason: 'Ticket mandate is no longer authorized by current Policy' }
           }
           if (cmd.kind === 'start') {
-            const planCheck = targetChecker.resolve({
+            const planCheck = targetResolver.resolve({
               settings: store.settings(),
               ticket,
               promptRevision: cmd.spec.brief.prompt.revision,
@@ -279,23 +294,20 @@ export class Runtime extends Service implements SourceHost {
           }
           return { ok: true }
         },
-        resolveRuntime: (runtimeId, spec) => localProviders.resolveRuntime(spec.target.providerId, runtimeId, store.settings(), {
-          stateDir: machine.stateDir,
-          cachedBinaryPath: providerId => {
-            if (providerId === 'codex') return runtime.codexStatus.cached?.state === 'available' ? runtime.codexStatus.cached.binaryPath : undefined
-            if (providerId === 'claude-code') return runtime.claudeStatus.cached?.state === 'available' ? runtime.claudeStatus.cached.binaryPath : undefined
-            return undefined
-          },
-          refreshRuntime: providerId => {
-            if (providerId === 'codex' && runtime.codexStatus.cached && runtime.codexStatus.cached.state !== 'available') void runtime.codexRuntime(true).catch(() => {})
-            if (providerId === 'claude-code' && runtime.claudeStatus.cached && runtime.claudeStatus.cached.state !== 'available') void runtime.claudeRuntime(true).catch(() => {})
-          },
-        }),
+        resolveRuntime: async (runtimeId, { target: { providerId } }) => {
+          // A ticket can arrive before the panel has probed this CLI.
+          const status = await providerRuntimes.refreshIfStale(providerId)
+          return localProviders.resolveRuntime(providerId, runtimeId, store.settings().executor, {
+            stateDir: machine.stateDir,
+            cachedBinaryPath: () => status?.state === 'available' ? status.binaryPath ?? null : null,
+          })
+        },
         resolveBinding: (_ref, bindingId) => hostedDriver.getBinding(bindingId.replace(/^bind-/, '')),
       })
       const localGateway = new LocalExecutionGateway(agentHost)
       this.remoteRegistry = new RemoteNodeRegistry({
         ...(machine.profileId ? { owner: { controllerId: this.masterId, profileId: machine.profileId } } : {}),
+        directBindings: { initial: store.get(KV.runtime.directClients) ?? [], save: entries => store.set(KV.runtime.directClients, entries) },
         onControlCall: async (nodeId, request, requestSignal) => {
           return withRuntimeRemoteAuthorization({
             controllerId: this.masterId,
@@ -383,6 +395,7 @@ export class Runtime extends Service implements SourceHost {
           }, decision => { throw new Error(`${decision.code}: ${decision.message}`) })
         },
       })
+      this.directClients = new DirectClientPool(this.remoteRegistry, this.lifetime)
       const routedGateway = new RoutedExecutionGateway(localGateway, this.remoteRegistry, store.execution)
       const gateway = authorizeRuntimeExecutionGateway({
         gateway: routedGateway,
@@ -391,6 +404,7 @@ export class Runtime extends Service implements SourceHost {
         profileId: machine.profileId,
       })
       hostedDriver = new HostedAgentDriver({
+        targetResolver,
         context: ctx,
         get engine() { return runtime.engine },
         store,
@@ -419,7 +433,20 @@ export class Runtime extends Service implements SourceHost {
         sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger),
       })
+      const routeInventory = new RouteInventory({
+        providers: agentRegistry.list(),
+        refreshLocal: async id => providerRuntimes.refreshIfStale(id),
+        local: id => providerRuntimes.status(id),
+        liveNode: id => this.remoteRegistry.liveNode(id),
+        runningNodes: () => [...dshDriver.runningTicketIds().map(() => 'self'), ...hostedDriver.runningTicketIds().flatMap(id => {
+          const node = store.tickets.get(id)?.executionRoute?.nodeId ?? store.execution.listRunsForTicket(id).at(-1)?.target.nodeId
+          return node ? [node] : []
+        })],
+        hasImages: trigger => [trigger, repliedTo({ store, sources }, trigger)].some(entry =>
+          entry && !!sources.threadContext(entry)?.images(entry.text).length),
+      })
       const executor = this.executor = new ExecutionService({
+        routeInventory,
         embedded: dshDriver,
         hosted: hostedDriver,
         settings: () => store.settings(),
@@ -428,7 +455,8 @@ export class Runtime extends Service implements SourceHost {
         onRecover: () => agentHost.recoverCommands().then(() => undefined),
         onShutdown: () => agentHost.shutdown(),
       })
-      this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, context: ctx, get deployment() { return setup.deployment }, effects,
+      const router = this.router = new ExecutionRouter(ctx, () => store.settings(), routeInventory, this.lifetime)
+      this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects, router,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, paused: () => this.paused() })
@@ -443,7 +471,7 @@ export class Runtime extends Service implements SourceHost {
           // and of one for an ended ticket once it resumes, unless it routed the message there itself.
           const followed = !this.quiet && (event.type === 'trigger.received' || event.type === 'ticket.resumed' || event.type === 'trigger.followup')
           const followup = followed ? followupNotice(store, sources, event.data.triggerId) : undefined
-          if (followup) sessions.relay(followup.id, followup.text)
+          if (followup) sessions.followup(followup)
           // Notify the ticket's conversations whenever it ends via a pull request.
           const ended = event.type === 'ticket.ended' ? store.tickets.get(event.data.ticketId) : undefined
           if (ended && setup.configured()) {
@@ -453,8 +481,14 @@ export class Runtime extends Service implements SourceHost {
         } })
       // Update the `evals` health entry on every pass if an evaluation failed as unavailable within the last hour.
       const evals = board.claim('evals', { state: 'ready', detail: 'No unavailable Eval in the last hour' })
-      const watchdog = this.watchdog = new Watchdog({
-        store,
+      this.semanticWatchdog = new SemanticWatchdog({
+        store, controllerId: masterId, profileId: machine.profileId, paused: () => this.closing() || this.paused(),
+        authorized: ticket => settingsPolicy(store.settings(), sources).revalidate(ticket.mandate),
+        stream: options => ctx.llm.stream(options), report: () => report('Read-only Watchdog evaluation unavailable'),
+      })
+      this.watchdog = new Watchdog({
+        onPatrol: (tickets, state) => { void this.semanticWatchdog.patrol(tickets, state) },
+        store, health: board.claim('watchdog'),
         paused: () => this.paused(),
         relay: (id, text) => sessions.relay(id, text),
         intervalMs: () => store.settings().executor.watchdogMinutes * 60_000,
@@ -464,8 +498,15 @@ export class Runtime extends Service implements SourceHost {
         stateDir: machine.stateDir,
         paused: () => this.paused(),
       })
-      const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); watchdog.tick(); void cleaner.tick() }
-      const passes = this.passes = new Passes({ engine: { receive: trigger => engine.receive(trigger), evaluateDue }, effects,
+      const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); void cleaner.tick() }
+      const receive = (trigger: Trigger) => {
+        const result = engine.receive(trigger)
+        if (result === 'stored') {
+          try { ciTrials.onTrigger(trigger) } catch (error) { report(error) }
+        }
+        return result
+      }
+      const passes = this.passes = new Passes({ engine: { receive, evaluateDue }, effects,
         health: this.runtimeHealth, lifetime: this.lifetime, configured: () => setup.configured(), closing: () => this.closing() })
       this.sourceDeps = { store, engine, outbox, commands, sources, get ready() { return runtime.ready },
         get deployment() { return setup.deployment }, configured: () => setup.configured(),
@@ -473,7 +514,7 @@ export class Runtime extends Service implements SourceHost {
         answerAttentionFromSource: (source, request) => answerFromSource({ configured: () => setup.configured(), closing: () => this.closing(),
           get deployment() { return setup.deployment }, settings: () => store.settings(), sources, tickets: store.tickets, triggers: store.triggers,
           engine, requestPass: () => { passes.request() } }, source, request) }
-      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources,
+      this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, router,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }
@@ -512,8 +553,9 @@ export class Runtime extends Service implements SourceHost {
   private closing(): boolean { return this.closingFlag }
   /** Hold evaluation, dispatch, and outbound delivery while paused or awaiting setup; sources still record incoming triggers. */
   private paused(): boolean { return !this.setup.configured() || this.store.settings().paused }
-  codexRuntime(refresh = false): Promise<CodexRuntimeStatus> { return this.codexStatus.get(refresh) }
-  claudeRuntime(refresh = false): Promise<ClaudeRuntimeStatus> { return this.claudeStatus.get(refresh) }
+  async providerRuntimes(refresh = false, filter?: ProviderRuntimeFilter) {
+    return { providers: await this.providerInventory.list(refresh, filter) }
+  }
   private syncRemoteWsServer(): Promise<void> {
     const operation = this.remoteSync.then(() => this.applyRemoteConnections())
     this.remoteSync = operation.catch(error => {
@@ -533,16 +575,12 @@ export class Runtime extends Service implements SourceHost {
     const rawTokens = cfg?.tokens ?? (process.env.REMOTE_WS_TOKENS ?? process.env.DSH_SUPERAGENT_REMOTE_TOKENS ?? '')
       .split(/[\s,]+/).map(token => token.trim()).filter(Boolean)
     const nodeCredentials = cfg?.nodeCredentials ?? []
-    const endpointUrl = cfg?.endpointUrl?.trim() ?? ''
-    const clientToken = cfg?.clientToken?.trim() ?? ''
     const hub = cfg?.hub
     const connectionFlags = remoteConnectionFlags({ ...cfg, enabled: legacyEnabled, mode })
     const listenEnabled = connectionFlags.server
-    const directEnabled = connectionFlags.client
     const hubEnabled = connectionFlags.hub
     const serverKey = listenEnabled && Number.isInteger(port) && port > 0
       ? JSON.stringify({ host, port, rawTokens, nodeCredentials }) : ''
-    const clientKey = directEnabled && endpointUrl ? JSON.stringify({ endpointUrl, clientToken }) : ''
     const hubKey = hubEnabled && hub?.endpointUrl && hub.token ? JSON.stringify({ endpointUrl: hub.endpointUrl, token: hub.token }) : ''
 
     if (this.closingFlag) return
@@ -562,47 +600,8 @@ export class Runtime extends Service implements SourceHost {
       }
     }
 
-    if (this.remoteWsClient?.key !== clientKey) {
-      this.remoteWsClient?.stop()
-      this.remoteWsClient = undefined
-      if (clientKey && !this.closingFlag) {
-        let stopped = false
-        let timer: ReturnType<typeof setTimeout> | undefined
-        let activeTransport: Awaited<ReturnType<typeof connectWebSocketTransport>> | undefined
-        const delays = [1000, 2000, 5000, 10_000, 30_000]
-        const schedule = (attempt: number) => {
-          const delay = delays[Math.min(attempt, delays.length - 1)]!
-          timer = setTimeout(() => connectLoop(attempt), delay)
-        }
-        const connectLoop = (attempt = 0) => {
-          if (stopped || this.closingFlag) return
-          void (async () => {
-            try {
-              const transport = await connectWebSocketTransport(endpointUrl, clientToken || undefined)
-              if (stopped || this.closingFlag) return transport.close(1000, 'Stopping')
-              activeTransport = transport
-              transport.onClose(() => {
-                if (activeTransport === transport) activeTransport = undefined
-                if (!stopped && !this.closingFlag) schedule(0)
-              })
-              try { this.remoteRegistry.bindTransport(transport) } catch {
-                transport.close(1011, 'Node binding failed')
-              }
-            } catch {
-              if (!stopped && !this.closingFlag) schedule(attempt + 1)
-            }
-          })()
-        }
-        this.remoteWsClient = { key: clientKey, stop: () => {
-          stopped = true
-          if (timer) clearTimeout(timer)
-          activeTransport?.close(1000, 'Config changed')
-        } }
-        connectLoop(0)
-      }
-    }
-
     if (this.closingFlag) return
+    this.directClients.sync(cfg)
     if (this.hubDiscovery && this.hubDiscoveryKey !== hubKey) {
       this.hubDiscovery.stop()
       this.hubDiscovery = undefined
@@ -622,8 +621,7 @@ export class Runtime extends Service implements SourceHost {
     await this.remoteSync
     const server = this.remoteWsServer?.server
     this.remoteWsServer = undefined
-    this.remoteWsClient?.stop()
-    this.remoteWsClient = undefined
+    this.directClients.stop()
     this.hubDiscovery?.stop()
     this.hubDiscovery = undefined
     this.hubDiscoveryKey = undefined
@@ -635,9 +633,10 @@ export class Runtime extends Service implements SourceHost {
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
     this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    void this.ciTrials.recover()
+    if (this.closing()) return
     void this.syncRemoteWsServer()
-    void this.codexRuntime(true).catch(() => {})
-    void this.claudeRuntime(true).catch(() => {})
+    this.providerInventory.warm()
     if (!await this.setup.run(this.store.settings())) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
       return
@@ -658,30 +657,37 @@ export class Runtime extends Service implements SourceHost {
     if (this.closing()) return
     this.passes.start()
     this.effects.start()
+    this.watchdog.start()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
   }
   private httpHost(): HttpHost {
     const runtime = this
-    const { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks, setup, passes } = this
-    return { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, ready, sourceLinks,
+    const { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks, setup, passes } = this
+    return { store, artifacts, commands: this.commands, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks,
+      watchdog: this.watchdog, get ready() { return runtime.ready }, get lastPassAt() { return passes.lastPassAt },
       retryArtifact: (ticketId, receiptId) => this.outbox.retryArtifact(ticketId, receiptId),
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },
       configured: () => setup.configured(), links: () => runtime.links(), ticketEnvironment: ticket => runtime.ticketEnvironment(ticket),
       checkSetup: () => { setup.check() }, requestPass: () => { passes.request() }, models: () => this.ctx.sessionController.modelCatalog(),
-      codexRuntime: refresh => runtime.codexRuntime(refresh), claudeRuntime: refresh => runtime.claudeRuntime(refresh),
+      dshDefaultModel: () => currentDshDefaultModel(this.ctx),
+      previewDispatch: (sample, signal) => this.router.preview(sample, signal),
+      executionProviders: () => runtime.providerInventory.registrations(),
+      providerRuntimes: (refresh, filter) => runtime.providerRuntimes(refresh, filter),
       remoteNodes: refresh => refresh ? runtime.remoteRegistry.refreshAllNodes() : runtime.remoteRegistry.listNodes(),
+      directClients: () => runtime.directClients.statuses(runtime.store.settings().executor.remoteServer),
       hubNodes: (): HubNodeInventoryItem[] => runtime.hubDiscovery?.listInventory() ?? [] }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }
   private async shutdown(): Promise<void> {
-    this.closingFlag = true; const passes = this.passes.stop(); this.stopped.abort()
+    this.closingFlag = true; this.watchdog.stop(); const passes = this.passes.stop(); this.stopped.abort()
     try {
       this.assessor.stop()
       const masterAgent = this.ctx.agents.get(this.masterId as SessionId)
       masterAgent?.cancel({ kind: 'user' }, { keepInbox: true })
-      await Promise.allSettled([passes, this.recovering ?? Promise.resolve(), this.effects.drain(), this.executor.cancelWorkers(), ...masterAgent ? [masterAgent.whenIdle()] : []])
+      await Promise.allSettled([passes, this.recovering ?? Promise.resolve(), this.ciTrials.stop(), this.semanticWatchdog.stop(),
+        this.effects.drain(), this.executor.cancelWorkers(), ...masterAgent ? [masterAgent.whenIdle()] : []])
       // The workers' jobs and subagents stop too: their ends would start worker turns without the tool limits released below.
       await this.executor.shutdown()
       this.executor.dispose()

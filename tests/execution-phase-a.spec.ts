@@ -10,7 +10,8 @@ import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
 import { Store } from '../src/app/store.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import type { Ticket } from '../src/core/index.ts'
+import { hostedRouting } from './fixtures/execution-routing.ts'
+import { Engine, reportFreshness, type Ticket } from '../src/core/index.ts'
 import type { AttemptRef, StartSpec, ToolBinding } from '../src/execution/contracts/hosted.ts'
 
 let dir: string
@@ -82,6 +83,48 @@ const makeRef = (ticketId: string, attemptId: string, fence: number, attemptNumb
   attemptId,
   attemptNumber,
   fence,
+})
+
+it('accepts an early callback only for the dispatched turn and keeps later ticket messages pending', async () => {
+  const store = new Store(join(dir, 'turn-inputs.sqlite'))
+  try {
+    const at = '2026-01-01T00:00:01Z'
+    const ticket = makeTicket('follow', {
+      inputs: ['one', 'two'].map(id => ({ id, kind: 'trigger', at, triggerId: `trigger-${id}`, human: true, disposition: 'pending' })),
+      undelivered: ['one', 'two'],
+    })
+    store.tickets.save(ticket)
+    const engine = new Engine({ repo: store, policy: () => ({ reviewGate: true }) } as never)
+    const ledger = store.execution, spec = makeSpec(ticket.id)
+    const ref = makeRef(ticket.id, 'first', 1)
+    ref.scope.nodeId = 'self'
+    ledger.saveRun({ runId: ref.runId, scope: ref.scope, target: spec.target, configDigest: 'r1', createdAt: at })
+    ledger.saveAttempt({ ...ref, nodeIncarnation: 'n1', createdAt: at, adapterVersion: '1', observation: {
+      ref, nodeIncarnation: 'n1', state: 'running', ownedWork: 'active', lastEventSeq: 0,
+    } })
+    ledger.recordCommand({ version: 1, kind: 'start', commandId: 'start', issuedAt: at, ref, ordinal: 1, spec, initialTurn: {
+      id: 'turn-1', mode: 'next-turn', providedThroughSeq: 1, inputs: [{ id: 'one', source: 'request', ticketSeq: 1, content: [] }],
+    } }, 'start-digest')
+    ledger.markCommandExecuting('start')
+    const service = new ControlToolService({
+      store, ledger, executorToolsHost: { store, engine, sessions: { relay() {} }, resources: {}, github: { deployment: { github: { login: 'bot' } } } } as never,
+      stateDir: dir, skillEnvFile: join(dir, 'none.json'), lifetime: new AbortController().signal,
+      subprocess: { spawn: () => { throw new Error('unused') } },
+    })
+    const invoke = (callId: string, turnId: string, inputIds: string[]) => service.invoke({
+      kind: 'agent-host', ref, bindingId: spec.tools.bindingId, deadline: new Date(Date.now() + 30000).toISOString(),
+    }, spec.tools, { kind: 'tool', callId, name: 'orchestrator_report', turnId, inputIds,
+      arguments: { state: 'ready', summary: 'done', processed_trigger_ids: ['trigger-one'] } }, new AbortController().signal)
+    expect(await invoke('old', 'old-turn', ['one'])).toMatchObject({ state: 'denied', error: { code: 'STALE_TURN' } })
+    expect(await invoke('forged', 'turn-1', ['one', 'two'])).toMatchObject({ state: 'denied', error: { code: 'STALE_TURN' } })
+    expect(store.tickets.get(ticket.id)!.undelivered).toEqual(['one', 'two'])
+    expect(await invoke('valid', 'turn-1', ['one'])).toMatchObject({ state: 'ok' })
+    const updated = store.tickets.get(ticket.id)!
+    expect(updated.undelivered).toEqual(['two'])
+    expect(updated.inputs[0]).toMatchObject({ deliveredTo: ref.scope.assignmentId, readTurnId: 'turn-1', disposition: 'accepted' })
+    expect(updated.assignments.at(-1)!.report).toMatchObject({ turnId: 'turn-1', coveredInputIds: ['one'] })
+    expect(reportFreshness(updated)).toBe('pending')
+  } finally { store.close() }
 })
 
 it('enforces Phase A invariants: R04 concurrent pending/conflict control calls, R06 startup terminal failure, R03 non-read turn.failed, R01/R02/R05 durable cancel and orphan lock', async () => {
@@ -181,6 +224,7 @@ process.exit(1)
       chmodSync(binFail, 0o755)
     }
 
+    store.saveSettings(SettingsSchema.parse({ executor: { routing: hostedRouting('codex') } }))
     const r03Ticket = makeTicket('t-r03', {
       assignments: [{ id: 'asg-r03', state: 'pending', createdAt: '2026-01-01T00:00:00Z' }],
       inputs: [{ id: 'in-r03', kind: 'trigger', triggerId: 'trig-r03', at: '2026-01-01T00:00:00Z', human: true }],

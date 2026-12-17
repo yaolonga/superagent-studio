@@ -89,14 +89,14 @@ export interface GiteaNotification {
   repository?: { full_name?: string }
 }
 
-async function giteaRequest<T>(
+async function giteaResponse(
   baseUrl: string,
   token: string,
   path: string,
   init: RequestInit = {},
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
-): Promise<T> {
+): Promise<{ res: Response; requestSignal: AbortSignal }> {
   const origin = normalizeForgeBaseUrl(baseUrl)
   if (!origin) throw new Error('Gitea baseUrl is not configured')
   const url = `${origin}/api/v1${path.startsWith('/') ? path : `/${path}`}`
@@ -111,6 +111,18 @@ async function giteaRequest<T>(
     requestSignal.throwIfAborted()
     throw new GiteaApiError(res.status, path, token ? detail.split(token).join('[redacted]') : detail)
   }
+  return { res, requestSignal }
+}
+
+async function giteaRequest<T>(
+  baseUrl: string,
+  token: string,
+  path: string,
+  init: RequestInit = {},
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<T> {
+  const { res, requestSignal } = await giteaResponse(baseUrl, token, path, init, fetchImpl, signal)
   const body = await res.json() as T
   requestSignal.throwIfAborted()
   return body
@@ -252,6 +264,32 @@ export const getGiteaPull = (
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
 ): Promise<GiteaPull> => giteaRequest<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls/${number}`, {}, fetchImpl, signal)
+
+/** Raw PR diff. Enforce the same transfer ceiling as the GitHub CLI, even without Content-Length. */
+export async function getGiteaPullDiff(
+  baseUrl: string,
+  token: string,
+  repository: string,
+  number: number,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<string> {
+  const { res, requestSignal } = await giteaResponse(baseUrl, token, `/repos/${repository}/pulls/${number}.diff`, {}, fetchImpl, signal)
+  if (!res.body) throw new Error('Missing Gitea PR diff')
+  const reader = res.body.getReader(), chunks: Uint8Array[] = []
+  let size = 0
+  try {
+    while (true) {
+      const { value, done } = await reader.read()
+      requestSignal.throwIfAborted()
+      if (done) break
+      size += value.byteLength
+      if (size > 16 * 1024 * 1024) throw new Error('Gitea PR diff exceeded the transfer limit')
+      chunks.push(value)
+    }
+  } finally { await reader.cancel().catch(() => {}) }
+  return Buffer.concat(chunks).toString('utf8')
+}
 
 export const listGiteaCommitStatuses = (
   baseUrl: string,

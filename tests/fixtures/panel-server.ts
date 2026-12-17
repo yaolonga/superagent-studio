@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, vi } from 'vitest'
 import { z } from 'zod'
 import type { ConfigForm, ConfigFormSnapshot } from '@deepseek-ai/dsh-client-ui-settings/client'
 import type { Api, ApiResponse, RouteParams } from '../../src/app/api.ts'
+import { panelExecutorSettings, resolveExecutorEdit } from '../../src/app/executor-settings.ts'
 import { SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, builtInPart, builtInParts, composePrompt, composeSkill, defaultPrompts,
   environmentSection, policySection, promptParts } from '../../src/app/prompts.ts'
 import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, SourceStatusRow, SourceView, StateView, ThreadPageView,
@@ -13,6 +14,8 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
+import { createBuiltinLocalProviderCatalog } from '../../src/execution/providers/registry.ts'
+import { ProviderRuntimeInventory } from '../../src/execution/providers/runtime-inventory.ts'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
 import { feishuChannel } from '../../src/sources/feishu/trigger.ts'
@@ -88,19 +91,25 @@ export const MACHINE = { stateDir: '/srv/dsh-superagent', promptMaxChars: 100000
   admissionContextTimeoutMs: 15000 }
 
 type Settings = ReturnType<typeof SettingsSchema.parse>
+type ReviewPage = ApiResponse<'GET tickets/:id/review/:version'>
 export interface PanelServer {
   joined?: Record<string, string>; joining?: Record<string, string>
   joinError?: string
   settings: Settings; revisions: Record<string, number>
+  dshDefaultModel: Settings['eval']['model']
+  dispatchPreview?: ApiResponse<'POST execution/dispatch-preview'>
   prompts: PromptsView
   skillEnv?: ApiResponse<'GET skill-env'>
   tickets: { open: TicketRow[]; ended: TicketRow[] }; ticketDetails: Record<string, TicketPageView>
   transcripts?: Record<string, ApiResponse<'GET tickets/:id/transcript'>>
-  transcriptPages?: (id: string, query: { cursor?: string; attemptId?: string }) => ApiResponse<'GET tickets/:id/transcript'> | undefined
+  reviews?: Record<string, ReviewPage | Promise<ReviewPage>>
+  transcriptPages?: (id: string, query: { cursor?: string; attemptId?: string }) => Answer<'GET tickets/:id/transcript'> | undefined
   workspaces?: ApiResponse<'GET workspaces'>
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   claudeRuntime?: ApiResponse<'GET execution/claude-runtime'>
+  cliRuntimes?: ApiResponse<'GET execution/cli-runtimes'>
   remoteNodes?: ApiResponse<'GET execution/remote-nodes'>
+  directClients?: ApiResponse<'GET execution/direct-clients'>
   hubNodes?: ApiResponse<'GET execution/hub-nodes'>
   networkInterfaces?: ApiResponse<'GET execution/network-interfaces'>
   threads: ThreadRow[]
@@ -113,6 +122,8 @@ export interface PanelServer {
   searching?: (query: string) => Promise<void>
   setup: SetupView
   health: Record<string, Health>
+  watchdogIncidents: ApiResponse<'GET overview'>['watchdogIncidents']
+  diagnoses?: ApiResponse<'GET overview'>['diagnoses']
   /** When true, all API requests return an empty 404 to simulate the host plugin being stopped. */
   down: boolean
   /** Count of responses not yet consumed by the client. */
@@ -173,15 +184,24 @@ function sourceStatuses(): SourceStatusRow[] {
 }
 const stateView = (): StateView => ({
   setup: server.setup, load: { running: server.setup.problem ? 0 : 2, queued: 0, maxWorkers: server.settings.executor.maxWorkers },
-  masterId: 'master', paused: server.settings.paused,
+  masterId: 'master', paused: server.settings.paused, lastPassAt: null,
+  watchdog: { intervalMinutes: server.settings.executor.watchdogMinutes, lastPatrolAt: null,
+    activeIncidents: server.watchdogIncidents?.length ?? 0, pendingEffects: 0, oldestPendingAt: null },
   // The panel does not read health; the service script does.
   health: {},
 })
+const providerCatalog = createBuiltinLocalProviderCatalog()
+const adapterHost = { stateDir: '/fixture', toolsForTicket: () => [], environmentForTicket: () => ({}) }
+const providerMetadata = new ProviderRuntimeInventory(providerCatalog,
+  providerCatalog.list().map(provider => provider.createAdapter(adapterHost).describe()), adapterHost).registrations()
+
 const settingsView = (): ApiResponse<'GET settings'> => ({
   policyVersion: 'abcdef1234567890',
+  executionProviders: providerMetadata,
+  dshDefaultModel: server.dshDefaultModel,
   blocks: { policy: { value: server.settings.policy, revision: server.revisions.policy ?? 0 },
     eval: { value: server.settings.eval, revision: server.revisions.eval ?? 0 },
-    executor: { value: server.settings.executor, revision: server.revisions.executor ?? 0 } },
+    executor: { ...panelExecutorSettings(server.settings.executor), revision: server.revisions.executor ?? 0 } },
   sources: sourceSettings(),
   environment: { root: '/srv/dsh-superagent/work', variables: [
     { owner: 'executor', enabled: true, variables: [{ key: 'DSH_SUPERAGENT_DIR', description: { zh: '工单的执行目录',
@@ -194,6 +214,8 @@ const overviewView = (): ApiResponse<'GET overview'> => {
   const { problem, feishuProblem } = server.setup
   const setup = problem ?? feishuProblem
   return {
+    watchdogIncidents: server.watchdogIncidents,
+    diagnoses: server.diagnoses,
     problems: [...setup ? [{ kind: 'setup' as const, ...setup }] : [],
       ...KINDS.some(kind => server.settings.sources[kind.kind]?.enabled !== false) ? [] : [{ kind: 'no-source' as const }],
       ...feishuProblem || server.settings.sources.feishu?.enabled === false ? [] : [{ kind: 'source-error' as const, source: { id: 'feishu',
@@ -262,11 +284,12 @@ function initial(): PanelServer {
     en: 'Feishu message' } }
   const defaults = { revision: 0, previousRevision: null, savedAt: '', source: 'defaults' }
   return {
-    health: {}, down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
+    health: {}, watchdogIncidents: [], down: false, pending: 0, opened: [], requests: [], misuse: [], queued: new Set(), dropped: [], failing: [],
     setup: { machine: MACHINE, problem: null, feishuProblem: null,
       accounts: { repository: 'acme/widgets', agent: 'agent-bot', feishu: { appId: 'cli_bot', brand: 'feishu', botId: 'ou_bot',
         name: 'Widgets Bot' } } },
     settings, revisions: { policy: 3, eval: 1, executor: 0 },
+    dshDefaultModel: { provider: 'host', model: 'default' },
     prompts: { masterId: 'master', sections: TEAM_SECTIONS, skillName: SKILL_NAME.source, builtin: ['feishu', 'github'],
       skillPrefix: SKILL_PREFIX, revision: 0, current: { ...defaults, config: defaultPrompts() },
       defaults: defaultPrompts(), parts: Object.entries(builtInParts()).map(([key, part]) => ({ key, ...part, base: builtInBase(part.text) })),
@@ -292,8 +315,8 @@ function initial(): PanelServer {
 }
 
 /** A refusal response carrying the host's HTTP status code and JSON error body. Returned by route handlers when a request is rejected. */
-class Refusal { constructor(readonly status: 400 | 404 | 409 | 500, readonly body: Record<string, unknown>) {} }
-const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
+class Refusal { constructor(readonly status: 400 | 403 | 404 | 409 | 500 | 503 | 504, readonly body: Record<string, unknown>) {} }
+export const refuse = (status: Refusal['status'], error: string, more: Record<string, unknown> = {}) => new Refusal(status, { error, ...more })
 type Query<K extends keyof Api> = Api[K] extends { query?: infer Q } ? keyof NonNullable<Q> & string : never
 type Body<K extends keyof Api> = Api[K] extends { body: infer B } ? B : undefined
 interface Request<K extends keyof Api> { params: RouteParams<K>; query: Partial<Record<Query<K>, string>>; body: Body<K> }
@@ -315,6 +338,9 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   } },
   'GET sources': { answer: sourceStatuses },
   'GET settings': { answer: settingsView },
+  'GET execution/agent-defaults': { answer: () => ({ revision: server.revisions.executor ?? 0, supported: {}, defaults: [], overrides: {} }) },
+  'PUT execution/agent-defaults': { body: true, answer: () => refuse(404, 'Use the management HTTP tests') },
+  'POST execution/dispatch-preview': { body: true, answer: () => server.dispatchPreview ?? refuse(503, 'Unavailable') },
   'POST sources/:id/labels': { answer: () => {
     // Label refresh failures come from the bot CLI and are returned verbatim.
     if (server.joinError) return refuse(500, server.joinError)
@@ -342,6 +368,7 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => page(server.tickets[query.state === 'ended' ? 'ended'
     : 'open']) },
   'GET tickets/:id': { answer: ({ params }) => server.ticketDetails[params.id] ?? refuse(404, 'Ticket not found') },
+  'GET tickets/:id/review/:version': { answer: ({ params }) => server.reviews?.[params.version] ?? refuse(404, 'Report not found') },
   'GET tickets/:id/transcript': { query: ['cursor', 'attemptId'], answer: ({ params, query }) => {
     if (!ticketOf(params.id)) return refuse(404, 'Ticket not found')
     return server.transcriptPages?.(params.id, query) ?? server.transcripts?.[params.id] ?? { entries: [] }
@@ -374,7 +401,31 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     ],
     checkedAt: '2026-12-09T00:00:00Z',
   } },
+  'GET execution/cli-runtimes': { query: ['refresh'], answer: () => server.cliRuntimes ?? {
+    providers: [
+      { id: 'gemini', title: 'Gemini CLI', available: true, binary: '/usr/local/bin/gemini', version: 'gemini 1.2.3',
+          configuration: { model: true, sandbox: ['cli-default', 'enabled', 'disabled'], approvalMode: ['cli-default', 'default', 'auto_edit', 'yolo', 'plan'] },
+        source: 'system-path', checkedAt: '2026-12-10T00:00:00Z' },
+      { id: 'qwen', title: 'Qwen Code', available: false, checkedAt: '2026-12-10T00:00:00Z' },
+    ],
+  } },
+  'GET execution/provider-runtimes': { query: ['refresh'], answer: async request => {
+    const codex = await ROUTES['GET execution/codex-runtime'].answer(request)
+    const claude = await ROUTES['GET execution/claude-runtime'].answer(request)
+    const acp = await ROUTES['GET execution/cli-runtimes'].answer(request)
+    if ('status' in codex || 'status' in claude || 'status' in acp) throw new Error('Unexpected fixture error')
+    return { providers: [
+      { ...codex, id: 'codex', title: 'Codex', connection: 'exec-jsonl' },
+      { ...claude, id: 'claude-code', title: 'Claude Code', connection: 'exec-jsonl' },
+      ...acp.providers.map(({ id, title, available, binary, version, source, error, checkedAt, models, defaultModel, configuration }) => ({
+        id, title, state: available ? 'available' as const : error ? 'misconfigured' as const : 'missing' as const,
+        authentication: 'unknown' as const, connection: 'acp' as const, source: source ?? 'none',
+        binaryPath: binary, binaryVersion: version, detail: error, checkedAt, models, defaultModel, configuration,
+      })),
+    ] }
+  } },
   'GET execution/remote-nodes': { query: ['refresh'], answer: () => server.remoteNodes ?? [] },
+  'GET execution/direct-clients': { answer: () => server.directClients ?? [] },
   'GET execution/hub-nodes': { answer: () => server.hubNodes ?? [] },
   'GET execution/network-interfaces': { answer: () => server.networkInterfaces ?? [
     { address: '0.0.0.0', label: '0.0.0.0 (All interfaces)', family: 'any' },
@@ -405,7 +456,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     if (body.revision !== (server.revisions[block] ?? 0)) return refuse(409, 'Settings changed. Reload before saving.')
     let restarting = false
     if (block === 'policy') server.settings = { ...server.settings, policy: PolicyConfigSchema.parse(body.value) }
-    else if (block === 'executor') server.settings = { ...server.settings, executor: ExecutorConfigSchema.parse(body.value) }
+    else if (block === 'executor') server.settings = { ...server.settings,
+      executor: ExecutorConfigSchema.parse(resolveExecutorEdit(body.value, server.settings.executor, 'panel')) }
     else if (block === 'eval') server.settings = { ...server.settings, eval: EvalConfigSchema.parse(body.value) }
     else if (source) {
       const { enabled, config: value } = SourceSave.parse(body.value)

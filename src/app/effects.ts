@@ -6,8 +6,11 @@ export class Later extends Error {}
 /** Consecutive failures before an effect kind reports an error, matching the Sources poll failure threshold. */
 export const FAILURES_BEFORE_ERROR = 3
 import type { HealthBoard, HealthEntry } from '../infra/health.ts'
+import { KV } from '../kv.ts'
+import type { BackgroundFollowup } from './notices.ts'
 import type { Store } from './store.ts'
 
+const FOLLOWUP_LIMIT = 20, FOLLOWUP_BYTES = 32 * 1024
 export interface EffectPayloads {
   /** Build an Eval's candidate card and relay it to the main Session; the key is the Eval ID. */
   assessment: { triggerId: string }
@@ -21,8 +24,12 @@ export interface EffectPayloads {
   'hosted-delivery': { ticketId: string }
   /** Cancel a hosted external agent Attempt durably across restarts; the key is the Attempt ID. */
   'hosted-cancel': { ticketId: string; assignmentId: string; attemptId: string; reason: string; commandId: string }
+  /** After a permanent rejection, only check the original writer for proof of shutdown. */
+  'hosted-stop-check': { ticketId: string; assignmentId: string; attemptId: string; fence: number }
   /** Steer a report or a candidate into the main Session; the key is the request ID. */
   relay: { text: string }
+  /** Inferred direct deliveries, batched until the first dispatch and replayed with an immutable request ID. */
+  followup: { ticket_id: string; thread: string; follow_ups: BackgroundFollowup['message'][]; sealed?: boolean }
   /** Inject a notice into the main Session without waking it; the key names what it reports, such as `prompts`. */
   notice: { value: Record<string, unknown>; summary: string }
   /** Send a message for a Channel through its Source; the key is the message ID, whose receipt the Outbox keeps. */
@@ -69,6 +76,30 @@ export class Effects {
       SET value = excluded.value, generation = generation + 1, attempts = 0, error = '', due = excluded.due`)
       .run(kind, key, JSON.stringify(payload), ++this.seq, this.now(), new Date(this.now()).toISOString())
     this.kick()
+  }
+  /** Group adjacent, unsent follow-ups without a timer. A failed or interrupted batch keeps its exact contents on retry. */
+  enqueueFollowup({ ticket_id, thread, message }: BackgroundFollowup): void {
+    this.store.atomic(() => {
+      const receipt = KV.sessions.followup(message.trigger_id)
+      if (this.store.get(receipt)) return
+      this.store.set(receipt, true)
+      const tail = this.store.db.prepare(`SELECT kind, key, value, attempts FROM effect
+        WHERE kind IN ('followup', 'relay') ORDER BY seq DESC LIMIT 1`).get()
+      if (tail?.kind === 'followup' && tail.attempts === 0) {
+        const batch = JSON.parse(String(tail.value)) as EffectPayloads['followup']
+        if (!batch.sealed && batch.ticket_id === ticket_id && batch.thread === thread && batch.follow_ups.length < FOLLOWUP_LIMIT) {
+          batch.follow_ups.push(message)
+          const value = JSON.stringify(batch)
+          if (Buffer.byteLength(value) <= FOLLOWUP_BYTES) {
+            this.store.db.prepare("UPDATE effect SET value = ?, generation = generation + 1 WHERE kind = 'followup' AND key = ?")
+              .run(value, String(tail.key))
+            this.kick()
+            return
+          }
+        }
+      }
+      this.enqueue('followup', `followup-batch:${message.trigger_id}`, { ticket_id, thread, follow_ups: [message] })
+    })
   }
   handle<K extends EffectKind>(kind: K, run: Handler<K>['run'], options: Options<K> = {}): void {
     if (this.handlers.has(kind)) throw new Error(`The ${kind} effects already have a handler`)
@@ -135,9 +166,13 @@ export class Effects {
   }
   private async attempt(kind: EffectKind, handler: Handler<never>, row: Row): Promise<void> {
     let failure: { error: unknown } | undefined
-    try { await handler.run(JSON.parse(row.value) as never, row.key) } catch (error) { failure = { error } }
     // Match seq and generation so a row replaced or re-queued while running is not overwritten.
     const own = 'kind = ? AND key = ? AND seq = ? AND generation = ?', ownRow = [kind, row.key, row.seq, row.generation] as const
+    try {
+      // Seal before any external I/O. A crash after injection but before dequeue must not append to an already delivered ID.
+      if (kind === 'followup') this.store.db.prepare(`UPDATE effect SET value = json_set(value, '$.sealed', json('true')) WHERE ${own}`).run(...ownRow)
+      await handler.run(JSON.parse(row.value) as never, row.key)
+    } catch (error) { failure = { error } }
     if (!failure) this.store.db.prepare(`DELETE FROM effect WHERE ${own}`).run(...ownRow)
     // Leave running rows untouched on shutdown so they retry on the next start.
     else if (this.stopped) return

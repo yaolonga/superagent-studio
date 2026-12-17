@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import { followupOwners, key, latestReport, liveTicket, pendingAttentions, type DomainEvent, type Ticket, type WorkerReport } from '../core/index.ts'
 import { triggerMessage } from '../execution/application/messages.ts'
+import { settingsPolicy } from '../policy.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
 import { repliedTo } from './links.ts'
 import type { Store } from './store.ts'
@@ -75,25 +76,40 @@ export const threadFollowedNotice = (ticketId: string, thread: string, reason: s
 
 /** Steering relay payload for the main Session: `id` is the request ID that makes delivery idempotent, and `text` is the message body. */
 export interface Relay { id: string; text: string }
+/** A single inferred follow-up already owned by one worker. Preserve the actual words and attribution per entry. */
+export interface BackgroundFollowup {
+  ticket_id: string
+  thread: string
+  message: { trigger_id: string; from: string; at: string; text: string; replies_to?: { trigger_id: string; preview: string } }
+}
+export type Followup = Relay | BackgroundFollowup
 /** What a follow-up asks of the main Session: nothing but a stop the person asks for, since its ticket's worker decides it. */
 const FOLLOWUP_NOTE = 'Its ticket\'s worker has it and decides; act only if the person asks to stop the work '
   + '(orchestrator_route kind stop with this trigger_id).'
 /**
- * Builds a steering relay for a human follow-up trigger that reached at least one live ticket (including an ended ticket
- * that resumed on the follow-up), with the trigger rendered as workers read it, the replied-to message, and the open
- * tickets it reached; returns `undefined` while no ticket's worker decides it (see `followupOwners`) or it reached no live ticket.
+ * Only an unaddressed, inferred follow-up on one worker's own thread can bypass a steer. The same policy gate
+ * decides whether the main Session may stop a ticket. Never try to infer stop intent from the person's words.
  */
-export function followupNotice(store: Store, sources: SourceRegistry, triggerId: string): Relay | undefined {
+export function followupNotice(store: Store, sources: SourceRegistry, triggerId: string): Followup | undefined {
   const trigger = store.triggers.get(triggerId)
   const disposition = store.triggers.disposition(triggerId)
-  if (!trigger || !followupOwners(trigger, store).length) return undefined
-  const tickets = disposition!.fanout.flatMap(id => {
-    const ticket = store.tickets.get(id)
-    const context = disposition!.context?.includes(id) ? { context: true } : {}
-    return ticket && liveTicket(ticket) ? [{ ticket_id: id, title: ticket.title, state: ticketCard(ticket).state, ...context }] : []
-  })
-  if (!tickets.length) return undefined
-  return followupRelay(triggerMessage(trigger, {}, undefined, repliedTo({ store, sources }, trigger)), tickets)
+  if (!trigger || !disposition || !followupOwners(trigger, store).length) return undefined
+  const live = disposition.fanout.flatMap(id => store.tickets.get(id) ?? []).filter(liveTicket)
+  const owner = live[0]
+  if (!owner) return undefined
+  const message = { ...triggerMessage(trigger, {}, undefined, repliedTo({ store, sources }, trigger)), text: trigger.text }
+  if (!trigger.addressed && trigger.threads.length === 1 && disposition.fanout.length === 1 && !disposition.context?.length) {
+    const thread = store.threads.get(message.thread)
+    if (thread?.subscriptions.length === 1 && thread.subscriptions[0] === owner.id && !thread.context?.length) {
+      const gate = settingsPolicy(store.settings(), sources).gate(trigger, thread, live)
+      if (gate.admissible && gate.strength === 'inferred' && gate.basis.via === 'followup') {
+        const { trigger_id, from, at, text, replies_to } = message
+        return { ticket_id: owner.id, thread: thread.key, message: { trigger_id, from, at, text, replies_to } }
+      }
+    }
+  }
+  return followupRelay(message, live.map(ticket => ({ ticket_id: ticket.id, title: ticket.title, state: ticketCard(ticket).state,
+    ...disposition.context?.includes(ticket.id) ? { context: true } : {} })))
 }
 /**
  * A person's message that reached tickets, as the main Session hears of it: the message as their workers read it, and the

@@ -25,6 +25,48 @@ beforeEach(() => {
 })
 afterEach(() => { store.close(); rmSync(directory, { recursive: true, force: true }) })
 const relay = (text: string) => ({ text })
+const followup = (id: string, ticket = 't1', thread = 'a') => ({ ticket_id: ticket, thread,
+  message: { trigger_id: id, from: 'sender', at: new Date(clock).toISOString(), text: `正文 ${id}` } })
+
+it('keeps claimed follow-up batches immutable while running and when replayed after a shutdown', async () => {
+  const hold = deferred(), started = deferred()
+  const sent: { key: string; ids: string[] }[] = []
+  effects.handle('followup', async ({ follow_ups }, key) => {
+    sent.push({ key, ids: follow_ups.map(item => item.trigger_id) })
+    started.resolve(); await hold.promise; throw new Error('shutdown after injection')
+  }, { ordered: true })
+  effects.enqueueFollowup(followup('1')); effects.enqueueFollowup(followup('2'))
+  await started.promise
+  effects.enqueueFollowup(followup('2'))
+  const drained = effects.drain()
+  hold.resolve(); await drained
+  const next = new Effects(store, new HealthBoard(), () => clock)
+  next.handle('followup', async ({ follow_ups }, key) => { sent.push({ key, ids: follow_ups.map(item => item.trigger_id) }) }, { ordered: true })
+  next.enqueueFollowup(followup('3'))
+  next.enqueueFollowup(followup('1'))
+  next.enqueueFollowup(followup('4'))
+  next.start(); await next.idle()
+  next.enqueueFollowup(followup('4')); await next.idle()
+  expect(sent.map(item => item.ids)).toEqual([['1', '2'], ['1', '2'], ['3', '4']])
+  expect(sent[1]!.key).toBe(sent[0]!.key)
+  expect(sent[2]!.key).not.toBe(sent[0]!.key)
+})
+
+it('isolates tickets and threads, retains failed batches through backoff, and rolls back each receipt with the trigger', async () => {
+  const sent: string[][] = []
+  effects.handle('followup', async ({ follow_ups }) => {
+    sent.push(follow_ups.map(item => item.trigger_id))
+    if (sent.length === 1) throw new Error('master not ready')
+  }, { ordered: true })
+  effects.enqueueFollowup(followup('1')); await effects.idle()
+  expect(() => store.atomic(() => { effects.enqueueFollowup(followup('2')); throw new Error('rollback') })).toThrow('rollback')
+  effects.enqueueFollowup(followup('2')); effects.enqueueFollowup(followup('3', 't2'))
+  effects.enqueueFollowup(followup('4', 't2', 'b')); effects.enqueueFollowup(followup('5', 't2', 'b'))
+  clock += 1999; await effects.idle()
+  expect(sent).toEqual([['1']])
+  clock++; await effects.idle()
+  expect(sent).toEqual([['1'], ['1'], ['2'], ['3'], ['4', '5']])
+})
 
 it('runs an effect queued inside a transaction once it commits, and none from a transaction that rolled back', async () => {
   const run = vi.fn(async () => {})

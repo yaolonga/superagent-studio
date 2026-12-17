@@ -1,20 +1,12 @@
-/**
- * Periodic Watchdog patrol for open tickets: detects stalled workers, overdue pending reviews,
- * overdue attention requests, and persistent delivery failures, waking the main Session only when
- * the finding set signature changes.
- */
-import { key, latestAssignment, pendingAttentions, ticketStage, type Ticket } from '../core/index.ts'
+/** A separate timer inspects current obligations, even when an orchestration pass fails. */
+import { heldReport, latestAssignment, pendingAttentions, reportFreshness, ticketStage, uncoveredInputs, type Ticket } from '../core/index.ts'
+import type { HealthEntry } from '../infra/health.ts'
+import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
-
-export type FindingKind = 'stalled_worker' | 'review_overdue' | 'attention_overdue' | 'delivery_failing'
-
-export interface WatchdogFinding {
-  key: string
-  ticketId: string
-  attentionId?: string
-  kind: FindingKind
-  detail: string
-}
+import { recordPatrol, type WatchdogFinding, type WatchdogState } from './watchdog/incidents.ts'
+import { attemptContact } from './watchdog/evidence.ts'
+import { backlog, currentDeliveryWait } from './watchdog/queues.ts'
+export type { FindingKind, WatchdogFinding } from './watchdog/incidents.ts'
 
 export interface WatchdogThresholds {
   stalledMs: number
@@ -55,27 +47,57 @@ export function patrolFindings(
   tickets: readonly Ticket[],
   nowMs: number,
   thresholds: WatchdogThresholds = DEFAULT_THRESHOLDS,
+  store?: Store,
 ): WatchdogFinding[] {
   const findings: WatchdogFinding[] = []
   for (const ticket of tickets) {
     if (ticket.ended) continue
     const stage = ticketStage(ticket)
+    const assignment = latestAssignment(ticket)
+    const identity = { ticketId: ticket.id, assignmentId: assignment?.id }
 
     if (ticket.delivery) {
       const deliveryAge = ageMs(ticket.delivery.since ?? ticket.delivery.at, nowMs)
       if (deliveryAge >= thresholds.deliveryFailingMs) {
         findings.push({
-          key: `delivery_failing:${ticket.id}`,
-          ticketId: ticket.id,
+          key: `delivery_failing:${ticket.id}:${assignment?.id}:${ticket.delivery.since ?? ticket.delivery.at}`,
+          ...identity,
           kind: 'delivery_failing',
-          detail: `Input delivery failing for ${Math.round(deliveryAge / 60_000)}m: ${ticket.delivery.error}`,
+          detail: `Input delivery failing for ${Math.round(deliveryAge / 60_000)}m. Inspect delivery evidence.`,
         })
         continue
       }
     }
 
+    const wait = store && currentDeliveryWait(store, ticket)
+    if (assignment?.state === 'pending' && ageMs(assignment.createdAt, nowMs) >= thresholds.stalledMs) {
+      findings.push({ ...identity, key: `launch_waiting:${ticket.id}:${assignment.id}`, kind: 'launch_waiting',
+        detail: 'Assignment has not started. Check slots and pending launch acknowledgements.' })
+      continue
+    }
+    if (assignment?.state === 'running' && ticket.undelivered.length) {
+      const first = ticket.inputs.find(input => input.id === ticket.undelivered[0])
+      const since = wait?.since ?? latestTime(first?.at, assignment.startedAt)
+      if (ageMs(since, nowMs) >= thresholds.deliveryFailingMs) {
+        findings.push({ ...identity, key: `input_waiting:${ticket.id}:${assignment.id}:${first?.id}:${wait?.attemptId ?? ''}`,
+          nodeId: wait?.nodeId, attemptId: wait?.attemptId, evidenceId: first?.id, kind: 'input_waiting',
+          detail: wait ? 'Awaiting reconciliation with the original node. Keep the original input and attempt IDs.'
+            : 'Input still queued. Check the next turn and worker capacity.' })
+        continue
+      }
+      if (wait) continue
+    }
+    const pending = uncoveredInputs(ticket)
+    const unread = pending.find(input => input.readAt === null && input.deliveredTo === assignment?.id
+      && !ticket.undelivered.includes(input.id) && ageMs(input.deliveredAt ?? assignment?.deliveredAt ?? input.at, nowMs) >= thresholds.deliveryFailingMs)
+    if (unread) {
+      findings.push({ ...identity, key: `input_unread:${ticket.id}:${assignment?.id}:${unread.id}`, evidenceId: unread.id,
+        kind: 'input_unread', detail: 'The worker received the input but consumption has not been confirmed.' })
+      continue
+    }
+    const questions = pendingAttentions(ticket)
     let attentionOverdue = false
-    for (const attention of pendingAttentions(ticket)) {
+    for (const attention of questions) {
       const attentionAge = ageMs(attention.at ?? ticket.updatedAt, nowMs)
       if (attentionAge >= thresholds.attentionOverdueMs) {
         findings.push({
@@ -90,7 +112,20 @@ export function patrolFindings(
     }
     if (attentionOverdue) continue
 
-    if (ticket.review?.state === 'pending' && ageMs(ticket.review.at, nowMs) >= thresholds.reviewOverdueMs) {
+    const stale = (assignment?.report?.state === 'ready' || !!heldReport(assignment)) && reportFreshness(ticket) !== 'current'
+    const undecided = pending.find(input => input.readAt && input.disposition === 'pending'
+      && ageMs(input.readAt, nowMs) >= thresholds.reviewOverdueMs)
+    if (undecided) {
+      findings.push({ ...identity, key: `input_unresolved:${ticket.id}:${undecided.id}`, evidenceId: undecided.id,
+        kind: 'input_unresolved', detail: 'Read follow-up still needs a decision. Verify the current request before reviewing.' })
+      continue
+    }
+    if (stage.stage === 'person' && stage.action === 'failed' && ageMs(assignment?.report?.at, nowMs) >= thresholds.reviewOverdueMs) {
+      findings.push({ ...identity, key: `worker_failed:${ticket.id}:${assignment?.id}:${assignment?.report?.at}`,
+        kind: 'worker_failed', detail: 'Worker failure remains unresolved. Inspect the current failure and required operator action.' })
+      continue
+    }
+    if (!stale && ticket.review?.state === 'pending' && ageMs(ticket.review.at, nowMs) >= thresholds.reviewOverdueMs) {
       findings.push({
         key: `review_overdue:${ticket.id}:${ticket.review.at}`,
         ticketId: ticket.id,
@@ -100,21 +135,50 @@ export function patrolFindings(
       continue
     }
 
-    const assignment = latestAssignment(ticket)
-    const waitingWoken = stage.stage === 'idle'
-      && assignment?.state === 'running'
-      && !!assignment.deliveredAt
-      && (!assignment.report || Date.parse(assignment.deliveredAt) > Date.parse(assignment.report.at))
+    const accepted = pending.find(input => input.disposition === 'accepted')
+    // A self-check is a Ticket obligation, even across an idle turn. Ordinary progress and unrelated inputs do not reset it.
+    const coverage = ticket.coverage
+    if (coverage && assignment?.state === 'running' && (stage.stage === 'working' || stage.stage === 'idle')
+      && (!assignment.report || assignment.report.state === 'progress' || assignment.report.state === 'waiting')
+      && ticket.review?.state !== 'pending' && !questions.length && !ticket.undelivered.length) {
+      const todo = coverage.items.filter(item => item.status === 'pending').length
+      const blocked = coverage.items.filter(item => item.status === 'blocked').length
+      if (todo + blocked) {
+        // Delivery and classification have their own deadlines. Hold the generic stall as well while ownership is unknown.
+        if (pending.some(input => input.disposition !== 'accepted' || input.readAt === null)) continue
+        const run = store?.execution.getRunByAssignment(assignment.id)
+        const attempt = run?.currentAttemptId ? store?.execution.getAttempt(run.currentAttemptId) : undefined
+        if (store && (run || ticket.executionRoute?.kind === 'hosted-agent') && (!attempt || attempt.scope.ticketId !== ticket.id
+          || attempt.scope.assignmentId !== assignment.id || attempt.observation.state === 'stopping'
+          || !store.execution.isCurrentAttempt(attempt))) continue
+        const contact = store && attempt && attemptContact(store, attempt)
+        if (contact?.offline) continue
+        const since = latestTime(coverage.updatedAt, assignment.startedAt ?? assignment.createdAt, attempt?.createdAt,
+          contact?.outage?.recoveredAt, pending.at(-1)?.dispositionAt)
+        const elapsed = ageMs(since, nowMs)
+        if (elapsed >= thresholds.stalledMs) {
+          findings.push({ ...identity, key: `coverage_stalled:${ticket.id}:${assignment.id}:${coverage.updatedAt}`,
+            kind: 'coverage_stalled', attemptId: attempt?.attemptId,
+            detail: `Worker checklist unchanged for ${Math.floor(elapsed / 60_000)}m (${todo} pending, ${blocked} blocked; ${stage.stage}). `
+              + `Read ticket/${ticket.id}/coverage and compare outstanding claims with the request and latest evidence. Check for a missing decision or external wait.` })
+        }
+        continue
+      }
+    }
+    const waitingWoken = stage.stage === 'idle' && assignment?.state === 'running'
+      && (!!accepted || (!!assignment.deliveredAt && (!assignment.report || Date.parse(assignment.deliveredAt) > Date.parse(assignment.report.at))))
     const activeWorking = stage.stage === 'working' && stage.action !== 'queued'
-    if ((activeWorking || waitingWoken) && ticket.review?.state !== 'pending') {
-      const since = latestTime(assignment?.report?.at, assignment?.deliveredAt) ?? assignment?.startedAt ?? ticket.updatedAt
+    if ((activeWorking || waitingWoken) && (stale || ticket.review?.state !== 'pending') && !ticket.undelivered.length) {
+      const since = latestTime(assignment?.report?.at, assignment?.deliveredAt, accepted?.dispositionAt) ?? assignment?.startedAt ?? ticket.updatedAt
       const elapsed = ageMs(since, nowMs)
       if (elapsed >= thresholds.stalledMs) {
         findings.push({
           key: `stalled_worker:${ticket.id}:${assignment?.id ?? 'none'}`,
-          ticketId: ticket.id,
+          ...identity,
           kind: 'stalled_worker',
-          detail: `Worker active with no report for ${Math.round(elapsed / 60_000)}m`,
+          ...(accepted ? { evidenceId: accepted.id } : {}),
+          detail: accepted ? `Accepted follow-up without a covering result or new progress for ${Math.round(elapsed / 60_000)}m`
+            : `Worker active with no report for ${Math.round(elapsed / 60_000)}m`,
         })
       }
     }
@@ -123,7 +187,9 @@ export function patrolFindings(
 }
 
 export interface WatchdogHost {
-  readonly store: { readonly tickets: Pick<Store['tickets'], 'open'> }
+  readonly store: Store
+  readonly health?: HealthEntry
+  readonly onPatrol?: (tickets: Ticket[], state: WatchdogState) => void
   paused(): boolean
   relay(id: string, text: string): void
   readonly intervalMs?: number | (() => number)
@@ -131,10 +197,12 @@ export interface WatchdogHost {
   readonly now?: () => number
 }
 
-/** Signature-deduplicated periodic Watchdog runner. */
+/** Scheduling is local. The incident lifecycle and relay IDs survive a restart. */
 export class Watchdog {
-  private lastRunAt = 0
-  private lastSig = ''
+  private lastRunAt?: number
+  private activeIncidents = 0
+  private nextCheckAt?: number
+  private timer?: ReturnType<typeof setInterval>
   private readonly intervalMs: () => number
   private readonly now: () => number
 
@@ -144,31 +212,44 @@ export class Watchdog {
     this.now = host.now ?? (() => Date.now())
   }
 
-  /** Runs a patrol if `intervalMs` has elapsed (or `force` is true), relaying only when findings change. */
+  start(): void {
+    if (this.timer) return
+    const check = () => {
+      try { this.tick() }
+      catch {
+        this.host.health?.set({ state: 'error', at: new Date(this.now()).toISOString(), detail: 'Watchdog patrol failed. Retrying.' })
+      }
+    }
+    this.timer = setInterval(check, 10_000)
+    check()
+  }
+  stop(): void { clearInterval(this.timer); this.timer = undefined }
+  get status() { return this.host.store.get(KV.watchdog.incidents) }
+
+  /** A live process heartbeat plus a count of durable obligations. Never expose queue payloads or incident details. */
+  get summary() {
+    const row = this.host.store.db.prepare('SELECT COUNT(*) AS total, MIN(since) AS oldest FROM effect').get()
+    return { lastPatrolAt: this.lastRunAt === undefined ? null : new Date(this.lastRunAt).toISOString(),
+      activeIncidents: this.activeIncidents, pendingEffects: Number(row?.total ?? 0),
+      oldestPendingAt: typeof row?.oldest === 'string' ? row.oldest : null }
+  }
+
   tick(force = false): WatchdogFinding[] {
     if (this.host.paused()) return []
     const interval = this.intervalMs()
     if (interval <= 0 && !force) return []
     const nowMs = this.now()
-    if (!force && this.lastRunAt && nowMs - this.lastRunAt < interval) return []
+    if (!force && this.lastRunAt !== undefined && nowMs >= this.lastRunAt && nowMs - this.lastRunAt < interval
+      && nowMs < (this.nextCheckAt ?? Infinity)) return []
+    const { store, thresholds = DEFAULT_THRESHOLDS } = this.host
+    const tickets = store.tickets.open()
+    const findings = [...patrolFindings(tickets, nowMs, thresholds, store), ...backlog(store, nowMs, thresholds.deliveryFailingMs)]
+    const state = store.atomic(() => recordPatrol(store, findings, nowMs, interval, (id, text) => this.host.relay(id, text)))
     this.lastRunAt = nowMs
-
-    const findings = patrolFindings(this.host.store.tickets.open(), nowMs, this.host.thresholds)
-    const sig = findings.map(f => f.key).sort().join('|')
-    if (!findings.length) {
-      this.lastSig = ''
-      return []
-    }
-    if (sig === this.lastSig) return findings
-    this.lastSig = sig
-
-    const payload = {
-      kind: 'watchdog_patrol',
-      findings: findings.map(({ ticketId, attentionId, kind, detail }) => ({ ticket_id: ticketId,
-        ...attentionId ? { attention_id: attentionId } : {}, kind, detail, read: `ticket/${ticketId}` })),
-      note: 'Watchdog detected stalled or overdue tickets; inspect with orchestrator_read or nudge via orchestrator_ticket_review / orchestrator_ticket_retry.',
-    }
-    this.host.relay(key('watchdog', sig, String(nowMs)), JSON.stringify(payload))
+    this.activeIncidents = state.active.length
+    this.nextCheckAt = state.active.reduce((due, item) => Math.min(due, Date.parse(item.nextCheckAt)), Infinity)
+    this.host.health?.set({ state: 'ready', detail: `${findings.length} active incident(s)`, at: state.lastPatrolAt })
+    this.host.onPatrol?.(tickets, state)
     return findings
   }
 }

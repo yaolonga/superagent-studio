@@ -15,10 +15,11 @@ export interface UserFailure { code: UserErrorCode; values: Record<string, strin
  */
 export class ApiError extends Error {
   constructor(message: string, readonly status: number,
-    readonly details: { issues?: { path: string; message: string }[]; setup?: SetupProblem; user?: UserFailure; unreachable?: boolean } = {}) {
+    readonly details: { issues?: { path: string; message: string }[]; setup?: SetupProblem; user?: UserFailure; executionCode?: string; unreachable?: boolean } = {}) {
     super(message)
   }
   get issues() { return this.details.issues ?? [] }
+  get executionDenied() { return this.status === 403 && !!this.details.executionCode }
   /** True when the host confirmed the record does not exist, rather than being unreachable. */
   get missing() { return this.status === 404 && !this.details.unreachable }
 }
@@ -30,11 +31,11 @@ export interface ApiMessages {
 const isUserError = (code: unknown): code is UserErrorCode => typeof code === 'string' && Object.hasOwn(USER_ERRORS, code)
 
 /** Calls one management endpoint; the `x-orchestrator-request` header marks the request as originating from this page. */
-async function api<T>(messages: ApiMessages, path: string, method: string, body?: unknown): Promise<T> {
+async function api<T>(messages: ApiMessages, path: string, method: string, body?: unknown, signal?: AbortSignal): Promise<T> {
   let response: Response
   const json = body === undefined ? {} : { headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }
   try {
-    response = await fetch(`/orchestrator/api/${path}`, { method, ...json, headers: { 'x-orchestrator-request': '1', ...json.headers } })
+    response = await fetch(`/orchestrator/api/${path}`, { method, ...json, ...(signal ? { signal } : {}), headers: { 'x-orchestrator-request': '1', ...json.headers } })
   } catch {
     throw new ApiError(messages.offline, 0, { unreachable: true })
   }
@@ -43,7 +44,7 @@ async function api<T>(messages: ApiMessages, path: string, method: string, body?
   try { value = text ? JSON.parse(text) : {} } catch { value = undefined }
   if (!response.ok) {
     const failure = (value ?? {}) as { error?: unknown; issues?: unknown; setup?: SetupProblem; code?: unknown
-      values?: Record<string, string> }
+      executionCode?: unknown; values?: Record<string, string> }
     const issues = Array.isArray(failure.issues) ? failure.issues as { path: string; message: string }[] : []
     const user = isUserError(failure.code) ? { code: failure.code, values: failure.values ?? {} } : undefined
     // dsh-superagent always responds with a body; an empty 404 comes from the DSH web server when dsh-superagent routes are unmounted during startup or restart.
@@ -52,6 +53,7 @@ async function api<T>(messages: ApiMessages, path: string, method: string, body?
       : typeof failure.error === 'string' ? failure.error : !text && status === 404 ? messages.notRunning
       : status >= 500 ? messages.serverError(status) : messages.requestFailed(status)
     throw new ApiError(message, status, { issues, ...failure.setup ? { setup: failure.setup } : {}, ...user ? { user } : {},
+      ...typeof failure.executionCode === 'string' ? { executionCode: failure.executionCode } : {},
       ...text ? {} : { unreachable: true } })
   }
   return value as T
@@ -61,7 +63,7 @@ const HIDDEN_FACTOR = 6
 const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.stringify(b)
 /**
  * Poll an endpoint while mounted, backing off when the document is hidden.
- * Preserves the last successful value across dependency changes and errors, skips state updates when the response is unchanged,
+ * Preserves the last successful value across dependency changes and transient errors, skips updates for unchanged responses,
  * and drops stale responses when `deps` or `intervalMs` changes start a new subscription.
  */
 export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], intervalMs = 5000) {
@@ -80,10 +82,14 @@ export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], int
         const value = await loader.current()
         if (active) setState(previous => same(previous.data, value) ? previous.error ? { data: previous.data as T } : previous : { data: value })
       } catch (failure) {
+        // Retrying cannot establish missing ownership. Recheck on manual reload or when the tab becomes visible again.
+        if (failure instanceof ApiError && failure.executionDenied) {
+          if (active) setState({ error: failure })
+          return
+        }
         if (active) setState(previous => ({ ...previous, error: failure instanceof Error ? failure : new Error(String(failure)) }))
-      } finally {
-        if (active) timer = setTimeout(run, document.hidden ? intervalMs * HIDDEN_FACTOR : intervalMs)
       }
+      if (active) timer = setTimeout(run, document.hidden ? intervalMs * HIDDEN_FACTOR : intervalMs)
     }
     const run = () => (queue = queue.then(once))
     const shown = () => { if (!document.hidden) void run() }
@@ -102,7 +108,8 @@ export type DecisionFilter = typeof DECISION_FILTERS[number]
 export const DECISION_KINDS: Readonly<Record<DecisionFilter, string>> = { work: 'accept,reopen', stop: 'stop', ignore: 'ignore',
   unavailable: 'unavailable', all: '' }
 
-export type Call = <K extends keyof Api>(route: K, ...request: {} extends ApiRequest<K> ? [request?: ApiRequest<K>] : [request: ApiRequest<K>])
+type ClientRequest<K extends keyof Api> = ApiRequest<K> & { signal?: AbortSignal }
+export type Call = <K extends keyof Api>(route: K, ...request: {} extends ApiRequest<K> ? [request?: ClientRequest<K>] : [request: ClientRequest<K>])
   => Promise<ApiResponse<K>>
 /** Build a typed route caller that resolves localized error messages on each request. */
 export function caller(messages: () => ApiMessages): Call {
@@ -112,7 +119,7 @@ export function caller(messages: () => ApiMessages): Call {
     const path = pattern.replace(/:(\w+)/g, (_match, name: string) => encodeURIComponent(String(values[name])))
     const query = Object.entries(values.query ?? {}).filter(([, value]) => value !== undefined && value !== '')
       .map(([name, value]) => `${name}=${encodeURIComponent(String(value))}`).join('&')
-    return api(messages(), query ? `${path}?${query}` : path, method, values.body)
+    return api(messages(), query ? `${path}?${query}` : path, method, values.body, request?.signal)
   }
 }
 
@@ -129,6 +136,7 @@ export type ThreadPageView = ApiResponse<'GET threads/:key'>
 export type TriggerRow = ThreadPageView['timeline'][number]
 export type DecisionRow = ApiResponse<'GET decisions'>['items'][number]
 export type Problem = ApiResponse<'GET overview'>['problems'][number]
+export type WatchdogIncident = ApiResponse<'GET overview'>['watchdogIncidents'][number]
 export type DroppedReply = SourceStatusRow['dropped'][number]
 export type SearchView = ApiResponse<'GET search'>
 export type TicketSummary = SearchView['tickets'][number]

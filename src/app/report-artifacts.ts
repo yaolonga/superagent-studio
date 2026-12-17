@@ -1,8 +1,9 @@
 import { readFile } from 'node:fs/promises'
+import { createHash } from 'node:crypto'
 import { extname } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
-import { latestReport, type Ticket } from '../core/index.ts'
+import { latestAssignment, latestReport, type Ticket } from '../core/index.ts'
 import { sameAttemptRef } from '../execution/remote/ownership.ts'
 import type { AttemptRef } from '../execution/contracts/hosted.ts'
 import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
@@ -19,7 +20,7 @@ export function reportArtifact(store: ArtifactStore | undefined, ticket: Ticket,
   const report = latestReport(ticket)
   if (!report?.artifactIds?.includes(id)) return undefined
   const artifact = store?.published(id)
-  return artifact?.ref.scope.ticketId === ticket.id ? artifact : undefined
+  return artifact?.ref.scope.ticketId === ticket.id && artifact.ref.scope.assignmentId === latestAssignment(ticket)?.id ? artifact : undefined
 }
 
 export function listReportArtifacts(store: ArtifactStore | undefined, ticket: Ticket) {
@@ -46,5 +47,8 @@ export async function attachReportImage(agent: Agent, artifact: NonNullable<Retu
   }
   const data = await readFile(artifact.path, { signal })
   signal.throwIfAborted()
+  if (data.length !== artifact.size || createHash('sha256').update(data).digest('hex') !== artifact.sha256) {
+    throw new Error('The published image has changed. Request a new artifact.')
+  }
   return attachments.saveImage({ data, mediaType, name: artifact.fileName })
 }

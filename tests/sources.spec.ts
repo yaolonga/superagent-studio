@@ -263,6 +263,32 @@ describe('feishu source', () => {
     expect(lark.mock.calls.filter(([args]) => args[1] === '+threads-messages-list')).toHaveLength(1)
     h.store.close()
   })
+  it('retries an interrupted descending Feishu scan and delivers overlapping pages in global message order', async () => {
+    const h = host()
+    const source = feishuTrigger({ message_id: 'om_root', chat_id: 'oc_1', chat_type: 'group', sender_id: MEMBER, sender_type: 'user',
+      content: 'fix', create_time: '1' }, 'ou_bot', 'cli_bot')!
+    h.store.triggers.save(source)
+    subscribed(h, source.threads[0]!, { chatId: 'oc_1', messageId: 'om_root', sourceTriggerId: source.id })
+    h.store.threads.save({ ...h.store.threads.get('feishu:oc_1:om_root')!, lastAt: new Date().toISOString() })
+    h.store.set('thread-seen:feishu:oc_1:om_root', ['om_2'])
+    h.store.set('thread-initialized:feishu:oc_1:om_root', true)
+    let failed = false
+    vi.spyOn(h.commands, 'lark').mockImplementation(async args => {
+      if (args[0] === 'api') return { items: [{ message_id: 'om_root', chat_id: 'oc_1', thread_id: 'omt_1' }] }
+      if (args[1] === '+messages-mget') return { messages: [] }
+      if (args.includes('older') && !failed) { failed = true; throw new Error('timeout') }
+      const ids = args.includes('older') ? [5, 4, 3, 2] : [6, 5]
+      return { thread_id: 'omt_1', has_more: !args.includes('older'), page_token: 'older', messages: ids.map(id => ({
+        message_id: `om_${id}`, chat_id: 'oc_1', msg_type: 'text', content: `reply ${id}`, create_time: String(Date.now()),
+        sender: { id: 'ou_guest', sender_type: 'user' }, thread_id: 'omt_1', root_id: 'om_root' })) }
+    })
+    await pollFeishuThreads(h).catch(() => {})
+    expect(h.receive).not.toHaveBeenCalled()
+    expect(h.store.get('thread-seen:feishu:oc_1:om_root')).toEqual(['om_2'])
+    await pollFeishuThreads(h)
+    expect(h.receive.mock.calls.map(([trigger]) => trigger.meta.messageId)).toEqual(['om_3', 'om_4', 'om_5', 'om_6'])
+    h.store.close()
+  })
   it('recovers the topics of a chat while they had a message in the last two weeks, and forgets quieter ones', async () => {
     const h = host()
     const day = 24 * 3600_000

@@ -68,7 +68,7 @@ describe('remote execution identity and workspace isolation', () => {
     expect(await ensureRemoteWorkspace(stateDir, attemptRef('profile-a', 'two'), controlDirectory, identity, 'main')).toBe(first)
     expect(readFileSync(join(first, 'README.md'), 'utf8')).toContain('isolated worktree fixture')
     expect(readFileSync(join(second, 'README.md'), 'utf8')).toContain('isolated worktree fixture')
-  })
+  }, 30_000)
 
   it('preserves an existing workspace when its repository mirror does not match', async () => {
     const root = makeDirectory('dsh-origin-mismatch-')

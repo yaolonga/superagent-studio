@@ -664,6 +664,76 @@ describe('durable remote follow-up delivery', () => {
 })
 
 describe('hosted execution ownership across stop, delivery and recovery', () => {
+  it.each(['CODEX_TURN_TIMEOUT', 'ACP_TURN_TIMEOUT'])('rebuilds a stopped %s without a thread and carries undigested corrections', async code => {
+    const { ticket, gateway, dispatch } = fixture()
+    ticket.inputs.push({ id: 'edit', kind: 'trigger', triggerId: 'amend', at: createdAt, deliveredTo: 'asg', readAt: null })
+    store.triggers.save({ ...store.triggers.get('origin')!, id: 'amend', text: 'Use blue instead' })
+    store.tickets.save(ticket)
+    const observation = { ...idle, lastEventSeq: 3, conversation: undefined }
+    remote.execution.appendEvent(ref, 'timeout', { kind: 'turn.ended', turnId: 'bad', status: 'failed',
+      error: { code, phase: 'observe', message: 'Timeout', retryable: true } })
+    remote.execution.appendEvent(ref, 'idle', { kind: 'attempt.status', observation })
+    gateway.inspect = async () => observation
+    await driver.resume()
+    effects.start()
+    await vi.advanceTimersByTimeAsync(15001)
+    await effects.idle()
+    expect(dispatch).toHaveBeenCalledOnce()
+    expect(dispatch.mock.calls[0]![0]).toMatchObject({ kind: 'start', ref: { fence: 2 }, spec: { continuity: { kind: 'new' } },
+      initialTurn: { inputs: [{ id: 'origin' }, { id: 'edit' }] } })
+  })
+
+  it('keeps a quiet live worker, backs off on missing events and accounts for a verified stop without a final event', async () => {
+    const { gateway, report, dispatch, slots } = fixture()
+    const active = { ...idle, state: 'running' as const, ownedWork: 'active' as const }
+    store.execution.updateAttemptObservation(ref.attemptId, active)
+    gateway.reconcile = async () => ({ ref, disposition: 'still-running', observation: active, evidence: [] })
+    await driver.resume()
+    await vi.advanceTimersByTimeAsync(32_000)
+    expect(report).not.toHaveBeenCalled()
+    expect(slots.launches()).toBe(0)
+    const gap = vi.fn<ExecutionGateway['reconcile']>(async () => ({ ref, disposition: 'still-running', observation: { ...active, lastEventSeq: 2 }, evidence: [] }))
+    gateway.reconcile = gap
+    await vi.advanceTimersByTimeAsync(40_000)
+    expect(gap.mock.calls.length).toBeLessThan(10)
+    expect(report).not.toHaveBeenCalled()
+    gateway.reconcile = async () => ({ ref, disposition: 'terminal', observation: { ...idle, state: 'terminal',
+      exit: { kind: 'failure', at: createdAt, error: { code: 'STOPPED', phase: 'observe', message: 'Node exited', retryable: false } } }, evidence: [] })
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(report).toHaveBeenCalledExactlyOnceWith('ticket', { state: 'failed', summary: 'Node exited' })
+    expect(slots.launches()).toBe(1)
+    expect(store.execution.getAttempt('att')!.observation.state).toBe('terminal')
+    expect(dispatch).not.toHaveBeenCalled()
+  })
+
+  it.each(['orphaned', 'unknown'] as const)('quarantines a lost writer on empty pages after reconnect (%s)', async disposition => {
+    const { gateway, report, slots, dispatch } = fixture()
+    const active = { ...idle, state: 'running' as const, ownedWork: 'active' as const }
+    store.execution.updateAttemptObservation(ref.attemptId, active)
+    gateway.reconcile = async () => ({ ref, disposition: 'still-running', observation: active, evidence: [] })
+    const read = gateway.readEvents
+    gateway.readEvents = async () => { throw new Error('offline') }
+    await driver.resume()
+    await vi.advanceTimersByTimeAsync(1)
+    gateway.readEvents = read
+    gateway.reconcile = async () => ({ ref, disposition, observation: { ...active, ownedWork: 'unknown' }, evidence: ['no-ledger-record'] })
+    await vi.advanceTimersByTimeAsync(32_000)
+    expect(slots.launches()).toBe(1)
+    expect(store.execution.getAttempt('att')!.observation.ownedWork).toBe('unknown')
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(report).toHaveBeenCalledExactlyOnceWith('ticket', expect.objectContaining({ state: 'failed' }))
+    const ticket = store.tickets.get('ticket')!
+    store.tickets.save({ ...ticket, ended: { by: 'human', at: createdAt, outcome: 'stopped' } })
+    const relay = vi.fn()
+    const patrol = new Watchdog({ store, paused: () => false, relay })
+    expect(patrol.tick(true)).toMatchObject([{ kind: 'writer_unconfirmed', attemptId: 'att', ticketId: 'ticket' }])
+    patrol.tick(true)
+    expect(relay).toHaveBeenCalledOnce()
+    store.execution.updateAttemptObservation('att', { ...idle, state: 'terminal' })
+    expect(patrol.tick(true)).toEqual([])
+    expect(patrol.status?.recent[0]?.resolution).toBe('original worker confirmed stopped')
+  })
+
   it('recovers a remote timeout interrupted during inspect and settles its retry exactly once', async () => {
     const first = fixture()
     remote.execution.appendEvent(ref, 'timeout', { kind: 'turn.ended', turnId: 'bad', status: 'failed',

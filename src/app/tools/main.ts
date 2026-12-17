@@ -219,7 +219,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         ticket_id: z.string(),
         decision: z.enum(['approve', 'reject']),
         report_version: z.string().optional().describe('Exact report_version from ticket/<id>/result; required for versioned reports.'),
-        evidence_fingerprint: z.string().optional().describe('For remote PR approval copy evidence_fingerprint from ticket/<id>/review/<report_version>. Re-read on any change.'),
+        evidence_fingerprint: z.string().optional().describe('For remote PRs or published artifacts copy evidence_fingerprint from ticket/<id>/review/<report_version>. Re-read on any change.'),
         note: z.string().trim().max(2000).optional().describe('Required when rejecting; describes what the worker must fix.'),
       }).strict(),
       execute: async (args, signal) => {
@@ -227,7 +227,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         if (ticket && latestReport(ticket)?.version !== args.report_version) throw new UserError('reviewVersionStale')
         if (ticket?.ended) throw new UserError('ticketEnded')
         if (ticket && args.decision === 'approve' && needsReviewEvidence(ticket, resources.store)) {
-          if (!args.report_version) throw new Error('Reject this unversioned remote PR report and request a new ready report with commit_sha and pr_number')
+          if (!args.report_version) throw new Error('Reject this unversioned report and request a new ready report with evidence. Include commit_sha and pr_number for a PR.')
           const resource = `ticket/${ticket.id}/review/${args.report_version}`
           const cached = resources.pages.get(`${resources.masterId}:${resource}`)
           if (!cached || !args.evidence_fingerprint || JSON.parse(cached).fingerprint !== args.evidence_fingerprint) {

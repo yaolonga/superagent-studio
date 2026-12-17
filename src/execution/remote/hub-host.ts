@@ -75,7 +75,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
         authenticationReady.resolve(false)
         authTerminal.closeAll('AgentHost Hub connection closed')
       })
-      const binaries = new Map(providers.map(({ providerId, binaryPath }) => [providerId, binaryPath]))
+      const binaries = new Map(providers.filter(item => item.probe.state === 'available').map(({ providerId, binaryPath }) => [providerId, binaryPath]))
       const nodeAgentConfig = options.nodeAgentConfig
       const testProviders = hub.agentModelTestEnabled !== false && nodeAgentConfig
         ? modelTestProviders().filter(provider => !!binaries.get(provider.providerId)) : []

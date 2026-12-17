@@ -4,13 +4,14 @@
  * if an ended ticket is later resumed by a human message, the driver re-prepares its directory.
  */
 import { execFile } from 'node:child_process'
-import { rm, stat } from 'node:fs/promises'
+import { lstat, realpath, rmdir } from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import type { Ticket } from '../../core/index.ts'
 import { executionRoot } from '../../app/execution-environment.ts'
 import type { Settings } from '../../policy.ts'
 import type { Store } from '../../app/store.ts'
+import { needsWorkspaceCheck } from './hosted/workspace-recovery.ts'
 
 const execFileAsync = promisify(execFile)
 const DAY_MS = 24 * 60 * 60_000
@@ -51,24 +52,31 @@ export function expiredWorktrees(tickets: readonly Ticket[], nowMs: number, ttlM
 
 export type RemoveWorktree = (directory: string) => Promise<boolean>
 
-/** Default worktree removal: runs `git worktree remove --force` (if git-backed) or `rm -rf`, bounded to `root`. */
+/** Let Git veto cleanup of dirty or locked checkouts. Only empty non-checkouts may be removed directly. */
 export async function defaultRemoveWorktree(directory: string, root: string): Promise<boolean> {
   if (!under(directory, root)) return false
-  const exists = await stat(directory).then(() => true, () => false)
-  if (!exists) return false
   try {
-    const { stdout } = await execFileAsync('git', ['-C', directory, 'rev-parse', '--git-common-dir'], { timeout: 15_000 })
-    const commonDir = path.resolve(directory, stdout.trim())
-    await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'remove', '--force', directory], { timeout: 30_000 })
+    const actual = await realpath(directory)
+    const expected = path.resolve(await realpath(root), path.relative(root, directory))
+    if (path.relative(expected, actual) || !(await lstat(directory)).isDirectory()) return false
+    const git = await lstat(path.join(actual, '.git')).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== 'ENOENT') throw error
+      return undefined
+    })
+    if (!git) { await rmdir(actual); return true }
+    if (!git.isFile()) return false
+    const { stdout } = await execFileAsync('git', ['-C', actual, 'rev-parse', '--git-common-dir'], { timeout: 15_000 })
+    const commonDir = path.resolve(actual, stdout.trim())
+    await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'remove', '--', actual], { timeout: 30_000 })
     return true
   } catch {
-    await rm(directory, { recursive: true, force: true })
-    return true
+    return false
   }
 }
 
 export interface WorktreeCleanerHost {
-  readonly store: { readonly tickets: Pick<Store['tickets'], 'list'> & Partial<Pick<Store['tickets'], 'get'>>; settings(): Settings }
+  readonly store: { readonly tickets: Pick<Store['tickets'], 'list'> & Partial<Pick<Store['tickets'], 'get'>>
+    readonly execution?: Pick<Store['execution'], 'listAttemptsForTicket'>; settings(): Settings }
   readonly stateDir: string
   paused(): boolean
   readonly intervalMs?: number
@@ -101,6 +109,8 @@ export class WorktreeCleaner {
     return this.running
   }
 
+  async drain(): Promise<void> { await this.running }
+
   private async sweep(nowMs: number): Promise<string[]> {
     const settings = this.host.store.settings()
     const ttlMs = (settings.executor.worktreeTtlDays ?? 7) * DAY_MS
@@ -109,14 +119,16 @@ export class WorktreeCleaner {
     const candidates = expiredWorktrees(this.host.store.tickets.list(), nowMs, ttlMs)
     const removed: string[] = []
     for (const ticket of candidates) {
+      if (this.host.paused()) break
       const dir = ticket.execution?.directory
       if (!dir) continue
       try {
         const deleted = await withWorkspaceLock(dir, async () => {
           // Re-read ticket state inside the workspace lock so resumed tickets are never deleted.
-          const latest = this.host.store.tickets.get?.(ticket.id)
-            ?? this.host.store.tickets.list().find(item => item.id === ticket.id)
-          if (!latest?.ended || latest.execution?.directory !== dir) return false
+          const { tickets } = this.host.store
+          const latest = tickets.get ? tickets.get(ticket.id) : tickets.list().find(item => item.id === ticket.id)
+          if (this.host.paused() || !latest?.ended || latest.execution?.directory !== dir) return false
+          if (this.host.store.execution?.listAttemptsForTicket(ticket.id).some(needsWorkspaceCheck)) return false
           const endedMs = Date.parse(latest.ended.at)
           if (!Number.isFinite(endedMs) || nowMs - endedMs < ttlMs) return false
           return this.remove(dir, root)

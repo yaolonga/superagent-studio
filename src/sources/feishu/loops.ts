@@ -7,7 +7,7 @@ import { threadKey, type Thread, type Trigger } from '../../core/index.ts'
 import { feishuChatLink } from './channel.ts'
 import type { FeishuBot } from '../../deployment.ts'
 import { validItems, type Tally } from '../../infra/commands.ts'
-import { readFeishu, type FeishuRef } from './read.ts'
+import { readFeishu, type FeishuMessage, type FeishuRef } from './read.ts'
 import { feishuRef, feishuTime, feishuTrigger, HistoricalMessageSchema, historyEvent, HistoryPageSchema, SOURCE, topicEvent }
   from './trigger.ts'
 import { health, type SourceContext } from '../host.ts'
@@ -240,9 +240,13 @@ async function pollThread(ctx: SourceContext, thread: Thread, signal?: AbortSign
   const direct = ctx.state.get(KV.feishu.chats)?.[ref.chatId] === true
   const since = Date.parse(thread.createdAt)
   const root = thread.ref.id.slice(thread.ref.id.indexOf(':') + 1)
+  const pages = new Set<string>()
+  const pending = new Map<string, FeishuMessage>()
   let resource: string | null = `feishu/${ref.triggerId}/thread`
   while (resource) {
     if (signal?.aborted) return
+    if (pages.has(resource)) throw new Error('Feishu thread pagination did not advance')
+    pages.add(resource)
     const result = await readFeishu(commands, ref, resource, pageSize, 'desc')
     if (!('messages' in result)) throw new Error('Expected Feishu thread messages')
     if (tally && 'skipped' in result) tally.skipped += result.skipped ?? 0
@@ -250,18 +254,19 @@ async function pollThread(ctx: SourceContext, thread: Thread, signal?: AbortSign
       ctx.threads.patch(thread.key, { threadId: result.thread_id })
     }
     const encounteredKnown = result.messages.some(message => known.has(message.message_id))
-    const { botId, appId } = bot(ctx)
-    for (const message of result.messages.filter(item => !known.has(item.message_id) && !item.deleted).reverse()) {
-      if (signal?.aborted) return
-      const trigger = feishuTrigger(topicEvent(message, ref.chatId, direct, root), botId, appId)
-      // Ignore messages older than the thread subscription on initial poll.
-      if (!trigger || (!initialized && Date.parse(trigger.at) < since)) continue
-      await receive(ctx, trigger)
-    }
-    result.messages.forEach(message => known.add(message.message_id))
-    ctx.state.set(checkpoint, [...known])
+    for (const message of result.messages) if (!known.has(message.message_id)) pending.set(message.message_id, message)
     if (initialized && encounteredKnown) break
     resource = result.next_resource
   }
+  // Pages arrive newest first. Never advance the checkpoint across an unread or failed page.
+  const { botId, appId } = bot(ctx)
+  for (const message of [...pending.values()].reverse()) {
+    if (signal?.aborted) return
+    if (message.deleted) continue
+    const trigger = feishuTrigger(topicEvent(message, ref.chatId, direct, root), botId, appId)
+    if (trigger && (initialized || Date.parse(trigger.at) >= since)) await receive(ctx, trigger)
+  }
+  if (signal?.aborted) return
+  if (pending.size) ctx.state.set(checkpoint, [...known, ...pending.keys()])
   ctx.state.set(KV.feishu.initialized(thread.key), true)
 }

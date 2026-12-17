@@ -289,7 +289,7 @@ export type TicketInput =
     disposition?: 'pending' | 'accepted' | 'unaffected' | 'handed-back' | 'released'
     dispositionAt?: string
     dispositionReason?: string
-    /** Resolved on a previous completion. A later reopening has its own follow-ups. */
+    /** Resolved on a previous completion, or a context copy superseded by a formal request. */
     resolvedAt?: string
     /** The Assignment it was last delivered to. */
     deliveredTo?: string

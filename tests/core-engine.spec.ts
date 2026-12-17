@@ -437,6 +437,25 @@ describe('hand-back', () => {
   })
 })
 describe('context threads and notes', () => {
+  it.each([undefined, 'new request'])('separates a pending context receipt from a formal attachment with note %s', note => {
+    const h = harness()
+    const id = accepted(h).ticketId!
+    h.engine.followForContext(id, { source: 'chat', id: 'issue' })
+    h.engine.receive(trigger('2', { threads: [{ source: 'chat', id: 'issue' }] }))
+    const old = h.repo.tickets.get(id)!.undelivered[0]!
+    h.engine.attach(id, '2', note)
+    const ticket = h.repo.tickets.get(id)!
+    const attached = ticket.inputs.at(-1)!
+    expect(attached).toMatchObject({ triggerId: '2', human: true, disposition: 'pending', ...(note ? { note } : {}) })
+    expect(attached.id).not.toBe(old)
+    h.engine.inputsDelivered(id, runningAssignment(ticket)!.id, [old])
+    expect(h.repo.tickets.get(id)!.undelivered).toEqual([attached.id])
+    h.settle()
+    expect(h.delivered).toEqual([[id, attached.id]])
+    h.tick(1); h.engine.report(id, { state: 'failed', summary: 'Interrupted' })
+    h.tick(1); h.engine.retryTicket(id)
+    expect(h.repo.tickets.get(id)!.undelivered).toEqual([attached.id])
+  })
   it('fans a Thread followed for context out to the live ticket, resumes no ended ticket from it, unless it was attached', async () => {
     const h = harness()
     const ticketId = accepted(h).ticketId!

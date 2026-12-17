@@ -20,6 +20,7 @@ import { probeAcpBinary } from './discovery.ts'
 import { parseRuntimeOptions, runtimeSchemaOf } from '../shared/agent-defaults.ts'
 import { AcpFailure, AcpTransport, isRecord } from './transport.ts'
 import { AcpUpdates } from './updates.ts'
+import { selectSessionModel } from './session-options.ts'
 
 const version = '1.0.0'
 const now = (): string => new Date().toISOString()
@@ -296,6 +297,9 @@ class AcpSession implements AgentSession {
           await rpc.request('session/set_mode', { sessionId, modeId: mode })
         }
         if (model) await rpc.request('session/set_model', { sessionId, modelId: model })
+        if (this.launch.sessionModel && !await selectSessionModel(rpc, sessionId, result, this.launch.sessionModel)) {
+          throw failure('ACP_MODEL_UNAVAILABLE', 'The CLI session did not confirm the requested model. Choose an advertised model or use the CLI default.', 'configuration')
+        }
         const conversation: ConversationRef = {
           key: spec.continuity.kind === 'resume' ? spec.continuity.conversation.key : spec.continuity.conversationKey,
           providerId: this.provider.id, nodeId: spec.target.nodeId, runtimeId: spec.target.runtimeId,

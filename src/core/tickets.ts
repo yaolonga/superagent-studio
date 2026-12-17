@@ -156,7 +156,13 @@ export class Tickets extends EnginePart {
     const input = (inputId: string): TicketInput => ({ id: inputId, kind: 'trigger', triggerId: trigger.id, at, ...(note ? { note } : {}),
       ...trigger.human ? { human: true } : {} })
     if (existing?.kind !== 'trigger') this.addInput(ticket, input(id))
-    else if (note && ticket.undelivered.includes(id)) { existing.note = note; ticket.updatedAt = at; this.repo.tickets.save(ticket) }
+    // A delivery of the context copy may already be in flight. Its receipt cannot cover a new requirement.
+    else if (existing.context && context?.includes(ticketId)) {
+      existing.resolvedAt = at
+      ticket.undelivered = ticket.undelivered.filter(pending => pending !== id)
+      this.addInput(ticket, input(key('input', ticketId, 'trigger', trigger.id, 'attached', at)))
+    }
+    else if (!existing.context && note && ticket.undelivered.includes(id)) { existing.note = note; ticket.updatedAt = at; this.repo.tickets.save(ticket) }
     // A person sent it to Eval, or the ticket let it go before its worker took it up, read it for context only, or ended after
     // its worker had it, so the worker gets it again.
     else if (requeued || !current.fanout.includes(ticketId) || context?.includes(ticketId) || !liveTicket(ticket)) {

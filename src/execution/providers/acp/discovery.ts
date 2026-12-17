@@ -1,4 +1,5 @@
 /** Installed ACP CLI discovery and bounded session metadata inspection without prompting a model. */
+import { createHash } from 'node:crypto'
 import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, isAbsolute, join, resolve, sep } from 'node:path'
@@ -103,8 +104,24 @@ const DEFAULT_GEMINI_MODELS = [
 
 const METADATA_CACHE_TTL_MS = 5 * 60_000
 const FAST_METADATA_WAIT_MS = 1500
-const metadataCache = new Map<string, { expiresAt: number; metadata: AcpSessionMetadata }>()
+const metadataCache = new Map<string, { expiresAt: number; metadata?: AcpSessionMetadata }>()
 const inFlightMetadata = new Map<string, Promise<AcpSessionMetadata | undefined>>()
+const metadataQueue: Array<() => void> = []
+let availableProbes = 2
+
+// A directory refresh can discover many installed CLIs at once. Transfer the slot directly to the next waiter.
+async function probeInSlot(provider: AcpCliProvider, binary: string, options: AcpRuntimeDiscoveryOptions) {
+  if (availableProbes) availableProbes--
+  else await new Promise<void>(resolve => metadataQueue.push(resolve))
+  try {
+    options.signal?.throwIfAborted()
+    return await (options.metadataProbe ?? probeAcpSessionMetadata)(provider, binary, { env: options.env, signal: options.signal })
+  } finally {
+    const next = metadataQueue.shift()
+    if (next) next()
+    else availableProbes++
+  }
+}
 
 function readJsonObject(filePath: string): Record<string, unknown> | undefined {
   try {
@@ -163,26 +180,26 @@ async function resolveSessionMetadata(
   version: string | undefined,
   options: AcpRuntimeDiscoveryOptions,
 ): Promise<AcpSessionMetadata | undefined> {
-  if (options.metadataProbe) {
-    return options.metadataProbe(provider, binary, { env: options.env, signal: options.signal })
-  }
   const env = options.env ?? process.env
-  const configDir = provider.configHome
-    ? env[provider.configHome.from]?.trim() || env[provider.configHome.to]?.trim() || ''
-    : ''
-  const key = `${provider.id}\0${binary}\0${version ?? ''}\0${configDir}`
+  // Isolate account and runtime settings without retaining their values in cache keys.
+  const key = createHash('sha256').update(JSON.stringify([provider.id, provider.args, binary, version,
+    options.homeDir ?? homedir(), options.stateDir, Object.keys(env).sort().map(name => [name, env[name]])])).digest('hex')
   const cached = metadataCache.get(key)
   if (cached && cached.expiresAt > Date.now()) return cached.metadata
   let pending = inFlightMetadata.get(key)
   if (!pending) {
-    pending = probeAcpSessionMetadata(provider, binary, { env: options.env, signal: options.signal })
+    pending = probeInSlot(provider, binary, options)
+      .catch(() => undefined)
       .then(result => {
-        if (result.models?.length || result.defaultModel || result.configuration) {
-          metadataCache.set(key, { expiresAt: Date.now() + METADATA_CACHE_TTL_MS, metadata: result })
+        if (!options.signal?.aborted) {
+          const now = Date.now()
+          for (const [id, item] of metadataCache) if (item.expiresAt <= now) metadataCache.delete(id)
+          if (metadataCache.size >= 128) metadataCache.delete(metadataCache.keys().next().value!)
+          const ttl = result?.models?.length || result?.defaultModel || result?.configuration ? METADATA_CACHE_TTL_MS : 15_000
+          metadataCache.set(key, { expiresAt: now + ttl, metadata: result })
         }
         return result
       })
-      .catch(() => undefined)
       .finally(() => { inFlightMetadata.delete(key) })
     inFlightMetadata.set(key, pending)
   }
@@ -246,6 +263,7 @@ export async function discoverAcpRuntime(provider: AcpCliProvider, options: AcpR
           if (live) metadata = mergeSessionMetadata(provider.id, metadata, live)
         } catch { options.signal?.throwIfAborted() }
       }
+      options.signal?.throwIfAborted()
       return { state: 'available', binaryPath: candidate.path, source: candidate.source, authentication,
         ...(version ? { binaryVersion: version } : {}), ...(homeDir ? { homeDir } : {}), ...metadata, checkedAt }
     } catch (error) {

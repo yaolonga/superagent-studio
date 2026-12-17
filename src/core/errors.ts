@@ -35,7 +35,7 @@ export const USER_ERRORS = {
   notBlocked: ['refused', 'Ticket is not waiting on a blocked or failed report without a pending attention question. Keep routine progress internal.'],
   notReadyForReview: ['refused', 'Ticket has no ready report waiting for review'],
   reviewVersionStale: ['refused', 'The report changed. Read the current report version before reviewing or replying.'],
-  reviewEvidenceRequired: ['refused', 'Refresh the remote PR evidence. The current report, diff, checks and artifacts must match the reviewed version.'],
+  reviewEvidenceRequired: ['refused', 'Refresh the delivery evidence. The current report, diff, checks and artifacts must match the reviewed version.'],
   reviewNoteRequired: ['refused', 'Rejecting a ready report requires a non-empty review note'],
   reviewPending: ['refused', 'Ticket is waiting for orchestrator review; call orchestrator_ticket_review before sending the result'],
   reviewRejected: ['refused', 'Review rejected this report. Wait for a new ready report and its approval before sending the result.'],

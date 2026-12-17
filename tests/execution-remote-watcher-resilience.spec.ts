@@ -71,6 +71,7 @@ describe('remote watcher notification failures', () => {
       gateway: {
         dispatch: async () => { throw new Error('unused') },
         inspect: async () => { throw new Error('unused') },
+        reconcile: async () => { throw new Error('unused') },
         readEvents: async () => { reads++; throw new Error('Remote node offline') },
       },
       runningTickets: new Set([ticket.id]),

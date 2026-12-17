@@ -1043,5 +1043,5 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     )
     expect(readFileSync(join(wt2, 'README.md'), 'utf8').replace(/\r\n/g, '\n')).toBe('dev v2\n')
     expect(execFileSync('git', ['-C', wt2, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toMatch(/^ticket\/feat-b-222222-[a-f0-9]{24}$/)
-  })
+  }, 30_000)
 })

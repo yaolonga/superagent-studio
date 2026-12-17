@@ -18,6 +18,7 @@ import type { WorkerSlots } from '../slots.ts'
 const nowIso = (): string => new Date().toISOString()
 const TRANSIENT_TRIES = 3, DEFAULT_TRANSIENT_BACKOFF_MS = 15_000, SLOT_WAIT_MS = 5000
 const REMOTE_READ_MAX_BACKOFF_MS = 15_000
+const REMOTE_LIVENESS_MS = 30_000
 
 function wait(ms: number, signal: AbortSignal): Promise<void> {
   return new Promise(resolve => {
@@ -40,7 +41,7 @@ export interface HostedWatcherDeps {
   readonly lifetime: AbortSignal
   readonly sessions: Pick<Sessions, 'relay'>
   readonly slots: WorkerSlots
-  readonly gateway: Pick<ExecutionGateway, 'dispatch' | 'inspect' | 'readEvents'>
+  readonly gateway: Pick<ExecutionGateway, 'dispatch' | 'inspect' | 'readEvents' | 'reconcile'>
   readonly transientBackoffMs?: number
   readonly runningTickets: Set<string>
   closing(): boolean
@@ -193,6 +194,8 @@ export class HostedAttemptWatcher {
       ? new RemoteContact(this.deps.store, ref, (id, text) => this.deps.sessions.relay(id, text), error => this.diagnostic(error), this.recoveries) : undefined
     let consecutiveReadErrors = contact?.failures ?? 0
     let remoteReadErrorReported = false
+    let checkLivenessAt = Date.now() + REMOTE_LIVENESS_MS
+    let emptyPolls = 0
 
     // Poll with afterSeq, but leave the durable cursor before the result until its retry or
     // settlement commits. Reopening after a failed inspect then replays the unresolved tail.
@@ -220,6 +223,46 @@ export class HostedAttemptWatcher {
         let page: Awaited<ReturnType<ExecutionGateway['readEvents']>>
         try {
           page = await this.deps.gateway.readEvents(ref, afterSeq, 100)
+          if (!stillOwnsWatch()) break
+          // An empty event page survives a host crash. It proves neither liveness nor a stopped writer.
+          if (contact && !finished && !page.events.length && (consecutiveReadErrors || Date.now() >= checkLivenessAt)) {
+            const rec = await this.deps.gateway.reconcile(ref)
+            if (!stillOwnsWatch()) break
+            const obs = rec.observation
+            if (!sameAttemptRef(ref, rec.ref) || !sameAttemptRef(ref, obs?.ref) || !Number.isSafeInteger(obs.lastEventSeq) || obs.lastEventSeq < 0) {
+              throw new Error('Invalid remote liveness response')
+            }
+            const missing = rec.disposition === 'unknown' && rec.evidence.includes('no-ledger-record')
+            if (rec.disposition === 'orphaned' || missing) {
+              const previous = this.deps.store.execution.getAttempt(ref.attemptId)!.observation
+              this.deps.store.atomic(() => {
+                this.deps.store.execution.updateAttemptObservation(ref.attemptId, { ...previous, ownedWork: 'unknown' })
+                this.clearAssignmentRetry(assignmentId)
+                settleHostedOutcome(this.deps, ticketId, assignmentId, { state: 'failed', summary: missing
+                  ? '远端节点已丢失执行记录，无法确认旧进程是否停止。请检查原节点后再重试。'
+                  : '远端节点重启后失去工作进程，无法确认旧进程是否停止。请检查原节点后再重试。' })
+              })
+              this.deps.runningTickets.delete(ticketId)
+              this.deps.slots.free(ticketId)
+              break
+            }
+            // A new event may have raced the read. Repeated gaps must back off and raise an outage.
+            if (obs.lastEventSeq > afterSeq) throw new Error('The remote event stream is behind its reported cursor')
+            const knownIdle = checkRecoveredIdle && this.deps.store.execution.getAttempt(ref.attemptId)?.observation.state === 'idle'
+            if (!knownIdle && (rec.disposition === 'unknown' || obs.ownedWork === 'unknown' || obs.lastEventSeq < afterSeq)) {
+              throw new Error('Remote execution state remains unconfirmed')
+            }
+            if (obs.state === 'terminal' && obs.ownedWork === 'confirmed-stopped' && obs.lastEventSeq === afterSeq
+              && (rec.disposition === 'terminal' || rec.disposition === 'native-resumable')) {
+              projected = obs
+              finished = true
+              // Preserve an explicit handoff, but a stopped process cannot establish successful delivery or review.
+              if (obs.exit?.kind !== 'success' || !candidateText) {
+                failedMsg = obs.exit?.error?.message || '远端进程已停止，未收到本轮完整的结束记录。请检查执行报告和工作区。'
+              }
+            }
+            checkLivenessAt = Date.now() + REMOTE_LIVENESS_MS
+          } else if (page.events.length) checkLivenessAt = Date.now() + REMOTE_LIVENESS_MS
         } catch (error) {
           // An unreachable node does not prove its process stopped; keep ownership and report uncertainty.
           if (!stillOwnsWatch()) break
@@ -363,10 +406,13 @@ export class HostedAttemptWatcher {
                 await wait(1000, signal)
                 continue
               }
-              const kind = obs.conversation?.nativeThreadId && obs.state === 'idle' ? 'submit'
+              const kind = obs.state === 'idle' ? (obs.conversation?.nativeThreadId ? 'submit' : 'start')
                 : retryableStartFailure && obs.state === 'terminal' ? 'start' : undefined
               if (kind && obs.ownedWork === 'confirmed-stopped') {
                 const reason = failedMsg
+                // A failed first turn can precede thread creation. Persist the verified stop before
+                // replacing the attempt, including when the final status event has not been written.
+                if (contact) projected = { ...obs, exit: obs.exit ?? projected?.exit }
                 commitOutcome(() => {
                   this.transientTries.set(assignmentId, tries)
                   this.scheduleRetry(kind, ref, page.throughSeq, reason, tries, observedTurnId)
@@ -397,10 +443,8 @@ export class HostedAttemptWatcher {
           }
           break
         }
-        await new Promise(resolve => {
-          const timer = setTimeout(resolve, 150)
-          timer.unref?.()
-        })
+        emptyPolls = page.events.length ? 0 : emptyPolls + 1
+        await wait(contact && emptyPolls > 5 ? 500 : 150, signal)
       }
     })().catch(error => {
       if (!signal.aborted && !this.deps.closing()) this.diagnostic(error)

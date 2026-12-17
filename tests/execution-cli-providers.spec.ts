@@ -17,6 +17,7 @@ import { createAgentConfigurationRegistry } from '../src/execution/providers/sha
 import { cliIcons, cliTitle } from '../src/execution/providers/shared/cli-presentation.ts'
 import { RuntimeStatusCache } from '../src/execution/providers/shared/discovery.ts'
 import { createRemoteProviders } from '../src/execution/remote/management/providers.ts'
+import { modelTestProviders } from '../src/execution/remote/management/model-test.ts'
 import { workerBin } from '../src/infra/environment.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
@@ -116,17 +117,58 @@ it('reads Gemini version only from the npm package actually launched by the shim
   expect(execProbe).toHaveBeenCalledTimes(5)
 })
 
+it('shares the same supported model testing and login capabilities across installations', () => {
+  const catalog = createBuiltinLocalProviderCatalog()
+  const tests = modelTestProviders(catalog)
+  expect(tests.map(item => item.providerId)).toEqual(catalog.list().map(item => item.id))
+  const editable = tests.filter(item => item.modelOverride).map(item => item.providerId).sort()
+  expect(editable).toEqual(['claude-code', 'codebuddy', 'codex', 'copilot', 'cursor', 'gemini', 'kimi', 'opencode', 'qwen'])
+  expect(catalog.list().filter(item => item.authenticationTerminal).map(item => item.id).sort()).toEqual(editable.filter(id => id !== 'cursor'))
+  for (const id of editable) expect(catalog.get(id)?.configuration?.remoteDefaults?.some(field => field.key === 'model')).toBe(true)
+})
+
+it('shares matching probes, isolates different accounts and limits concurrent metadata sessions', async () => {
+  const provider = ACP_CLI_PROVIDERS.find(item => item.id === 'opencode')!
+  const binary = entry('opencode.cmd')
+  let peak = 0, active = 0
+  const blocked = Promise.withResolvers<void>()
+  const metadataProbe = vi.fn(async (_cli, _binary, { env }) => {
+    peak = Math.max(++active, peak)
+    await blocked.promise
+    active--
+    return { defaultModel: env.ACCOUNT }
+  })
+  const read = (account: string, signal?: AbortSignal) => acp.discoverAcpRuntime(provider, {
+    stateDir: root, platform: 'win32', env: { DSH_SUPERAGENT_OPENCODE_BIN: binary, ACCOUNT: account }, metadataProbe, signal,
+  })
+  const controller = new AbortController()
+  const queries = [read('first'), read('first'), read('second'), read('third')]
+  const cancelled = expect(read('fourth', controller.signal)).rejects.toMatchObject({ name: 'AbortError' })
+  try { await vi.waitFor(() => expect(metadataProbe).toHaveBeenCalledTimes(2)) }
+  finally { controller.abort(); blocked.resolve() }
+  await cancelled
+  expect((await Promise.all(queries)).map(status => status.defaultModel)).toEqual(['first', 'first', 'second', 'third'])
+  expect(peak).toBe(2)
+  expect(metadataProbe).toHaveBeenCalledTimes(3)
+})
+
 it('keeps the CLI available when model inspection fails and returns models from the execution node when it succeeds', async () => {
+  const now = Date.now()
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(now)
   const gemini = ACP_CLI_PROVIDERS.find(item => item.id === 'gemini')!
   const binary = entry('gemini.cmd')
   const metadataProbe = vi.fn().mockRejectedValueOnce(new Error('private diagnostic'))
     .mockResolvedValueOnce({ defaultModel: 'node-default', models: [{ slug: 'node-supported' }] })
-  const options = { stateDir: root, platform: 'win32' as const, env: { DSH_SUPERAGENT_GEMINI_BIN: binary },
+  const options = { stateDir: root, homeDir: root, platform: 'win32' as const, env: { DSH_SUPERAGENT_GEMINI_BIN: binary },
     execProbe: vi.fn().mockResolvedValue({ stdout: '0.33.1' }), metadataProbe }
   const unavailableModels = await acp.discoverAcpRuntime(gemini, options)
   expect(unavailableModels).toMatchObject({ state: 'available', binaryVersion: '0.33.1', configuration: { model: true } })
   expect(JSON.stringify(unavailableModels)).not.toContain('private diagnostic')
-  expect(unavailableModels.models).toBeUndefined()
+  expect(unavailableModels.models).toEqual(acp.readGeminiLocalFallback(options).metadata.models)
+  expect(unavailableModels.defaultModel).toBeUndefined()
+  await acp.discoverAcpRuntime(gemini, options)
+  expect(metadataProbe).toHaveBeenCalledOnce()
+  clock.mockReturnValue(now + 16_000)
   const discovered = await acp.discoverAcpRuntime(gemini, options)
   expect(discovered).toMatchObject({ defaultModel: 'node-default', models: [{ slug: 'node-supported' }] })
 })

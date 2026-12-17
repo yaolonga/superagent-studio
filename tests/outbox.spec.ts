@@ -88,6 +88,34 @@ async function queuedResult() {
   return { ticket, body, attachment, reportVersion, pr, message, add, idle, resume, receipts }
 }
 
+it('persists an unconfirmed send, warns once without the text and holds back its attachment', async () => {
+  const { resume, body, attachment } = await queuedResult()
+  const relay = vi.spyOn(h.runtime.sessions, 'relay')
+  const text = vi.spyOn(h.runtime.sources, 'send').mockResolvedValue('unknown')
+  const media = vi.spyOn(h.runtime.sources, 'sendArtifact')
+  await resume()
+  await at(6000)
+  expect(h.runtime.store.receipts.get(body)).toMatchObject({ status: 'dropped', dropped: { reason: 'messageDeliveryUnknown' } })
+  expect(h.runtime.outbox.status(attachment)).toBe('dropped')
+  expect(text.mock.calls.filter(([receipt]) => receipt.id === body)).toHaveLength(1)
+  expect(media).not.toHaveBeenCalled()
+  const notices = relay.mock.calls.filter(([id]) => id === `delivery-check:${body}`)
+  expect(notices).toHaveLength(1)
+  expect(notices[0]![1]).not.toContain('旧版本')
+})
+
+it('rejects a stale screenshot if a newer report arrived during file verification', async () => {
+  const { resume, ticket, attachment } = await queuedResult()
+  vi.spyOn(h.runtime.artifacts, 'verified').mockImplementation(async () => {
+    h.runtime.engine.report(ticket.id, { state: 'ready', summary: '替换版本' })
+    return undefined
+  })
+  const media = vi.spyOn(h.runtime.sources, 'sendArtifact')
+  await resume()
+  expect(h.runtime.store.receipts.get(attachment)?.dropped?.reason).toBe('reportSuperseded')
+  expect(media).not.toHaveBeenCalled()
+})
+
 it.each(['ready', 'waiting'])('holds the approved result without blocking a new acknowledgement while %s', async state => {
   const { ticket, message, add, idle, resume, receipts } = await queuedResult()
   add()
@@ -141,7 +169,7 @@ it.each(['stop', 'merge', 'merge-while-idle', 'resume'] as const)('does not deli
 it.each(['ready', 'waiting'])('resumes an approved result after an explicit unrelated decision while %s', async state => {
   const { ticket, message, add, idle, resume, receipts, reportVersion } = await queuedResult()
   const assignment = add()
-  vi.spyOn(h.runtime.artifacts, 'published').mockImplementation(id => ({
+  vi.spyOn(h.runtime.artifacts, 'verified').mockImplementation(async id => ({
     artifactId: id, key: id, fileName: 'screen.png', sha256: '', size: 1, path: '/fake',
     ref: { runId: 'r', attemptId: 'a', fence: 1, attemptNumber: 1, scope: { profileId: 'test', ticketId: ticket.id, assignmentId: assignment } },
   }))
@@ -172,9 +200,9 @@ it('retries only the failed report attachment after the body and another attachm
   const media = vi.fn(async () => ({ state: 'sent' as const, externalId: 'external-id' }))
   media.mockResolvedValueOnce({ state: 'sent', externalId: 'first-external' })
   media.mockRejectedValueOnce(new Error('Temporary attachment failure'))
-  const published = vi.spyOn(h.runtime.artifacts, 'published').mockImplementation(id => ({
+  const published = vi.spyOn(h.runtime.artifacts, 'verified').mockImplementation(async id => ({
     artifactId: id, key: id, fileName: `${id}.png`, sha256: '', size: 1, path: '/fake',
-    ref: { runId: 'r', attemptId: 'a', fence: 1, attemptNumber: 1, scope: { profileId: 'test', ticketId: ticket.id, assignmentId: 'assignment' } },
+    ref: { runId: 'r', attemptId: 'a', fence: 1, attemptNumber: 1, scope: { profileId: 'test', ticketId: ticket.id, assignmentId: ready.assignments.at(-1)!.id } },
   }))
   try {
     h.runtime.sources.register({ kind: 'proof', title: { zh: '证据', en: 'Proof' }, description: { zh: '', en: '' }, health: [],

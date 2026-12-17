@@ -716,6 +716,7 @@ describe('Phase B: R07-R10 general driver, command recovery, watcher filtering, 
       gateway: {
         dispatch: async () => { throw new Error('unused') },
         inspect: async () => { throw new Error('unused') },
+        reconcile: async () => { throw new Error('unused') },
         readEvents: async () => { throw new Error('Remote node offline') },
       },
       runningTickets: new Set([ticket.id]),

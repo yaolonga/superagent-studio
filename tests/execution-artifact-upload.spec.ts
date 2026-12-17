@@ -95,6 +95,15 @@ it('resumes an upload above the old inline limit after reopening both endpoints'
   expect(await sender.upload(source, signal)).toEqual({ artifactId: uploadId })
   expect(await sender.upload(source, signal)).toEqual({ artifactId: uploadId })
   expect((await readFile(second.store.published(uploadId)!.path)).equals(bytes)).toBe(true)
+  const file = (await second.store.verified(uploadId))!.path
+  const changed = Buffer.from(bytes)
+  changed[0] = changed[0]! ^ 1
+  await writeFile(file, changed)
+  expect(await second.store.verified(uploadId)).toBeUndefined()
+  await writeFile(file, bytes.subarray(0, 4))
+  expect(await second.store.verified(uploadId)).toBeUndefined()
+  await rm(file)
+  expect(await second.store.verified(uploadId)).toBeUndefined()
 })
 
 it('requires negotiation and current ownership on start, blocks, and finish', async () => {

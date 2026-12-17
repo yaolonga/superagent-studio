@@ -156,6 +156,8 @@ function classifyFailure(error?: { code?: string; message?: string; providerCode
   const description = `${error?.code ?? ''} ${error?.providerCode ?? ''} ${error?.message ?? ''}`
   if (error?.code === 'OWNED_WORK_UNKNOWN') return 'stopUnconfirmed'
   if (error?.code === 'MODEL_TEST_INCOMPLETE') return 'incompleteTurn'
+  if (error?.code === 'ACP_MODEL_UNAVAILABLE') return 'modelUnavailable'
+  if (error?.providerCode === '-32000') return 'authenticationRequired'
   if (error?.phase === 'configuration') return 'invalidConfiguration'
   if (/TURN_TIMEOUT|TIMED_OUT/i.test(description)) return 'timedOut'
   if (/ENOENT|executable.*not found/i.test(description)) return 'notInstalled'

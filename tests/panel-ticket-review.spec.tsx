@@ -256,6 +256,25 @@ it('requires a fresh PR review after a report change, even while approval confir
   expect(approvals()).toHaveLength(0)
 })
 
+it('lets a reviewer approve an intact screenshot without a PR and blocks damaged evidence', async () => {
+  await openReview()
+  const page = { ...evidence('v1'), pull: undefined,
+    artifacts: [{ artifactId: 'screen', fileName: 'screen.png', size: 10, sha256: 'a'.repeat(64), caption: undefined }] }
+  server.reviews!.v1 = page
+  await click(zh.reviewEvidenceRefresh)
+  expect(text()).toContain('screen.png')
+  expect(text()).toContain('SHA-256 aaaaaaaaaaaa')
+  expect(approvals()).toHaveLength(1)
+  server.reviews!.v1 = { ...page, problems: ['Published artifact screen is missing or damaged'] }
+  await click(zh.reviewEvidenceRefresh)
+  expect(approvals()).toHaveLength(0)
+  server.reviews!.v1 = page
+  await click(zh.reviewEvidenceRefresh)
+  await click(zh.reviewApprove)
+  await click(zh.confirm)
+  expect(decisions()).toEqual([{ decision: 'approve', reportVersion: 'v1', fingerprint: page.fingerprint }])
+})
+
 it('removes the prior approval when a refresh reports a problem, but still lets a reviewer request changes', async () => {
   await openReview()
   await click(zh.reviewEvidenceRefresh)

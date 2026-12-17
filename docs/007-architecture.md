@@ -387,6 +387,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/execution/application/ticket-execution.ts` | Pure helpers: worker session naming (`workerSessionId`, `ticketOfSession`) and `ticketExecution` metadata for newly accepted tickets |
 | `src/execution/contracts/index.ts` | Stage 1 execution driver, read port, and inspection interfaces decoupling control plane from drivers |
+| `src/execution/contracts/agent-auth-terminal.ts` | 节点登录终端的能力声明、会话事件和请求参数 |
+| `src/execution/contracts/agent-model-test.ts` | 智能体模型测试的请求、结果、时间和输出限制 |
+| `src/execution/contracts/eligibility.ts` | 派工目标的可用性判定与原因 |
 | `src/execution/contracts/hosted.ts` | Stage 2 hosted agent contracts: runs, fenced attempts, commands, events, recovery, and tool control |
 | `src/execution/contracts/remote-protocol.ts` | Stage 3 JSON-RPC 2.0 remote agent protocol contracts, handshake, discovery snapshots, and transport interfaces |
 | `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |
@@ -413,6 +416,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/builtin-dsh/driver.ts` | `EmbeddedDshDriver` wrapping `DshExecutor` behind `ExecutionDriver` and `ExecutionReadPort` |
 | `src/execution/builtin-dsh/worker-sessions.ts` | DSH worker session policy and prompt composition adapter |
 | `src/execution/agent-host/agent-registry.ts` | `DefaultAgentRegistry` mapping external provider/connection pairs to adapters |
+| `src/execution/agent-host/approval.ts` | 处理执行中智能体提出的权限申请及答复 |
 | `src/execution/agent-host/host.ts` | `AgentHost` and `LocalExecutionGateway` managing command idempotency, attempt sessions, reconciliation, and events |
 | `src/execution/agent-host/command-failure.ts` | Durable command failure recording and structured provider errors |
 | `src/execution/agent-host/mcp-bridge.ts` | Per-attempt loopback HTTP + stdio JSON-RPC 2.0 MCP bridge for external hosted agents |
@@ -434,6 +438,17 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/remote/cli.ts` | AgentHost 运行入口，启动监听、主动直连和 Hub 连接，并在退出时释放资源 |
 | `src/execution/remote/recover-interrupted.ts` | 独立 AgentHost 接收连接前核对上次中断的命令和执行，记录失败事件并保留未确认的工作区占用 |
 | `src/execution/remote/management/commands.ts` | 解析并分派 AgentHost 的进程、配置和本机管理命令 |
+| `src/execution/remote/management/agent-config-hub.ts` | 绑定 Hub 的节点身份、请求和配置回执 |
+| `src/execution/remote/management/agent-config-protocol.ts` | 节点智能体配置的版本、字段、请求和响应校验 |
+| `src/execution/remote/management/agent-config-store.ts` | 持久化节点智能体配置、修订号和操作结果 |
+| `src/execution/remote/management/agent-config-web.ts` | 本机管理页的智能体配置接口 |
+| `src/execution/remote/management/agent-config.ts` | 按适配器校验、应用节点默认值，解析每次执行的有效配置 |
+| `src/execution/remote/management/auth-terminal.ts` | 在目标执行机启动受限的 CLI 登录终端并管理会话生命周期 |
+| `src/execution/remote/management/managed-host.ts` | 装配独立节点的执行服务和管理功能 |
+| `src/execution/remote/management/model-test-command.ts` | 本机智能体模型测试命令入口 |
+| `src/execution/remote/management/model-test.ts` | 用隔离临时目录运行智能体模型测试并分类失败原因 |
+| `src/execution/remote/management/workspaces.ts` | 检查节点工作区的归属、状态和清理条件 |
+| `src/execution/remote/management/ui/agent-config.ts` | 节点管理页的智能体配置表单与操作反馈 |
 | `src/execution/remote/management/config.ts` | 解析配置路径，读写节点配置并确定稳定的节点 ID |
 | `src/execution/remote/management/providers.ts` | 复用本机执行器目录，探测节点程序、约束远程参数并发布当前可用的执行器快照 |
 | `src/execution/remote/management/legacy-config.ts` | 将旧版启动参数转换为 AgentHost 配置 |
@@ -453,6 +468,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/remote/artifacts/downloader.ts` | 在执行端按执行尝试请求输入附件，将校验后的文件放入目标目录 |
 | `src/execution/remote/routed-gateway.ts` | `RoutedExecutionGateway` routing `ExecutionGateway` calls between local `AgentHost` and remote nodes by `ExecutionTarget` |
 | `src/execution/providers/registry.ts` | Explicit local provider registration catalog mapping Provider IDs to adapters, settings options, and runtime resolvers (`R13`) |
+| `src/execution/providers/configurations.ts` | 汇集内置智能体的执行配置定义 |
+| `src/execution/providers/runtime-inventory.ts` | 执行端程序探测与可用能力快照 |
+| `src/execution/providers/acp/provider.ts` | 将 ACP 目录条目注册为本机或节点可运行的执行器 |
+| `src/execution/providers/acp/session-discovery.ts` | 在临时目录探测 ACP 会话元数据，不发送模型请求 |
+| `src/execution/providers/acp/session-options.ts` | 从实时会话读取模型选项并校验切换回执 |
 | `src/execution/providers/acp/catalog.ts` | 节点可启动的 ACP 程序目录、固定参数、别名与探测选项 |
 | `src/execution/providers/acp/discovery.ts` | 从执行机环境中查找已安装的程序，按目录指定的方式检查版本和启动参数 |
 | `src/execution/providers/acp/adapter.ts` | 通过 ACP v1 在工单工作区执行一轮任务，绑定 MCP 工具、恢复会话并管理停止确认 |
@@ -461,6 +481,16 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/providers/codex/adapter.ts` | `CodexAdapter` driving local Codex CLI via `exec --json` and `exec resume <UUID>` |
 | `src/execution/providers/codex/discovery.ts` | Read-only local Codex CLI discovery across env override, native `PATH`, and default install locations |
 | `src/execution/providers/codex/jsonl.ts` | `CodexJsonlDecoder` streaming UTF-8/CRLF JSONL decoder and event normalizer |
+| `src/execution/providers/codex/configuration.ts` | Codex 执行选项、默认值和面板字段 |
+| `src/execution/providers/codex/provider.ts` | 注册 Codex 运行时、模型测试和登录能力 |
+| `src/execution/providers/claude/configuration.ts` | Claude Code 模型与执行权限配置 |
+| `src/execution/providers/claude/provider.ts` | 注册 Claude Code 运行时、模型测试和登录能力 |
+| `src/execution/providers/codebuddy/discovery.ts` | 合并 CodeBuddy 账号与本机自定义模型，探测认证状态 |
+| `src/execution/providers/codebuddy/provider.ts` | CodeBuddy 启动、模型、配置和认证策略 |
+| `src/execution/providers/gemini/configuration.ts` | Gemini 模型、沙箱和审批选项 |
+| `src/execution/providers/gemini/provider.ts` | Gemini 启动与会话能力解析 |
+| `src/execution/providers/shared/agent-defaults.ts` | 校验并合并智能体默认值和实例覆盖 |
+| `src/execution/providers/shared/registration.ts` | 适配器注册契约和通用运行时解析 |
 | `src/execution/providers/claude/adapter.ts` | `ClaudeAdapter` driving local Claude Code CLI (`claude -p --verbose --output-format stream-json --mcp-config --resume`) |
 | `src/execution/providers/claude/discovery.ts` | Read-only local Claude Code CLI, auth (`CLAUDE_CONFIG_DIR`/settings/OAuth), and model catalog discovery |
 | `src/execution/providers/claude/stream-json.ts` | `ClaudeStreamJsonDecoder` normalizer for `system:init`, `thinking`, `text`, `tool_use`/`tool_result`, and `result` events |
@@ -535,7 +565,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/settings/execution-routing.tsx` | 编辑候选执行器、默认目标、自然语言策略和匹配规则 |
 | `src/client/settings/direct-clients.tsx` | 编辑多台 AgentHost 的直连地址，按地址保留凭据、匹配状态并排除草稿中的直连 Token |
 | `src/client/settings/cli-workers.tsx` | 本机和远程的 CLI 选择、可用状态、版本与刷新操作 |
-| `src/client/settings/native-workers.tsx` | 按所选执行机展示 Codex 与 Claude Code 的模型和运行选项 |
+| `src/client/settings/agent-options.tsx` | 按所选执行机和适配器声明展示模型与执行选项 |
+| `src/client/settings/dispatch-preview.tsx` | 预览路由规则与候选执行目标 |
+| `src/client/dispatch-record.tsx` | 展示工单派工依据与实际绑定 |
+| `src/client/workspaces/session.tsx` | 工作区会话记录与操作界面 |
 | `src/client/settings/remote-nodes.tsx` | 远程连接设置、节点探测与所选节点的执行器列表 |
 | `src/client/settings/ci-trial.tsx` | 编辑分支 CI 试跑配置，单独启用授权或清除已保存的规则 |
 | `src/client/prompts.tsx` | The Prompts settings: the page owns the view it read and its editor the draft, and the Edit, Full prompt and History tabs render from them; a built-in part's editor shows a changed default and keeps or drops the override |
@@ -622,6 +655,18 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-connection-config.spec.ts` | 独立连接开关和旧模式的解析 |
 | `tests/execution-hub-client.spec.ts` | Hub 节点发现、身份绑定、协议不兼容及避免与直连节点争用 |
 | `tests/execution-agent-host-management.spec.ts` | 本机多配置进程管理、实例身份和残留 PID 防误停 |
+| `tests/execution-agent-approval.spec.ts` | 验证工具审批绑定和权限答复 |
+| `tests/execution-agent-auth-terminal.spec.ts` | 登录终端能力协商与会话边界 |
+| `tests/execution-agent-config.spec.ts` | 节点智能体配置校验、并发修订和恢复 |
+| `tests/execution-agent-host-cli.spec.ts` | 节点进程 CLI 参数与操作行为 |
+| `tests/execution-agent-host-workspaces.spec.ts` | 节点工作区展示和清理保护 |
+| `tests/execution-agent-model-test.spec.ts` | 智能体模型测试的本机和 Hub 调用 |
+| `tests/execution-codebuddy-discovery.spec.ts` | CodeBuddy 登录状态与模型目录合并 |
+| `tests/execution-gemini-discovery.spec.ts` | Gemini 运行时、模型与认证探测 |
+| `tests/execution-gemini-options.spec.ts` | Gemini 配置解析和执行参数 |
+| `tests/execution-model-test-isolation.spec.ts` | 模型测试中的工具隔离、授权拒绝与会话模型确认 |
+| `tests/execution-workspace-history.spec.ts` | 工作区历史与执行记录关联 |
+| `tests/panel-workspaces.spec.tsx` | 工作区面板展示与交互 |
 | `tests/execution-agent-host-web.spec.ts` | 通过本机 HTTP 管理页编辑、停用和保存三种连接配置 |
 | `tests/execution-multi-direct.spec.ts` | 通过真实 WebSocket 验证多节点并发、单独重连、同名冲突和不同 Profile 的权限隔离 |
 | `tests/execution-remote-providers.spec.ts` | 远程节点执行器发布、探测刷新、选项边界与跨连接派工 |

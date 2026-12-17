@@ -54,7 +54,8 @@ export async function processDingTalkMessage(
 }
 
 async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal: AbortSignal): Promise<void> {
-  const { endpoint, ticket } = await openDingTalkStream(config.clientId, config.clientSecret)
+  const { endpoint, ticket } = await openDingTalkStream(config.clientId, config.clientSecret, fetch, signal)
+  signal.throwIfAborted()
   const wsUrl = `${endpoint}?ticket=${encodeURIComponent(ticket)}`
   await new Promise<void>((resolve, reject) => {
     const ws = new WebSocket(wsUrl)
@@ -62,23 +63,26 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
     const finish = (err?: Error) => {
       if (settled) return
       settled = true
+      clearTimeout(deadline)
       signal.removeEventListener('abort', onAbort)
+      try { ws.close() } catch {}
       if (err) reject(err)
       else resolve()
     }
-    const onAbort = () => {
-      try { ws.close() } catch {}
-      finish()
-    }
+    const onAbort = () => finish()
+    const deadline = setTimeout(() => finish(new Error('DingTalk Stream WebSocket connection timed out')), 30_000)
     signal.addEventListener('abort', onAbort, { once: true })
 
     ws.addEventListener('open', () => {
+      if (settled) return
+      clearTimeout(deadline)
       ctx.report(SOURCE, { state: 'ready', detail: 'DingTalk Stream connected' })
     })
 
     let chain = Promise.resolve()
     ws.addEventListener('message', event => {
       chain = chain.then(async () => {
+        if (settled) return
         try {
           const frame = JSON.parse(String(event.data)) as StreamFrame
           if (frame.type === 'SYSTEM' && frame.headers.topic === 'ping') {
@@ -86,7 +90,7 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
             return
           }
           if (frame.type === 'SYSTEM' && frame.headers.topic === 'disconnect') {
-            ws.close()
+            finish()
             return
           }
           if (frame.type === 'CALLBACK' && frame.headers.topic === '/v1.0/im/bot/messages/get') {
@@ -95,7 +99,7 @@ async function connectStream(ctx: SourceContext, config: DingTalkConfig, signal:
             const payload = JSON.parse(frame.data) as DingTalkBotMessage
             await processDingTalkMessage(ctx, currentConfig, payload)
             // Ack only after parsing, scope-checked caching, and durable ctx.receive() succeed.
-            ws.send(streamAck(frame.headers.messageId, { status: 'SUCCESS' }))
+            if (!settled) ws.send(streamAck(frame.headers.messageId, { status: 'SUCCESS' }))
           }
         } catch (error) {
           ctx.report(SOURCE, {

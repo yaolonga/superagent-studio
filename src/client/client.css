@@ -392,13 +392,6 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-routing-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
 .dt-routing-inspect-link { padding: 0; border: 0; background: none; font: inherit; font-size: 13px; font-weight: 500; color: var(--dsw-alias-label-primary); cursor: pointer; text-align: left; }
 .dt-routing-inspect-link:hover { text-decoration: underline; }
-.dt-routing-add-panel { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border: 0.5px dashed var(--dsw-alias-border-l3); border-radius: 12px; background: var(--dsw-alias-bg-module-platform); }
-.dt-routing-add-targets { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
-.dt-routing-add-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 10px; background: var(--dsw-alias-bg-layer-1, transparent); color: var(--dsw-alias-label-primary); font: inherit; font-size: 12px; cursor: pointer; transition: border-color 120ms ease, background 120ms ease; }
-.dt-routing-add-chip:hover:not(:disabled) { border-color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
-.dt-routing-add-chip:disabled { opacity: 0.45; cursor: not-allowed; }
-.dt-routing-add-chip-label { font-weight: 500; }
-.dt-routing-add-chip-plus { display: inline-flex; align-items: center; gap: 3px; color: var(--dsw-alias-label-secondary); font-weight: 500; }
 .dt-cli-list { display: grid; min-width: 0; gap: 10px; }
 .dt-cli-grid { display: grid; gap: 8px; grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
 .dt-cli-grid:empty { display: none; }
@@ -430,7 +423,6 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-routing-node-badge { display: inline-flex; align-items: center; padding: 1px 7px; border-radius: 999px; font-size: 11px; line-height: 17px; background: var(--dsw-alias-bg-module-platform); color: var(--dsw-alias-label-tertiary); }
 .dt-routing-node-badge[data-online='true'] { color: var(--dsw-alias-label-primary); border: 0.5px solid var(--dsw-alias-border-l3); }
 .dt-routing-node-body { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px 12px; border-top: 0.5px solid var(--dsw-alias-border-l2); }
-.dt-routing-targets { display: flex; flex-direction: column; gap: 10px; }
 .dt-routing-target { display: flex; flex-direction: column; gap: 12px; padding: 14px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 12px; background: var(--dsw-alias-bg-layer-1, transparent); transition: border-color 120ms ease, background 120ms ease; }
 .dt-routing-target[data-default='true'] { border-color: var(--dsw-alias-label-primary); background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent); }
 .dt-routing-target header { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-width: 0; flex-wrap: wrap; }
@@ -447,8 +439,6 @@ a.dt-btn, a.dt-btn:hover { text-decoration: none; }
 .dt-direct-client-clear-token { display: flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; }
 .dt-routing-target header strong { min-width: 0; overflow-wrap: anywhere; font-size: 14px; }
 .dt-routing-header-actions { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-left: auto; }
-.dt-routing-remove-btn { border-color: var(--dsw-alias-border-l4); color: var(--dsw-alias-label-primary); font-weight: 500; }
-.dt-routing-remove-btn:hover:not(:disabled) { border-color: var(--dsw-alias-label-primary); background: var(--dsw-alias-interactive-bg-hover); }
 .dt-routing-default { display: inline-flex; align-items: center; gap: 6px; flex: none; padding: 4px 10px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 999px; background: var(--dsw-alias-bg-layer-1, transparent); color: var(--dsw-alias-label-secondary); font-size: 12px; font-weight: 500; cursor: pointer; }
 .dt-routing-default input[type='radio'] { accent-color: var(--dsw-alias-label-primary); margin: 0; cursor: pointer; }
 .dt-routing-target[data-default='true'] .dt-routing-default { border-color: var(--dsw-alias-label-primary); color: var(--dsw-alias-label-primary); background: var(--dsw-alias-bg-module-platform); }

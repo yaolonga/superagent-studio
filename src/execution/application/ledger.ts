@@ -141,6 +141,8 @@ export class ExecutionLedgerStore {
         created_at TEXT NOT NULL
       );
       CREATE INDEX IF NOT EXISTS execution_attempt_ticket ON execution_attempt(ticket_id, fence);
+      CREATE INDEX IF NOT EXISTS execution_attempt_unconfirmed ON execution_attempt(attempt_id)
+        WHERE observation_json ->> '$.ownedWork' = 'unknown';
 
       CREATE TABLE IF NOT EXISTS execution_command (
         command_id TEXT PRIMARY KEY,

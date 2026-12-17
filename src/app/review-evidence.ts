@@ -62,10 +62,10 @@ function pullBindings(ticket: Ticket) {
 
 export function hasAssignmentPull(ticket: Ticket): boolean { return pullBindings(ticket).length > 0 }
 
-/** Unversioned remote PRs cannot be approved. An open ticket can be sent back for a new report. */
+/** Published artifacts and remote PRs must match the evidence examined by the reviewer. */
 export function needsReviewEvidence(ticket: Ticket, store?: ExecutionStore): boolean {
   const report = latestAssignment(ticket)?.report
-  return report?.state === 'ready' && remoteAssignment(ticket, store) && (!!report.pullNumber || hasAssignmentPull(ticket))
+  return report?.state === 'ready' && (!!report.artifactIds?.length || (remoteAssignment(ticket, store) && (!!report.pullNumber || hasAssignmentPull(ticket))))
 }
 
 export function currentReviewTicket(host: ReviewEvidenceHost, id: string, version: string): Ticket {
@@ -126,6 +126,12 @@ export async function readReviewEvidence(host: ReviewEvidenceHost, ticketId: str
   signal?.throwIfAborted()
   const snapshot = localEvidence(host, ticketId, reportVersion)
   const before = JSON.stringify(snapshot)
+  for (const artifact of snapshot.artifacts) {
+    if (!await host.artifacts?.verified(artifact.artifactId, signal)) {
+      snapshot.problems.push(`Published artifact ${artifact.artifactId} is missing or damaged`)
+    }
+  }
+  if (snapshot.artifacts.length && JSON.stringify(localEvidence(host, ticketId, reportVersion)) !== before) throw new UserError('reviewVersionStale')
   if (snapshot.repository && snapshot.pullNumber) {
     let pull: PullReview | undefined
     try { pull = await readPullReview(host.commands.withSignal(signal), snapshot.pullNumber) }

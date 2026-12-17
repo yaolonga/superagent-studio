@@ -1,5 +1,5 @@
 import { createReadStream, mkdirSync } from 'node:fs'
-import { open, rm } from 'node:fs/promises'
+import { lstat, open, rm } from 'node:fs/promises'
 import { createHash, randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import type { DatabaseSync } from 'node:sqlite'
@@ -160,6 +160,20 @@ export class ArtifactStore {
     if (!ARTIFACT_UPLOAD_ID.test(id)) return undefined
     const row = this.db.prepare("SELECT offer FROM remote_artifact_upload WHERE id = ? AND state = 'published'").get(id) as { offer: string } | undefined
     return row ? { ...JSON.parse(row.offer), artifactId: id, path: this.path(id) } : undefined
+  }
+
+  /** A publication receipt survives a missing, truncated or replaced file. Verify the bytes at use time. */
+  async verified(id: string, signal?: AbortSignal) {
+    const item = this.published(id)
+    if (!item) return
+    signal?.throwIfAborted()
+    try {
+      const info = await lstat(item.path)
+      if (!info.isFile() || info.size !== item.size) return
+      if (await sha256File(item.path, signal) === item.sha256) return item
+    } catch (error) {
+      if (!['ENOENT', 'ENOTDIR'].includes((error as NodeJS.ErrnoException).code ?? '')) throw error
+    }
   }
 
   private path(id: string): string { return join(this.directory, id) }

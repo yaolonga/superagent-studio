@@ -223,9 +223,25 @@ describe('a worker that goes on after a passing failure', () => {
     agent.status = 'idle'
     h.ctx.emit('agent/status', { agent, status: 'idle' } as never)
     await vi.waitFor(() => expect(latestAssignment(ticket())?.report?.state).toBe('waiting'))
-    fail()
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try { fail(); await vi.advanceTimersByTimeAsync(15_000) } finally { vi.useRealTimers() }
+    expect(told(one.sessionId)).toHaveLength(4)
     await h.runtime.idle()
     expect(latestAssignment(ticket())?.report?.state).toBe('waiting')
+  })
+  it('withdraws a wake when the ticket is stopped while resolving the worker', async () => {
+    const one = await h.acceptedTicket(feishu('1', '@bot 修一'))
+    const gate = deferred()
+    const held = holdSession(one.sessionId, gate.promise)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      h.ctx.emit('agent/error', { agent: h.agents.get(one.sessionId), turn: 1, step: 1, error: busy() } as never)
+      await vi.advanceTimersByTimeAsync(15_000)
+      expect(held()).toBe(true)
+      await h.runtime.engine.stopTicket(one.ticket.id)
+    } finally { gate.resolve(); vi.useRealTimers() }
+    await h.runtime.idle()
+    expect(told(one.sessionId)).toHaveLength(0)
   })
   it('waits while processing is paused, and goes on once it resumes', async () => {
     const one = await h.acceptedTicket(feishu('1', '@bot 修一'))

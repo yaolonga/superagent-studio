@@ -3,16 +3,19 @@ import { execFile } from 'node:child_process'
 import { promisify } from 'node:util'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   clearDingTalkTokenCache,
   downloadDingTalkFile,
   extractLocalMarkdownImages,
   openDingTalkStream,
+  sendDingTalkArtifact,
   sendDingTalkMessage,
   streamAck,
 } from '../src/sources/dingtalk/client.ts'
-import { processDingTalkMessage } from '../src/sources/dingtalk/loops.ts'
+import { processDingTalkMessage, runDingTalk } from '../src/sources/dingtalk/loops.ts'
+import { replyThreadRecorder } from '../src/sources/dingtalk/channel.ts'
+import { resolveDingTalkReplyThread } from '../src/sources/dingtalk/read.ts'
 import { KV } from '../src/kv.ts'
 import {
   DINGTALK_REPLY_THREAD_MAX,
@@ -148,6 +151,23 @@ describe('DingTalk source', () => {
     }, { clientId: '', clientSecret: '' }, fakeFetch)
     expect(webhookOut).toBe('sent')
     expect(calls.some(c => c.url.endsWith('/groupMessages/send'))).toBe(true)
+  })
+
+  it.each([true, false])('keeps an ambiguous POST unconfirmed without repeating it (OpenAPI %s)', async openApi => {
+    const channel = { source: 'dingtalk', thread: 'dingtalk:cid1:m1', address: { conversationId: 'cid1', sessionWebhook: 'https://example.test/send' } }
+    const message = { id: 'unknown', kind: 'reply' as const, text: 'Done', channel }
+    const credentials = { clientId: openApi ? 'app' : '', clientSecret: openApi ? 'sec' : '' }
+    let posts = 0
+    const request: typeof fetch = async input => {
+      if (String(input).endsWith('/accessToken')) return Response.json({ accessToken: 'tok' })
+      posts++
+      if (posts === 1) throw new TypeError('fetch failed', { cause: { code: 'ECONNREFUSED' } })
+      throw new DOMException('No acknowledgement', 'TimeoutError')
+    }
+    await expect(sendDingTalkMessage(message, credentials, request)).rejects.toThrow('fetch failed')
+    expect(await sendDingTalkMessage(message, credentials, request)).toBe('unknown')
+    expect(await sendDingTalkMessage(message, credentials, request)).toBe('unknown')
+    expect(posts).toBe(2)
   })
 
   it('extracts picture and richText image downloadCodes, downloads PNGs, and saves attachments', async () => {
@@ -374,26 +394,67 @@ describe('DingTalk source', () => {
         }
         if (url.endsWith('/groupMessages/send')) {
           sentMsgs.push(JSON.parse(String(init?.body)))
-          return new Response('{}', { status: 200 })
+          return new Response(JSON.stringify({ messageId: `msg-${sentMsgs.length}` }), { status: 200 })
         }
         return new Response('err', { status: 500 })
       }
 
+      const sent = vi.fn()
       const status = await sendDingTalkMessage({
         id: `out_img_${versioned}`,
         ...(versioned ? { reportVersion: 'text-version', localMarkdown: true as const } : {}),
         kind: 'reply',
         text: `Summary ready.\n![首页截图](${imgPath})`,
         channel: { source: 'dingtalk', thread: 'dingtalk:cid1:m1', address: { conversationId: 'cid1', conversationType: '2', senderId: 'u1' } },
-      }, { clientId: 'app1', clientSecret: 'sec1' }, imgFetch)
+      }, { clientId: 'app1', clientSecret: 'sec1' }, imgFetch, sent)
 
       expect(status).toBe('sent')
+      expect(sent.mock.calls).toEqual([['msg-1'], ['msg-2']])
       expect(uploaded).toBe(true)
       expect(sentMsgs.map(m => m.msgKey)).toEqual(['sampleMarkdown', 'sampleImageMsg'])
       expect(JSON.parse(sentMsgs[1]!.msgParam!)).toEqual({ photoURL: '@media_123' })
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
+  })
+
+  it('retains both screenshot identifiers across reconnects and rejects references from other chats', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'dt-proof-'))
+    try {
+      const path = join(dir, 'proof.png')
+      await writeFile(path, 'png')
+      const memory = new Map<string, unknown>()
+      const state = () => ({ get: <V>(key: string) => memory.get(key) as V | undefined,
+        set: <V>(key: string, value: V) => { memory.set(key, value) } })
+      const message = { id: 'shot', kind: 'reply' as const, text: '', channel: { source: 'dingtalk', thread: 'dingtalk:cid:m1',
+        address: { conversationId: 'cid', conversationType: '2' } } }
+      const request: typeof fetch = async (url, init) => {
+        expect(init?.signal).toBeDefined()
+        return Response.json(String(url).includes('oauth2') ? { accessToken: 'token', expireIn: 3600 }
+          : String(url).includes('media/upload') ? { media_id: 'media', errcode: 0 } : { processQueryKey: 'pq', messageId: 'mid' })
+      }
+      expect(await sendDingTalkArtifact(message, { path, fileName: 'proof.png', size: 3 }, { clientId: 'a', clientSecret: 's' },
+        request, replyThreadRecorder(message, state()))).toEqual({ state: 'sent', externalId: 'pq' })
+      for (const id of ['pq', 'mid']) {
+        expect(resolveDingTalkReplyThread(state(), 'cid', id)).toBe(message.channel.thread)
+        expect(resolveDingTalkReplyThread(state(), 'other', id)).toBeUndefined()
+      }
+    } finally { await rm(dir, { recursive: true, force: true }) }
+  })
+
+  it('does not open a stale socket if the gateway returns after shutdown', async () => {
+    const controller = new AbortController()
+    const socket = vi.fn()
+    vi.stubGlobal('WebSocket', socket)
+    vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+      controller.abort()
+      expect(init.signal?.aborted).toBe(true)
+      return Response.json({ endpoint: 'wss://example.invalid', ticket: 'test' })
+    })
+    try {
+      await runDingTalk({ config: () => ({ clientId: 'app', clientSecret: 'secret' }), state: {}, report: vi.fn() } as never, controller.signal)
+      expect(socket).not.toHaveBeenCalled()
+    } finally { vi.unstubAllGlobals() }
   })
 
   it('maps replies quoting a bot message back to the original DingTalk thread via processQueryKey', async () => {

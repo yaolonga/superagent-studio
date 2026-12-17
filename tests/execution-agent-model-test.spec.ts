@@ -64,6 +64,34 @@ else if (model === 'auth-error') {
 
 const entry = fileURLToPath(new URL('../src/execution/remote/cli.ts', import.meta.url))
 
+function acpFixture(dir: string) {
+  const binary = join(dir, process.platform === 'win32' ? 'acp.cmd' : 'acp')
+  writeFileSync(join(dir, 'acp.mjs'), String.raw`
+import { createInterface } from 'node:readline'
+let model = 'default'
+const configOptions = () => [{ type: 'select', id: 'model', currentValue: model,
+  options: ['default', 'saved', 'other', 'login'].map(value => ({ name: value, value })) }]
+const send = data => console.log(JSON.stringify({ jsonrpc: '2.0', ...data }))
+for await (const line of createInterface({ input: process.stdin })) {
+  const { id, method, params } = JSON.parse(line)
+  if (method === 'initialize') send({ id, result: { protocolVersion: 1, agentCapabilities: {} } })
+  if (method === 'session/new') send({ id, result: { sessionId: 'test', configOptions: configOptions() } })
+  if (method === 'session/set_config_option') {
+    model = params.value
+    send({ id, result: { configOptions: configOptions() } })
+  }
+  if (method === 'session/prompt') {
+    if (model === 'login') { send({ id, error: { code: -32000, message: 'Account unavailable' } }); continue }
+    send({ method: 'session/update', params: { sessionId: 'test', update: { sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: model === 'other' ? '42' : 'MODEL_OK' } } } })
+    send({ id, result: { stopReason: 'end_turn' } })
+  }
+}`)
+  writeFileSync(binary, process.platform === 'win32' ? `@echo off\r\n"${process.execPath}" "%~dp0acp.mjs" %*\r\n`
+    : `#!/bin/sh\nexec "${process.execPath}" "$(dirname "$0")/acp.mjs" "$@"\n`, { mode: 0o755 })
+  return binary
+}
+
 it('uses the selected installed agent and defaults through the local stdin protocol', async () => {
   const { dir, binary, trace } = fixture()
   const child = spawn(process.execPath, ['--experimental-transform-types', entry, 'model-test'], { windowsHide: true })
@@ -108,7 +136,10 @@ it.each([
 it('runs a Hub test on the node using current defaults and policy, without writing back a temporary model', async () => {
   const { dir, binary, trace } = fixture()
   vi.spyOn(claude, 'discoverClaudeRuntime').mockResolvedValue(missingProviderRuntime)
-  vi.spyOn(acp, 'discoverAcpRuntime').mockResolvedValue(missingProviderRuntime)
+  const acpBinary = acpFixture(dir)
+  vi.spyOn(acp, 'discoverAcpRuntime').mockImplementation(async provider => ['qwen', 'trae'].includes(provider.id)
+    ? { ...missingProviderRuntime, state: 'available', source: 'env-override', binaryPath: acpBinary }
+    : missingProviderRuntime)
   vi.spyOn(codex, 'discoverCodexRuntime').mockResolvedValue({ ...missingProviderRuntime, state: 'available',
     source: 'env-override', binaryPath: binary, codexHome: dir })
   const db = new DatabaseSync(join(dir, 'agent-host.sqlite'))
@@ -117,6 +148,9 @@ it('runs a Hub test on the node using current defaults and policy, without writi
     const { revision: baseRevision, schemaVersion } = config.get({ providerId: 'codex' }).snapshot
     expect(config.apply('local-web', { providerId: 'codex', operationId: 'setup-default', baseRevision, schemaVersion,
       patch: { set: { model: 'node-model' }, unset: [] } })).toMatchObject({ status: 'applied' })
+    const qwen = config.get({ providerId: 'qwen' }).snapshot
+    expect(config.apply('local-web', { providerId: 'qwen', operationId: 'setup-qwen', baseRevision: qwen.revision, schemaVersion: qwen.schemaVersion,
+      patch: { set: { model: 'saved' }, unset: [] } })).toMatchObject({ status: 'applied' })
   } finally { db.close() }
 
   const registration = Promise.withResolvers<{ rpc: JsonRpcPeer; info: unknown }>()
@@ -135,7 +169,15 @@ it('runs a Hub test on the node using current defaults and policy, without writi
   })
   try {
     const { rpc, info } = await registration.promise
-    expect(info).toMatchObject({ agentModelTest: { version: 1, providers: [{ providerId: 'codex', modelOverride: true }] } })
+    expect(info).toMatchObject({ agentModelTest: { version: 1, providers: [{ providerId: 'codex', modelOverride: true },
+      { providerId: 'qwen', modelOverride: true }, { providerId: 'trae', modelOverride: false }] } })
+    const testCli = (providerId: string, model?: string) => rpc.request<unknown, AgentModelTestResult>(
+      'node.agentModelTest.run', { providerId, model, sample: model === 'other' ? 'reasoning' : 'reply' }, 7000)
+    await expect(testCli('qwen', 'other')).resolves.toMatchObject({ status: 'passed', output: '42', modelSource: 'override' })
+    await expect(testCli('qwen')).resolves.toMatchObject({ status: 'passed', model: 'saved', modelSource: 'execution-default' })
+    await expect(testCli('qwen', 'login')).resolves.toMatchObject({ status: 'failed', error: { code: 'authenticationRequired' } })
+    await expect(testCli('trae')).resolves.toMatchObject({ status: 'passed', modelSource: 'cli-default' })
+    await expect(testCli('trae', 'other')).resolves.toMatchObject({ status: 'failed', error: { code: 'modelOverrideUnsupported' } })
     const run = (model?: string, signal?: AbortSignal) => rpc.request<unknown, AgentModelTestResult>(
       'node.agentModelTest.run', { providerId: 'codex', model, sample: 'reply' }, 7000, signal)
     const inherited = await run()

@@ -5,19 +5,22 @@ import { boundDingTalkState, type DingTalkStateReader } from './read.ts'
 import { dingtalkTriggerId, recordDingTalkReplyThread } from './trigger.ts'
 import type { ChannelLink } from '../kind.ts'
 
+export function replyThreadRecorder(message: OutboundMessage, state = boundDingTalkState()) {
+  const thread = message.channel.thread
+  return state && thread ? (sentId: string) => recordDingTalkReplyThread(state, sentId, thread) : undefined
+}
+
 export async function sendDingTalk(
   message: OutboundMessage,
   config: { clientId: string; clientSecret: string },
   state: DingTalkStateReader | undefined = boundDingTalkState(),
-): Promise<'sent' | 'gone'> {
-  if (message.interaction && message.channel.address.appId && message.channel.address.appId !== config.clientId) return 'gone'
+): Promise<'sent' | 'gone' | 'unknown'> {
+  if (message.channel.address.appId && message.channel.address.appId !== config.clientId) return 'gone'
   return sendDingTalkMessage(
     message,
     config,
     fetch,
-    state && message.channel.thread
-      ? sentId => recordDingTalkReplyThread(state, sentId, message.channel.thread)
-      : undefined,
+    replyThreadRecorder(message, state),
   )
 }
 

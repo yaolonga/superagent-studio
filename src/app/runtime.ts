@@ -459,7 +459,8 @@ export class Runtime extends Service implements SourceHost {
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects, router,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
-      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, paused: () => this.paused() })
+      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, paused: () => this.paused(),
+        relay: (id, text) => sessions.relay(id, text) })
       const { assessor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
@@ -496,9 +497,9 @@ export class Runtime extends Service implements SourceHost {
       const cleaner = this.cleaner = new WorktreeCleaner({
         store,
         stateDir: machine.stateDir,
-        paused: () => this.paused(),
+        paused: () => this.closing() || this.paused(),
       })
-      const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); void cleaner.tick() }
+      const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); void cleaner.tick().catch(report) }
       const receive = (trigger: Trigger) => {
         const result = engine.receive(trigger)
         if (result === 'stored') {
@@ -687,7 +688,7 @@ export class Runtime extends Service implements SourceHost {
       const masterAgent = this.ctx.agents.get(this.masterId as SessionId)
       masterAgent?.cancel({ kind: 'user' }, { keepInbox: true })
       await Promise.allSettled([passes, this.recovering ?? Promise.resolve(), this.ciTrials.stop(), this.semanticWatchdog.stop(),
-        this.effects.drain(), this.executor.cancelWorkers(), ...masterAgent ? [masterAgent.whenIdle()] : []])
+        this.cleaner.drain(), this.effects.drain(), this.executor.cancelWorkers(), ...masterAgent ? [masterAgent.whenIdle()] : []])
       // The workers' jobs and subagents stop too: their ends would start worker turns without the tool limits released below.
       await this.executor.shutdown()
       this.executor.dispose()

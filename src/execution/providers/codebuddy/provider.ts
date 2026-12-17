@@ -4,6 +4,8 @@ import { portableModel, type AgentExecutionConfiguration } from '../shared/agent
 import { codeBuddySessionMetadata } from './discovery.ts'
 
 const permissionModes = ['default', 'acceptEdits', 'auto', 'dontAsk', 'plan', 'bypassPermissions'] as const
+const permissionLabels = { default: '标准审批', acceptEdits: '自动接受文件编辑', auto: '自动审批',
+  dontAsk: '拒绝需要询问的操作', plan: '仅规划', bypassPermissions: '跳过权限检查' }
 const modeLabels = {
   default: 'codeBuddyModeDefault',
   acceptEdits: 'codeBuddyModeAcceptEdits',
@@ -31,6 +33,11 @@ const codeBuddyConfiguration = {
   snapshotValues,
   defaults: {},
   cliConfiguration: { model: true, sandbox: [], approvalMode: [], permissionMode: permissionModes },
+  remoteDefaults: [
+    { key: 'model', kind: 'model', label: '默认模型', hint: '留空沿用执行机上的 CodeBuddy 默认模型。' },
+    { key: 'permissionMode', kind: 'select', label: '权限模式',
+      options: permissionModes.map(value => ({ value, label: permissionLabels[value] })) },
+  ],
   editor: {
     rows: [[
       { key: 'model', kind: 'model-text', label: 'codeBuddyModel', hint: 'codeBuddyModelHint',

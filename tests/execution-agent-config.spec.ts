@@ -4,11 +4,33 @@ import { join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { assert, expect, it } from 'vitest'
 import { z } from 'zod'
-import { LocalProviderCatalog } from '../src/execution/providers/registry.ts'
+import { defaultLocalProviderCatalog, LocalProviderCatalog } from '../src/execution/providers/registry.ts'
+import type { StartSpec } from '../src/execution/contracts/hosted.ts'
 import { NodeAgentConfigStore } from '../src/execution/remote/management/agent-config-store.ts'
 import { NodeAgentConfigService } from '../src/execution/remote/management/agent-config.ts'
 import { runAgentHostCommand } from '../src/execution/remote/management/commands.ts'
 import { writeAgentHostConfig } from '../src/execution/remote/management/config.ts'
+
+it.each(['claude-code', 'codebuddy'])('节点默认值、实例覆盖和原生会话恢复依次保留 %s 的配置与权限约束', providerId => {
+  const db = new DatabaseSync(':memory:')
+  try {
+    const service = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog,
+      { [providerId]: { permissionMode: ['acceptEdits', 'dontAsk'] } })
+    const { snapshot, schema } = service.get({ providerId })
+    expect(schema.fields.find(field => field.key === 'permissionMode')).toMatchObject({ options: [
+      { value: 'acceptEdits' }, { value: 'dontAsk' },
+    ] })
+    const set = { model: 'example', permissionMode: 'dontAsk', ...(providerId === 'claude-code' ? { effort: 'medium' } : {}) }
+    expect(service.apply('hub', { providerId, schemaVersion: snapshot.schemaVersion, baseRevision: snapshot.revision,
+      operationId: 'setup-001', patch: { set, unset: [] } })).toMatchObject({ status: 'applied' })
+    const spec = (values: Record<string, string>) => ({ target: { providerId }, nodeOptionOverrides: { version: 1, values } }) as StartSpec
+    const prior = service.resolve(spec({}))
+    expect(prior?.values).toMatchObject(set)
+    expect(service.resolve(spec({ model: 'other' }))?.values).toMatchObject({ model: 'other', permissionMode: 'dontAsk' })
+    expect(service.resolve(spec({ model: 'other' }), prior)).toEqual(prior)
+    expect(() => service.resolve(spec({ permissionMode: 'bypassPermissions' }))).toThrow()
+  } finally { db.close() }
+})
 
 it('适配器可注册新字段，修订按次递增，恢复备份后旧版本和回执失效', async () => {
   const directory = mkdtempSync(join(tmpdir(), 'node-config-'))

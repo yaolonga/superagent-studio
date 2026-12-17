@@ -725,7 +725,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         schemaRevision: 'v1',
         ...(toolSchemas ? { toolSchemas: toolSchemas.map(s => ({ ...s })) } : {}),
       }
-      const continuity: StartSpec['continuity'] = run.conversation?.nativeThreadId
+      const rebuild = !!currentAttempt && replaceAttemptId === currentAttempt.attemptId
+        && currentAttempt.observation.state === 'idle' && !currentAttempt.observation.conversation?.nativeThreadId
+      const continuity: StartSpec['continuity'] = !rebuild && run.conversation?.nativeThreadId
         ? { kind: 'resume', conversation: run.conversation }
         : { kind: 'new', conversationKey: `conv-${ticketId}` }
 
@@ -765,6 +767,12 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       }
 
       const pendingInputs = pendingHostedInputs(latest)
+      if (rebuild) {
+        // A transport receipt is not consumption. Replay unconsumed corrections in delivery order.
+        const queued = new Set(pendingInputs.map(input => input.id))
+        pendingInputs.unshift(...latest.inputs.filter(input => input.kind === 'trigger' && input.deliveredTo === assignmentId
+          && input.readAt === null && !input.disposition && !input.resolvedAt && !queued.has(input.id)))
+      }
       const turnInputs = await buildInitialHostedTurnInputs(this.host, {
         ticket: latest,
         attemptId: ref.attemptId,

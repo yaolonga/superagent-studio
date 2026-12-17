@@ -10,8 +10,9 @@ export interface OutboxHost {
   readonly store: Pick<Store, 'atomic' | 'receipts' | 'tickets'>
   readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'> & Partial<Pick<SourceRegistry, 'sendArtifact'>>
-  readonly artifacts?: Pick<import('../execution/remote/artifacts/store.ts').ArtifactStore, 'published'>
+  readonly artifacts?: Pick<import('../execution/remote/artifacts/store.ts').ArtifactStore, 'verified'>
   readonly commands: Commands
+  relay?(id: string, text: string): void
   paused(): boolean
 }
 
@@ -49,6 +50,16 @@ export class Outbox implements OutboxPort {
     store.atomic(() => { if (store.receipts.withdraw(id)) effects.cancel('reply', id) })
   }
   sent(): Promise<void> { return this.host.effects.idle('reply') }
+  private reportProblem(receipt: OutboundMessage, reason: 'messageDeliveryUnknown' | 'artifactDeliveryUnknown' | 'artifactUnavailable' | 'artifactUnsupported') {
+    const { store } = this.host
+    store.atomic(() => {
+      store.receipts.settle(receipt, reason)
+      this.host.relay?.(`delivery-check:${receipt.id}`, JSON.stringify({
+        kind: 'delivery_check', reason, ticket_id: receipt.ticketId, receipt_id: receipt.id, source: receipt.channel.source,
+        note: 'Check the original conversation and approved evidence before any further action. This notice does not authorize resending.',
+      }))
+    })
+  }
   private async deliver(id: string): Promise<void> {
     const { store, sources, commands } = this.host
     const receipt = store.receipts.get(id)
@@ -78,15 +89,28 @@ export class Outbox implements OutboxPort {
       const parent = store.receipts.get(receipt.artifact.parentId)
       if (!parent || parent.ticketId !== receipt.ticketId || parent.reportVersion !== receipt.artifact.reportVersion || parent.status === 'dropped') { store.receipts.settle(receipt, 'channelGone'); return }
       if (parent.status !== 'sent') throw new Later('The report reply has not gone out')
-      const artifact = this.host.artifacts?.published(receipt.artifact.id)
-      if (!artifact || artifact.ref.scope.ticketId !== receipt.ticketId) { store.receipts.settle(receipt, 'artifactUnavailable'); return }
+      const artifact = await this.host.artifacts?.verified(receipt.artifact.id, commands.signal)
+      if (store.receipts.get(id)?.status !== 'pending') return
+      if (this.host.paused() || !sources.instance(receipt.channel.source)?.enabled) throw new Later('Delivery paused during artifact verification')
+      if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }
+      const fresh = receipt.ticketId && store.tickets.get(receipt.ticketId)
+      const owner = fresh ? latestAssignment(fresh) : undefined
+      const approved = heldReport(owner) ?? owner?.report
+      if (fresh && approved?.version === version && reportFreshness(fresh) === 'pending' && fresh.ended?.by !== 'human') {
+        throw new Later('New input arrived during artifact verification')
+      }
+      if (!fresh || approved?.version !== version || !canDeliverResult(fresh)) { store.receipts.settle(receipt, 'reportSuperseded'); return }
+      if (!artifact || artifact.ref.scope.ticketId !== receipt.ticketId || artifact.ref.scope.assignmentId !== owner?.id
+        || !approved?.artifactIds?.includes(receipt.artifact.id)) { this.reportProblem(receipt, 'artifactUnavailable'); return }
       const result = await sources.sendArtifact?.(receipt, artifact, commands)
       if (result?.state === 'sent') store.receipts.settle(receipt, 'sent', result.externalId)
-      else store.receipts.settle(receipt, result?.state === 'gone' ? 'channelGone' : result?.state === 'unknown' ? 'artifactDeliveryUnknown' : 'artifactUnsupported')
+      else if (result?.state === 'gone') store.receipts.settle(receipt, 'channelGone')
+      else this.reportProblem(receipt, result?.state === 'unknown' ? 'artifactDeliveryUnknown' : 'artifactUnsupported')
       return
     }
     const result = await sources.send(receipt, commands)
     if (result === 'waiting') throw new Later('The Source is not installed')
+    if (result === 'unknown') return this.reportProblem(receipt, 'messageDeliveryUnknown')
     store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
   }
 }

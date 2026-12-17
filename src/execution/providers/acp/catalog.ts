@@ -1,6 +1,7 @@
 /** Browser-safe declarations shared by the UI and AgentHost. */
 import { codeBuddyProvider } from '../codebuddy/provider.ts'
 import { geminiProvider } from '../gemini/provider.ts'
+import { sessionCli } from './session-options.ts'
 import type { RemoteModelOption } from '../../contracts/remote-protocol.ts'
 import type { AgentExecutionConfiguration, CliConfigurationCapabilities } from '../shared/agent-defaults.ts'
 import type { AgentAuthTerminalLaunch, AgentCredentialCompatibility } from '../../contracts/agent-auth-terminal.ts'
@@ -13,6 +14,7 @@ export interface AcpSessionMetadata {
 
 export interface AcpLaunch {
   args: readonly string[]
+  sessionModel?: string
   env?: Readonly<Record<string, string>>
   model?: string
   mode?: string
@@ -54,30 +56,39 @@ export interface AcpCliProvider {
   }
 }
 
+/** Opt in trusted, fixed CLI entry points to a single default-model prompt without additional options. */
+function defaultModelCli<const Cli extends AcpCliProvider>(cli: Cli) {
+  return { ...cli, prepareModelTest: (args: readonly string[]): AcpLaunch => ({ args }) }
+}
+
 /** Installed CLI entry points only. See docs/integrations/cli-workers.md for upstream versions. */
 export const ACP_CLI_PROVIDERS = [
   geminiProvider,
-  { id: 'antigravity', title: 'Google Antigravity CLI', binary: 'antigravity-acp', args: ['acp', '--process-per-session'], explicitPathOnly: true },
-  { id: 'qwen', title: 'Qwen Code', binary: 'qwen', args: ['--acp', '--experimental-skills'] },
-  { id: 'opencode', title: 'OpenCode', binary: 'opencode', args: ['acp'] },
-  { id: 'kimi', title: 'Kimi Code', binary: 'kimi', args: ['acp'] },
-  { id: 'copilot', title: 'GitHub Copilot CLI', binary: 'copilot', args: ['--acp'] },
-  { id: 'cursor', title: 'Cursor CLI', binary: 'cursor-agent', args: ['acp'] },
-  { id: 'qoder', title: 'Qoder CLI', binary: 'qodercli', args: ['--acp'], versionArgs: ['--version'], verifyAcpFlag: true },
-  { id: 'trae', title: 'TRAE CLI', binary: 'traecli', args: ['acp', 'serve'], versionArgs: ['--version'] },
-  { id: 'kiro', title: 'Kiro CLI', binary: 'kiro-cli', args: ['acp'] },
-  { id: 'goose', title: 'Goose', binary: 'goose', args: ['acp'] },
-  { id: 'kilo', title: 'Kilo CLI', binary: 'kilo', aliases: ['kilocode'], args: ['acp'] },
-  { id: 'vibe', title: 'Mistral Vibe', binary: 'vibe-acp', args: [] },
-  { id: 'augment', title: 'Augment Auggie CLI', binary: 'auggie', args: ['--acp'], env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' } },
-  { id: 'junie', title: 'JetBrains Junie', binary: 'junie', args: ['--acp=true'] },
-  { id: 'droid', title: 'Factory Droid', binary: 'droid', args: ['exec', '--output-format', 'acp-daemon'], env: { DROID_DISABLE_AUTO_UPDATE: 'true', FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false' } },
+  defaultModelCli({ id: 'antigravity', title: 'Google Antigravity CLI', binary: 'antigravity-acp', args: ['acp', '--process-per-session'], explicitPathOnly: true }),
+  sessionCli({ id: 'qwen', title: 'Qwen Code', binary: 'qwen', args: ['--acp', '--experimental-skills'] },
+    { args: [], instructions: '在 Qwen Code 终端输入 /auth，按提示选择认证方式。' }),
+  sessionCli({ id: 'opencode', title: 'OpenCode', binary: 'opencode', args: ['acp'] },
+    { args: ['auth', 'login'], instructions: '在 OpenCode 终端选择供应商并完成认证。' }),
+  sessionCli({ id: 'kimi', title: 'Kimi Code', binary: 'kimi', args: ['acp'] },
+    { args: ['login'], instructions: '打开 Kimi Code 输出的授权网址，按提示输入设备码。' }),
+  sessionCli({ id: 'copilot', title: 'GitHub Copilot CLI', binary: 'copilot', args: ['--acp'] },
+    { args: ['login', '--device-code'], instructions: '在浏览器打开 GitHub 授权网址并输入终端中的设备码。' }),
+  sessionCli({ id: 'cursor', title: 'Cursor CLI', binary: 'cursor-agent', args: ['acp'] }),
+  defaultModelCli({ id: 'qoder', title: 'Qoder CLI', binary: 'qodercli', args: ['--acp'], versionArgs: ['--version'], verifyAcpFlag: true }),
+  defaultModelCli({ id: 'trae', title: 'TRAE CLI', binary: 'traecli', args: ['acp', 'serve'], versionArgs: ['--version'] }),
+  defaultModelCli({ id: 'kiro', title: 'Kiro CLI', binary: 'kiro-cli', args: ['acp'] }),
+  defaultModelCli({ id: 'goose', title: 'Goose', binary: 'goose', args: ['acp'] }),
+  defaultModelCli({ id: 'kilo', title: 'Kilo CLI', binary: 'kilo', aliases: ['kilocode'], args: ['acp'] }),
+  defaultModelCli({ id: 'vibe', title: 'Mistral Vibe', binary: 'vibe-acp', args: [] }),
+  defaultModelCli({ id: 'augment', title: 'Augment Auggie CLI', binary: 'auggie', args: ['--acp'], env: { AUGMENT_DISABLE_AUTO_UPDATE: '1' } }),
+  defaultModelCli({ id: 'junie', title: 'JetBrains Junie', binary: 'junie', args: ['--acp=true'] }),
+  defaultModelCli({ id: 'droid', title: 'Factory Droid', binary: 'droid', args: ['exec', '--output-format', 'acp-daemon'], env: { DROID_DISABLE_AUTO_UPDATE: 'true', FACTORY_DROID_AUTO_UPDATE_ENABLED: 'false' } }),
   codeBuddyProvider,
-  { id: 'cline', title: 'Cline CLI', binary: 'cline', args: ['--acp'] },
-  { id: 'pi', title: 'pi ACP', binary: 'pi-acp', args: [] },
-  { id: 'amp', title: 'Amp ACP', binary: 'amp-acp', args: [] },
-  { id: 'devin', title: 'Devin CLI', binary: 'devin', args: ['acp'] },
-  { id: 'grok', title: 'Grok Build', binary: 'grok', args: ['agent', 'stdio'] },
-  { id: 'minimax', title: 'MiniMax Code', binary: 'code-acp', args: ['acp'] },
-  { id: 'deepagents', title: 'DeepAgents ACP', binary: 'deepagents-acp', args: [] },
+  defaultModelCli({ id: 'cline', title: 'Cline CLI', binary: 'cline', args: ['--acp'] }),
+  defaultModelCli({ id: 'pi', title: 'pi ACP', binary: 'pi-acp', args: [] }),
+  defaultModelCli({ id: 'amp', title: 'Amp ACP', binary: 'amp-acp', args: [] }),
+  defaultModelCli({ id: 'devin', title: 'Devin CLI', binary: 'devin', args: ['acp'] }),
+  defaultModelCli({ id: 'grok', title: 'Grok Build', binary: 'grok', args: ['agent', 'stdio'] }),
+  defaultModelCli({ id: 'minimax', title: 'MiniMax Code', binary: 'code-acp', args: ['acp'] }),
+  defaultModelCli({ id: 'deepagents', title: 'DeepAgents ACP', binary: 'deepagents-acp', args: [] }),
 ] as const satisfies readonly AcpCliProvider[]

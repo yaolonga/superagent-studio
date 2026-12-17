@@ -26,6 +26,9 @@ export function RemoteReview({ id, version, title, reload }: { id: string; versi
     {snapshot && <>
       {snapshot.problems.map(problem => <p key={problem} className="dt-error">{problem}</p>)}
       {snapshot.warnings.map(warning => <p key={warning} className="dt-banner">{warning}</p>)}
+      {snapshot.artifacts.length > 0 && <ul className="dt-plain-list">
+        {snapshot.artifacts.map(item => <li key={item.artifactId}>{item.fileName} · {item.size} B · SHA-256 {item.sha256.slice(0, 12)}</li>)}
+      </ul>}
       {pull && <>
         <p className="dt-mono">{snapshot.repository?.repository} #{pull.number} · {pull.state}</p>
         <p className="dt-mono">{pull.base} → {pull.head}</p>
@@ -34,10 +37,10 @@ export function RemoteReview({ id, version, title, reload }: { id: string; versi
           {pull.checks.statuses.map((item, i) => <li key={`s-${i}`}>{item.context} · {item.state}</li>)}
         </ul>
         <pre className="dt-review-diff">{pull.diff}</pre>
-        {!snapshot.problems.length && <ConfirmButton key={snapshot.fingerprint} variant="outline" icon="review" label={t('reviewApprove')}
-          title={t('reviewApproveTitle')} message={t('reviewApproveConfirm', { title: `${title} · #${pull.number} · ${pull.head.slice(0, 12)}` })}
-          onConfirm={approve} />}
       </>}
+      {!snapshot.problems.length && (pull || snapshot.artifacts.length > 0) && <ConfirmButton key={snapshot.fingerprint} variant="outline" icon="review" label={t('reviewApprove')}
+        title={t('reviewApproveTitle')} message={t('reviewApproveConfirm', { title: pull ? `${title} · #${pull.number} · ${pull.head.slice(0, 12)}` : title })}
+        onConfirm={approve} />}
     </>}
   </Section>
 }

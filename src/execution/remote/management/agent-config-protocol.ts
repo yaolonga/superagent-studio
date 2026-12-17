@@ -73,6 +73,7 @@ export type AgentConfigReceipt =
 export type AgentConfigOperation = AgentConfigReceipt | { status: 'unknown'; operationId: string }
 export type AgentConfigResponse<T> = { ok: true; result: T } | { ok: false; error: AgentConfigFailure }
 
+/** Carries a stable error code across local and Hub configuration requests. */
 export class NodeAgentConfigError extends Error {
   readonly failure: AgentConfigFailure
 

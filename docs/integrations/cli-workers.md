@@ -14,6 +14,21 @@
 
 在执行节点上设置 `DSH_SUPERAGENT_<大写目录 ID>_BIN` 可指定程序的绝对路径。例如 `DSH_SUPERAGENT_GEMINI_BIN` 指向 Gemini CLI。Windows 使用 `.exe` 或 `.cmd` 文件，Linux 使用具备执行权限的本机文件。Antigravity 只接受 `DSH_SUPERAGENT_ANTIGRAVITY_BIN` 指定的独立 CLI，请避开 IDE 的 `antigravity.cmd`。控制面无法通过工单替换命令、参数数组或环境变量。
 
+## 在 Manager 测试智能体和登录
+
+本机使用安装的插件提供的能力清单。Hub 使用对应 AgentHost 注册的清单，节点要在线、允许测试，且能找到相应 CLI。远端登录还要满足节点的终端授权和加密连接要求。登录和模型测试分开授权。
+
+| 内置 CLI | 测试模型 | 执行默认模型 | Manager 登录终端 |
+| --- | --- | --- | --- |
+| Codex、Claude Code、Gemini、CodeBuddy | 默认或临时指定 | 各自的专属配置 | 支持 |
+| Qwen Code、OpenCode、Kimi Code、GitHub Copilot CLI | 默认或临时指定 | 运行时核对会话支持的模型 | 支持 |
+| Cursor CLI | 默认或临时指定 | 运行时核对会话支持的模型 | 在执行机自行登录 |
+| 下表其余 17 种 CLI | 仅 CLI 默认模型 | 在执行机配置 | 在执行机自行登录 |
+
+模型测试在临时目录调用实际智能体一次，可能消耗模型额度。测试不绑定工单，不挂载工单 MCP，并拒绝 ACP 权限请求。执行机上各 CLI 自带的全局扩展、工具和网络权限仍取决于本机配置。临时模型不写回 Manager 或节点默认值。测试通过只证明本次样例获得预期回复，工具授权、仓库权限和工单验收需要单独核对。
+
+新增的五种会话模型配置使用 ACP `configOptions`。指定模型时，当前会话必须已选中它，或明确列出它并在 `session/set_config_option` 回执中确认切换。旧版 CLI 只提供 `session/set_model` 或模型不匹配时，执行器会在发送任务前报错。此时可留空使用 CLI 默认模型。目录探测最多并行打开两个元数据会话，结果按运行环境短期缓存，派工时会再核对实际会话。
+
 ## 为新工单选择智能体
 
 路由目标由执行节点和智能体共同确定。两台机器上的 Gemini CLI 可各自配置策略。Codex 和 Claude Code 使用各自的 CLI JSONL 适配器，保留已有的模型配置和会话能力。其他已接入的 CLI 共用 ACP 适配器。路由时直接选择智能体，连接协议可在工单详情中展开查看。
@@ -52,7 +67,7 @@ Gemini 继续使用 ACP 通信，并单独声明可配置能力。本机和远�
 | 沙箱隔离 | `cli-default`、`enabled`、`disabled` | 跟随 CLI，或显式覆盖 CLI 参数及 `GEMINI_SANDBOX` |
 | 执行审批模式 | `cli-default`、`default`、`auto_edit`、`yolo`、`plan` | 跟随 CLI、人工审批、自动批准文件编辑、自动批准所有工具、只读计划 |
 
-模型列表来自执行节点的 ACP `session/new` 返回值，不使用控制端机器的模型目录。节点发现只进行有时限的 `initialize`/`session/new` 元数据握手，不发送 `authenticate` 或 `session/prompt`，不执行模型任务。探测使用临时工作目录且关闭沙箱；Gemini 自身初始化可能访问网络或写入本地会话元数据。探测失败仍可显示已安装的 CLI，但不虚构模型列表。可用审批模式按节点返回的 `availableModes` 收窄。旧节点没有配置能力声明时，面板提示升级并禁用这些配置。
+模型列表优先使用执行节点的 ACP `session/new` 返回值。探测失败时，面板使用执行机上的 Gemini 本地配置和内置候选模型，实际可用性以 CLI 为准。节点发现只进行有时限的 `initialize`/`session/new` 元数据握手，不发送 `authenticate` 或 `session/prompt`。探测使用临时工作目录且关闭沙箱，Gemini 自身初始化可能访问网络或写入本地会话元数据。可用审批模式按节点返回的 `availableModes` 收窄。旧节点没有配置能力声明时，面板提示升级并禁用这些配置。
 
 沙箱与审批分别控制隔离环境和工具授权。Windows 启用 Gemini 沙箱通常需要执行节点准备好 Docker 或 Podman；插件不负责安装容器运行时。`plan` 需要 CLI 启用实验性计划功能；执行时会确认该模式可用，不能启用时直接报配置错误，避免静默降为可写模式。
 
@@ -62,12 +77,13 @@ Gemini 继续使用 ACP 通信，并单独声明可配置能力。本机和远�
 
 ## 续轮、权限和验收
 
-- 除已声明的专属配置（目前包括 Gemini）外，ACP 智能体使用执行机上的 CLI 默认模型和权限设置，当前提供文本输入和 stdio MCP。它不接受图片输入或执行中实时插话。交互式授权请求通过工单人工确认处理。关闭「允许内部子代理」的 Profile 会拒绝不能强制此限制的执行器，包括当前的通用 ACP 适配器。
+- ACP 智能体按上表解析模型和执行配置，未指定的选项沿用执行机设置。当前提供文本输入和 stdio MCP，不支持图片输入或执行中实时插话。交互式授权请求通过工单人工确认处理。关闭「允许内部子代理」的 Profile 会拒绝不能强制此限制的执行器，包括当前的通用 ACP 适配器。
 - 订阅跟进按顺序进入下一轮。握手确认支持 `loadSession` 时可加载同一执行目标的原会话。缺少该能力时，宿主按工单、授权、验收条件和补充消息重建上下文，无法还原 CLI 的私有历史。已保存的原生会话失效时，先处理恢复错误，防止悄悄换会话重做。
 - CLI 需要支持宿主传入的 `dsh_worker` MCP 服务，才能读取工单资源和回报结果。交付前要通过 `orchestrator_report` 回报，按工单验收条件提供证据。`end_turn`、控制台文字或进程退出只表示执行过程中的事件。报告和审查流程见[巡检与故障恢复](watchdog.md)。
 
 ## 查阅基准
 
+- 2026-12-17 核对了 [Qwen Code 0.30.5](https://github.com/QwenLM/qwen-code/blob/v0.30.5/packages/cli/src/acp-integration/acpAgent.ts)、[OpenCode 2.6.0](https://github.com/anomalyco/opencode/blob/v2.6.0/packages/cli/src/acp/config-option.ts)、[Kimi Code ACP](https://github.com/MoonshotAI/kimi-code/blob/main/docs/en/reference/kimi-acp.md)、[Copilot CLI 登录命令](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-command-reference) 和 [Cursor 的 ACP 入口](https://github.com/agentclientprotocol/registry/blob/main/cursor/agent.json)。不同安装版本是否返回模型选项由执行时握手确认。
 - 2026-12-14（北京时间）查阅了 [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)、[注册表格式](https://github.com/agentclientprotocol/registry/blob/main/FORMAT.md) 和厂商文档。
 - 上游 `distribution` 中的 `npx` 或 `uvx` 描述分发方式。插件只运行已安装的 CLI，探测和派工均不会调用包管理器安装软件。
 

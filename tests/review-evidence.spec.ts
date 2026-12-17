@@ -1,6 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRepositories, UserError, type ExecutionRepository, type Ticket } from '../src/core/index.ts'
 import { needsReviewEvidence, readReviewEvidence, verifyReviewEvidence } from '../src/app/review-evidence.ts'
+import type { ArtifactStore } from '../src/execution/remote/artifacts/store.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
 import { testDeployment } from './fixtures/deployment.ts'
@@ -58,6 +59,32 @@ function setup(repo: ExecutionRepository = origin) {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks() })
+
+it('requires intact artifacts bound to this assignment even when a report has no PR', async () => {
+  const { host, ticket } = setup()
+  delete ticket.follows
+  const report = ticket.assignments[0]!.report!
+  delete report.pullNumber
+  delete report.pullHead
+  delete report.commitSha
+  report.artifactIds = ['screen']
+  host.store.tickets.save(ticket)
+  const item = { artifactId: 'screen', fileName: 'screen.png', size: 10, sha256: 'a'.repeat(64),
+    ref: { scope: { ticketId: ticket.id, assignmentId: 'a' } } }
+  let intact = true
+  const artifacts = { published: () => item, verified: async () => intact ? item : undefined } as unknown as ArtifactStore
+  const reviewer = { ...host, artifacts }
+  expect(needsReviewEvidence(ticket)).toBe(true)
+  const first = await readReviewEvidence(reviewer, ticket.id, 'v1')
+  expect(first).toMatchObject({ problems: [], artifacts: [{ fileName: 'screen.png' }] })
+  const approve = () => verifyReviewEvidence(reviewer, ticket.id, 'v1', first.fingerprint)
+  await approve()
+  intact = false
+  await expect(approve()).rejects.toThrow(/damaged/)
+  intact = true
+  item.ref.scope.assignmentId = 'earlier-assignment'
+  await expect(approve()).rejects.toThrow(/unavailable/)
+})
 
 it('reads a ticket-bound diff and checks from the configured GitHub repo, never from the remote checkout', async () => {
   const { read, check } = setup()

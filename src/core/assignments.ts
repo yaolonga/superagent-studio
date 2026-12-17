@@ -72,13 +72,13 @@ export class Assignments extends EnginePart {
    */
   delivered(ticketId: string, assignmentId: string, inputIds: string[]): void {
     const ticket = this.running(ticketId, assignmentId)
-    if (!ticket) return
+    if (!ticket || !ticket.undelivered.some(id => inputIds.includes(id))) return
     ticket.undelivered = ticket.undelivered.filter(id => !inputIds.includes(id)); ticket.updatedAt = this.now()
     const assignment = runningAssignment(ticket)!
     assignment.deliveredAt = ticket.updatedAt
     delete assignment.followupsResolved
     for (const input of ticket.inputs) {
-      if (input.kind === 'trigger' && inputIds.includes(input.id)) {
+      if (input.kind === 'trigger' && !input.resolvedAt && inputIds.includes(input.id)) {
         if (input.deliveredTo !== assignmentId || !input.deliveredAt) input.deliveredAt = assignment.deliveredAt
         input.readAt ??= null
         input.deliveredTo = assignmentId
@@ -94,7 +94,7 @@ export class Assignments extends EnginePart {
     if (!liveTicket(ticket) || !assignment || (turn && turn.assignmentId !== assignment.id)) return
     let changed = false
     for (const input of ticket.inputs) {
-      if (input.kind === 'trigger' && inputIds.includes(input.id) && !input.readAt && (!input.deliveredTo || input.deliveredTo === assignment.id)) {
+      if (input.kind === 'trigger' && !input.resolvedAt && inputIds.includes(input.id) && !input.readAt && (!input.deliveredTo || input.deliveredTo === assignment.id)) {
         assignment.turnId = turn?.turnId ?? assignment.turnId ?? randomUUID()
         input.readTurnId = assignment.turnId
         input.readAt = at

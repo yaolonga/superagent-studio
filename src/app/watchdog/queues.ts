@@ -38,5 +38,13 @@ export function backlog(store: Store, now: number, overdueMs: number): WatchdogF
     findings.push({ key: `cancellation_waiting:${row.key}`, ticketId: String(row.ticket), assignmentId: String(row.assignment),
       attemptId: String(row.key), kind: 'cancellation_waiting', detail: 'Cancellation is unconfirmed. Verify the original writer before assigning more work.' })
   }
+  // A lost writer can outlive its ticket and has no cancel effect when the original host lost its ledger.
+  for (const row of store.db.prepare(`SELECT attempt_id, ticket_id, assignment_id, node_id FROM execution_attempt AS a
+    WHERE observation_json ->> '$.ownedWork' = 'unknown'
+      AND NOT EXISTS (SELECT 1 FROM effect WHERE key = a.attempt_id AND kind IN ('hosted-cancel', 'hosted-stop-check'))`).all()) {
+    findings.push({ key: `writer_unconfirmed:${row.attempt_id}`, ticketId: String(row.ticket_id), assignmentId: String(row.assignment_id),
+      attemptId: String(row.attempt_id), ...(row.node_id ? { nodeId: String(row.node_id) } : {}), kind: 'writer_unconfirmed',
+      detail: 'The original worker may still be writing. Verify its state before reusing or cleaning the workspace.' })
+  }
   return findings
 }

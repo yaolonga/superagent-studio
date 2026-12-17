@@ -9,6 +9,7 @@ import {
 } from './agent-config-protocol.ts'
 import type { NodeAgentConfigStore } from './agent-config-store.ts'
 
+/** Validates and applies node-owned defaults for one registered CLI at a time. */
 export class NodeAgentConfigService {
   constructor(
     private readonly store: NodeAgentConfigStore,

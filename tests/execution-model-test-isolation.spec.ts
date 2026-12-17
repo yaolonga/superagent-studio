@@ -4,6 +4,8 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import type { AgentAdapter, AgentOpenSpec, AgentSession, ExecutionEventPayload, ExecutionTurn, JsonValue } from '../src/execution/contracts/hosted.ts'
 import { AcpAdapter } from '../src/execution/providers/acp/adapter.ts'
+import { ACP_CLI_PROVIDERS } from '../src/execution/providers/acp/catalog.ts'
+import { runAgentModelTest } from '../src/execution/remote/management/model-test.ts'
 import { ClaudeAdapter } from '../src/execution/providers/claude/adapter.ts'
 import { codeBuddyProvider } from '../src/execution/providers/codebuddy/provider.ts'
 import { CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
@@ -40,6 +42,8 @@ if (vendor === 'codex') {
   if (completion === 'confirmed') send({ type: 'result', subtype: 'success', result: 'MODEL_TEST_OK', is_error: false })
 } else {
   let promptId
+  const options = currentValue => [{ id: 'session-model', type: 'select', category: 'model', currentValue,
+    options: [{ group: 'account', name: 'Account', options: [{ value: 'provider/one', name: 'One' }] }] }]
   for await (const line of createInterface({ input: process.stdin })) {
     const { method, id, params, result } = JSON.parse(line)
     if (method === 'initialize') {
@@ -47,7 +51,11 @@ if (vendor === 'codex') {
       reply(id, { protocolVersion: 1, agentCapabilities: {} })
     } else if (method === 'session/new') {
       log({ mcp: params.mcpServers })
-      reply(id, { sessionId: 'test', modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] } })
+      reply(id, { sessionId: 'test', configOptions: completion === 'legacy' ? [] : options('default'),
+        modes: { currentModeId: 'plan', availableModes: [{ id: 'plan', name: 'Plan' }] } })
+    } else if (method === 'session/set_config_option') {
+      log({ change: params })
+      reply(id, { configOptions: options(completion === 'ignore' ? 'default' : params.value) })
     } else if (method === 'session/set_mode' || method === 'session/set_model') {
       log({ model: params.modelId, mode: params.modeId })
       reply(id, {})
@@ -118,6 +126,31 @@ function cli(vendor: string, completion: string): string {
 }
 
 const host = () => ({ stateDir: dir, codexHome: dir, claudeHome: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) })
+
+it.each(['opencode', 'qwen', 'kimi', 'copilot', 'cursor'])('tests %s with a confirmed session model and no ticket tools', async id => {
+  const provider = ACP_CLI_PROVIDERS.find(item => item.id === id)!
+  const { trace, events } = await run(new AcpAdapter(provider, host()), id, cli(id, 'confirmed'), { model: 'provider/one' })
+  expect(trace).toEqual([{ args: provider.args }, { mcp: [] }, { change: { sessionId: 'test', configId: 'session-model', value: 'provider/one' } },
+    { prompt: fixedPrompt }, { approval: { outcome: { outcome: 'cancelled' } } }])
+  expect(events).toContainEqual({ kind: 'turn.ended', turnId: 'check', status: 'completed' })
+})
+
+it.each([['ignore', 'provider/one'], ['legacy', 'provider/one'], ['confirmed', 'unknown']])('never prompts with unconfirmed model (%s, %s)', async (kind, model) => {
+  const provider = ACP_CLI_PROVIDERS.find(item => item.id === 'kimi')!
+  const { trace, events } = await run(new AcpAdapter(provider, host()), 'kimi', cli('kimi', kind), { model })
+  expect(trace.some(item => item.prompt || item.model)).toBe(false)
+  expect(events).toContainEqual(expect.objectContaining({ kind: 'turn.ended', status: 'failed',
+    error: expect.objectContaining({ code: 'ACP_MODEL_UNAVAILABLE', retryable: false }) }))
+})
+
+it('uses generic ACP defaults for the test and rejects a fabricated override', async () => {
+  const provider = ACP_CLI_PROVIDERS.find(item => item.id === 'trae')!
+  const binary = cli('trae', 'legacy')
+  const result = await runAgentModelTest({ providerId: 'trae', model: 'unknown', sample: 'reply' }, { nodeId: 'self', binary }, AbortSignal.timeout(2000))
+  expect(result.error?.code).toBe('modelOverrideUnsupported')
+  const { trace } = await run(new AcpAdapter(provider, host()), 'trae', binary, {})
+  expect(trace).toEqual([{ args: ['acp', 'serve'] }, { mcp: [] }, { prompt: fixedPrompt }, { approval: { outcome: { outcome: 'cancelled' } } }])
+})
 
 it.each([
   ['codex', 'confirmed'], ['codex', 'progress-only'], ['claude', 'confirmed'], ['claude', 'progress-only'],

@@ -6,7 +6,7 @@ import type { Store } from '../store.ts'
 
 export type FindingKind = 'stalled_worker' | 'coverage_stalled' | 'review_overdue' | 'attention_overdue' | 'delivery_failing'
   | 'input_waiting' | 'input_unread' | 'input_unresolved' | 'launch_waiting' | 'worker_failed'
-  | 'assessment_waiting' | 'reply_waiting' | 'artifact_waiting' | 'cancellation_waiting'
+  | 'assessment_waiting' | 'reply_waiting' | 'artifact_waiting' | 'cancellation_waiting' | 'writer_unconfirmed'
 
 export interface WatchdogFinding {
   key: string
@@ -42,10 +42,10 @@ const levels = [0, 30 * 60_000, 2 * 3_600_000]
 
 function resolution(store: Store, incident: Incident): string {
   if (incident.kind === 'assessment_waiting') return 'assessment no longer awaiting delivery'
-  if (incident.kind === 'cancellation_waiting' && incident.attemptId) {
+  if ((incident.kind === 'cancellation_waiting' || incident.kind === 'writer_unconfirmed') && incident.attemptId) {
     const observed = store.execution.getAttempt(incident.attemptId)?.observation
-    return observed?.state === 'terminal' && observed.ownedWork === 'confirmed-stopped'
-      ? 'original worker confirmed stopped' : 'cancellation check no longer queued'
+    if (observed?.ownedWork === 'confirmed-stopped' && (observed.state === 'terminal' || observed.state === 'idle')) return 'original worker confirmed stopped'
+    return incident.kind === 'writer_unconfirmed' ? 'worker observation changed or cancellation check queued' : 'cancellation check no longer queued'
   }
   if ((incident.kind === 'artifact_waiting' || incident.kind === 'reply_waiting') && incident.evidenceId) {
     const receipt = store.receipts.get(incident.evidenceId)

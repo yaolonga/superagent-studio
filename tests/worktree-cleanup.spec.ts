@@ -1,4 +1,5 @@
-import { mkdtempSync, mkdirSync, existsSync, rmSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, existsSync, rmSync, writeFileSync, symlinkSync } from 'node:fs'
+import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -34,6 +35,32 @@ function makeTicket(id: string, directory: string, endedAt?: string): Ticket {
 }
 
 describe('WorktreeCleaner', () => {
+  it('respects locks, local edits, main checkouts, ordinary files and directories reached through links', async () => {
+    const state = mkdtempSync(join(tmpdir(), 'wt-ttl-'))
+    try {
+      const root = join(state, 'work'), main = join(root, 'repo'), linked = join(root, 'linked')
+      mkdirSync(main, { recursive: true })
+      const git = (...args: string[]) => execFileSync('git', ['-C', main, ...args], { stdio: 'pipe' })
+      git('init')
+      git('-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '--allow-empty', '-m', 'init')
+      git('worktree', 'add', '--detach', linked)
+      git('worktree', 'lock', linked)
+      expect(await defaultRemoveWorktree(linked, root)).toBe(false)
+      git('worktree', 'unlock', linked)
+      expect(await defaultRemoveWorktree(main, root)).toBe(false)
+      expect(await defaultRemoveWorktree(linked, root)).toBe(true)
+      git('worktree', 'add', '--detach', linked)
+      for (const dir of [linked, mkdirSync(join(root, 'other'), { recursive: true })!]) {
+        writeFileSync(join(dir, 'draft'), 'unfinished work')
+        expect(await defaultRemoveWorktree(dir, root)).toBe(false)
+        expect(existsSync(join(dir, 'draft'))).toBe(true)
+      }
+      mkdirSync(join(state, 'outside', 'empty'), { recursive: true })
+      symlinkSync(join(state, 'outside'), join(root, 'alias'), 'junction')
+      expect(await defaultRemoveWorktree(join(root, 'alias', 'empty'), root)).toBe(false)
+      expect(existsSync(join(state, 'outside', 'empty'))).toBe(true)
+    } finally { rmSync(state, { recursive: true, force: true }) }
+  })
   it('selects only ended tickets past TTL and leaves open or recent tickets untouched', () => {
     const nowMs = BASE + 10 * DAY_MS
     const tickets = [

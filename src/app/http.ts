@@ -433,7 +433,9 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
           const ticket = runtime.store.tickets.get(decoded(segments[1]!))
           const artifact = ticket && latestReport(ticket)?.version === url.searchParams.get('version')
             ? reportArtifact(runtime.artifacts, ticket, decoded(segments[3]!)) : undefined
-          if (!artifact) throw new RouteError(404, 'Artifact not found in this report version')
+          if (!artifact || !await runtime.artifacts?.verified(artifact.artifactId, AbortSignal.timeout(30_000))) {
+            throw new RouteError(404, 'Artifact missing or damaged in this report version')
+          }
           const file = await open(artifact.path, 'r')
           const current = runtime.store.tickets.get(ticket!.id)
           if (!current || latestReport(current)?.version !== url.searchParams.get('version')) {

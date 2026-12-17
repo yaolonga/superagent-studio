@@ -3,6 +3,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { key, latestAssignment, latestReport, liveTicket, reportFreshness, runningAssignment, threadKey, waitsForPerson } from '../core/index.ts'
 import type { AssessmentOutcome, Assignment, EngineForExecutor, Execution, Executor, Mandate, Ticket, TicketInput, Trigger }
   from '../core/index.ts'
@@ -99,7 +100,7 @@ export class DshExecutor implements Executor {
   /** Transient failure counts tried so far: keyed by `assignment.id` for worker turns and `launch:<assignment.id>` for launches. */
   private readonly transient = new Map<string, number>()
   /** Assignment IDs currently waiting on a transient-failure backoff timer before resuming their worker turn. */
-  private readonly resuming = new Set<string>()
+  private readonly resuming = new Map<string, Set<string>>()
   /**
    * The looks at background work of workers that went idle, by ticket, which hold their slots; a look ends when its worker
    * runs again or its Assignment ends.
@@ -234,6 +235,7 @@ export class DshExecutor implements Executor {
    */
   stop(ticket: Ticket, assignment: Assignment, reason: string): void {
     this.transient.delete(assignment.id); this.transient.delete(`launch:${assignment.id}`)
+    this.resuming.delete(assignment.id)
     const report = assignment.report
     const busy = !!assignment.deliveredAt && !!report && assignment.deliveredAt >= report.at
     const ownTurn = (report?.state === 'ready' || report?.state === 'dropped') && !busy
@@ -403,7 +405,10 @@ export class DshExecutor implements Executor {
       const assignment = ticket && runningAssignment(ticket)
       if (!ticket || !assignment || !liveTicket(ticket) || this.host.closing()) return
       if (this.retries(assignment.id, error)) { this.resumeAfter(ticket.id, assignment.id, error); return }
-      void this.background(Promise.resolve().then(() => { this.failed(ticket.id, String(error)) }))
+      this.resuming.delete(assignment.id)
+      void this.background(Promise.resolve().then(() => {
+        if (this.activeWorker(ticket.id, assignment.id)) this.failed(ticket.id, String(error))
+      }))
     }))
   }
   /** Unsubscribes from host agent events and clears any pending transient-retry timers. */
@@ -411,6 +416,7 @@ export class DshExecutor implements Executor {
     for (const dispose of this.disposers.splice(0)) dispose()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
+    this.resuming.clear()
   }
   /**
    * Reconciles running and pending assignments across open tickets after a host restart: notifies Engine of interrupted
@@ -450,15 +456,27 @@ export class DshExecutor implements Executor {
     this.transient.set(key, tries + 1)
     return true
   }
+  private activeWorker(ticketId: string, assignmentId: string): Ticket | undefined {
+    if (this.host.closing() || this.stopping.has(ticketId)) return
+    const ticket = this.host.store.tickets.get(ticketId)
+    if (ticket && liveTicket(ticket) && runningAssignment(ticket)?.id === assignmentId && this.matches(ticket)) return ticket
+  }
   /** Schedules a worker turn retry with exponential backoff after a transient provider or network error. */
   private resumeAfter(ticketId: string, assignmentId: string, error: unknown): void {
     const tries = this.transient.get(assignmentId)!
     const text = `Your last turn failed for a passing reason (${String(error).slice(0, 200)}). Continue the assignment where it stopped.`
-    this.resuming.add(assignmentId)
+    const requestId = `retry:${assignmentId}:${tries}:${randomUUID()}`
+    const pending = this.resuming.get(assignmentId) ?? new Set<string>()
+    pending.add(requestId)
+    this.resuming.set(assignmentId, pending)
+    const current = () => this.resuming.get(assignmentId)?.has(requestId) && this.activeWorker(ticketId, assignmentId)
+    const done = () => {
+      pending.delete(requestId)
+      if (!pending.size && this.resuming.get(assignmentId) === pending) this.resuming.delete(assignmentId)
+    }
     const go = () => {
-      if (this.host.closing()) return
-      const ticket = this.host.store.tickets.get(ticketId)
-      if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignmentId || !this.matches(ticket)) { this.resuming.delete(assignmentId); return }
+      const ticket = current()
+      if (!ticket) return done()
       // Wait while processing is paused or no wake slot is free.
       if (this.host.paused()) { this.after(SLOT_WAIT_MS, go); return }
       const sessionId = workerSessionId(ticketId)
@@ -467,12 +485,11 @@ export class DshExecutor implements Executor {
         if (!(failure instanceof Later)) throw failure
         this.after(SLOT_WAIT_MS, go); return
       }
-      const sent = this.host.sessions.prompt(sessionId, `retry:${assignmentId}:${tries}`, text, 'queue', () => {
-        const current = this.host.store.tickets.get(ticketId)
-        if (!current || !this.matches(current)) throw new Error('The ticket repository changed before recovery delivery')
+      const sent = this.host.sessions.prompt(sessionId, requestId, text, 'queue', () => {
+        if (!current()) throw new Error('The assignment changed before recovery delivery')
       })
-      void this.background(sent.finally(() => { if (waking) this.slots.free(ticketId); this.resuming.delete(assignmentId) })
-        .catch(failure => { this.failed(ticketId, String(failure)) }))
+      void this.background(sent.catch(failure => { if (current()) this.failed(ticketId, String(failure)) })
+        .finally(() => { if (waking) this.slots.free(ticketId); done() }))
     }
     this.after(TRANSIENT_BACKOFF_MS * 2 ** (tries - 1), go)
   }

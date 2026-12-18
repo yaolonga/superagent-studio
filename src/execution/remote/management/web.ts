@@ -1,6 +1,6 @@
 import { createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
-import { defaultAgentHostUi, readAgentHostConfig, readAgentHostStateDir, resolveConfigPath, validateAgentHostUi, writeAgentHostConfig, type AgentHostUiAddress } from './config.ts'
+import { defaultAgentHostUi, readAgentHostConfig, readAgentHostGitPolicy, readAgentHostStateDir, resolveConfigPath, validateAgentHostUi, writeAgentHostConfig, type AgentHostUiAddress } from './config.ts'
 import { agentHostStatus } from './process-control.ts'
 import { discoverAgentHostProviders } from './providers.ts'
 import { page } from './ui/page.ts'
@@ -58,11 +58,13 @@ export function startAgentHostWeb(configPathInput: string | undefined, ui: Agent
       if (await routeLocalAgentConfig(req, res, url.pathname, configPath, json)) return
       if (req.method === 'GET' && url.pathname === '/api/providers') {
         const stateDir = readAgentHostStateDir(configPath)
-        const pending = probes.get(stateDir) ?? discoverAgentHostProviders(stateDir).finally(() => probes.delete(stateDir))
-        probes.set(stateDir, pending)
-        const { providers } = await pending
+        const policy = readAgentHostGitPolicy(configPath)
+        const key = JSON.stringify([stateDir, policy])
+        const pending = probes.get(key) ?? discoverAgentHostProviders(stateDir, policy).finally(() => probes.delete(key))
+        probes.set(key, pending)
+        const { providers, gitStatus } = await pending
         res.setHeader('cache-control', 'no-store')
-        json(200, { providers })
+        json(200, { providers, gitStatus })
         return
       }
       if (req.method === 'PUT' && url.pathname === '/api/config') {

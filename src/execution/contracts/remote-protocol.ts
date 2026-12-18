@@ -4,6 +4,7 @@
  */
 import type { TranscriptPage } from './index.ts'
 import type { CliConfigurationCapabilities } from '../providers/shared/agent-defaults.ts'
+import type { GitCredentialMode, NodeGitPolicy } from '../../infra/git-policy.ts'
 import type {
   AttemptObservation,
   AttemptRef,
@@ -94,6 +95,17 @@ export interface RemoteAttemptSummary {
   ownedWork: AttemptObservation['ownedWork']
 }
 
+/** Safe, read-only node capability facts. Credentials, origins and command logs stay on the node. */
+export interface NodeGitStatus {
+  git: { available: boolean; version?: string }
+  lfs: { available: boolean; version?: string }
+  mode: GitCredentialMode
+  lfsPolicy: NodeGitPolicy['lfs']
+  /** null means no allow-list is configured; zero means the allow-list is empty. */
+  allowedOriginsCount: number | null
+  checkedAt: Timestamp
+}
+
 export interface NodeHelloParams {
   protocolVersion: number
   minSupportedVersion: number
@@ -109,6 +121,7 @@ export interface NodeHelloParams {
   artifactUploadVersion?: number
   artifactDownloadVersion?: number
   stateDir?: string
+  gitStatus?: NodeGitStatus
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
   runningCount?: number
@@ -176,6 +189,7 @@ export interface ControlToHostRequests {
   'gateway.readTranscript': { params: { ref: AttemptRef; cursor?: string }; result: TranscriptPage }
   'gateway.getCommand': { params: { commandId: string }; result: CommandRecord | null }
   'runtime.probe': { params: RuntimeProbeParams; result: RemoteProviderSnapshot[] }
+  'node.gitStatus': { params: { refresh?: boolean }; result: NodeGitStatus | null }
 }
 
 export interface ArtifactFetchParams {
@@ -227,6 +241,7 @@ export interface RemoteNodeRecord {
   agentHostVersion: string
   nodeOptionOverridesVersion?: 1
   stateDir?: string
+  gitStatus?: NodeGitStatus
   status: 'online' | 'offline'
   connectedAt: Timestamp
   lastSeenAt: Timestamp

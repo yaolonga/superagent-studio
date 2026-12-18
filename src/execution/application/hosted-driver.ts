@@ -10,6 +10,7 @@ import type { Store } from '../../app/store.ts'
 import { Later, type EffectPayloads, type Effects } from '../../app/effects.ts'
 import { KV } from '../../kv.ts'
 import { ticketExecution } from './ticket-execution.ts'
+import { freezeHostedWorkspace, remoteHeadBranch } from './workspace-identity.ts'
 import type { DevlogStore } from '../../app/devlog.ts'
 import { type Variable } from '../../app/execution-environment.ts'
 import type { Prompts } from '../../app/prompts.ts'
@@ -71,7 +72,7 @@ export interface HostedAgentDriverHost {
   readonly machine: Pick<Machine, 'stateDir' | 'profileId'>
   /** Stable control-plane identity persisted with each new Run. */
   readonly controllerId?: string
-  readonly deployment?: Pick<Deployment, 'provider' | 'repository' | 'gitea' | 'baseBranch'>
+  readonly deployment?: Pick<Deployment, 'provider' | 'repository' | 'gitea' | 'baseBranch'> & { github?: Pick<Deployment['github'], 'login' | 'noreply'> }
   readonly lifetime: AbortSignal
   readonly sessions: Pick<Sessions, 'relay' | 'promptVersion' | 'mayRead'>
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'compose' | 'skills'>
@@ -173,7 +174,16 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
   prepare(ticket: Ticket, outcome: AcceptedOutcome): Ticket {
     const execution = ticketExecution(ticket, outcome, this.host.store.settings(), this.host.machine.stateDir)
     const repositoryOrigin = executionRepository(this.host.deployment)
-    return { ...ticket, execution: { ...execution, ...(repositoryOrigin ? { repositoryOrigin } : {}) } }
+    const remote = ticket.executionRoute?.kind === 'hosted-agent' && ticket.executionRoute.nodeId !== 'self'
+    const baseBranch = resolveBaseBranch(this.host.deployment?.baseBranch)
+    const headBranch = remote
+      ? remoteHeadBranch({ controllerId: this.host.controllerId, profileId: this.host.machine.profileId ?? '', ticketId: ticket.id }, execution.name)
+      : undefined
+    const gitIdentity = this.host.deployment?.github?.login && this.host.deployment.github.noreply
+      ? { name: this.host.deployment.github.login, email: this.host.deployment.github.noreply }
+      : undefined
+    return { ...ticket, execution: { ...execution, ...(repositoryOrigin ? { repositoryOrigin } : {}),
+      baseBranch: baseBranch ?? '', ...(headBranch ? { headBranch } : {}), ...(gitIdentity ? { gitIdentity } : {}) } }
   }
 
   /**
@@ -732,7 +742,18 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         : { kind: 'new', conversationKey: `conv-${ticketId}` }
 
       const repoOrigin = executionRepository(this.host.deployment)
-      const baseBranch = resolveBaseBranch(this.host.deployment?.baseBranch)
+      const priorWorkspace = ledger.listAttemptsForTicket(ticketId).findLast(attempt => attempt.startSpec?.workspace)?.startSpec?.workspace
+      const { baseBranch, headBranch } = freezeHostedWorkspace(latest, priorWorkspace, resolveBaseBranch(this.host.deployment?.baseBranch))
+      if (latest.execution) {
+        const frozen = { ...latest.execution,
+          ...(latest.execution.baseBranch === undefined ? { baseBranch: baseBranch ?? '' } : {}),
+          ...(latest.execution.headBranch === undefined && headBranch ? { headBranch } : {}),
+        }
+        if (frozen.baseBranch !== latest.execution.baseBranch || frozen.headBranch !== latest.execution.headBranch) {
+          this.host.store.tickets.save({ ...latest, execution: frozen })
+        }
+      }
+      const gitIdentity = latest.execution?.gitIdentity
       const spec: StartSpec = {
         target: plan.target,
         effectiveConfigDigest: plan.effectiveConfigDigest,
@@ -742,7 +763,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
           nodeId: 'self',
           workspaceId: dir,
           directory: dir,
-          ...(baseBranch ? { branch: baseBranch } : {}),
+          baseBranch: baseBranch ?? '', ...(baseBranch ? { branch: baseBranch } : {}),
+          ...(headBranch ? { headBranch } : {}),
+          ...(gitIdentity ? { gitIdentity } : {}),
           repository: repoOrigin ? { providerId: repoOrigin.provider, site: repoOrigin.baseUrl ?? 'github.com', repository: repoOrigin.repository } : null,
           verifiedAt: nowIso(),
         },

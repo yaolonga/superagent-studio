@@ -1,13 +1,23 @@
 import { execFile } from 'node:child_process'
-import { existsSync, mkdirSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
 import type { AttemptRef, RepositoryIdentity } from '../../contracts/hosted.ts'
 import { canonicalDigest } from '../../providers/shared/canonical-digest.ts'
+import { remoteHeadBranch } from '../../application/workspace-identity.ts'
 import { remoteGitVariables } from '../../../infra/environment.ts'
-import { isAllowedGitOrigin, normalizeGitOrigin, resolveNodeGitPolicy, type NodeGitPolicy } from '../../../infra/git-policy.ts'
+import { isAllowedGitOrigin, isAllowedGitRef, normalizeGitOrigin, resolveNodeGitPolicy, type NodeGitPolicy } from '../../../infra/git-policy.ts'
+
+export interface PreparedGitWorkspace { headBranch: string; baseBranch: string }
 
 export interface RemoteWorkspaceGitOptions {
   readonly gitPolicy?: NodeGitPolicy
+  readonly headBranch?: string
+  readonly gitIdentity?: { name: string; email: string }
+  readonly onPrepared?: (workspace: PreparedGitWorkspace) => void
+}
+
+function fail(code: string, message: string): never {
+  throw Object.assign(new Error(`${code}: ${message}`), { executionError: { code, message, phase: 'prepare', retryable: false } })
 }
 
 interface GitCommandOptions {
@@ -93,6 +103,57 @@ async function verifyMirrorOrigin(mirror: string, expected: string, options: Git
   if (!matches) throw new Error(`REMOTE_WORKSPACE_ORIGIN_MISMATCH: mirror ${mirror} belongs to a different repository`)
 }
 
+async function prepareIdentity(workspace: string, mirror: string, identity: RemoteWorkspaceGitOptions['gitIdentity'], options: GitCommandOptions): Promise<void> {
+  if (!identity) return
+  if (!identity.name.trim() || !identity.email.trim() || /[\r\n\0]/.test(identity.name + identity.email)) {
+    fail('REMOTE_GIT_IDENTITY_INVALID', 'A single-line commit name and email are required')
+  }
+  const enabled = await git(['--git-dir', mirror, 'config', '--local', '--get', 'extensions.worktreeConfig'], options).catch(() => ({ stdout: '' }))
+  if (enabled.stdout.trim() !== 'true') {
+    // core.bare=true in the common config would apply to every linked worktree once this extension is enabled.
+    await gitOk(['--git-dir', mirror, 'config', '--local', '--unset', 'core.bare'], options)
+    await git(['--git-dir', mirror, 'config', '--local', 'extensions.worktreeConfig', 'true'], options)
+    await git(['--git-dir', mirror, 'config', '--worktree', 'core.bare', 'true'], options)
+  }
+  for (const [key, value] of [['user.name', identity.name], ['user.email', identity.email], ['user.useConfigOnly', 'true']]) {
+    await git(['-C', workspace, 'config', '--worktree', key!, value!], options)
+  }
+}
+
+async function preparedWorkspace(workspace: string, mirror: string, baseBranch: string | undefined, options: RemoteWorkspaceGitOptions, command: GitCommandOptions, legacyHead: string, created: boolean): Promise<void> {
+  const head = await git(['-C', workspace, 'symbolic-ref', '--short', 'HEAD'], command)
+    .catch(() => fail('REMOTE_WORKSPACE_DETACHED_HEAD', 'The Ticket workspace must remain on its assigned branch'))
+  const headBranch = head.stdout.trim()
+  const { stdout: manifestPath } = await git(['-C', workspace, 'rev-parse', '--git-path', 'superagent-workspace.json'], command)
+  const file = resolve(workspace, manifestPath.trim())
+  let saved: PreparedGitWorkspace | undefined
+  if (existsSync(file)) {
+    try { saved = JSON.parse(readFileSync(file, 'utf8')) as PreparedGitWorkspace }
+    catch { fail('REMOTE_WORKSPACE_INVALID', 'The persisted workspace identity cannot be read') }
+    if (!saved || typeof saved.headBranch !== 'string' || typeof saved.baseBranch !== 'string') fail('REMOTE_WORKSPACE_INVALID', 'Invalid persisted workspace identity')
+  }
+  const expectedHead = options.headBranch ?? saved?.headBranch ?? (created ? headBranch : legacyHead)
+  if (headBranch !== expectedHead || (saved && saved.headBranch !== expectedHead)) {
+    fail('REMOTE_WORKSPACE_BRANCH_MISMATCH', 'The workspace branch differs from the persisted Ticket branch')
+  }
+  if (!isAllowedGitRef(command.gitPolicy, `refs/heads/${headBranch}`)) fail('REMOTE_GIT_REF_FORBIDDEN', 'Ticket branch is outside the node allowedRefPrefix')
+  if (baseBranch && saved && saved.baseBranch !== baseBranch) fail('REMOTE_WORKSPACE_BASE_BRANCH_MISMATCH', 'The requested base differs from the persisted workspace base')
+  let resolvedBase = saved?.baseBranch ?? baseBranch
+  if (!resolvedBase) {
+    const { stdout } = await git(['--git-dir', mirror, 'symbolic-ref', '--short', 'HEAD'], command)
+      .catch(() => fail('REMOTE_WORKSPACE_BASE_BRANCH_MISSING', 'Cannot determine the repository default branch'))
+    resolvedBase = stdout.trim()
+  }
+  await prepareIdentity(workspace, mirror, options.gitIdentity, command)
+  const binding = { headBranch, baseBranch: resolvedBase }
+  if (!saved) {
+    const temporary = `${file}.${process.pid}.tmp`
+    writeFileSync(temporary, JSON.stringify(binding) + '\n', { flag: 'w' })
+    renameSync(temporary, file)
+  }
+  options.onPrepared?.(binding)
+}
+
 function workspaceLocation(stateDir: string, ref: AttemptRef, controlDir: string) {
   const { controllerId, profileId, ticketId } = ref.scope
   if (!controllerId?.trim() || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(profileId)) {
@@ -145,6 +206,8 @@ export async function ensureRemoteWorkspace(
     }
     const mirror = join(stateDir, 'repos-by-owner', namespace, `${canonicalDigest([repository.providerId, origin]).slice(0, 32)}.git`)
     return withPathLock(mirror, async () => {
+      if (gitPolicy.lfs === 'required' && !await gitOk(['lfs', 'version'], commandOptions)) fail('REMOTE_GIT_LFS_MISSING', 'Git LFS is required by this node policy')
+      const legacyHead = `ticket/${folder}-${ticketKey}`
       if (existsSync(workspace)) {
         const { stdout } = await git(['-C', workspace, 'rev-parse', '--git-common-dir'], { ...commandOptions, timeout: 10_000 })
           .catch(() => { throw new Error(`REMOTE_WORKSPACE_INVALID: existing workspace ${workspace} is not a valid Git worktree`) })
@@ -152,6 +215,7 @@ export async function ensureRemoteWorkspace(
           throw new Error(`REMOTE_WORKSPACE_ORIGIN_MISMATCH: existing workspace ${workspace} belongs to a different repository`)
         }
         await verifyMirrorOrigin(mirror, origin, commandOptions)
+        await preparedWorkspace(workspace, mirror, baseBranch, options, commandOptions, legacyHead, false)
         return workspace
       }
 
@@ -176,7 +240,12 @@ export async function ensureRemoteWorkspace(
       }
 
       mkdirSync(dirname(workspace), { recursive: true })
-      await git(['-C', mirror, 'worktree', 'add', '-b', `ticket/${folder}-${ticketKey}`, workspace, startPoint], { ...commandOptions, timeout: 120_000 })
+      const headBranch = options.headBranch ?? remoteHeadBranch(ref.scope, folder)
+      if (!isAllowedGitRef(gitPolicy, `refs/heads/${headBranch}`) || !await gitOk(['check-ref-format', '--branch', headBranch], commandOptions)) {
+        fail('REMOTE_GIT_REF_FORBIDDEN', 'Ticket branch is invalid or outside the node allowedRefPrefix')
+      }
+      await git(['-C', mirror, 'worktree', 'add', '-b', headBranch, workspace, startPoint], { ...commandOptions, timeout: 120_000 })
+      await preparedWorkspace(workspace, mirror, baseBranch, options, commandOptions, legacyHead, true)
       return workspace
     })
   })

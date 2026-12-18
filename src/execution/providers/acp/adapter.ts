@@ -1,9 +1,8 @@
 /** A fresh, supervised CLI process and MCP bridge for each ACP prompt. */
 import { randomUUID } from 'node:crypto'
-import { delimiter, isAbsolute } from 'node:path'
+import { isAbsolute } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { z } from 'zod'
-import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge, type McpBridgeHandle } from '../../agent-host/mcp-bridge.ts'
 import { requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
 import { structuredExecutionError } from '../../application/transient-error.ts'
@@ -21,6 +20,7 @@ import { parseRuntimeOptions, runtimeSchemaOf } from '../shared/agent-defaults.t
 import { AcpFailure, AcpTransport, isRecord } from './transport.ts'
 import { AcpUpdates } from './updates.ts'
 import { selectSessionModel } from './session-options.ts'
+import { providerEnvironment } from '../shared/provider-environment.ts'
 
 const version = '1.0.0'
 const now = (): string => new Date().toISOString()
@@ -85,11 +85,7 @@ function environment(provider: AcpCliProvider, host: LocalProviderAdapterHost | 
   const home = provider.configHome && process.env[provider.configHome.from]?.trim()
   const config = provider.configHome && home && isAbsolute(home) ? { [provider.configHome.to]: home } : {}
   if (!host) return { ...parent, ...provider.env, ...config }
-  const bin = workerBin(host.stateDir)
-  return {
-    ...parent, ...host.environmentForTicket(ticketId), ...agentVariables(host.stateDir), ...provider.env, ...config,
-    PATH: [bin, withoutDirectory(parent.PATH ?? process.env.PATH ?? '', bin)].filter(Boolean).join(delimiter),
-  }
+  return providerEnvironment(parent, host, ticketId, { ...provider.env, ...config })
 }
 
 /** Binds a trusted installed CLI to the hosted execution contract through ACP v1. */

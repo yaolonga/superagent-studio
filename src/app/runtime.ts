@@ -42,6 +42,7 @@ import { DirectClientPool } from '../execution/remote/direct/client-pool.ts'
 import { RoutedExecutionGateway } from '../execution/remote/routed-gateway.ts'
 import { RemoteWsServer } from '../execution/remote/ws-transport.ts'
 import { sourceTrigger, triggerMessage } from '../execution/application/messages.ts'
+import { workerSessionId } from '../execution/application/ticket-execution.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
 import { activeCredentials as activeDingTalkCredentials } from '../sources/dingtalk/read.ts'
@@ -74,6 +75,7 @@ import { sourceContextOf, type SourceContextDeps } from './source-context.ts'
 import type { ResourceHost } from './resources.ts'
 import { mainTools, type MainToolsHost } from './tools/main.ts'
 import { executorTools, type ExecutorToolsHost } from './tools/executor.ts'
+import { RepoDeliveryService, readLocalExecutionHead } from './delivery/service.ts'
 import { skillEnvTools } from './tools/skill-env.ts'
 import { answerFromSource } from './interaction/source-answer.ts'
 import { HubDiscoveryClient, type HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
@@ -186,7 +188,14 @@ export class Runtime extends Service implements SourceHost {
         skillEnvFile: machine.skillEnvFile,
         closing: () => this.closing(), environment,
         repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), setup.configured() ? setup.deployment : undefined),
-        tools: (agent, ticket) => ticket ? executorTools(this.toolHost, ticket) : mainTools(this.toolHost, agent),
+        tools: (agent, ticket) => {
+          if (!ticket) return mainTools(this.toolHost, agent)
+          const workerId = workerSessionId(ticket.id)
+          return executorTools(this.toolHost, ticket, { isCurrent: () => {
+            const current = store.tickets.get(ticket.id)
+            return String(agent.id) === workerId && !!current && liveTicket(current)
+          } })
+        },
         // A worker's subagents get these tools too, bound to the same Ticket rather than inheriting control tools.
         skillTools: ticket => skillEnvTools({ file: machine.skillEnvFile, stateDir: machine.stateDir, subprocess: ctx.subprocess, lifetime: this.lifetime },
           ticket ? 'worker' : 'orchestrator', () => ticket ? store.tickets.get(ticket.id)?.execution?.directory : undefined),
@@ -518,7 +527,13 @@ export class Runtime extends Service implements SourceHost {
         answerAttentionFromSource: (source, request) => answerFromSource({ configured: () => setup.configured(), closing: () => this.closing(),
           get deployment() { return setup.deployment }, settings: () => store.settings(), sources, tickets: store.tickets, triggers: store.triggers,
           engine, requestPass: () => { passes.request() } }, source, request) }
+      const delivery = new RepoDeliveryService({
+        store,
+        context: () => runtime.context({ kind: 'github', health: ['github'] }),
+        readLocalHead: readLocalExecutionHead,
+      })
       this.toolHost = { context: ctx, engine, store, prompts, sessions, settings: this.settings, assessor, resources, router,
+        delivery,
         get github() { return runtime.context({ kind: 'github', health: ['github'] }) },
         requestPass: () => { passes.request() }, sendReplies: () => outbox.sent(),
         quietly: run => { this.quiet++; try { return run() } finally { this.quiet-- } } }

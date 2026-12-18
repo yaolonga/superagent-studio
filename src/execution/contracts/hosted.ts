@@ -144,7 +144,11 @@ export interface WorkspaceRef {
 export interface WorkspaceBinding extends WorkspaceRef {
   directory: string
   baseCommit?: string
+  /** @deprecated Compatibility field; it means baseBranch. */
   branch?: string
+  baseBranch?: string
+  headBranch?: string
+  gitIdentity?: { name: string; email: string }
   verifiedAt: Timestamp
 }
 
@@ -205,6 +209,9 @@ export interface AttemptObservation {
   lastEventSeq: number
   /** Display metadata reported by the AgentHost after preparing its worktree. */
   workspaceDirectory?: string
+  /** Verified by node workspace preparation, distinct from provider output. */
+  workspaceHeadBranch?: string
+  workspaceBaseBranch?: string
   /** Revision of the execution settings actually used on the remote node. */
   nodeConfigRevision?: string
   conversation?: ConversationRef

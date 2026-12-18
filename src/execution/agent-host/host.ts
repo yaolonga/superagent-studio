@@ -610,8 +610,10 @@ export class AgentHost implements ExecutionGateway {
   }
 }
 
-function nodeConfigObservation(spec: StartSpec): Pick<AttemptObservation, 'nodeConfigRevision'> {
-  return spec.nodeRuntimeConfig ? { nodeConfigRevision: spec.nodeRuntimeConfig.revision } : {}
+function nodeConfigObservation(spec: StartSpec): Partial<Pick<AttemptObservation, 'nodeConfigRevision' | 'workspaceHeadBranch' | 'workspaceBaseBranch'>> {
+  return { ...(spec.nodeRuntimeConfig ? { nodeConfigRevision: spec.nodeRuntimeConfig.revision } : {}),
+    ...(spec.workspace.headBranch ? { workspaceHeadBranch: spec.workspace.headBranch } : {}),
+    ...(spec.workspace.baseBranch ? { workspaceBaseBranch: spec.workspace.baseBranch } : {}) }
 }
 
 /** In-process ExecutionGateway implementation backed by a local AgentHost instance. */

@@ -17,6 +17,7 @@ interface HubDiscoveryResponse {
       arch?: string
       agentHostVersion?: string
       stateDir?: string
+      gitStatus?: RemoteNodeRecord['gitStatus']
       providers?: RemoteNodeRecord['providers']
       activeAttemptCount?: number
     } | null
@@ -127,6 +128,7 @@ export class HubDiscoveryClient {
               arch: snapshot.arch,
               agentHostVersion: snapshot.agentHostVersion,
               ...(snapshot.stateDir ? { stateDir: snapshot.stateDir } : {}),
+              ...(snapshot.gitStatus ? { gitStatus: snapshot.gitStatus } : {}),
               status: 'online' as const,
               connectedAt: node.createdAt ?? node.nodeSeenAt ?? new Date(0).toISOString(),
               lastSeenAt: node.nodeSeenAt ?? node.createdAt ?? new Date(0).toISOString(),

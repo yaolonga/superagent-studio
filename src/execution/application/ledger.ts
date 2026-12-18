@@ -413,6 +413,10 @@ export class ExecutionLedgerStore {
   }
 
   updateAttemptObservation(attemptId: string, observation: AttemptObservation): void {
+    const previous = this.getAttempt(attemptId)?.observation
+    observation = { ...observation,
+      ...(previous?.workspaceHeadBranch ? { workspaceHeadBranch: previous.workspaceHeadBranch } : {}),
+      ...(previous?.workspaceBaseBranch ? { workspaceBaseBranch: previous.workspaceBaseBranch } : {}) }
     // The workspace binding is fixed for an Attempt. Adapter observations may omit it.
     this.db.prepare(`
       UPDATE execution_attempt SET observation_json = CASE

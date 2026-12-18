@@ -1012,7 +1012,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       'dev',
     )
     expect(readFileSync(join(wt1, 'README.md'), 'utf8').replace(/\r\n/g, '\n')).toBe('dev v1\n')
-    expect(execFileSync('git', ['-C', wt1, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toMatch(/^ticket\/feat-a-111111-[a-f0-9]{24}$/)
+    expect(execFileSync('git', ['-C', wt1, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toMatch(/^ticket\/[a-f0-9]{16}\/feat-a-111111$/)
     await expect(ensureRemoteWorkspace(
       stateDir,
       ref1,
@@ -1042,6 +1042,6 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
       'dev',
     )
     expect(readFileSync(join(wt2, 'README.md'), 'utf8').replace(/\r\n/g, '\n')).toBe('dev v2\n')
-    expect(execFileSync('git', ['-C', wt2, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toMatch(/^ticket\/feat-b-222222-[a-f0-9]{24}$/)
+    expect(execFileSync('git', ['-C', wt2, 'rev-parse', '--abbrev-ref', 'HEAD'], { encoding: 'utf8' }).trim()).toMatch(/^ticket\/[a-f0-9]{16}\/feat-b-222222$/)
   }, 30_000)
 })

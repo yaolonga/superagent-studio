@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { JSDOM } from 'jsdom'
 import { expect, it, vi } from 'vitest'
-import { readAgentHostConfig, readAgentHostStartupConfig } from '../src/execution/remote/management/config.ts'
+import { readAgentHostConfig, readAgentHostStartupConfig, writeAgentHostConfig } from '../src/execution/remote/management/config.ts'
 import { startAgentHostWeb } from '../src/execution/remote/management/web.ts'
 
 const probes = vi.hoisted(() => ({
@@ -52,6 +52,9 @@ async function withManagementPage(run: FormTest) {
       expect(input('#saveMessage').textContent).toContain('配置已保存')
     }
     await vi.waitFor(() => expect(input('#status').textContent).toBe('已停止'), { timeout: 3000 })
+    // Provider inventory also includes a short, asynchronous Git preflight.
+    // Finish the initial request before a test can tear down this document.
+    await vi.waitFor(() => expect(input('#providerCount').textContent).toMatch(/^已检测到 \d+ \/ \d+$/), { timeout: 5000 })
     await run({ path, document, Event, input, save })
   } finally {
     dom?.window.close()
@@ -78,6 +81,21 @@ it('独立管理页区分本机 CLI 检测和实际能力，手动刷新保留�
     await vi.waitFor(() => expect(input('#probeProviders').disabled).toBe(false))
     expect(geminiProbes()).toBe(checked + 1)
     expect(document.querySelector('details[open][data-provider="gemini"]')).not.toBeNull()
+  })
+}, 10000)
+
+it('管理页的 Git 预检只返回能力与策略摘要，不暴露 origin 白名单', async () => {
+  await withManagementPage(async ({ path, document }) => {
+    writeAgentHostConfig({ ...readAgentHostConfig(path), gitPolicy: {
+      mode: 'unavailable', allowedOrigins: ['https://private.example/team/repository.git'],
+      allowedRefPrefix: 'refs/heads/ticket/', lfs: 'required',
+    } }, path)
+    const result = await (await fetch(new URL('/api/providers', document.URL))).json()
+    expect(result.gitStatus).toMatchObject({
+      git: { available: true }, mode: 'unavailable', lfsPolicy: 'required', allowedOriginsCount: 1,
+    })
+    expect(JSON.stringify(result.gitStatus)).not.toContain('private.example')
+    expect(JSON.stringify(result.gitStatus)).not.toContain('repository')
   })
 }, 10000)
 

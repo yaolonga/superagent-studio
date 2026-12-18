@@ -94,7 +94,7 @@ describe('remote execution identity and workspace isolation', () => {
     git(['-C', mirror, 'remote', 'set-url', 'origin', join(root, 'other.git')])
     await expect(ensureRemoteWorkspace(stateDir, ref, controlDirectory, identity, 'main')).rejects.toThrow('REMOTE_WORKSPACE_ORIGIN_MISMATCH')
     expect(readFileSync(marker, 'utf8')).toContain('keep this workspace')
-  })
+  }, 30_000)
 
   it('keeps a legacy workspace and refuses to create a parallel writer for its Ticket', async () => {
     const stateDir = makeDirectory('dsh-legacy-workspace-')

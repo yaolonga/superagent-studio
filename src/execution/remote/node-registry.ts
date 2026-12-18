@@ -14,6 +14,7 @@ import {
   type NodeBoundNotification,
   type NodeHelloParams,
   type NodeHelloResult,
+  type NodeGitStatus,
   type RemoteNodeRecord,
   type RemoteTransport,
 } from '../contracts/remote-protocol.ts'
@@ -263,6 +264,7 @@ export class RemoteNodeRegistry {
         agentHostVersion: params.agentHostVersion,
         ...(params.nodeOptionOverridesVersion === 1 ? { nodeOptionOverridesVersion: 1 } : {}),
         ...(params.stateDir ? { stateDir: params.stateDir } : {}),
+        ...(params.gitStatus ? { gitStatus: params.gitStatus } : {}),
         status: 'online',
         connectedAt: now,
         lastSeenAt: now,
@@ -442,11 +444,22 @@ export class RemoteNodeRegistry {
   /** Refreshes `providers` on an online node via `runtime.probe` RPC and updates the registry snapshot. */
   async refreshAllNodes(): Promise<RemoteNodeRecord[]> {
     const refreshes = [...this.peers.entries()].map(async ([nodeId, peer]) => {
+      const previous = this.nodes.get(nodeId)
       try {
-        const providers = await peer.request<{ refresh: boolean }, RemoteNodeRecord['providers']>('runtime.probe', { refresh: true }, 18_000)
+        const [providerResult, gitResult] = await Promise.allSettled([
+          peer.request<{ refresh: boolean }, RemoteNodeRecord['providers']>('runtime.probe', { refresh: true }, 18_000),
+          previous?.gitStatus
+            ? peer.request<{ refresh: boolean }, NodeGitStatus | null>('node.gitStatus', { refresh: true }, 8000)
+            : Promise.resolve(null),
+        ])
         const existing = this.nodes.get(nodeId)
-        if (existing && this.peers.get(nodeId) === peer) {
-          this.nodes.set(nodeId, { ...existing, providers, lastSeenAt: nowIso() })
+        if (existing && this.peers.get(nodeId) === peer
+          && (providerResult.status === 'fulfilled' || (gitResult.status === 'fulfilled' && gitResult.value))) {
+          this.nodes.set(nodeId, { ...existing,
+            ...(providerResult.status === 'fulfilled' ? { providers: providerResult.value } : {}),
+            ...(gitResult.status === 'fulfilled' && gitResult.value ? { gitStatus: gitResult.value } : {}),
+            lastSeenAt: nowIso(),
+          })
         }
       } catch {
         // Keep existing cached snapshot when probe fails or times out
@@ -471,6 +484,7 @@ export class RemoteNodeRegistry {
     this.peers.clear()
     this.claims.clear()
   }
+
 
   clear(): void {
     this.closeAll()

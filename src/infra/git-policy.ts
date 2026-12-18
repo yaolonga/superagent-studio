@@ -42,7 +42,8 @@ export function normalizeGitOrigin(origin: string): string {
 
   // cloneUrl() supports local Windows and POSIX paths for local repository deployments.
   if (/^[A-Za-z]:[\\/]/.test(value) || value.startsWith('/') || value.startsWith('\\\\')) {
-    return value.replace(/[\\/]+$/, '').replace(/\.git$/i, '')
+    const normalized = value.replaceAll('\\', '/').replace(/[\\/]+$/, '').replace(/\.git$/i, '')
+    return /^[A-Za-z]:/.test(value) || value.startsWith('\\\\') ? normalized.toLowerCase() : normalized
   }
   policyError('origin must use http(s), file://, or an absolute local path')
 }

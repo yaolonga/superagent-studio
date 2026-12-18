@@ -7,11 +7,12 @@ import { ProviderRuntimeInventory } from '../../providers/runtime-inventory.ts'
 import { parseRuntimeOptions } from '../../providers/shared/agent-defaults.ts'
 import type { LocalProviderStatus } from '../../providers/shared/registration.ts'
 import type { NodeAgentConfigService } from './agent-config.ts'
-import type { NodeGitPolicy } from '../../../infra/git-policy.ts'
+import { DEFAULT_NODE_GIT_POLICY, type NodeGitPolicy } from '../../../infra/git-policy.ts'
+import { createNodeGitStatusProbe, probeNodeGitStatus } from './git-status.ts'
 
-export function bindProviders(stateDir: string, catalog: LocalProviderCatalog, gitPolicy?: NodeGitPolicy) {
+export function bindProviders(stateDir: string, catalog: LocalProviderCatalog, gitPolicy: NodeGitPolicy = DEFAULT_NODE_GIT_POLICY) {
   const registry = new DefaultAgentRegistry()
-  const host = { stateDir, ...(gitPolicy ? { gitPolicy } : {}), toolsForTicket: () => [], environmentForTicket: () => ({}) }
+  const host = { stateDir, gitPolicy, toolsForTicket: () => [], environmentForTicket: () => ({}) }
   for (const provider of catalog.list()) registry.register(provider.createAdapter(host))
   const descriptors = registry.list()
   return { registry, descriptors, inventory: new ProviderRuntimeInventory(catalog, descriptors, { stateDir }) }
@@ -29,9 +30,10 @@ function managementStatus(runtime: LocalProviderStatus) {
   }
 }
 
-export async function discoverAgentHostProviders(stateDir: string) {
-  const { inventory } = bindProviders(stateDir, defaultLocalProviderCatalog)
-  return { providers: (await inventory.list()).map(runtime => ({ ...managementStatus(runtime),
+export async function discoverAgentHostProviders(stateDir: string, gitPolicy?: NodeGitPolicy) {
+  const { inventory } = bindProviders(stateDir, defaultLocalProviderCatalog, gitPolicy)
+  const [runtimes, gitStatus] = await Promise.all([inventory.list(), probeNodeGitStatus(gitPolicy)])
+  return { gitStatus, providers: runtimes.map(runtime => ({ ...managementStatus(runtime),
     ...(defaultLocalProviderCatalog.get(runtime.id)?.configuration?.remoteDefaults?.length ? { configurable: true } : {}),
   })) }
 }
@@ -46,8 +48,9 @@ export function assertRemoteProviderOptions(spec: Pick<StartSpec, 'target' | 'ru
 
 /** Register trusted adapters once. Refresh the executable bindings atomically after each scan. */
 export function createRemoteProviders(nodeId: string, stateDir: string, catalog = defaultLocalProviderCatalog,
-  gitPolicy?: NodeGitPolicy) {
+  gitPolicy: NodeGitPolicy = DEFAULT_NODE_GIT_POLICY) {
   const { registry, descriptors: registered, inventory } = bindProviders(stateDir, catalog, gitPolicy)
+  const probeGit = createNodeGitStatusProbe(gitPolicy)
   const descriptors = new Map(registered.map(provider => [provider.id, provider]))
   let binaries = new Map<string, string>()
 
@@ -95,7 +98,7 @@ export function createRemoteProviders(nodeId: string, stateDir: string, catalog 
     const snapshots = await (pending ??= scan().finally(() => { pending = undefined }))
     return providerId ? snapshots.filter(snapshot => snapshot.providerId === providerId) : snapshots
   }
-  return { registry, resolveRuntime, probeRuntime, status: (id: string) => inventory.status(id),
+  return { registry, resolveRuntime, probeRuntime, probeGit, status: (id: string) => inventory.status(id),
     assertOptions: (spec: Pick<StartSpec, 'target' | 'runtimeOptions'>) => assertRemoteProviderOptions(spec, catalog),
   }
 }

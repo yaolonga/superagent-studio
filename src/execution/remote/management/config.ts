@@ -78,6 +78,7 @@ function readSettings(path?: string) {
 }
 
 export function readAgentHostStateDir(path?: string): string { return readSettings(path).stateDir }
+export function readAgentHostGitPolicy(path?: string) { return resolveNodeGitPolicy(readSettings(path).config.gitPolicy) }
 
 export function readAgentHostConfig(path?: string): AgentHostFileConfig {
   const { config, stateDir } = readSettings(path)

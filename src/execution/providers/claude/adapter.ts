@@ -6,13 +6,11 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { delimiter, join } from 'node:path'
+import { join } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { z } from 'zod'
-import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge } from '../../agent-host/mcp-bridge.ts'
 import { execCliCommand, requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
-import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
 import { runtimeSchemaOf } from '../shared/agent-defaults.ts'
 import { CLAUDE_CAPABILITIES } from '../shared/cli-capabilities.ts'
 import { extractTurnImagePaths, formatCliExitFailure, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
@@ -34,6 +32,8 @@ import type {
 import { claudeConfiguration, type ClaudeExecutionOptions } from './configuration.ts'
 import { ClaudeStreamJsonDecoder } from './stream-json.ts'
 import { resolveClaudeHome } from './discovery.ts'
+import { providerEnvironment } from '../shared/provider-environment.ts'
+import type { LocalProviderAdapterHost } from '../shared/registration.ts'
 
 const nowIso = (): string => new Date().toISOString()
 
@@ -55,11 +55,8 @@ export function detectClaudeImageMediaType(bytes: Buffer, filePath: string): Cla
   return undefined
 }
 
-export interface ClaudeAdapterHost {
-  readonly stateDir: string
+export interface ClaudeAdapterHost extends LocalProviderAdapterHost {
   readonly claudeHome?: string
-  toolsForTicket(ticketId: string): ToolSchemaInfo[]
-  environmentForTicket(ticketId: string): Record<string, string>
 }
 
 export type ClaudePermissionMode = ClaudeExecutionOptions['permissionMode']
@@ -252,8 +249,7 @@ export class ClaudeAdapter implements AgentAdapter {
       ownedWork,
     })
 
-    const stateDir = this.host.stateDir
-    const hostEnv = () => this.host.environmentForTicket(ticketId)
+    const host = this.host
 
     return {
       async submit(turn: ExecutionTurn, turnSignal: AbortSignal): Promise<InputReceipt> {
@@ -312,16 +308,11 @@ export class ClaudeAdapter implements AgentAdapter {
           modelTest,
         })
 
-        const stateDirBin = workerBin(stateDir)
         const scrubbed = scrubbedParentEnv()
         const claudeHome = openSpec.runtime.credentialRef || defaultClaudeHome
-        const mergedEnv: Record<string, string | undefined> = {
-          ...scrubbed,
-          ...hostEnv(),
-          ...agentVariables(stateDir),
+        const mergedEnv = providerEnvironment(scrubbed, host, ticketId, {
           ...(claudeHome ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
-          PATH: [stateDirBin, withoutDirectory(scrubbed.PATH ?? process.env.PATH ?? '', stateDirBin)].filter(Boolean).join(delimiter),
-        }
+        })
         if (typeof mergedEnv.ANTHROPIC_BASE_URL === 'string' && /\/v1\/?$/i.test(mergedEnv.ANTHROPIC_BASE_URL.trim())) {
           mergedEnv.ANTHROPIC_BASE_URL = normalizeAnthropicBaseUrl(mergedEnv.ANTHROPIC_BASE_URL)
         }

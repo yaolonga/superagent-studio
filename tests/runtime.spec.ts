@@ -1316,15 +1316,17 @@ it('passes team text with template braces to every Session literally, without re
   }
 })
 
-it('leaves auto-merge to the delivery requirements, with the agent\'s own gh and the line threshold', async () => {
+it('uses repository delivery tools and leaves PR lifecycle actions to a person', async () => {
   const { ticket } = await acceptedTicket()
   expect(runtime.ticketEnvironment(ticket).map(variable => variable.key)).not.toContain('DSH_SUPERAGENT_GITHUB_MERGE_ACCOUNT')
   expect(ticket.mandate).not.toHaveProperty('autoMergeLineLimit')
   const delivery = runtime.prompts.current().config.delivery
-  expect(delivery).toContain('it changes fewer than 200 lines (additions plus deletions);')
-  // Auto-merge is never enabled as the agent account; only a merge CLI the section names enables it.
-  expect(delivery).toContain('Never enable auto-merge as the agent account')
-  expect(delivery).toContain("enable it only with the repository provider's merge CLI this section names, using that CLI's documented command and the exact reviewed head revision.")
+  expect(delivery).toContain('repo_pr_create_or_adopt')
+  expect(delivery).toContain('state: progress')
+  expect(delivery).toContain('state: ready')
+  expect(delivery).toContain('full current `commit_sha`')
+  expect(delivery).not.toContain('enable auto-merge')
+  expect(delivery).not.toContain("close this ticket's change request")
   expect(runtime.prompts.preview(runtime.prompts.current().config).worker).not.toContain('gh-merge')
 })
 

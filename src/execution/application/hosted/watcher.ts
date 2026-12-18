@@ -14,6 +14,7 @@ import { sequenceHostedInputs } from './inputs.ts'
 import { currentHostedReport, hostedHandedOff, settleHostedOutcome } from './outcome.ts'
 import { projectRemoteEvents, recordHostedObservations, RecoveryNotices, RemoteContact, REMOTE_READ_RETRIES_BEFORE_NOTICE } from './observations.ts'
 import type { WorkerSlots } from '../slots.ts'
+import { freezeObservedWorkspace } from '../workspace-identity.ts'
 
 const nowIso = (): string => new Date().toISOString()
 const TRANSIENT_TRIES = 3, DEFAULT_TRANSIENT_BACKOFF_MS = 15_000, SLOT_WAIT_MS = 5000
@@ -299,7 +300,10 @@ export class HostedAttemptWatcher {
         if (!stillOwnsWatch()) break
         if (contact && page.events.length) {
           const previous = projected ?? this.deps.store.execution.getAttempt(ref.attemptId)?.observation
-          if (previous) projected = projectRemoteEvents(previous, page.events)
+          if (previous) {
+            projected = projectRemoteEvents(previous, page.events)
+            freezeObservedWorkspace(this.deps.store, ref, projected)
+          }
         }
 
         for (const ev of page.events) {

@@ -193,7 +193,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   const artifactInbox = new ArtifactStore(db, join(resolvedStateDir, 'inbound-artifacts'))
   const ownership = new EndpointOwnership(db)
   const gitPolicy = resolveNodeGitPolicy(config.gitPolicy)
-  const { registry, resolveRuntime, probeRuntime, assertOptions, status } = createRemoteProviders(
+  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, status } = createRemoteProviders(
     config.nodeId, resolvedStateDir, defaultLocalProviderCatalog, gitPolicy)
   const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog, config.providerPolicies, status)
   const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
@@ -250,19 +250,20 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
         if (spec.workspace.repository && gitPolicy.mode === 'managed-scoped') {
           throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNIMPLEMENTED: managed-scoped credentials are not available on this AgentHost')
         }
+        let preparedGit: { headBranch: string; baseBranch: string } | undefined
         const workDir = await ensureRemoteWorkspace(
           resolvedStateDir,
           command.ref,
           command.spec.workspace.directory,
           command.spec.workspace.repository,
-          command.spec.workspace.branch,
-          { gitPolicy },
+          spec.workspace.baseBranch ?? spec.workspace.branch,
+          { gitPolicy, headBranch: spec.workspace.headBranch, gitIdentity: spec.workspace.gitIdentity, onPrepared: binding => { preparedGit = binding } },
         )
         const initialTurn = await localizeTurnArtifacts(bridge, command.ref, workDir, command.initialTurn)
         return {
           ...command,
           spec: { ...spec, ...(runtimeConfig ? { runtimeOptions: runtimeConfig.values, nodeRuntimeConfig: runtimeConfig } : {}),
-            workspace: { ...spec.workspace, directory: workDir },
+            workspace: { ...spec.workspace, ...preparedGit, directory: workDir },
           },
           initialTurn,
         }
@@ -329,6 +330,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           artifactInbox,
           runningCount,
           probeRuntime,
+          probeGit,
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
           }),
@@ -426,6 +428,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           artifactInbox,
           runningCount,
           probeRuntime,
+          probeGit,
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
           }),
@@ -468,7 +471,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     accept: command => agentHost.accept(command),
     nodeAgentConfig,
     host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
-      agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, runningCount },
+      agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount },
     lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
       accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
     }),

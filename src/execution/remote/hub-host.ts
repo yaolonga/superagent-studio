@@ -54,7 +54,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
   async function connect() {
     let transport: RemoteTransport | undefined
     try {
-      const providers = await host.probeRuntime({ refresh: true })
+      const [providers, gitStatus] = await Promise.all([host.probeRuntime({ refresh: true }), host.probeGit?.()])
       if (stopped) return
       transport = await connectWebSocketTransport(endpoint, hub.token)
       if (stopped) return transport.close(1000, 'AgentHost stopped')
@@ -153,6 +153,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       const { nodeId, nodeIncarnation, hostname, platform, arch, agentHostVersion, stateDir } = host
       const ack = await peer.request<unknown, { version: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
         version: 2, nodeId, nodeIncarnation, hostname, platform, arch, agentHostVersion, stateDir, providers,
+        ...(gitStatus ? { gitStatus } : {}),
         ...(configBinding?.capability.providers.length ? { agentConfig: configBinding.capability } : {}),
         ...(testProviders.length ? { agentModelTest: { version: AGENT_MODEL_TEST_VERSION, providers: testProviders } } : {}),
         ...(authProviders ? { agentAuthTerminal: authProviders } : {}),

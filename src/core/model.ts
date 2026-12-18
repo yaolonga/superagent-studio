@@ -419,6 +419,12 @@ export interface Execution {
   name: string; directory: string; assignment: string
   /** Null marks legacy execution whose repository cannot be established safely; it must not resume automatically. */
   repositoryOrigin?: ExecutionRepository | null
+  /** Frozen base branch selected when this hosted execution was accepted. */
+  baseBranch?: string
+  /** Immutable delivery branch for remote hosted execution. */
+  headBranch?: string
+  /** Non-secret commit identity selected by the control plane for the execution workspace. */
+  gitIdentity?: { name: string; email: string }
 }
 
 /** Whether a ticket is open: it has not ended. */

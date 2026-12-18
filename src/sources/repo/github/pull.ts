@@ -9,12 +9,15 @@ import { githubPage, repoThreadId, repoThreadNumber, SOURCE, UserSchema, type Fo
 import { normalizeForgeBaseUrl } from '../provider.ts'
 import { nameRepoThread } from '../common.ts'
 import { repoOriginOf, sameRepoOrigin, triggerOriginOf } from '../identity.ts'
+import { canonicalDigest } from '../../../execution/providers/shared/canonical-digest.ts'
 
 const PullSchema = z.looseObject({
   title: z.string().optional(), state: z.string(), html_url: z.string(), user: UserSchema,
   body: z.string().nullish(), created_at: z.string().optional(),
   merged: z.boolean().optional(), merged_at: z.string().nullish(), closed_at: z.string().nullish(), auto_merge: z.unknown().optional(),
   head: z.looseObject({ sha: z.string(), ref: z.string(), repo: z.looseObject({ full_name: z.string() }).nullish() }),
+  /** Optional for old GitHub/Gitea fixtures and historical API payloads. */
+  base: z.looseObject({ ref: z.string().optional(), repo: z.looseObject({ full_name: z.string().optional() }).nullish() }).nullish(),
 })
 export type Pull = z.infer<typeof PullSchema> & { number: number }
 export const readPull = async (ctx: SourceContext, number: number, signal?: AbortSignal): Promise<Pull> => {
@@ -38,9 +41,19 @@ export const pullOf = (ticket: Pick<Ticket, 'follows'>): number | undefined => p
 export const agentPull = (pr: { user: { login: string }; head?: { repo?: { full_name: string } | null } | null },
   deployment: Pick<Deployment, 'github' | 'repository'>): boolean =>
   sameName(pr.user.login, deployment.github.login) && sameName(pr.head?.repo?.full_name ?? '', deployment.repository)
-/** True when a branch belongs to the ticket: its last path segment is the ticket's short name, such as `agent/<name>`. */
-export const ticketBranch = (ticket: Pick<Ticket, 'execution'>, ref: string): boolean =>
-  !!ticket.execution?.name && ref.split('/').at(-1) === ticket.execution.name
+/** True when a branch belongs to the ticket. New hosted executions use their persisted exact head branch. */
+export const ticketBranch = (ticket: Pick<Ticket, 'execution'> & Partial<Pick<Ticket, 'id' | 'executionRoute'>>, ref: string): boolean => {
+  const execution = ticket.execution
+  if (!execution?.name) return false
+  if (execution.headBranch) return ref === execution.headBranch
+  // Existing remote tickets may predate the persisted head branch. Accept only the exact legacy branch derived from
+  // the ticket ID; local/fixture tickets without a route retain the historical suffix contract for compatibility.
+  if (ticket.id && ticket.executionRoute?.kind === 'hosted-agent' && ticket.executionRoute.nodeId !== 'self') {
+    const ticketKey = canonicalDigest(ticket.id).slice(0, 24)
+    return ref === `ticket/${execution.name}-${ticketKey}`
+  }
+  return ref.split('/').at(-1) === execution.name
+}
 const AUTO_MERGE_ON: ThreadFact = { label: { zh: '自动合并', en: 'Auto-merge' }, value: { zh: '已开启', en: 'on' } }
 
 /**
@@ -53,6 +66,16 @@ const pullThreadId = (ctx: SourceContext, number: number): string => repoThreadI
 
 const pullThreadKey = (ctx: SourceContext, number: number): string => `${SOURCE}:${pullThreadId(ctx, number)}`
 
+/**
+ * A frozen execution base is a delivery invariant. When no base was frozen, keep legacy fixtures and source behaviour,
+ * while still rejecting an explicitly reported base repository that points at a different configured repository.
+ */
+const baseMatchesDeployment = (pr: Pull, deployment: Pick<Deployment, 'repository'>, frozenBase?: string): boolean => {
+  const base = pr.base
+  if (frozenBase) return base?.ref === frozenBase && sameName(base.repo?.full_name ?? '', deployment.repository)
+  return !base?.repo?.full_name || sameName(base.repo.full_name, deployment.repository)
+}
+
 export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull): string | undefined {
   const ticket = ctx.tickets.get(ticketId)
   if (!ticket || !liveTicket(ticket)) return 'Ticket ended because its PR was closed'
@@ -63,12 +86,13 @@ export function claimPull(ctx: SourceContext, ticketId: string, pr: Pull): strin
   const sourceOrigin = source && triggerOriginOf(source)
   const frozen = executionOrigin === null ? undefined : executionOrigin ?? sourceOrigin
   if (!frozen || !sameRepoOrigin(frozen, currentOrigin)) return 'Ticket belongs to a different or unidentified repository deployment'
+  const frozenBase = ticket.execution?.baseBranch?.trim()
+  if (!baseMatchesDeployment(pr, ctx.deployment, frozenBase)) return 'PR base branch or repository does not match the Ticket execution base'
   const started = source?.source === SOURCE && source.meta.isPr === true && source.meta.number === pr.number
     && sameRepoOrigin(sourceOrigin, currentOrigin)
   const opened = agentPull(pr, ctx.deployment) && ticketBranch(ticket, pr.head.ref)
   if (!started && !opened) {
-    const { login } = ctx.deployment.github
-    return `PR does not belong to this ticket: use the source PR or a PR by ${login} from a branch whose last path segment is DSH_SUPERAGENT_NAME; omit pr_number when no PR exists`
+    return `PR does not belong to this ticket: use the source PR or the persisted delivery branch for this Ticket; omit pr_number when no PR exists`
   }
   const owner = ctx.tickets.open().find(item => pullsOf(item, true, currentOrigin).includes(pr.number))
   if (owner && owner.id !== ticketId) return 'PR already belongs to another active ticket'
@@ -93,7 +117,7 @@ export async function observePull(ctx: SourceContext, pr: Pull): Promise<boolean
         ? ticket.execution.repositoryOrigin as ForgeOrigin | null : undefined
       const source = ctx.triggers.get(ticket.origin.triggerId)
       const origin = frozen === null ? undefined : frozen ?? (source && triggerOriginOf(source))
-      return sameRepoOrigin(origin, currentOrigin) && ticketBranch(ticket, pr.head.ref)
+      return sameRepoOrigin(origin, currentOrigin) && baseMatchesDeployment(pr, ctx.deployment, ticket.execution?.baseBranch?.trim()) && ticketBranch(ticket, pr.head.ref)
     }) : []
     const ticket = candidates.length === 1 ? candidates[0]! : undefined
     const expectedKey = pullThreadKey(ctx, pr.number)

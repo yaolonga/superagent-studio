@@ -25,6 +25,7 @@ import type {
   WorkerCallContext,
   WorkerControlCall,
 } from '../contracts/hosted.ts'
+import { ForgeChangeError } from '../../sources/repo/change-port.ts'
 
 export interface ControlToolHost {
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'execution'>
@@ -266,9 +267,10 @@ export class ControlToolService implements ToolService {
       }
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error)
+      const forge = error instanceof ForgeChangeError ? error.executionError : undefined
       response = combined.aborted
         ? { callId: call.callId, state: 'cancelled', error: toolError('CALL_ABORTED', msg) }
-        : { callId: call.callId, state: 'error', error: toolError('TOOL_ERROR', msg) }
+        : { callId: call.callId, state: 'error', error: forge ?? toolError('TOOL_ERROR', msg) }
     } finally {
       activeSet.delete(controller)
       if (!activeSet.size) this.activeAborts.delete(ref.attemptId)

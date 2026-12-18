@@ -7,6 +7,7 @@ import { key, threadKey, type ChannelRef, type Decision, type OutboundMessage, t
 import { KV, type Family, type Key } from '../kv.ts'
 import { DevlogStore } from './devlog.ts'
 import { ExecutionLedgerStore } from '../execution/application/ledger.ts'
+import { DeliveryIntentStore } from './delivery/store.ts'
 import { SettingsSchema, type Settings, type SettingsOrigin, type SettingsSave } from '../policy.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'
 import { migrateTo12 } from './migration-12.ts'
@@ -58,6 +59,7 @@ export class Store implements Repositories {
   readonly db: DatabaseSync
   readonly devlog: DevlogStore
   readonly execution: ExecutionLedgerStore
+  readonly deliveries: DeliveryIntentStore
   /**
    * Opens or creates the SQLite database at `path`, migrating supported older schemas to the current shape in a single transaction.
    * @param report - Receives errors thrown by `afterCommit` callbacks without failing the committed transaction.
@@ -72,6 +74,7 @@ export class Store implements Repositories {
       this.db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
       this.devlog = new DevlogStore(this.db)
       this.execution = new ExecutionLedgerStore(this.db)
+      this.deliveries = new DeliveryIntentStore(this.db)
       const version = this.get(KV.store.schema)
       if (version !== undefined && version > SCHEMA_VERSION) throw new Error(`Unsupported orchestrator database version ${version}`)
       if (version !== undefined && version < OLDEST_SCHEMA) throw new Error(tooOld(version))
@@ -96,6 +99,7 @@ export class Store implements Repositories {
             CREATE INDEX IF NOT EXISTS effect_due ON effect(kind, due, seq);
           `)
           this.addColumns()
+          this.deliveries.ensureSchema()
           if (version !== undefined && version < 11) migrateTo11(this)
           if (version !== undefined && version < 12) migrateTo12(this)
           if (version !== undefined && version < 13) {

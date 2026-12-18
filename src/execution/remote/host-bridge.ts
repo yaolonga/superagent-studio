@@ -13,6 +13,7 @@ import {
   type NodeBoundNotification,
   type NodeHelloParams,
   type NodeHelloResult,
+  type NodeGitStatus,
   type NodeLifecycleResult,
   type RemoteAttemptSummary,
   type RemoteProviderSnapshot,
@@ -38,6 +39,7 @@ export interface RemoteHostBridgeConfig {
   readonly gateway: ExecutionGateway
   readonly artifactInbox?: ArtifactStore
   readonly probeRuntime: (params: RuntimeProbeParams) => Promise<RemoteProviderSnapshot[]> | RemoteProviderSnapshot[]
+  readonly probeGit?: (refresh?: boolean) => Promise<NodeGitStatus> | NodeGitStatus
   readonly listActiveAttempts?: () => RemoteAttemptSummary[]
   readonly runningCount?: () => number
   readonly lifecycle?: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult> | NodeLifecycleResult
@@ -91,6 +93,10 @@ export class RemoteHostBridge {
       'runtime.probe',
       params => this.config.probeRuntime(params),
     )
+    this.peer.onRequest<ControlToHostRequests['node.gitStatus']['params'], ControlToHostRequests['node.gitStatus']['result']>(
+      'node.gitStatus',
+      ({ refresh }) => this.config.probeGit?.(refresh) ?? null,
+    )
     this.peer.onRequest<{ action: 'start' | 'restart' | 'stop'; requestId: string }, NodeLifecycleResult>(
       'node.lifecycle',
       ({ action }) => this.config.lifecycle?.(action) ?? {
@@ -100,7 +106,10 @@ export class RemoteHostBridge {
   }
 
   async connectHandshake(snapshot?: RemoteProviderSnapshot[]): Promise<NodeHelloResult> {
-    const providers = snapshot ?? await this.config.probeRuntime({ refresh: true })
+    const [providers, gitStatus] = await Promise.all([
+      snapshot ?? this.config.probeRuntime({ refresh: true }),
+      this.config.probeGit?.(),
+    ])
     const params: NodeHelloParams = {
       protocolVersion: REMOTE_PROTOCOL_VERSION,
       minSupportedVersion: REMOTE_PROTOCOL_VERSION,
@@ -113,6 +122,7 @@ export class RemoteHostBridge {
       ...(this.config.directBindingVersion ? { directBindingVersion: this.config.directBindingVersion } : {}),
       ...(this.config.nodeOptionOverridesVersion ? { nodeOptionOverridesVersion: this.config.nodeOptionOverridesVersion } : {}),
       ...(this.config.stateDir ? { stateDir: this.config.stateDir } : {}),
+      ...(gitStatus ? { gitStatus } : {}),
       providers,
       ...(this.transport.binary && this.config.artifactInbox ? { artifactDownloadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
       ...(this.transport.binary ? { artifactUploadVersion: ARTIFACT_UPLOAD_VERSION } : {}),

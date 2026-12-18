@@ -13,6 +13,7 @@ import { validateReportArtifacts } from '../report-artifacts.ts'
 import { hasAssignmentPull, remoteAssignment } from '../review-evidence.ts'
 import { devlogTools } from './devlog.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
+import type { RepoDeliveryService } from '../delivery/service.ts'
 
 export interface ExecutorToolsHost {
   readonly engine: Pick<EngineForExecutor, 'report' | 'reply' | 'markUnrelated' | 'handback' | 'unaffected' | 'followForContext' | 'inputsRead' | 'inputsDelivered'>
@@ -21,7 +22,60 @@ export interface ExecutorToolsHost {
   readonly resources: ResourceHost
   /** GitHub Source context whose pull-request rules govern claiming a reported PR. */
   readonly github: SourceContext
+  /** Ticket-scoped Forge delivery service. It is optional for lightweight test hosts and legacy embedders. */
+  readonly delivery?: RepoDeliveryService
   sendReplies(): Promise<void>
+}
+
+const FullShaSchema = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i)
+const IdempotencySchema = z.string().trim().min(1).max(512).optional()
+
+export interface ExecutorToolBinding { ref?: AttemptRef; turnId?: string; isCurrent(): boolean }
+
+function deliveryTools(host: ExecutorToolsHost, ticket: Ticket, execution?: ExecutorToolBinding): Tool[] {
+  if (!host.delivery) return []
+  const scope = { ticketId: ticket.id, get assignmentId() { return latestAssignment(host.store.tickets.get(ticket.id) ?? ticket)?.id ?? '' },
+    ...(execution?.ref ? { ref: execution.ref } : {}),
+    ...(execution?.turnId ? { turnId: execution.turnId } : {}), ...(execution ? { isCurrent: execution.isCurrent } : {}) }
+  return [
+    tool({
+      name: 'repo_pr_inspect',
+      description: 'Inspect the current Ticket delivery PR through the control plane. A PR number may only identify this Ticket\'s bound PR.',
+      schema: z.object({ pr_number: z.number().int().positive().optional() }).strict(),
+      execute: (args, signal) => host.delivery!.inspect(scope, args, signal),
+    }),
+    tool({
+      name: 'repo_pr_create_or_adopt',
+      description: 'Create or adopt one PR for the frozen Ticket branch after pushing it with native git. The control plane chooses repository and base branch.',
+      schema: z.object({
+        head_sha: FullShaSchema,
+        title: z.string().trim().min(1).max(1024),
+        body: z.string().max(65000),
+        head_ref: z.string().trim().min(1).max(512).optional(),
+        draft: z.boolean().optional(),
+        idempotency_key: IdempotencySchema,
+      }).strict(),
+      execute: (args, signal) => host.delivery!.create(scope, args, signal),
+    }),
+    tool({
+      name: 'repo_pr_comment',
+      description: 'Add an idempotent top-level comment to the Ticket delivery PR.',
+      schema: z.object({ pr_number: z.number().int().positive().optional(), body: z.string().trim().min(1).max(60000), idempotency_key: IdempotencySchema }).strict(),
+      execute: (args, signal) => host.delivery!.comment(scope, args, signal),
+    }),
+    tool({
+      name: 'repo_review_reply',
+      description: 'Reply idempotently to a review thread root belonging to the Ticket delivery PR.',
+      schema: z.object({ pr_number: z.number().int().positive().optional(), comment_id: z.string().regex(/^[1-9][0-9]{0,30}$/), body: z.string().trim().min(1).max(60000), idempotency_key: IdempotencySchema }).strict(),
+      execute: (args, signal) => host.delivery!.reply(scope, args, signal),
+    }),
+    tool({
+      name: 'repo_review_thread_resolve',
+      description: 'Resolve one review thread belonging to the Ticket delivery PR when the configured Forge supports it.',
+      schema: z.object({ pr_number: z.number().int().positive().optional(), thread_id: z.string().trim().min(1).max(512) }).strict(),
+      execute: (args, signal) => host.delivery!.resolve(scope, args, signal),
+    }),
+  ]
 }
 
 const HumanOptionsSchema = z.array(z.object({
@@ -45,9 +99,10 @@ const RequirementCheckSchema = z.array(z.object({
   withdrawal_trigger_id: z.string().min(1).optional(),
 }).strict()).min(1).max(40)
 
-export function executorTools(host: ExecutorToolsHost, ticket: Ticket, execution?: { ref: AttemptRef; turnId?: string; isCurrent(): boolean }): Tool[] {
+export function executorTools(host: ExecutorToolsHost, ticket: Ticket, execution?: ExecutorToolBinding): Tool[] {
   const ticketId = ticket.id
   return [
+    ...deliveryTools(host, ticket, execution),
     readTool('Read one page of a resource of this ticket that the resource parameter lists. Follow next_offset, and next_resource where a page names one.',
       true, (resource, offset, limit, signal) => readResource(host.resources, resource, offset, limit, ticketId, signal)),
     ...(host.store.devlog ? devlogTools(host.store.devlog, ticket) : []),
@@ -129,7 +184,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket, execution
         if (!current || !liveTicket(current)) throw new Error('Ticket ended (PR was closed or work finished); do not resume it')
         const assignment = latestAssignment(current)
         const assignmentId = assignment?.id, turnId = execution?.turnId ?? assignment?.turnId
-        const coveredInputIds = execution && !execution.turnId ? [] : reportableInputIds(current)
+        const coveredInputIds = execution?.ref && !execution.turnId ? [] : reportableInputIds(current)
         const acceptedInputIds = current.inputs.flatMap(input => input.kind === 'trigger' && input.disposition === 'accepted' ? [input.id] : [])
         const pull = args.pr_number != null ? await readPull(host.github, args.pr_number, signal) : undefined
         // Claim the PR, record the report, and queue the relay atomically so a rejected PR claim or invalid report leaves no partial state, and a recorded report always reaches the main Session.
@@ -161,6 +216,7 @@ export function executorTools(host: ExecutorToolsHost, ticket: Ticket, execution
             ...(args.question_for_trigger_id ? { askedBy: args.question_for_trigger_id } : {}),
             ...(args.reply_to_trigger_id ? { answers: args.reply_to_trigger_id } : {}) }
           const updated = host.engine.report(ticketId, report)
+          if (args.pr_number != null && args.state === 'ready') host.delivery?.markReported(ticketId, assignmentId ?? '', args.pr_number)
           const relay = reportRelay(updated, report)
           if (relay) host.sessions.relay(relay.id, relay.text)
           const notification = relay ? 'orchestrator' : 'internal_only'

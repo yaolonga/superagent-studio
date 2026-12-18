@@ -23,5 +23,9 @@ export async function readGiteaPull(ctx: SourceContext, number: number, signal?:
       ref: pr.head?.ref ?? '',
       repo: pr.head?.repo?.full_name ? { full_name: pr.head.repo.full_name } : null,
     },
+    base: {
+      ...(pr.base?.ref ? { ref: pr.base.ref } : {}),
+      ...(pr.base?.repo?.full_name ? { repo: { full_name: pr.base.repo.full_name } } : {}),
+    },
   }
 }

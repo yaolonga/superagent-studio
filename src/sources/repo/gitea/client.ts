@@ -64,7 +64,14 @@ export interface GiteaPull {
   updated_at: string
   user?: GiteaUser
   head?: { sha?: string; ref?: string; repo?: { full_name?: string } | null }
-  base?: { sha?: string; ref?: string }
+  base?: { sha?: string; ref?: string; repo?: { full_name?: string } | null }
+}
+
+export interface GiteaPullInput {
+  head: string
+  base: string
+  title: string
+  body?: string
 }
 
 export interface GiteaStatus {
@@ -264,6 +271,49 @@ export const getGiteaPull = (
   fetchImpl: FetchLike = fetch,
   signal?: AbortSignal,
 ): Promise<GiteaPull> => giteaRequest<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls/${number}`, {}, fetchImpl, signal)
+
+/** Lists pull requests for provider-neutral create/adopt logic. */
+export const listGiteaPulls = (
+  baseUrl: string,
+  token: string,
+  repository: string,
+  state: 'open' | 'closed' | 'all' = 'open',
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<GiteaPull[]> =>
+  paginateGitea<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls`, { state }, fetchImpl, signal)
+
+/** Creates a pull request. The stable Gitea REST input has no portable draft field. */
+export const createGiteaPull = (
+  baseUrl: string,
+  token: string,
+  repository: string,
+  input: GiteaPullInput,
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<GiteaPull> =>
+  giteaRequest<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls`, {
+    method: 'POST',
+    body: JSON.stringify({ head: input.head, base: input.base, title: input.title, body: input.body ?? '' }),
+  }, fetchImpl, signal)
+
+/** Editing metadata is deliberately separate from merge, close, and base-branch changes. */
+export const updateGiteaPull = (
+  baseUrl: string,
+  token: string,
+  repository: string,
+  number: number,
+  input: { title?: string; body?: string },
+  fetchImpl: FetchLike = fetch,
+  signal?: AbortSignal,
+): Promise<GiteaPull> =>
+  giteaRequest<GiteaPull>(baseUrl, token, `/repos/${repository}/pulls/${number}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ ...(input.title !== undefined ? { title: input.title } : {}), ...(input.body !== undefined ? { body: input.body } : {}) }),
+  }, fetchImpl, signal)
+
+export const getGiteaBranch = getGiteaBranchHead
+export const postGiteaIssueComment = createGiteaIssueComment
 
 /** Raw PR diff. Enforce the same transfer ceiling as the GitHub CLI, even without Content-Length. */
 export async function getGiteaPullDiff(

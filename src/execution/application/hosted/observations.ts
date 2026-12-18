@@ -32,8 +32,9 @@ export function projectRemoteEvents(previous: AttemptObservation, events: readon
         break
       case 'attempt.status': case 'attempt.terminal': {
         // The AgentHost binds the directory once. A later adapter status can arrive in the same page before it is saved.
-        const { workspaceDirectory } = observation
-        observation = { ...payload.observation, lastEventSeq: seq, ...(workspaceDirectory ? { workspaceDirectory } : {}) }
+        const { workspaceDirectory, workspaceHeadBranch, workspaceBaseBranch } = observation
+        observation = { ...payload.observation, lastEventSeq: seq, ...(workspaceDirectory ? { workspaceDirectory } : {}),
+          ...(workspaceHeadBranch ? { workspaceHeadBranch } : {}), ...(workspaceBaseBranch ? { workspaceBaseBranch } : {}) }
         break
       }
       case 'turn.started': {

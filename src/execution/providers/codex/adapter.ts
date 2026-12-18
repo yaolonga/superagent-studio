@@ -4,13 +4,10 @@
  * and bridges host tools (`orchestrator_*`, `devlog_*`, `skill_env`, `run_skill_command`) via local stdio MCP.
  */
 import { randomUUID } from 'node:crypto'
-import { delimiter } from 'node:path'
 import { scrubbedParentEnv } from '@deepseek-ai/dsh-subprocess'
 import { z } from 'zod'
-import { agentVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import { startMcpBridge } from '../../agent-host/mcp-bridge.ts'
 import { execCliCommand, requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from '../../agent-host/process-tree.ts'
-import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
 import { runtimeSchemaOf } from '../shared/agent-defaults.ts'
 import { CODEX_CAPABILITIES } from '../shared/cli-capabilities.ts'
 import { extractTurnImagePaths, formatExternalAgentTurnPrompt, MAX_TURN_IMAGES } from '../shared/turn-prompt.ts'
@@ -31,16 +28,15 @@ import type {
 } from '../../contracts/hosted.ts'
 import { codexConfiguration, type CodexExecutionOptions } from './configuration.ts'
 import { CodexJsonlDecoder } from './jsonl.ts'
+import { providerEnvironment } from '../shared/provider-environment.ts'
+import type { LocalProviderAdapterHost } from '../shared/registration.ts'
 
 const nowIso = (): string => new Date().toISOString()
 
 export { CODEX_CAPABILITIES }
 
-export interface CodexAdapterHost {
-  readonly stateDir: string
+export interface CodexAdapterHost extends LocalProviderAdapterHost {
   readonly codexHome?: string
-  toolsForTicket(ticketId: string): ToolSchemaInfo[]
-  environmentForTicket(ticketId: string): Record<string, string>
 }
 
 type CodexRuntimeOptions = Partial<CodexExecutionOptions> & { binary?: string }
@@ -176,9 +172,8 @@ export class CodexAdapter implements AgentAdapter {
       ownedWork,
     })
 
-    const stateDir = this.host.stateDir
     const defaultCodexHome = this.host.codexHome
-    const hostEnv = () => this.host.environmentForTicket(ticketId)
+    const host = this.host
 
     const mcpOverrides = (): string[] => bridge ? [
       '-c', `mcp_servers.dsh_worker.command=${tomlString(bridge.command)}`,
@@ -222,18 +217,12 @@ export class CodexAdapter implements AgentAdapter {
           ephemeral: modelTest,
         })
 
-        // `agentVariables(stateDir)` isolates git config, GH_TOKEN, and prepends `workerBin(stateDir)` so gh/gitea-api shims enforce DSH_SUPERAGENT_BASE_BRANCH.
-        const stateDirBin = workerBin(stateDir)
         const scrubbed = scrubbedParentEnv()
         const codexHome = openSpec.runtime.credentialRef || defaultCodexHome
-        const env: Record<string, string | undefined> = {
-          ...scrubbed,
-          ...hostEnv(),
-          ...agentVariables(stateDir),
+        const env = providerEnvironment(scrubbed, host, ticketId, {
           ...bridge?.env,
           ...(codexHome ? { CODEX_HOME: codexHome } : {}),
-          PATH: [stateDirBin, withoutDirectory(scrubbed.PATH ?? process.env.PATH ?? '', stateDirBin)].filter(Boolean).join(delimiter),
-        }
+        })
 
         state = 'running'
         ownedWork = 'active'

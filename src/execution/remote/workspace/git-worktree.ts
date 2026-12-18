@@ -1,11 +1,37 @@
 import { execFile } from 'node:child_process'
 import { existsSync, mkdirSync } from 'node:fs'
 import { basename, dirname, join, resolve } from 'node:path'
-import { promisify } from 'node:util'
 import type { AttemptRef, RepositoryIdentity } from '../../contracts/hosted.ts'
 import { canonicalDigest } from '../../providers/shared/canonical-digest.ts'
+import { remoteGitVariables } from '../../../infra/environment.ts'
+import { isAllowedGitOrigin, normalizeGitOrigin, resolveNodeGitPolicy, type NodeGitPolicy } from '../../../infra/git-policy.ts'
 
-const git = promisify(execFile)
+export interface RemoteWorkspaceGitOptions {
+  readonly gitPolicy?: NodeGitPolicy
+}
+
+interface GitCommandOptions {
+  readonly gitPolicy: NodeGitPolicy
+  readonly timeout: number
+}
+
+function git(args: string[], options: GitCommandOptions): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = execFile('git', args, {
+      windowsHide: true,
+      timeout: options.timeout,
+      env: { ...process.env, ...remoteGitVariables(options.gitPolicy) },
+    }, (error, stdout, stderr) => {
+      if (error) {
+        Object.assign(error, { stdout, stderr })
+        reject(error)
+      } else resolve({ stdout, stderr })
+    })
+    // execFile has no stdin option. Close it so Git never waits on the node's terminal.
+    child.stdin?.end()
+  })
+}
+
 const locks = new Map<string, Promise<void>>()
 
 async function withPathLock<T>(path: string, run: () => Promise<T>): Promise<T> {
@@ -23,9 +49,9 @@ async function withPathLock<T>(path: string, run: () => Promise<T>): Promise<T> 
   }
 }
 
-async function gitOk(args: string[]): Promise<boolean> {
+async function gitOk(args: string[], options: GitCommandOptions): Promise<boolean> {
   try {
-    await git('git', args, { windowsHide: true, timeout: 30_000 })
+    await git(args, options)
     return true
   } catch {
     return false
@@ -45,14 +71,25 @@ function samePath(left: string, right: string): boolean {
   return process.platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right
 }
 
-async function verifyMirrorOrigin(mirror: string, expected: string): Promise<void> {
-  const { stdout } = await git('git', ['-C', mirror, 'config', '--local', '--get', 'remote.origin.url'], { windowsHide: true, timeout: 10_000 })
+async function verifyMirrorOrigin(mirror: string, expected: string, options: GitCommandOptions): Promise<void> {
+  const { stdout } = await git(['-C', mirror, 'config', '--local', '--get', 'remote.origin.url'], { ...options, timeout: 10_000 })
     .catch(() => { throw new Error(`REMOTE_WORKSPACE_INVALID: mirror ${mirror} has no origin`) })
   const origin = stdout.trim()
+  if (!isAllowedGitOrigin(options.gitPolicy, origin)) {
+    throw new Error('REMOTE_GIT_ORIGIN_FORBIDDEN: mirror origin is not allowed by this AgentHost policy')
+  }
+  let normalizedOrigin: string
+  let normalizedExpected: string
+  try {
+    normalizedOrigin = normalizeGitOrigin(origin)
+    normalizedExpected = normalizeGitOrigin(expected)
+  } catch {
+    throw new Error('REMOTE_WORKSPACE_ORIGIN_MISMATCH: mirror ' + mirror + ' belongs to a different repository')
+  }
   const localDrivePath = /^[A-Za-z]:[\\/]/
-  const matches = process.platform === 'win32' && localDrivePath.test(origin) && localDrivePath.test(expected)
-    ? samePath(resolve(origin), resolve(expected))
-    : origin === expected
+  const matches = process.platform === 'win32' && localDrivePath.test(normalizedOrigin) && localDrivePath.test(normalizedExpected)
+    ? samePath(resolve(normalizedOrigin), resolve(normalizedExpected))
+    : normalizedOrigin === normalizedExpected
   if (!matches) throw new Error(`REMOTE_WORKSPACE_ORIGIN_MISMATCH: mirror ${mirror} belongs to a different repository`)
 }
 
@@ -82,7 +119,10 @@ export async function ensureRemoteWorkspace(
   controlDir: string,
   repository: RepositoryIdentity | null,
   baseBranch?: string,
+  options: RemoteWorkspaceGitOptions = {},
 ): Promise<string> {
+  const gitPolicy = resolveNodeGitPolicy(options.gitPolicy)
+  const commandOptions: GitCommandOptions = { gitPolicy, timeout: 30_000 }
   const { workspace, legacyWorkspace, namespace, ticketKey, folder } = workspaceLocation(stateDir, ref, controlDir)
   return withPathLock(workspace, async () => {
     if (!existsSync(workspace) && existsSync(legacyWorkspace)) {
@@ -94,40 +134,49 @@ export async function ensureRemoteWorkspace(
     }
 
     const origin = cloneUrl(repository)
+    if (gitPolicy.mode === 'unavailable') {
+      throw new Error('REMOTE_GIT_UNAVAILABLE: this AgentHost does not allow repository operations')
+    }
+    if (gitPolicy.mode === 'managed-scoped') {
+      throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNIMPLEMENTED: managed-scoped credentials are not available on this AgentHost')
+    }
+    if (!isAllowedGitOrigin(gitPolicy, origin)) {
+      throw new Error('REMOTE_GIT_ORIGIN_FORBIDDEN: repository origin is not allowed by this AgentHost policy')
+    }
     const mirror = join(stateDir, 'repos-by-owner', namespace, `${canonicalDigest([repository.providerId, origin]).slice(0, 32)}.git`)
     return withPathLock(mirror, async () => {
       if (existsSync(workspace)) {
-        const { stdout } = await git('git', ['-C', workspace, 'rev-parse', '--git-common-dir'], { windowsHide: true, timeout: 10_000 })
+        const { stdout } = await git(['-C', workspace, 'rev-parse', '--git-common-dir'], { ...commandOptions, timeout: 10_000 })
           .catch(() => { throw new Error(`REMOTE_WORKSPACE_INVALID: existing workspace ${workspace} is not a valid Git worktree`) })
         if (!samePath(resolve(workspace, stdout.trim()), resolve(mirror))) {
           throw new Error(`REMOTE_WORKSPACE_ORIGIN_MISMATCH: existing workspace ${workspace} belongs to a different repository`)
         }
-        await verifyMirrorOrigin(mirror, origin)
+        await verifyMirrorOrigin(mirror, origin, commandOptions)
         return workspace
       }
 
       if (!existsSync(join(mirror, 'HEAD'))) {
         mkdirSync(dirname(mirror), { recursive: true })
-        await git('git', ['clone', '--bare', '--', origin, mirror], { windowsHide: true, timeout: 120_000 })
-        await git('git', ['-C', mirror, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], { windowsHide: true, timeout: 30_000 })
+        await git(['clone', '--bare', '--', origin, mirror], { ...commandOptions, timeout: 120_000 })
+        await git(['-C', mirror, 'config', 'remote.origin.fetch', '+refs/heads/*:refs/remotes/origin/*'], commandOptions)
       }
-      await verifyMirrorOrigin(mirror, origin)
-      await git('git', ['-C', mirror, 'fetch', '--prune', 'origin'], { windowsHide: true, timeout: 120_000 })
-      await gitOk(['-C', mirror, 'worktree', 'prune'])
+      await verifyMirrorOrigin(mirror, origin, commandOptions)
+      await git(['-C', mirror, 'fetch', '--prune', 'origin'], { ...commandOptions, timeout: 120_000 })
+      await gitOk(['-C', mirror, 'worktree', 'prune'], commandOptions)
 
       const baseRef = baseBranch?.trim() ? `refs/remotes/origin/${baseBranch.trim()}` : undefined
       let startPoint = 'HEAD'
       if (baseRef) {
-        if (!await gitOk(['-C', mirror, 'show-ref', '--verify', '--quiet', baseRef])) {
+        if (!await gitOk(['-C', mirror, 'show-ref', '--verify', '--quiet', baseRef], commandOptions)) {
           throw new Error(`REMOTE_WORKSPACE_BASE_BRANCH_MISSING: ${baseBranch} does not exist on origin`)
         }
         startPoint = baseRef
-      } else if (await gitOk(['-C', mirror, 'rev-parse', '--verify', 'refs/remotes/origin/HEAD'])) {
+      } else if (await gitOk(['-C', mirror, 'rev-parse', '--verify', 'refs/remotes/origin/HEAD'], commandOptions)) {
         startPoint = 'refs/remotes/origin/HEAD'
       }
 
       mkdirSync(dirname(workspace), { recursive: true })
-      await git('git', ['-C', mirror, 'worktree', 'add', '-b', `ticket/${folder}-${ticketKey}`, workspace, startPoint], { windowsHide: true, timeout: 120_000 })
+      await git(['-C', mirror, 'worktree', 'add', '-b', `ticket/${folder}-${ticketKey}`, workspace, startPoint], { ...commandOptions, timeout: 120_000 })
       return workspace
     })
   })

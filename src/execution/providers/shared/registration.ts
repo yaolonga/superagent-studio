@@ -4,9 +4,12 @@ import { resolveAgentOptions, type AgentExecutionConfiguration, type AgentOption
 import { canonicalDigest } from './canonical-digest.ts'
 import type { ProviderRuntimeStatus } from './discovery.ts'
 import type { AgentAuthTerminalLaunch, AgentCredentialCompatibility } from '../../contracts/agent-auth-terminal.ts'
+import type { NodeGitPolicy } from '../../../infra/git-policy.ts'
 
 export interface LocalProviderAdapterHost {
   readonly stateDir: string
+  /** Present for remote AgentHost adapters; omitted for local Profile adapters. */
+  readonly gitPolicy?: NodeGitPolicy
   toolsForTicket(ticketId: string): ToolSchemaInfo[]
   environmentForTicket(ticketId: string): Record<string, string>
 }

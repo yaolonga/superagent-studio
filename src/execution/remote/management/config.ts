@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path'
 import type { RemoteAgentHostConfig } from '../cli.ts'
 import { remoteClientUrlKey } from '../connection-config.ts'
 import { nodeAgentPolicies } from './agent-config-protocol.ts'
+import { resolveNodeGitPolicy } from '../../../infra/git-policy.ts'
 
 export function defaultAgentHostConfigPath(): string { return join(homedir(), '.dsh-agent-host', 'agent-host.config.json') }
 export function resolveConfigPath(path?: string): string { return resolve(path || defaultAgentHostConfigPath()) }
@@ -97,6 +98,7 @@ export function activeAgentHostConfig(value: RemoteAgentHostConfig, options: { a
   if (value.providerPolicies !== undefined && !nodeAgentPolicies.safeParse(value.providerPolicies).success) {
     throw new Error('智能体权限上限必须按 providerPolicies 中的智能体和字段填写允许值列表')
   }
+  if (value.gitPolicy !== undefined) resolveNodeGitPolicy(value.gitPolicy)
   if (!Array.isArray(value.servers)) throw new Error('servers 必须是数组')
   const servers = value.serversEnabled === false ? [] : value.servers
   const listen = value.listen?.enabled === false ? undefined : value.listen

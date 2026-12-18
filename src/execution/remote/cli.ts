@@ -36,6 +36,7 @@ import { NodeAgentConfigError, type AgentConfigAccess, type NodeAgentPolicies } 
 import { NodeAgentConfigStore } from './management/agent-config-store.ts'
 import { NodeAgentConfigService, priorNodeRuntimeConfig } from './management/agent-config.ts'
 import { defaultLocalProviderCatalog } from '../providers/registry.ts'
+import { resolveNodeGitPolicy, type NodeGitPolicy } from '../../infra/git-policy.ts'
 
 export { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
 
@@ -54,6 +55,7 @@ export interface RemoteAgentHostConfig {
   readonly hub?: { readonly enabled?: boolean; readonly endpointUrl: string; readonly token: string;
     readonly agentConfigAccess?: AgentConfigAccess; readonly agentModelTestEnabled?: boolean }
   readonly providerPolicies?: NodeAgentPolicies
+  readonly gitPolicy?: NodeGitPolicy
   readonly agentHostVersion?: string
   readonly reconnectDelaysMs?: readonly number[]
 }
@@ -190,7 +192,9 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   const ledger = new ExecutionLedgerStore(db)
   const artifactInbox = new ArtifactStore(db, join(resolvedStateDir, 'inbound-artifacts'))
   const ownership = new EndpointOwnership(db)
-  const { registry, resolveRuntime, probeRuntime, assertOptions, status } = createRemoteProviders(config.nodeId, resolvedStateDir)
+  const gitPolicy = resolveNodeGitPolicy(config.gitPolicy)
+  const { registry, resolveRuntime, probeRuntime, assertOptions, status } = createRemoteProviders(
+    config.nodeId, resolvedStateDir, defaultLocalProviderCatalog, gitPolicy)
   const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog, config.providerPolicies, status)
   const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
   const agentHostVersion = config.agentHostVersion ?? '0.2.0'
@@ -240,12 +244,19 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           if (error instanceof NodeAgentConfigError) throw new Error(`CONFIG_MISMATCH: ${error.message}`)
           throw error
         }
+        if (spec.workspace.repository && gitPolicy.mode === 'unavailable') {
+          throw new Error('REMOTE_GIT_UNAVAILABLE: this AgentHost does not allow repository operations')
+        }
+        if (spec.workspace.repository && gitPolicy.mode === 'managed-scoped') {
+          throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNIMPLEMENTED: managed-scoped credentials are not available on this AgentHost')
+        }
         const workDir = await ensureRemoteWorkspace(
           resolvedStateDir,
           command.ref,
           command.spec.workspace.directory,
           command.spec.workspace.repository,
           command.spec.workspace.branch,
+          { gitPolicy },
         )
         const initialTurn = await localizeTurnArtifacts(bridge, command.ref, workDir, command.initialTurn)
         return {

@@ -11,6 +11,7 @@ import type { Deployment } from '../deployment.ts'
 import { resolveBaseBranch } from './base-branch.ts'
 import { SetupError } from '../setup.ts'
 import { CliError } from './commands.ts'
+import type { NodeGitPolicy } from './git-policy.ts'
 
 const MARKER = '# Written by dsh-superagent on every start; edits are lost.'
 /** Markers of files written under the project's earlier names (`dsh-tag`, `dsh-go`, `dsh-freelancer`), which `dsh-superagent` owns and replaces too. */
@@ -55,6 +56,30 @@ export function agentVariables(stateDir: string): Record<string, string | undefi
     GIT_ASKPASS: '', SSH_ASKPASS: undefined, GIT_TERMINAL_PROMPT: '0',
     // Clear operator commit identity variables; prompts specify commit identity and operator env vars would override what a worker sets.
     GIT_AUTHOR_NAME: undefined, GIT_COMMITTER_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_EMAIL: undefined,
+  }
+}
+
+/**
+ * Environment used by Git commands on a remote AgentHost.
+ *
+ * A remote node may intentionally use its native Git Credential Manager or a
+ * user-owned credential helper. Clear inherited repository/credential
+ * overrides, but keep global/system Git configuration and GIT_ASKPASS intact.
+ */
+export function remoteGitVariables(policy: NodeGitPolicy, platform = process.platform): Record<string, string | undefined> {
+  return {
+    ...Object.fromEntries(GIT_LOCATION.map(name => [name, undefined])),
+    GH_TOKEN: undefined,
+    GITHUB_TOKEN: undefined,
+    GIT_CONFIG_COUNT: undefined,
+    GIT_CONFIG_PARAMETERS: undefined,
+    GIT_CONFIG_NOSYSTEM: undefined,
+    GIT_AUTHOR_NAME: undefined,
+    GIT_COMMITTER_NAME: undefined,
+    GIT_AUTHOR_EMAIL: undefined,
+    GIT_COMMITTER_EMAIL: undefined,
+    GIT_TERMINAL_PROMPT: '0',
+    ...(platform === 'win32' ? { GCM_INTERACTIVE: 'never' } : {}),
   }
 }
 

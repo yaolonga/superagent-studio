@@ -7,10 +7,11 @@ import { ProviderRuntimeInventory } from '../../providers/runtime-inventory.ts'
 import { parseRuntimeOptions } from '../../providers/shared/agent-defaults.ts'
 import type { LocalProviderStatus } from '../../providers/shared/registration.ts'
 import type { NodeAgentConfigService } from './agent-config.ts'
+import type { NodeGitPolicy } from '../../../infra/git-policy.ts'
 
-export function bindProviders(stateDir: string, catalog: LocalProviderCatalog) {
+export function bindProviders(stateDir: string, catalog: LocalProviderCatalog, gitPolicy?: NodeGitPolicy) {
   const registry = new DefaultAgentRegistry()
-  const host = { stateDir, toolsForTicket: () => [], environmentForTicket: () => ({}) }
+  const host = { stateDir, ...(gitPolicy ? { gitPolicy } : {}), toolsForTicket: () => [], environmentForTicket: () => ({}) }
   for (const provider of catalog.list()) registry.register(provider.createAdapter(host))
   const descriptors = registry.list()
   return { registry, descriptors, inventory: new ProviderRuntimeInventory(catalog, descriptors, { stateDir }) }
@@ -44,8 +45,9 @@ export function assertRemoteProviderOptions(spec: Pick<StartSpec, 'target' | 'ru
 }
 
 /** Register trusted adapters once. Refresh the executable bindings atomically after each scan. */
-export function createRemoteProviders(nodeId: string, stateDir: string, catalog = defaultLocalProviderCatalog) {
-  const { registry, descriptors: registered, inventory } = bindProviders(stateDir, catalog)
+export function createRemoteProviders(nodeId: string, stateDir: string, catalog = defaultLocalProviderCatalog,
+  gitPolicy?: NodeGitPolicy) {
+  const { registry, descriptors: registered, inventory } = bindProviders(stateDir, catalog, gitPolicy)
   const descriptors = new Map(registered.map(provider => [provider.id, provider]))
   let binaries = new Map<string, string>()
 

@@ -112,6 +112,7 @@ export interface PanelServer {
   directClients?: ApiResponse<'GET execution/direct-clients'>
   hubNodes?: ApiResponse<'GET execution/hub-nodes'>
   networkInterfaces?: ApiResponse<'GET execution/network-interfaces'>
+  monitor?: ApiResponse<'GET execution/monitor'>
   threads: ThreadRow[]
   threadPages: (key: string, query: { before?: string; around?: string }) => ThreadPageView | undefined
   person: TicketRow[]; search: Pick<ApiResponse<'GET search'>, 'items' | 'threads'>; history: HistoryView
@@ -339,6 +340,8 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
   'GET sources': { answer: sourceStatuses },
   'GET settings': { answer: settingsView },
   'GET execution/agent-defaults': { answer: () => ({ revision: server.revisions.executor ?? 0, supported: {}, defaults: [], overrides: {} }) },
+  'GET execution/monitor': { answer: () => server.monitor ?? { capturedAt: '2026-12-18T00:00:00.000Z', paused: false,
+    capacity: { active: 0, max: 4, queued: 0, idle: 0, review: 0, open: 0, evaluating: 0 }, workers: [], events: [] } },
   'PUT execution/agent-defaults': { body: true, answer: () => refuse(404, 'Use the management HTTP tests') },
   'POST execution/dispatch-preview': { body: true, answer: () => server.dispatchPreview ?? refuse(503, 'Unavailable') },
   'POST sources/:id/labels': { answer: () => {

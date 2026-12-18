@@ -13,6 +13,7 @@ export interface OutboxHost {
   readonly artifacts?: Pick<import('../execution/remote/artifacts/store.ts').ArtifactStore, 'verified'>
   readonly commands: Commands
   relay?(id: string, text: string): void
+  onSent?(message: Pick<OutboundMessage, 'channel' | 'ticketId'>): void
   paused(): boolean
 }
 
@@ -103,7 +104,10 @@ export class Outbox implements OutboxPort {
       if (!artifact || artifact.ref.scope.ticketId !== receipt.ticketId || artifact.ref.scope.assignmentId !== owner?.id
         || !approved?.artifactIds?.includes(receipt.artifact.id)) { this.reportProblem(receipt, 'artifactUnavailable'); return }
       const result = await sources.sendArtifact?.(receipt, artifact, commands)
-      if (result?.state === 'sent') store.receipts.settle(receipt, 'sent', result.externalId)
+      if (result?.state === 'sent') {
+        store.receipts.settle(receipt, 'sent', result.externalId)
+        this.host.onSent?.(receipt)
+      }
       else if (result?.state === 'gone') store.receipts.settle(receipt, 'channelGone')
       else this.reportProblem(receipt, result?.state === 'unknown' ? 'artifactDeliveryUnknown' : 'artifactUnsupported')
       return
@@ -112,5 +116,6 @@ export class Outbox implements OutboxPort {
     if (result === 'waiting') throw new Later('The Source is not installed')
     if (result === 'unknown') return this.reportProblem(receipt, 'messageDeliveryUnknown')
     store.receipts.settle(receipt, result === 'gone' ? 'channelGone' : 'sent')
+    if (result !== 'gone') this.host.onSent?.(receipt)
   }
 }

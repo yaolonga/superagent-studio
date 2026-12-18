@@ -42,6 +42,7 @@ import { settingsView } from './views/settings.ts'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
 import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
+import { executionMonitor } from './views/execution-monitor.ts'
 import { ticketExecutorMeta, workspacesView } from './views/workspaces.ts'
 
 import { listReportArtifacts, reportArtifact } from './report-artifacts.ts'
@@ -53,6 +54,8 @@ export interface HttpHost {
   readonly commands?: ReviewEvidenceHost['commands']
   retryArtifact?(ticketId: string, receiptId: string): boolean
   readonly store: Store
+  readonly monitorActivity: Pick<import('./monitor-activity.ts').MonitorActivity, 'recent'>
+  runningTicketIds(): string[]
   /** Feishu message links resolved since startup, used by search to match AppLink URLs. */
   readonly sourceLinks: Pick<TextCache, 'entries'>
   readonly sources: SourceRegistry
@@ -305,6 +308,8 @@ function routes(runtime: HttpHost): Routes {
     'GET tickets/:id/review/:version': ({ params }) => readReviewEvidence(reviewHost(), ticket(params.id), params.version, AbortSignal.timeout(30_000)),
     'GET tickets/:id/transcript': ({ params, query }) =>
       runtime.executor.readAttemptTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.attemptId || undefined, query.cursor),
+    'GET execution/monitor': () => executionMonitor({ store, activity: runtime.monitorActivity,
+      runningTicketIds: runtime.runningTicketIds, owner: { controllerId: runtime.masterId, profileId: runtime.machine.profileId } }),
     'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
     'GET execution/provider-runtimes': ({ query }) => runtime.providerRuntimes?.(wantsRefresh(query)) ?? { providers: [] },
     'POST execution/dispatch-preview': async ({ body, signal }) => {

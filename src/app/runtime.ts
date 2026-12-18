@@ -54,6 +54,7 @@ import { TextCache } from './cache.ts'
 import { Effects } from './effects.ts'
 import { Prompts } from './prompts.ts'
 import { registerHttp, type HttpHost } from './http.ts'
+import { MonitorActivity } from './monitor-activity.ts'
 import type { LinkTarget } from './views/records.ts'
 import { candidateCard, repliedTo, sourceLink, type LinkHost } from './links.ts'
 import { eventNotice, followupNotice } from './notices.ts'
@@ -103,6 +104,8 @@ export class Runtime extends Service implements SourceHost {
   readonly sessions: Sessions
   readonly settings: Settings
   readonly executor: ExecutionService
+  private readonly activity = new MonitorActivity()
+  private readonly runningTicketIds!: () => string[]
   readonly assessor: MasterAssessor
   readonly outbox: Outbox
   readonly engine: Engine
@@ -195,10 +198,8 @@ export class Runtime extends Service implements SourceHost {
       const workerHealth = board.claim('worker')
       let dshDriver: EmbeddedDshDriver
       let hostedDriver: HostedAgentDriver
-      const slots = new WorkerSlots(
-        () => [...dshDriver.runningTicketIds(), ...(hostedDriver?.runningTicketIds() ?? [])],
-        () => store.settings().executor.maxWorkers,
-      )
+      this.runningTicketIds = () => [...dshDriver.runningTicketIds(), ...(hostedDriver?.runningTicketIds() ?? [])]
+      const slots = new WorkerSlots(this.runningTicketIds, () => store.settings().executor.maxWorkers)
       const resolveAttachments = async (_ticket: unknown, trigger: Parameters<typeof downloadTriggerAttachments>[0]['trigger'],
         text: string, workDir: string, signal?: AbortSignal) => downloadTriggerAttachments({
         trigger,
@@ -460,11 +461,13 @@ export class Runtime extends Service implements SourceHost {
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
       const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, paused: () => this.paused(),
+        onSent: message => this.activity.sent(message),
         relay: (id, text) => sessions.relay(id, text) })
       const { assessor } = this
       const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
         outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
+          store.afterCommit(() => this.activity.domain(store, event))
           // Notify the main Session only about domain events it did not initiate itself.
           const notice = this.quiet ? undefined : eventNotice(event, id => store.tickets.get(id))
           if (notice) sessions.notify(...notice)
@@ -633,7 +636,7 @@ export class Runtime extends Service implements SourceHost {
 
   private async initialize(): Promise<void> {
     // Register management HTTP routes before setup completes so operators can fix setup problems in the UI.
-    this.disposers.push(registerHttp(this.ctx, this.httpHost()))
+    this.disposers.push(this.activity.listen(this.ctx), registerHttp(this.ctx, this.httpHost()))
     void this.ciTrials.recover()
     if (this.closing()) return
     void this.syncRemoteWsServer()
@@ -665,6 +668,7 @@ export class Runtime extends Service implements SourceHost {
     const runtime = this
     const { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks, setup, passes } = this
     return { store, artifacts, commands: this.commands, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks,
+      monitorActivity: this.activity, runningTicketIds: this.runningTicketIds,
       watchdog: this.watchdog, get ready() { return runtime.ready }, get lastPassAt() { return passes.lastPassAt },
       retryArtifact: (ticketId, receiptId) => this.outbox.retryArtifact(ticketId, receiptId),
       get deployment() { return setup.deployment },

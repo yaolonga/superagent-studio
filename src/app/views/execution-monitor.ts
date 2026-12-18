@@ -67,6 +67,12 @@ function executionTarget(ticket: Ticket) {
     ...(route?.nodeId ? { nodeId: route.nodeId } : {}), ...(route?.nodeName ? { nodeName: route.nodeName } : {}) }
 }
 
+/** Event rows carry routing metadata only. Ticket titles stay on the worker card and never enter the activity stream. */
+function eventTarget(target: ReturnType<typeof executionTarget>) {
+  const { title: _title, ...metadata } = target
+  return metadata
+}
+
 const rank: Record<MonitorWorkerState, number> = { running: 0, starting: 1, stopping: 2, unknown: 3, idle: 4 }
 const newest = (a: MonitorEvent, b: MonitorEvent) => b.at.localeCompare(a.at)
 
@@ -82,7 +88,7 @@ export function executionMonitor({ store, owner, activity, runningTicketIds }: E
   let queued = 0, idle = 0, review = 0
   for (const signal of activity.recent()) {
     const target = signal.ticketId ? targets.get(signal.ticketId) : undefined
-    events.push({ ...target, ...signal })
+    events.push({ ...(target ? eventTarget(target) : {}), ...signal })
   }
   for (const ticket of tickets) {
     const stage = ticketStage(ticket)
@@ -93,7 +99,7 @@ export function executionMonitor({ store, owner, activity, runningTicketIds }: E
     if (!assignment) continue
     const target = targets.get(ticket.id)!
     const mark = (at: string | undefined, kind: MonitorEventKind) => {
-      if (at) events.push({ ...target, id: `${assignment.id}:${kind}:${at}`, at, kind })
+      if (at) events.push({ ...eventTarget(target), id: `${assignment.id}:${kind}:${at}`, at, kind })
     }
     mark(assignment.startedAt, 'dispatch')
     const report = assignment.report
@@ -128,7 +134,7 @@ export function executionMonitor({ store, owner, activity, runningTicketIds }: E
         const records = target.placement === 'remote' ? hostedObservations(store, attempt.attemptId) : localActivity(store, attempt)
         for (const record of records) {
           const event = hostedEvent(attemptId, record)
-          if (event) events.push({ ...target, ...event })
+          if (event) events.push({ ...eventTarget(target), ...event })
         }
       }
     }

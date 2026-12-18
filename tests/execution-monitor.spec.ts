@@ -35,6 +35,7 @@ it('projects DSH session events as content-free monitor signals', () => {
   expect(result.capacity.active).toBe(1)
   expect(result.workers).toMatchObject([{ ticketId: 'ticket-1', state: 'running', placement: 'embedded' }])
   expect(result.events.some(event => event.kind === 'tool')).toBe(true)
+  expect(result.events.every(event => !event.title)).toBe(true)
   expect(JSON.stringify(result)).not.toContain('TOP_SECRET_AGENT_OUTPUT')
 })
 

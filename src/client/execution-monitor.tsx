@@ -16,11 +16,19 @@ const eventStyle = {
   result: ['review', 'green'], artifact: ['pull', 'green'], approval: ['ask', 'amber'], warning: ['alert', 'red'],
   turn: ['refresh', 'blue'], waiting: ['clock', 'amber'], review: ['review', 'green'], reply: ['message', 'green'], ended: ['stop', 'blue'],
 } as const satisfies Record<MonitorEventKind, readonly [IconName, string]>
+const fallbackEventStyle = ['alert', 'red'] as const satisfies readonly [IconName, string]
 const placements = ['embedded', 'local', 'remote'] as const
 const laneIcons = { embedded: 'session', local: 'settings', remote: 'pull' } as const
 const agent = (id: string) => id === 'dsh' ? 'DSH' : cliTitle(id)
 const clock = (value: string) => new Date(value).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
-const eventLabel = (t: T, item: MonitorEvent) => item.kind === 'tool' && item.status ? t(`monitor.tool.${item.status}`) : t(`monitor.event.${item.kind}`)
+const eventPresentation = (kind: string): readonly [IconName, string] =>
+  (eventStyle as Record<string, readonly [IconName, string]>)[kind] ?? fallbackEventStyle
+const eventLabel = (t: T, item: MonitorEvent) => item.kind === 'tool' && item.status ? t(`monitor.tool.${item.status}`)
+  : Object.prototype.hasOwnProperty.call(eventStyle, item.kind) ? t(`monitor.event.${item.kind}`) : t('monitor.event.warning')
+const displayTitle = (value: string) => {
+  const compact = value.replace(/\s+/g, ' ').trim()
+  return compact.length > 120 ? `${compact.slice(0, 117)}…` : compact
+}
 const recentMs = 15_000
 
 // Inline SVG supplies the connections. HTML nodes stay readable and keyboard accessible at any panel width.
@@ -116,9 +124,9 @@ function WorkerCard({ worker }: { worker: MonitorWorker }) {
     <span className="dt-monitor-worker-body">
       <span className="dt-monitor-worker-head"><b>{agent(worker.providerId)}</b><i className={`dt-monitor-state dt-monitor-state-${worker.state}`}>
         <span />{t(`monitor.state.${worker.state}`)}</i></span>
-      <strong className="dt-monitor-ticket-title" title={worker.title}>{worker.title}</strong>
+      <strong className="dt-monitor-ticket-title" title={displayTitle(worker.title)}>{displayTitle(worker.title)}</strong>
       <span className="dt-monitor-worker-meta" title={meta}>{meta}</span>
-      {worker.last && <span className="dt-monitor-worker-last"><Icon name={eventStyle[worker.last.kind][0]} size={13} />{eventLabel(t, worker.last)} · {clock(worker.last.at)}</span>}
+      {worker.last && <span className="dt-monitor-worker-last"><Icon name={eventPresentation(worker.last.kind)[0]} size={13} />{eventLabel(t, worker.last)} · {clock(worker.last.at)}</span>}
     </span>
     <Icon name="chevron-right" size={16} />
   </button>
@@ -126,7 +134,7 @@ function WorkerCard({ worker }: { worker: MonitorWorker }) {
 
 function ActivityItem({ event }: { event: MonitorEvent }) {
   const { t, navigate } = usePanel()
-  const [icon, tone] = eventStyle[event.kind]
+  const [icon, tone] = eventPresentation(event.kind)
   const source = valueLabel(t, 'source', event.source)
   const target = event.providerId ? agent(event.providerId) : t('monitorTickets')
   const path = event.kind === 'direct' ? `${source} → ${t('monitorTickets')}`
@@ -139,7 +147,7 @@ function ActivityItem({ event }: { event: MonitorEvent }) {
   return <button type="button" className="dt-monitor-event" onClick={() => navigate(targetRoute)}>
     <span className={`dt-monitor-event-icon dt-monitor-tone-${event.status === 'error' ? 'red' : tone}`}><Icon name={icon} size={14} /></span>
     <span className="dt-monitor-event-body"><strong>{eventLabel(t, event)}{event.tool && <code>{event.tool}</code>}</strong>
-      <small>{path}{event.title && ` · ${event.title}`}</small></span>
+      <small>{path}</small></span>
     <time dateTime={event.at}>{clock(event.at)}</time>
   </button>
 }

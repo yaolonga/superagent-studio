@@ -17,6 +17,8 @@ it('shows message direction, actual workers, executor placement and recent tool 
   const direct: ApiResponse<'GET execution/monitor'>['events'][number] = {
     id: 'live:1', at: atTime, kind: 'direct', source: 'feishu', ticketId: 't1', title: '修复登录回归', providerId: 'codex', placement: 'remote',
   }
+  const secretTitle = 'PROMPT_BODY_SHOULD_NOT_RENDER'
+  direct.title = secretTitle
   server.monitor = {
     capturedAt: atTime, paused: false, capacity: { active: 1, max: 4, queued: 2, idle: 1, review: 0, open: 3, evaluating: 1 },
     workers: [{ ticketId: 't1', title: '修复登录回归', source: 'feishu', providerId: 'codex', placement: 'remote', nodeId: 'node-01',
@@ -32,6 +34,7 @@ it('shows message direction, actual workers, executor placement and recent tool 
   expect(text()).toContain('Codex')
   expect(text()).toContain('wsl-worker')
   expect(text()).toContain(zh['monitor.tool.running'])
+  expect(text()).not.toContain(secretTitle)
   expect(all('.dt-monitor-edge.is-flowing').length).toBeGreaterThan(0)
   expect(server.requests.some(request => request.path === 'execution/monitor' && request.method === 'GET')).toBe(true)
   expect(text()).not.toContain('undefined')
@@ -51,4 +54,14 @@ it('labels the quiet state, supports English and lets operators refresh', async 
   const before = server.requests.filter(request => request.path === 'execution/monitor').length
   await click(en.monitorRefresh)
   expect(server.requests.filter(request => request.path === 'execution/monitor').length).toBeGreaterThan(before)
+})
+
+it('keeps rendering when a newer event kind reaches the panel', async () => {
+  server.monitor = { capturedAt: now(), paused: false,
+    capacity: { active: 0, max: 3, queued: 0, idle: 0, review: 0, open: 1, evaluating: 0 }, workers: [],
+    events: [{ id: 'future-1', at: now(), kind: 'future.event' as never, ticketId: 't1', providerId: 'codex', placement: 'remote' }],
+  }
+  at({ page: 'monitor' })
+  await mount()
+  expect(text()).toContain(zh['monitor.event.warning'])
 })

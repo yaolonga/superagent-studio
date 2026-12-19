@@ -1,5 +1,5 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
-import { key } from './ids.ts'
+import { key } from '@superagent-studio/contracts/ids'
 import { UserError } from './errors.ts'
 import { canApproveClosedReport, canReviewReport, heldReport, latestAssignment, liveTicket, readUntil, reportableInputIds, reportFreshness,
   reviewBlocksResult, runningAssignment, settled, threadKey, uncoveredInputs, waitsForPerson } from './model.ts'

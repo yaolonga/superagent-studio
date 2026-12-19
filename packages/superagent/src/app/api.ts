@@ -1,13 +1,13 @@
 /** Type-only management API contract between the web panel and host routes, imported by the panel without bundling host code. */
 import type { ModelCatalog } from '@deepseek-ai/dsh-api-session-controller/types'
 import type { ReviewEvidence } from './review-evidence.ts'
-import type { TranscriptPage } from '../execution/contracts/index.ts'
-import type { RemoteNodeRecord } from '../execution/contracts/remote-protocol.ts'
-import type { HubNodeInventoryItem } from '../execution/remote/hub-client.ts'
-import type { RemoteClientStatus } from '../execution/remote/connection-config.ts'
-import type { LocalProviderStatus } from '../execution/providers/shared/registration.ts'
-import type { CodexRuntimeStatus } from '../execution/providers/codex/discovery.ts'
-import type { ClaudeRuntimeStatus } from '../execution/providers/claude/discovery.ts'
+import type { TranscriptPage } from '@superagent-studio/contracts'
+import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
+import type { HubNodeInventoryItem } from 'dsh-agent-host/remote/hub-client'
+import type { RemoteClientStatus } from '@superagent-studio/contracts/connection-config'
+import type { LocalProviderStatus } from 'dsh-agent-host/providers/shared/registration'
+import type { CodexRuntimeStatus } from 'dsh-agent-host/providers/codex/discovery'
+import type { ClaudeRuntimeStatus } from 'dsh-agent-host/providers/claude/discovery'
 import type { PromptConfig, Prompts } from './prompts.ts'
 import type { PromptsView, SkillEnvPageView, StateView, TicketPageView } from './http.ts'
 import type { HistoryView } from './settings-history.ts'
@@ -53,8 +53,8 @@ export interface Api {
   'GET search': { query: { q: string }; response: SearchView }
   'GET sources': { response: SourceStatusView[] }
   'GET settings': { response: SettingsView }
-  'GET execution/agent-defaults': { response: import('../execution/providers/shared/agent-defaults.ts').AgentDefaultsView }
-  'PUT execution/agent-defaults': { body: { revision: number; defaults: import('../execution/providers/shared/agent-defaults.ts').AgentDefaultSnapshot[] }; response: { revision: number; restarting: boolean } }
+  'GET execution/agent-defaults': { response: import('@superagent-studio/contracts/agent-defaults').AgentDefaultsView }
+  'PUT execution/agent-defaults': { body: { revision: number; defaults: import('@superagent-studio/contracts/agent-defaults').AgentDefaultSnapshot[] }; response: { revision: number; restarting: boolean } }
   'POST sources/:id/labels': { response: { added: string[] } }
   'GET threads': { query?: Paged & { filter?: ThreadFilter }; response: ThreadListView }
   'GET threads/:key': { query?: { limit?: number; before?: string; around?: string }; response: ThreadDetailView }

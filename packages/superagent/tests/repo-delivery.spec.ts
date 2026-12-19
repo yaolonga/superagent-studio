@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { Ticket } from '../src/core/index.ts'
 import { authorizeDelivery } from '../src/app/delivery/authorization.ts'
-import type { AttemptRef } from '../src/execution/contracts/hosted.ts'
+import type { AttemptRef } from '@superagent-studio/contracts/hosted'
 import { RepoDeliveryService, type DeliveryScope } from '../src/app/delivery/service.ts'
 import type { DeliveryIntent } from '../src/app/delivery/store.ts'
 import type { ForgeCapabilities, ForgeChangePort, ForgeDeliveryReceipt, PullSnapshot, CommentReceipt, ResolveReceipt, UpdatePullReceipt } from '../src/sources/repo/change-port.ts'

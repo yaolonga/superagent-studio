@@ -1,9 +1,9 @@
 /** Durable controller outbox for follow-up turns on an already open remote session. */
 import type { Store } from '../../../app/store.ts'
 import { KV } from '../../../kv.ts'
-import { matchesCommandReceipt, sameAttemptRef, type AttemptRef, type ExecutionCommand, type ExecutionError, type ExecutionGateway } from '../../contracts/hosted.ts'
-import { canonicalDigest } from '../../providers/shared/canonical-digest.ts'
-import { structuredExecutionError } from '../transient-error.ts'
+import { matchesCommandReceipt, sameAttemptRef, type AttemptRef, type ExecutionCommand, type ExecutionError, type ExecutionGateway } from '@superagent-studio/contracts/hosted'
+import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
+import { structuredExecutionError } from 'dsh-agent-host/transient-error'
 
 export type SubmitCommand = Extract<ExecutionCommand, { kind: 'submit' }>
 

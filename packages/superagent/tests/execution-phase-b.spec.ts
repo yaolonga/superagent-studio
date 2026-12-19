@@ -2,21 +2,21 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
-import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
-import { spawnProcessTree } from '../src/execution/agent-host/process-tree.ts'
+import { DefaultAgentRegistry } from 'dsh-agent-host/agent-registry'
+import { AgentHost, LocalExecutionGateway } from 'dsh-agent-host/host'
+import { spawnProcessTree } from 'dsh-agent-host/process-tree'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
 import { HostedAttemptWatcher, syncObservedInputsRead } from '../src/execution/application/hosted/watcher.ts'
-import { transient } from '../src/execution/application/transient-error.ts'
+import { transient } from 'dsh-agent-host/transient-error'
 import { DefaultTargetResolver, canonicalDigest, negotiateCapabilities } from '../src/execution/application/target-resolver.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
-import { CODEX_CAPABILITIES, CodexAdapter } from '../src/execution/providers/codex/adapter.ts'
-import { CLAUDE_CAPABILITIES } from '../src/execution/providers/claude/adapter.ts'
-import { LocalProviderCatalog, createBuiltinLocalProviderCatalog } from '../src/execution/providers/registry.ts'
-import { codexConfiguration } from '../src/execution/providers/codex/configuration.ts'
-import { resolveAgentOptions } from '../src/execution/providers/shared/agent-defaults.ts'
+import { CODEX_CAPABILITIES, CodexAdapter } from 'dsh-agent-host/providers/codex/adapter'
+import { CLAUDE_CAPABILITIES } from 'dsh-agent-host/providers/claude/adapter'
+import { LocalProviderCatalog, createBuiltinLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
+import { codexConfiguration } from 'dsh-agent-host/providers/codex/configuration'
+import { resolveAgentOptions } from '@superagent-studio/contracts/agent-defaults'
 import { Effects } from '../src/app/effects.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema, type Settings } from '../src/policy.ts'
@@ -34,7 +34,7 @@ import type {
   ExecutionTurn,
   JsonValue,
   StartSpec,
-} from '../src/execution/contracts/hosted.ts'
+} from '@superagent-studio/contracts/hosted'
 
 let dir: string
 beforeEach(() => {

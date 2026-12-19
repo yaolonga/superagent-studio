@@ -8,8 +8,67 @@ importers:
 
   .: {}
 
+  packages/agent-host:
+    dependencies:
+      '@superagent-studio/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      node-pty:
+        specifier: ^1.1.0
+        version: 1.1.0
+      proper-lockfile:
+        specifier: 4.1.2
+        version: 4.1.2
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+    devDependencies:
+      '@types/jsdom':
+        specifier: 28.0.3
+        version: 28.0.3
+      '@types/node':
+        specifier: 22.20.0
+        version: 22.20.0
+      '@types/proper-lockfile':
+        specifier: 4.1.4
+        version: 4.1.4
+      '@xterm/addon-fit':
+        specifier: ^0.11.0
+        version: 0.11.0
+      '@xterm/xterm':
+        specifier: ^6.0.0
+        version: 6.0.0
+      jsdom:
+        specifier: 29.1.1
+        version: 29.1.1
+      tsdown:
+        specifier: 0.22.14
+        version: 0.22.14(typescript@6.0.3)
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: 4.1.8
+        version: 4.1.8(@types/node@22.20.0)(jsdom@29.1.1)(vite@6.4.6(@types/node@22.20.0)(yaml@2.9.1))
+
+  packages/contracts:
+    dependencies:
+      zod:
+        specifier: 4.4.3
+        version: 4.4.3
+    devDependencies:
+      '@types/node':
+        specifier: 22.20.0
+        version: 22.20.0
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+
   packages/manager:
     dependencies:
+      '@superagent-studio/contracts':
+        specifier: workspace:*
+        version: link:../contracts
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -62,9 +121,12 @@ importers:
 
   packages/superagent:
     dependencies:
-      node-pty:
-        specifier: ^1.1.0
-        version: 1.1.0
+      '@superagent-studio/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+      dsh-agent-host:
+        specifier: workspace:*
+        version: link:../agent-host
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2
@@ -162,12 +224,6 @@ importers:
       '@types/react-dom':
         specifier: 18.3.7
         version: 18.3.7(@types/react@18.3.28)
-      '@xterm/addon-fit':
-        specifier: ^0.11.0
-        version: 0.11.0
-      '@xterm/xterm':
-        specifier: ^6.0.0
-        version: 6.0.0
       jsdom:
         specifier: 29.1.1
         version: 29.1.1

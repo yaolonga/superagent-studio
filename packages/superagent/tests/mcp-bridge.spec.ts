@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { startMcpBridge } from '../src/execution/agent-host/mcp-bridge.ts'
-import type { AttemptRef, ControlResponse } from '../src/execution/contracts/hosted.ts'
+import { startMcpBridge } from 'dsh-agent-host/mcp-bridge'
+import type { AttemptRef, ControlResponse } from '@superagent-studio/contracts/hosted'
 
 describe('hosted MCP HTTP bridge cancellation', () => {
   const bridges: Array<Awaited<ReturnType<typeof startMcpBridge>>> = []

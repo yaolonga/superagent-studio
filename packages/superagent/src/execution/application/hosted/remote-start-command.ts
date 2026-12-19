@@ -1,8 +1,8 @@
 /** Durable control-plane outbox for remote start commands whose RPC result may be lost. */
 import { randomUUID } from 'node:crypto'
-import { canonicalDigest } from '../../providers/shared/canonical-digest.ts'
-import type { ExecutionLedgerStore } from '../ledger.ts'
-import { matchesCommandReceipt, sameAttemptRef } from '../../contracts/hosted.ts'
+import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
+import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import { matchesCommandReceipt, sameAttemptRef } from '@superagent-studio/contracts/hosted'
 import type { Store } from '../../../app/store.ts'
 import type { EngineForExecutor } from '../../../core/index.ts'
 import type {
@@ -12,7 +12,7 @@ import type {
   ExecutionCommand,
   ExecutionError,
   ExecutionGateway,
-} from '../../contracts/hosted.ts'
+} from '@superagent-studio/contracts/hosted'
 
 /** A lost reply can be superseded by the first verified event from this Attempt. */
 export function confirmObservedStart(

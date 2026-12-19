@@ -9,9 +9,9 @@ import type {
   PromptBinding,
   TranscriptEntry,
   TranscriptPage,
-} from '../../contracts/index.ts'
-import type { ExecutionGateway } from '../../contracts/hosted.ts'
-import type { ExecutionLedgerStore } from '../ledger.ts'
+} from '@superagent-studio/contracts'
+import type { ExecutionGateway } from '@superagent-studio/contracts/hosted'
+import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
 
 export interface HostedReaderDeps {
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'execution'>

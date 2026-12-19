@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import type { Ticket } from '../src/core/index.ts'
-import type { WorkspaceBinding } from '../src/execution/contracts/hosted.ts'
+import type { WorkspaceBinding } from '@superagent-studio/contracts/hosted'
 import { freezeHostedWorkspace, remoteHeadBranch } from '../src/execution/application/workspace-identity.ts'
-import { canonicalDigest } from '../src/execution/providers/shared/canonical-digest.ts'
+import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
 import { ticketBranch } from '../src/sources/repo/github/pull.ts'
 
 const at = '2026-12-18T00:00:00.000Z'

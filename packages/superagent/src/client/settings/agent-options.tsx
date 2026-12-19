@@ -1,6 +1,6 @@
 import { Fragment, useId } from 'react'
-import type { RemoteModelOption } from '../../execution/contracts/remote-protocol.ts'
-import type { AgentOptionChanges, AgentOptionEditor, AgentOptionField, AgentOptionValues, CliConfigurationCapabilities } from '../../execution/providers/shared/agent-defaults.ts'
+import type { RemoteModelOption } from '@superagent-studio/contracts/remote-protocol'
+import type { AgentOptionChanges, AgentOptionEditor, AgentOptionField, AgentOptionValues, CliConfigurationCapabilities } from '@superagent-studio/contracts/agent-defaults'
 import { Input, SegmentedControl } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'
 import { Field } from '../settings-kit.tsx'

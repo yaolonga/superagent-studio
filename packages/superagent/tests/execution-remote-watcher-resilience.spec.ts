@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Store } from '../src/app/store.ts'
 import { HostedAttemptWatcher } from '../src/execution/application/hosted/watcher.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
-import type { AttemptRef } from '../src/execution/contracts/hosted.ts'
+import type { AttemptRef } from '@superagent-studio/contracts/hosted'
 import type { Ticket } from '../src/core/index.ts'
 
 let dir: string

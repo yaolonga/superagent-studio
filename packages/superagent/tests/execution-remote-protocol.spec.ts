@@ -4,11 +4,11 @@ import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentHost, LocalExecutionGateway } from '../src/execution/agent-host/host.ts'
-import { DefaultAgentRegistry } from '../src/execution/agent-host/agent-registry.ts'
-import * as acp from '../src/execution/providers/acp/discovery.ts'
-import * as claude from '../src/execution/providers/claude/discovery.ts'
-import * as codex from '../src/execution/providers/codex/discovery.ts'
+import { AgentHost, LocalExecutionGateway } from 'dsh-agent-host/host'
+import { DefaultAgentRegistry } from 'dsh-agent-host/agent-registry'
+import * as acp from 'dsh-agent-host/providers/acp/discovery'
+import * as claude from 'dsh-agent-host/providers/claude/discovery'
+import * as codex from 'dsh-agent-host/providers/codex/discovery'
 import type {
   AgentAdapter,
   AgentOpenSpec,
@@ -21,19 +21,19 @@ import type {
   ExecutionCommand,
   ExecutionTurn,
   ToolBinding,
-} from '../src/execution/contracts/hosted.ts'
-import { REMOTE_PROTOCOL_VERSION, type EventsBatchNotification, type NodeHelloParams } from '../src/execution/contracts/remote-protocol.ts'
-import { RemoteExecutionGateway } from '../src/execution/remote/gateway.ts'
-import { createEndpointGateway, EndpointOwnership } from '../src/execution/remote/endpoint-ownership.ts'
-import { ARTIFACT_CHUNK_LIMIT, decodeArtifactChunk, encodeArtifactChunk } from '../src/execution/remote/artifacts/chunk.ts'
-import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
-import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from '../src/execution/remote/json-rpc-peer.ts'
-import { createRemoteControlToolService } from '../src/execution/remote/control-tool-service.ts'
+} from '@superagent-studio/contracts/hosted'
+import { REMOTE_PROTOCOL_VERSION, type EventsBatchNotification, type NodeHelloParams } from '@superagent-studio/contracts/remote-protocol'
+import { RemoteExecutionGateway } from 'dsh-agent-host/remote/gateway'
+import { createEndpointGateway, EndpointOwnership } from 'dsh-agent-host/remote/endpoint-ownership'
+import { ARTIFACT_CHUNK_LIMIT, decodeArtifactChunk, encodeArtifactChunk } from 'dsh-agent-host/remote/artifacts/chunk'
+import { RemoteHostBridge } from 'dsh-agent-host/remote/host-bridge'
+import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from 'dsh-agent-host/remote/json-rpc-peer'
+import { createRemoteControlToolService } from 'dsh-agent-host/remote/control-tool-service'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
-import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
-import { RoutedExecutionGateway } from '../src/execution/remote/routed-gateway.ts'
-import { ensureRemoteWorkspace, startRemoteAgentHost } from '../src/execution/remote/cli.ts'
-import { connectWebSocketTransport, RemoteWsServer } from '../src/execution/remote/ws-transport.ts'
+import { RemoteNodeRegistry } from 'dsh-agent-host/remote/node-registry'
+import { RoutedExecutionGateway } from 'dsh-agent-host/remote/routed-gateway'
+import { ensureRemoteWorkspace, startRemoteAgentHost } from 'dsh-agent-host/remote/cli'
+import { connectWebSocketTransport, RemoteWsServer } from 'dsh-agent-host/remote/ws-transport'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
 import { Store } from '../src/app/store.ts'
@@ -103,7 +103,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
   })
 
   it('accepts an authenticated peer handler for direct AgentHost server mode', async () => {
-    const accepted = vi.fn((transport: import('../src/execution/contracts/remote-protocol.ts').RemoteTransport) => {
+    const accepted = vi.fn((transport: import('@superagent-studio/contracts/remote-protocol').RemoteTransport) => {
       const peer = new JsonRpcPeer(transport)
       peer.onRequest('test.echo', value => value)
     })

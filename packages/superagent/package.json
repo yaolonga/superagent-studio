@@ -8,9 +8,6 @@
   "type": "module",
   "main": "lib/index.js",
   "types": "lib/index.d.ts",
-  "bin": {
-    "dsh-agent-host": "./lib/agent-host.js"
-  },
   "exports": {
     ".": {
       "types": "./lib/index.d.ts",
@@ -60,7 +57,8 @@
     "dsh": "^0.2.1-alpha.2"
   },
   "dependencies": {
-    "node-pty": "^1.1.0",
+    "@superagent-studio/contracts": "workspace:*",
+    "dsh-agent-host": "workspace:*",
     "proper-lockfile": "4.1.2",
     "zod": "4.4.3"
   },
@@ -120,8 +118,6 @@
     "@types/proper-lockfile": "4.1.4",
     "@types/react": "18.3.28",
     "@types/react-dom": "18.3.7",
-    "@xterm/addon-fit": "^0.11.0",
-    "@xterm/xterm": "^6.0.0",
     "jsdom": "29.1.1",
     "react": "18.3.1",
     "react-dom": "18.3.1",

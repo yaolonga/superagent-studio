@@ -8,8 +8,8 @@ import { SettingsSchema } from '../src/policy.ts'
 import type { EffectKind, EffectPayloads } from '../src/app/effects.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
 import type { Ticket } from '../src/core/index.ts'
-import { CODEX_CAPABILITIES } from '../src/execution/providers/codex/adapter.ts'
-import type { AttemptRef, ExecutionCommand, ExecutionTarget, StartSpec } from '../src/execution/contracts/hosted.ts'
+import { CODEX_CAPABILITIES } from 'dsh-agent-host/providers/codex/adapter'
+import type { AttemptRef, ExecutionCommand, ExecutionTarget, StartSpec } from '@superagent-studio/contracts/hosted'
 
 const ticket = (id: string): Ticket => ({
   id,

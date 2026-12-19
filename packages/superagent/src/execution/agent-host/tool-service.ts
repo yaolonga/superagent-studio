@@ -13,7 +13,7 @@ import { requestToolApproval } from './approval.ts'
 import { skillEnvPendingDir, skillEnvTools } from '../../app/tools/skill-env.ts'
 import type { Tool } from '../../app/tools/tool.ts'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import type { ExecutionLedgerStore } from '../application/ledger.ts'
+import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
 import type {
   AttemptRef,
   ControlRequest,
@@ -24,7 +24,7 @@ import type {
   ToolService,
   WorkerCallContext,
   WorkerControlCall,
-} from '../contracts/hosted.ts'
+} from '@superagent-studio/contracts/hosted'
 import { ForgeChangeError } from '../../sources/repo/change-port.ts'
 
 export interface ControlToolHost {
@@ -44,11 +44,8 @@ const toolError = (code: string, message: string, retryable = false): ExecutionE
   code, message, phase: 'tool', retryable,
 })
 
-export interface ToolSchemaInfo {
-  name: string
-  description: string
-  parameters: Record<string, unknown>
-}
+import type { ToolSchemaInfo } from '@superagent-studio/contracts/hosted'
+export type { ToolSchemaInfo }
 
 /** Host-side ToolService verifying attempt ownership, fences, guard policy, and deduplicated tool completion. */
 export class ControlToolService implements ToolService {

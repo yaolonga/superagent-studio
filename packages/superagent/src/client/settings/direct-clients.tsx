@@ -1,5 +1,5 @@
 import { useMemo } from 'react'
-import { remoteClientEndpoints, remoteClientUrlKey, type RemoteClientEndpoint, type RemoteClientStatus } from '../../execution/remote/connection-config.ts'
+import { remoteClientEndpoints, remoteClientUrlKey, type RemoteClientEndpoint, type RemoteClientStatus } from '@superagent-studio/contracts/connection-config'
 import { usePoll } from '../api.ts'
 import { Button, Icon, Input, Switch, Tag } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'

@@ -9,9 +9,9 @@ import { key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffe
   type Trigger, type ActorRef, type GateResult } from './core/index.ts'
 import { sameName } from './infra/text.ts'
 import { WORKER_COMMANDS } from './infra/environment.ts'
-import { remoteClientUrlKey } from './execution/remote/connection-config.ts'
+import { remoteClientUrlKey } from '@superagent-studio/contracts/connection-config'
 import { CiTrialPolicySchema } from './app/ci-trial/policy.ts'
-import { agentConfigurations } from './execution/providers/configurations.ts'
+import { agentConfigurations } from 'dsh-agent-host/providers/configurations'
 
 export const RuleIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
 export const RuleMatchSchema = z.object({ rule_id: RuleIdSchema, reason: z.string().trim().min(1).max(500) }).strict()
@@ -179,7 +179,7 @@ export const ExecutorRoutingSchema = z.object({
 export type ExecutorRouting = z.infer<typeof ExecutorRoutingSchema>
 export type RemoteServerConfig = z.infer<typeof RemoteServerSchema>
 
-export { remoteConnectionFlags } from './execution/remote/connection-config.ts'
+export { remoteConnectionFlags } from '@superagent-studio/contracts/connection-config'
 
 /** Executor settings: worker model, concurrency, ticket directory root (empty defaults to `<stateDir>/work`), `prepare` command, and blocked commands. */
 export const ExecutorConfigSchema = z.object({

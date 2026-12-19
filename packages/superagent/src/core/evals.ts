@@ -1,5 +1,5 @@
 /** Evals: the Thread-level assessments of queued Triggers, and the Decisions they end with. */
-import { key } from './ids.ts'
+import { key } from '@superagent-studio/contracts/ids'
 import { UserError } from './errors.ts'
 import { liveTicket, threadKey } from './model.ts'
 import type { Decision, DecisionKind, Evaluation, Mandate, MandateBasis, Strength, Thread, Trigger } from './model.ts'

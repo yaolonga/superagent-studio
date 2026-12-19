@@ -1,5 +1,5 @@
 /** The Engine's messages to Channels, each by the rule that allows it. */
-import { key } from './ids.ts'
+import { key } from '@superagent-studio/contracts/ids'
 import { UserError } from './errors.ts'
 import { canDeliverResult, latestAssignment, liveTicket, reportFreshness, reviewBlocksResult, waitsForPerson } from './model.ts'
 import type { ChannelRef, Ticket, Trigger } from './model.ts'

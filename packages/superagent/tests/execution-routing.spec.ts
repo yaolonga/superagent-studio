@@ -4,10 +4,10 @@ import { SettingsSchema } from '../src/policy.ts'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
 import { RouteInventory } from '../src/execution/application/route-inventory.ts'
 import { cliCapabilities } from './fixtures/provider-probe.ts'
-import type { RemoteNodeRecord } from '../src/execution/contracts/remote-protocol.ts'
+import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
 import { selectTicketExecutionRoute, planDispatch } from '../src/execution/application/route-policy.ts'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
-import type { ExecutionDriver } from '../src/execution/contracts/index.ts'
+import type { ExecutionDriver } from '@superagent-studio/contracts'
 import type { AssessmentOutcome, Assignment } from '../src/core/index.ts'
 
 const accepted = { kind: 'accept', title: 'Fix the issue', scope: 'one change', reason: 'explicit request' } as const

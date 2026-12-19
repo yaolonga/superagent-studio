@@ -327,8 +327,8 @@ export interface Attention {
 }
 /** Orchestrator review gate record for a worker's `ready` report. */
 export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string; reportVersion?: string }
-export type RouteExclusion = 'offline' | 'unavailable' | 'missing' | 'misconfigured' | 'login' | 'restricted'
-  | 'incompatible' | 'images' | 'probe-timeout' | 'probe-failed'
+import type { RouteExclusion } from '@superagent-studio/contracts/eligibility'
+export type { RouteExclusion }
 /** A bounded dispatch snapshot. Never store prompts, model output, raw probe results or provider errors here. */
 export interface DispatchTrace {
   elapsedMs: number

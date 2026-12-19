@@ -6,9 +6,9 @@
 import type { Ticket } from '../../core/index.ts'
 import type { Settings } from '../../policy.ts'
 import { routeTarget } from './route-policy.ts'
-import { negotiateCapabilities, targetRequirements } from '../contracts/eligibility.ts'
-import { defaultLocalProviderCatalog } from '../providers/registry.ts'
-import { canonicalDigest, canonicalizeJson } from '../providers/shared/canonical-digest.ts'
+import { negotiateCapabilities, targetRequirements } from '@superagent-studio/contracts/eligibility'
+import { defaultLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
+import { canonicalDigest, canonicalizeJson } from '@superagent-studio/contracts/canonical-digest'
 import type {
   AgentProvider,
   AgentRegistry,
@@ -19,15 +19,15 @@ import type {
   ExecutionError,
   ExecutionTarget,
   JsonValue,
-} from '../contracts/hosted.ts'
+} from '@superagent-studio/contracts/hosted'
 
 export { canonicalDigest, canonicalizeJson }
-export { negotiateCapabilities, targetRequirements, type CapabilityNegotiationResult } from '../contracts/eligibility.ts'
+export { negotiateCapabilities, targetRequirements, type CapabilityNegotiationResult } from '@superagent-studio/contracts/eligibility'
 
 export interface ResolvedTargetPlan {
   target: ExecutionTarget
   runtimeOptions: JsonValue
-  nodeOptionOverrides?: NonNullable<import('../contracts/hosted.ts').StartSpec['nodeOptionOverrides']>
+  nodeOptionOverrides?: NonNullable<import('@superagent-studio/contracts/hosted').StartSpec['nodeOptionOverrides']>
   runtimeConfigRevision: Digest
   effectiveConfigDigest: Digest
   requirements: CapabilityRequirements

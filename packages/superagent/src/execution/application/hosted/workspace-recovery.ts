@@ -1,6 +1,6 @@
 /** Check every possible prior writer before taking ownership of a Ticket workspace. */
 import type { Store } from '../../../app/store.ts'
-import { attemptReference, sameAttemptRef, type ExecutionAttempt, type ExecutionGateway, type RecoveryObservation } from '../../contracts/hosted.ts'
+import { attemptReference, sameAttemptRef, type ExecutionAttempt, type ExecutionGateway, type RecoveryObservation } from '@superagent-studio/contracts/hosted'
 
 export type WorkspaceDecision =
   | { kind: 'clear' | 'stale' }

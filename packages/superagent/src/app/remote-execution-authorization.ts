@@ -10,14 +10,14 @@ import type {
   EventPage,
   RecoveryObservation,
   ExecutionTarget,
-} from '../execution/contracts/hosted.ts'
+} from '@superagent-studio/contracts/hosted'
 import {
   authorizeRemoteExecution,
   sameAttemptRef,
   type OwnershipRejectionCode,
   type RemoteExecutionAction,
   type RemoteOwnershipDecision,
-} from '../execution/remote/ownership.ts'
+} from 'dsh-agent-host/remote/ownership'
 
 /** Keep the machine-readable reason separate from the diagnostic text shown in logs. */
 export class ExecutionReadDenied extends Error {

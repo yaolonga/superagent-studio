@@ -1,0 +1,88 @@
+{
+  "name": "dsh-agent-host",
+  "version": "0.2.0",
+  "license": "MIT",
+  "description": "Standalone remote AgentHost runtime, local CLI management UI, and execution provider adapters for SuperAgent Studio.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "bin": {
+    "dsh-agent-host": "./lib/cli.js"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./cli": {
+      "types": "./dist/remote/cli.d.ts",
+      "default": "./lib/cli.js"
+    },
+    "./ledger": {
+      "types": "./dist/ledger.d.ts",
+      "default": "./dist/ledger.js"
+    },
+    "./agent-registry": {
+      "types": "./dist/agent-registry.d.ts",
+      "default": "./dist/agent-registry.js"
+    },
+    "./host": {
+      "types": "./dist/host.d.ts",
+      "default": "./dist/host.js"
+    },
+    "./mcp-bridge": {
+      "types": "./dist/mcp-bridge.d.ts",
+      "default": "./dist/mcp-bridge.js"
+    },
+    "./process-tree": {
+      "types": "./dist/process-tree.d.ts",
+      "default": "./dist/process-tree.js"
+    },
+    "./transcript": {
+      "types": "./dist/transcript.d.ts",
+      "default": "./dist/transcript.js"
+    },
+    "./transient-error": {
+      "types": "./dist/transient-error.d.ts",
+      "default": "./dist/transient-error.js"
+    },
+    "./providers/*": {
+      "types": "./dist/providers/*.d.ts",
+      "default": "./dist/providers/*.js"
+    },
+    "./remote/*": {
+      "types": "./dist/remote/*.d.ts",
+      "default": "./dist/remote/*.js"
+    }
+  },
+  "files": [
+    "dist",
+    "lib",
+    "README.md"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json && tsdown",
+    "test": "vitest run"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dependencies": {
+    "@superagent-studio/contracts": "workspace:*",
+    "node-pty": "^1.1.0",
+    "proper-lockfile": "4.1.2",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/jsdom": "28.0.3",
+    "@types/node": "22.20.0",
+    "@types/proper-lockfile": "4.1.4",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "jsdom": "29.1.1",
+    "tsdown": "0.22.14",
+    "typescript": "6.0.3",
+    "vitest": "4.1.8"
+  }
+}

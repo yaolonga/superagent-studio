@@ -1,4 +1,4 @@
-import { key } from '../ids.ts'
+import { key } from '@superagent-studio/contracts/ids'
 import type { Attention, Ticket } from '../model.ts'
 import { UserError } from '../errors.ts'
 import type { AttentionOption, AttentionQuestion } from './model.ts'

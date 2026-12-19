@@ -8,9 +8,12 @@
 
 # SuperAgent Studio
 
-Unified Monorepo combining the Manager control console, AgentHost remote execution runtime, and SuperAgent orchestration/host adapters.
+Unified Monorepo combining the Manager control console, standalone AgentHost runtime, shared contracts, and SuperAgent orchestration/host adapters.
 
 ## Workspace Layout
 
-- `packages/` — Active Monorepo packages (`manager`, `agent-host`, `plugin-dsh`, and shared layers)
-- `references/` — Historical baseline snapshots imported with full Git history from `dsh-superagent-manager` and `dsh-superagent-prototype`
+- `packages/contracts` — Shared execution, remote protocol, git policy, and agent configuration contracts (`@superagent-studio/contracts`)
+- `packages/agent-host` — Standalone remote execution node runtime, CLI management Web UI, and provider adapters (`dsh-agent-host`)
+- `packages/manager` — Local Web management console & Execution Hub (`dsh-superagent-manager`, React 18.3.1)
+- `packages/superagent` — SuperAgent orchestration & DSH host bundle adapter (`dsh-superagent`)
+- `references/` — Baseline snapshots imported with full Git history from `dsh-superagent-manager` and `dsh-superagent`

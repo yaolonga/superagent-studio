@@ -1,0 +1,84 @@
+{
+  "name": "@superagent-studio/contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Shared execution, remote protocol, git policy, and agent configuration contracts for SuperAgent Studio.",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./hosted": {
+      "types": "./dist/hosted.d.ts",
+      "default": "./dist/hosted.js"
+    },
+    "./remote-protocol": {
+      "types": "./dist/remote-protocol.d.ts",
+      "default": "./dist/remote-protocol.js"
+    },
+    "./agent-auth-terminal": {
+      "types": "./dist/agent-auth-terminal.d.ts",
+      "default": "./dist/agent-auth-terminal.js"
+    },
+    "./agent-model-test": {
+      "types": "./dist/agent-model-test.d.ts",
+      "default": "./dist/agent-model-test.js"
+    },
+    "./agent-defaults": {
+      "types": "./dist/agent-defaults.d.ts",
+      "default": "./dist/agent-defaults.js"
+    },
+    "./connection-config": {
+      "types": "./dist/connection-config.d.ts",
+      "default": "./dist/connection-config.js"
+    },
+    "./git-policy": {
+      "types": "./dist/git-policy.d.ts",
+      "default": "./dist/git-policy.js"
+    },
+    "./env": {
+      "types": "./dist/agent-env.d.ts",
+      "default": "./dist/agent-env.js"
+    },
+    "./ids": {
+      "types": "./dist/ids.d.ts",
+      "default": "./dist/ids.js"
+    },
+    "./canonical-digest": {
+      "types": "./dist/canonical-digest.d.ts",
+      "default": "./dist/canonical-digest.js"
+    },
+    "./workspace-branch": {
+      "types": "./dist/workspace-branch.d.ts",
+      "default": "./dist/workspace-branch.js"
+    },
+    "./eligibility": {
+      "types": "./dist/eligibility.d.ts",
+      "default": "./dist/eligibility.js"
+    },
+    "./transcript-page": {
+      "types": "./dist/transcript-page.d.ts",
+      "default": "./dist/transcript-page.js"
+    }
+  },
+  "files": [
+    "dist"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "build": "tsc -p tsconfig.build.json"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "dependencies": {
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.0",
+    "typescript": "6.0.3"
+  }
+}

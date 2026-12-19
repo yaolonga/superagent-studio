@@ -4,9 +4,9 @@ import { extname } from 'node:path'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ImageMediaType } from '@deepseek-ai/dsh-attachment'
 import { latestAssignment, latestReport, type Ticket } from '../core/index.ts'
-import { sameAttemptRef } from '../execution/remote/ownership.ts'
-import type { AttemptRef } from '../execution/contracts/hosted.ts'
-import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
+import { sameAttemptRef } from 'dsh-agent-host/remote/ownership'
+import type { AttemptRef } from '@superagent-studio/contracts/hosted'
+import type { ArtifactStore } from 'dsh-agent-host/remote/artifacts/store'
 import { IMAGE_MIME_BY_EXT } from '../sources/media.ts'
 
 export function validateReportArtifacts(store: ArtifactStore | undefined, ids: string[], ref?: AttemptRef): void {

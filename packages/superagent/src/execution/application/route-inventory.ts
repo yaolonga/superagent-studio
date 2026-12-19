@@ -1,9 +1,9 @@
 import type { DispatchTrace, TicketExecutionRoute, Trigger } from '../../core/index.ts'
 import type { ExecutorRouting, Settings } from '../../policy.ts'
-import type { AgentProvider, RuntimeProbe } from '../contracts/hosted.ts'
-import type { RemoteNodeRecord } from '../contracts/remote-protocol.ts'
-import { agentConfigurations } from '../providers/configurations.ts'
-import { routeEligibility } from '../contracts/eligibility.ts'
+import type { AgentProvider, RuntimeProbe } from '@superagent-studio/contracts/hosted'
+import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
+import { agentConfigurations } from 'dsh-agent-host/providers/configurations'
+import { routeEligibility } from '@superagent-studio/contracts/eligibility'
 
 type Target = ExecutorRouting['targets'][number]
 type Address = Pick<TicketExecutionRoute, 'kind' | 'providerId' | 'nodeId'>

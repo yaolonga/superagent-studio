@@ -1,9 +1,9 @@
 /** Metadata only: never inspect a transcript, contact an AgentHost, or probe providers while polling. */
 import { latestAssignment, ticketStage, type ThreadFacts, type Ticket } from '../../core/index.ts'
 import { KV } from '../../kv.ts'
-import type { RemoteNodeRecord } from '../../execution/contracts/remote-protocol.ts'
+import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
 import { hostedObservations, type HostedObservation } from '../../execution/application/hosted/observations.ts'
-import { agentConfigurations } from '../../execution/providers/configurations.ts'
+import { agentConfigurations } from 'dsh-agent-host/providers/configurations'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import type { ActivityKind, ActivitySignal, MonitorActivity } from '../monitor-activity.ts'
 import type { Store } from '../store.ts'
@@ -544,7 +544,7 @@ export function executionMonitor({ store, owner, activity, runningTicketIds, rem
 }
 
 /** Read the local ledger tail by the ledger cursor, which can be ahead of the watcher's observation. */
-function localActivity(store: Store, ref: import('../../execution/contracts/hosted.ts').AttemptRef): HostedObservation[] {
+function localActivity(store: Store, ref: import('@superagent-studio/contracts/hosted').AttemptRef): HostedObservation[] {
   const ledger = store.execution
   const after = Math.max(0, ledger.latestEventSeq(ref.attemptId) - 12)
   return ledger.readEvents(ref, after, 12).events.map(({ seq, occurredAt: at, payload }) => ({ seq, at, type: payload.kind,

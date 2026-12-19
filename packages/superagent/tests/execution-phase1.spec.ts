@@ -4,7 +4,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { EmbeddedDshDriver } from '../src/execution/builtin-dsh/driver.ts'
-import type { ExecutionDriver } from '../src/execution/contracts/index.ts'
+import type { ExecutionDriver } from '@superagent-studio/contracts'
 import type { Ticket, Assignment, AssessmentOutcome } from '../src/core/index.ts'
 
 describe('Stage 1 execution boundary', () => {

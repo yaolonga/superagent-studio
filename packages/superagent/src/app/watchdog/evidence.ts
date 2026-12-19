@@ -1,7 +1,7 @@
 /** Evidence is scoped to the current writer. Never load transcripts, tool arguments, workspaces or environment values. */
 import { key, latestAssignment, pendingAttentions, ticketStage, uncoveredInputs, type Ticket } from '../../core/index.ts'
 import { hostedObservations } from '../../execution/application/hosted/observations.ts'
-import type { ExecutionAttempt } from '../../execution/contracts/hosted.ts'
+import type { ExecutionAttempt } from '@superagent-studio/contracts/hosted'
 import { KV } from '../../kv.ts'
 import type { Store } from '../store.ts'
 import type { Incident } from './incidents.ts'

@@ -4,8 +4,8 @@ import { authorizeRuntimeExecutionGateway } from '../src/app/remote-execution-au
 import { workspacesView } from '../src/app/views/workspaces.ts'
 import type { Ticket } from '../src/core/index.ts'
 import { projectRemoteEvents } from '../src/execution/application/hosted/observations.ts'
-import { ExecutionLedgerStore } from '../src/execution/application/ledger.ts'
-import type { AttemptObservation, AttemptRef, ExecutionGateway, ExecutionTarget, StartSpec } from '../src/execution/contracts/hosted.ts'
+import { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import type { AttemptObservation, AttemptRef, ExecutionGateway, ExecutionTarget, StartSpec } from '@superagent-studio/contracts/hosted'
 import { cliCapabilities } from './fixtures/provider-probe.ts'
 
 const owner = { controllerId: 'controller-a', profileId: 'project-a' }

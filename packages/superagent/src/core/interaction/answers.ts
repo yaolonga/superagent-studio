@@ -1,4 +1,4 @@
-import { key } from '../ids.ts'
+import { key } from '@superagent-studio/contracts/ids'
 import { isoTime, latestAssignment, liveTicket, threadKey } from '../model.ts'
 import { EnginePart, type EngineOptions } from '../part.ts'
 import type { Tickets } from '../tickets.ts'

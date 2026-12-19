@@ -1,14 +1,13 @@
 /** Stable Git identity shared by first dispatch and later hosted attempts. No node paths or credentials are derived here. */
 import type { Ticket } from '../../core/index.ts'
-import type { ExecutionScope, WorkspaceBinding } from '../contracts/hosted.ts'
-import { canonicalDigest } from '../providers/shared/canonical-digest.ts'
+import type { ExecutionScope, WorkspaceBinding } from '@superagent-studio/contracts/hosted'
+import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
 import type { Store } from '../../app/store.ts'
 import { latestAssignment, liveTicket } from '../../core/index.ts'
-import type { AttemptObservation, AttemptRef } from '../contracts/hosted.ts'
+import type { AttemptObservation, AttemptRef } from '@superagent-studio/contracts/hosted'
 
-export function remoteHeadBranch(scope: Pick<ExecutionScope, 'controllerId' | 'profileId' | 'ticketId'>, name: string): string {
-  return `ticket/${canonicalDigest([scope.controllerId ?? '', scope.profileId, scope.ticketId]).slice(0, 16)}/${name}`
-}
+import { remoteHeadBranch } from '@superagent-studio/contracts/workspace-branch'
+export { remoteHeadBranch }
 
 /** Called only for a validated current Attempt observation; never accepts model text as branch identity. */
 export function freezeObservedWorkspace(store: Pick<Store, 'tickets' | 'execution'>, ref: AttemptRef, observation: AttemptObservation): void {

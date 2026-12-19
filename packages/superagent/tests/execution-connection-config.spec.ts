@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ExecutorConfigSchema, RemoteServerSchema } from '../src/policy.ts'
-import { remoteClientEndpoints, remoteConnectionFlags } from '../src/execution/remote/connection-config.ts'
+import { remoteClientEndpoints, remoteConnectionFlags } from '@superagent-studio/contracts/connection-config'
 
 describe('remote connection configuration', () => {
   it('keeps a legacy endpoint until a list is explicitly saved, including an empty one', () => {

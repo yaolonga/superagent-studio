@@ -10,7 +10,7 @@ import type {
   MonitorThreadSummary,
   MonitorWorker,
 } from '../app/views/execution-monitor.ts'
-import { cliTitle } from '../execution/providers/shared/cli-presentation.ts'
+import { cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
 import { usePoll } from './api.ts'
 import { Button, Icon, type IconName } from './controls.tsx'
 import { threadMark } from './marks.ts'

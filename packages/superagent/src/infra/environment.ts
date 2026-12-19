@@ -4,88 +4,44 @@
  * Provides default-path guardrails rather than an OS-level security boundary, as workers run under the operator's OS user.
  */
 import { lstat, mkdir, readdir, readFile, rename, unlink, writeFile } from 'node:fs/promises'
-import { realpathSync } from 'node:fs'
 import { delimiter, join, resolve } from 'node:path'
 import type { SubprocessOutputReader, SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 import type { Deployment } from '../deployment.ts'
 import { resolveBaseBranch } from './base-branch.ts'
 import { SetupError } from '../setup.ts'
 import { CliError } from './commands.ts'
-import type { NodeGitPolicy } from './git-policy.ts'
+import type { NodeGitPolicy } from '@superagent-studio/contracts/git-policy'
+import {
+  GIT_LOCATION,
+  WORKER_COMMANDS,
+  agentVariables,
+  credentialHelper,
+  remoteGitVariables,
+  sameDirectory,
+  withoutDirectory,
+  workerBin,
+  workerGitConfig,
+} from '@superagent-studio/contracts/env'
+export {
+  GIT_LOCATION,
+  WORKER_COMMANDS,
+  agentVariables,
+  credentialHelper,
+  remoteGitVariables,
+  sameDirectory,
+  withoutDirectory,
+  workerBin,
+  workerGitConfig,
+}
 
 const MARKER = '# Written by dsh-superagent on every start; edits are lost.'
 /** Markers of files written under the project's earlier names (`dsh-tag`, `dsh-go`, `dsh-freelancer`), which `dsh-superagent` owns and replaces too. */
 const LEGACY_MARKERS = ['dsh-tag', 'dsh-go', 'dsh-freelancer'].map(name => `# Written by ${name} on every start; edits are lost.`)
 /** Commands workers need, which `blockedCommands` cannot block: the shims and git. */
-export const WORKER_COMMANDS: readonly string[] = ['gh', 'git', 'lark-cli']
-export const workerBin = (stateDir: string): string => join(stateDir, 'worker-bin')
-export const workerGitConfig = (stateDir: string): string => join(stateDir, 'worker-gitconfig')
 const shellQuote = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`
 const gitQuote = (value: string): string => `"${value.replace(/[\\"]/g, char => `\\${char}`)}"`
-export const credentialHelper = (cli: string): string => `!${shellQuote(cli)} auth git-credential`
 
-export function sameDirectory(a: string, b: string): boolean {
-  const real = (path: string): string => { try { return realpathSync(path) } catch { return resolve(path) } }
-  return real(a) === real(b)
-}
-export function withoutDirectory(path: string, dir: string): string {
-  return path.split(delimiter).filter(entry => !sameDirectory(entry, dir)).join(delimiter)
-}
 
-/**
- * The variables that tell git which repository, work tree and index to act on. A host started inside git, such as by
- * `git rebase --exec`, passes them on, and a git started below it would act on that repository. GIT_CEILING_DIRECTORIES is
- * kept: it names no repository, and it stops git's search for one where the operator chose.
- */
-export const GIT_LOCATION: readonly string[] = ['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_PREFIX', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY',
-  'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_NAMESPACE']
-
-/**
- * Returns environment variable overrides that strip ambient GitHub tokens, interactive prompts, the repository the host's own
- * environment may name, and operator git identity/config overrides.
- */
-export function agentVariables(stateDir: string): Record<string, string | undefined> {
-  return {
-    GH_TOKEN: undefined, GITHUB_TOKEN: undefined,
-    // A worker's git finds the repository from its directory, never from the host's environment.
-    ...Object.fromEntries(GIT_LOCATION.map(name => [name, undefined])),
-    GIT_CONFIG_GLOBAL: workerGitConfig(stateDir), GIT_CONFIG_NOSYSTEM: '1',
-    // Clear environment git config overrides; configuration passed through the environment would otherwise reach every git command the agent runs.
-    GIT_CONFIG_COUNT: undefined, GIT_CONFIG_PARAMETERS: undefined,
-    // When the credential helper has no answer, git must fail rather than prompt; `GIT_ASKPASS: ''` also overrides `core.askPass` and `SSH_ASKPASS`.
-    GIT_ASKPASS: '', SSH_ASKPASS: undefined, GIT_TERMINAL_PROMPT: '0',
-    // Clear operator commit identity variables; prompts specify commit identity and operator env vars would override what a worker sets.
-    GIT_AUTHOR_NAME: undefined, GIT_COMMITTER_NAME: undefined, GIT_AUTHOR_EMAIL: undefined, GIT_COMMITTER_EMAIL: undefined,
-  }
-}
-
-/**
- * Environment used by Git commands on a remote AgentHost.
- *
- * - `host-native`: keeps global/system Git configuration and GIT_ASKPASS intact
- *   so the node's own Git Credential Manager or user helper works non-interactively.
- * - `managed-scoped`: isolates Git from host global/system configs and askpass,
- *   requiring an explicit per-Attempt scoped gitconfig + credential broker lease.
- */
-export function remoteGitVariables(policy: NodeGitPolicy, platform = process.platform): Record<string, string | undefined> {
-  const managed = policy.mode === 'managed-scoped'
-  return {
-    ...Object.fromEntries(GIT_LOCATION.map(name => [name, undefined])),
-    GH_TOKEN: undefined,
-    GITHUB_TOKEN: undefined,
-    GIT_CONFIG_COUNT: undefined,
-    GIT_CONFIG_PARAMETERS: undefined,
-    GIT_CONFIG_NOSYSTEM: managed ? '1' : undefined,
-    ...(managed ? { GIT_CONFIG_GLOBAL: platform === 'win32' ? 'NUL' : '/dev/null', GIT_ASKPASS: '', SSH_ASKPASS: undefined } : {}),
-    GIT_AUTHOR_NAME: undefined,
-    GIT_COMMITTER_NAME: undefined,
-    GIT_AUTHOR_EMAIL: undefined,
-    GIT_COMMITTER_EMAIL: undefined,
-    GIT_TERMINAL_PROMPT: '0',
-    ...(policy.lfs === 'disabled' ? { GIT_LFS_SKIP_SMUDGE: '1' } : {}),
-    ...(platform === 'win32' ? { GCM_INTERACTIVE: 'never' } : {}),
-  }
-}
 
 /** True when a regular file starts with the dsh-superagent marker in its first two lines; a symbolic link, directory, or other non-regular file never counts as written by dsh-superagent. */
 async function written(file: string): Promise<boolean> {

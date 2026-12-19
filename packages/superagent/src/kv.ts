@@ -6,7 +6,7 @@ import type { PromptVersion } from './app/prompts.ts'
 import type { SettingsVersion } from './app/store.ts'
 import type { SettingsSave } from './policy.ts'
 import type { Retry } from './sources/repo/index.ts'
-import type { AttemptRef } from './execution/contracts/hosted.ts'
+import type { AttemptRef } from '@superagent-studio/contracts/hosted'
 import type { WatchdogState } from './app/watchdog/incidents.ts'
 import type { CiTrialRecord } from './app/ci-trial/contracts.ts'
 

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { vi } from 'vitest'
-import type { AttemptRef, ExecutionAttempt, ExecutionGateway, ExecutionRun, StartSpec } from '../src/execution/contracts/hosted.ts'
+import type { AttemptRef, ExecutionAttempt, ExecutionGateway, ExecutionRun, StartSpec } from '@superagent-studio/contracts/hosted'
 import {
   authorizeRuntimeExecutionGateway,
   authorizeRuntimeRemoteExecution,

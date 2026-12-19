@@ -1,5 +1,5 @@
-import type { ProviderRuntimeStatus } from '../../src/execution/providers/shared/discovery.ts'
-import { createBuiltinLocalProviderCatalog } from '../../src/execution/providers/registry.ts'
+import type { ProviderRuntimeStatus } from 'dsh-agent-host/providers/shared/discovery'
+import { createBuiltinLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
 
 export const missingProviderRuntime = {
   state: 'missing', source: 'none', authentication: 'unknown', checkedAt: '2026-12-14T08:00:00Z',

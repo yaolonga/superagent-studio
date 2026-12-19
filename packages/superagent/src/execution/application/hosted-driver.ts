@@ -19,11 +19,11 @@ import type { HealthEntry } from '../../infra/health.ts'
 import { ensureWorkspace } from '../../executor/workspace.ts'
 import type { AcceptedOutcome } from './execution-service.ts'
 import { withWorkspaceLock } from './cleanup.ts'
-import { ExecutionLedgerStore } from './ledger.ts'
+import { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
 import { executionMatchesDeployment, executionRepository } from './repository-origin.ts'
 import { resolveBaseBranch } from '../../infra/base-branch.ts'
 import { DefaultTargetResolver, canonicalDigest, hostedDestination, type ResolvedTargetPlan, type TargetResolver } from './target-resolver.ts'
-import { validateTurnImages } from '../providers/shared/turn-prompt.ts'
+import { validateTurnImages } from 'dsh-agent-host/providers/shared/turn-prompt'
 import { buildInitialHostedTurnInputs, buildPromptContextUpdate, composeHostedContext, formatHostedInputs, pendingHostedInputs, sequenceHostedInputs } from './hosted/inputs.ts'
 import { createHostedReaders, readAttemptTranscriptPage } from './hosted/transcript-reader.ts'
 import { resumeHostedTickets } from './hosted/recovery.ts'
@@ -32,10 +32,10 @@ import { HostedAttemptWatcher } from './hosted/watcher.ts'
 import { currentHostedReport, failHostedAssignment, settleHostedOutcome } from './hosted/outcome.ts'
 import { confirmObservedStart, dispatchRemoteStart, pendingRemoteStart, RemoteStartDispatchError } from './hosted/remote-start-command.ts'
 import { clearRemoteDeliveryWait, markRemoteDeliveryWait, sendRemoteSubmit, stageRemoteSubmit, type SubmitCommand } from './hosted/remote-submit-command.ts'
-import { attemptReference, matchesCommandReceipt, sameAttemptRef } from '../contracts/hosted.ts'
-import { permanent, structuredExecutionError } from './transient-error.ts'
+import { attemptReference, matchesCommandReceipt, sameAttemptRef } from '@superagent-studio/contracts/hosted'
+import { permanent, structuredExecutionError } from 'dsh-agent-host/transient-error'
 import type { WorkerSlots } from './slots.ts'
-import type { ExecutionDriver, ExecutionReadPort, LegacyExecutionResourcePort, TranscriptPage } from '../contracts/index.ts'
+import type { ExecutionDriver, ExecutionReadPort, LegacyExecutionResourcePort, TranscriptPage } from '@superagent-studio/contracts'
 import type {
   AgentRegistry,
   AttemptRef,
@@ -48,7 +48,7 @@ import type {
   StartSpec,
   ToolBinding,
   ToolSchemaDescriptor,
-} from '../contracts/hosted.ts'
+} from '@superagent-studio/contracts/hosted'
 
 const nowIso = (): string => new Date().toISOString()
 const digestOf = canonicalDigest

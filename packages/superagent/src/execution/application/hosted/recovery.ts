@@ -6,7 +6,7 @@ import { latestAssignment, liveTicket, runningAssignment, type Assignment, type 
 import type { Deployment } from '../../../deployment.ts'
 import type { Effects } from '../../../app/effects.ts'
 import type { Store } from '../../../app/store.ts'
-import { attemptReference, sameAttemptRef, type ExecutionAttempt, type ExecutionGateway, type RecoveryObservation } from '../../contracts/hosted.ts'
+import { attemptReference, sameAttemptRef, type ExecutionAttempt, type ExecutionGateway, type RecoveryObservation } from '@superagent-studio/contracts/hosted'
 import { executionMatchesDeployment } from '../repository-origin.ts'
 import { syncObservedInputsRead, type HostedWatcherDeps } from './watcher.ts'
 import { currentHostedReport, failHostedAssignment, hostedHandedOff, settleHostedOutcome } from './outcome.ts'

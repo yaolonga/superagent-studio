@@ -7,9 +7,9 @@
  */
 import { spawn } from 'node:child_process'
 import type { Deployment } from '../../deployment.ts'
-import type { GitCredentialResult } from '../../execution/contracts/remote-protocol.ts'
-import { REMOTE_ERROR_CODES } from '../../execution/contracts/remote-protocol.ts'
-import { JsonRpcRemoteError } from '../../execution/remote/json-rpc-peer.ts'
+import type { GitCredentialResult } from '@superagent-studio/contracts/remote-protocol'
+import { REMOTE_ERROR_CODES } from '@superagent-studio/contracts/remote-protocol'
+import { JsonRpcRemoteError } from 'dsh-agent-host/remote/json-rpc-peer'
 import { withoutDirectory, workerBin } from '../../infra/environment.ts'
 import { sameName } from '../../infra/text.ts'
 import { normalizeForgeBaseUrl } from '../../sources/repo/provider.ts'

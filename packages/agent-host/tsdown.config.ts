@@ -1,0 +1,37 @@
+import { readFileSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { defineConfig } from 'tsdown'
+
+// Inline xterm.js static assets into the standalone CLI bundle so single-file deploys need no node_modules,
+// while letting unbundled Node/Vitest execution resolve them via standard createRequire + readFileSync.
+const inlineXterm = {
+  name: 'inline-xterm',
+  load(id: string) {
+    if (!id.replaceAll('\\', '/').endsWith('/src/remote/management/ui/xterm-assets.ts')) return undefined
+    const req = createRequire(id)
+    return {
+      code: [
+        `export const xtermJs = ${JSON.stringify(readFileSync(req.resolve('@xterm/xterm/lib/xterm.js'), 'utf8'))}`,
+        `export const xtermCss = ${JSON.stringify(readFileSync(req.resolve('@xterm/xterm/css/xterm.css'), 'utf8'))}`,
+        `export const xtermFitJs = ${JSON.stringify(readFileSync(req.resolve('@xterm/addon-fit/lib/addon-fit.js'), 'utf8'))}`,
+      ].join('\n'),
+      moduleType: 'js' as const,
+    }
+  },
+}
+
+export default defineConfig({
+  entry: { cli: 'src/remote/cli.ts' },
+  outDir: 'lib',
+  format: 'esm',
+  fixedExtension: false,
+  platform: 'node',
+  target: 'es2024',
+  dts: false,
+  clean: true,
+  plugins: [inlineXterm],
+  deps: {
+    neverBundle: ['node-pty'],
+    alwaysBundle: ['@superagent-studio/contracts', 'zod'],
+  },
+})

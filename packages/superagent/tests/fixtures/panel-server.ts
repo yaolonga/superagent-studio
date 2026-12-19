@@ -14,8 +14,8 @@ import type { DroppedReply, HistoryView, Problem, PromptsView, SetupView, Source
   TicketRow, TicketStage,
   TriggerRow } from '../../src/client/api.ts'
 import { SETUP_FIELDS } from '../../src/deployment.ts'
-import { createBuiltinLocalProviderCatalog } from '../../src/execution/providers/registry.ts'
-import { ProviderRuntimeInventory } from '../../src/execution/providers/runtime-inventory.ts'
+import { createBuiltinLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
+import { ProviderRuntimeInventory } from 'dsh-agent-host/providers/runtime-inventory'
 import { EvalConfigSchema, ExecutorConfigSchema, PolicyConfigSchema, SettingsSchema } from '../../src/policy.ts'
 import { SetupError, type SetupCode } from '../../src/setup.ts'
 import { feishuChannel } from '../../src/sources/feishu/trigger.ts'

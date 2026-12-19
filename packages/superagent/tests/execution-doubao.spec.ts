@@ -2,8 +2,8 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { discoverAcpRuntime, probeAcpBinary } from '../src/execution/providers/acp/discovery.ts'
-import { probeAcpSessionMetadata } from '../src/execution/providers/acp/session-discovery.ts'
+import { discoverAcpRuntime, probeAcpBinary } from 'dsh-agent-host/providers/acp/discovery'
+import { probeAcpSessionMetadata } from 'dsh-agent-host/providers/acp/session-discovery'
 import {
   DOUBAO_EFFORT_LEVELS,
   DOUBAO_PERMISSION_MODES,
@@ -11,11 +11,11 @@ import {
   doubaoProvider,
   doubaoSessionMetadata,
   prepareDoubao,
-} from '../src/execution/providers/doubao/provider.ts'
-import { createBuiltinLocalProviderCatalog } from '../src/execution/providers/registry.ts'
-import { cliIcons, cliTitle } from '../src/execution/providers/shared/cli-presentation.ts'
-import { withDefaultHomeEnv } from '../src/execution/providers/shared/discovery.ts'
-import { modelTestProviders } from '../src/execution/remote/management/model-test.ts'
+} from 'dsh-agent-host/providers/doubao/provider'
+import { createBuiltinLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
+import { cliIcons, cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
+import { withDefaultHomeEnv } from 'dsh-agent-host/providers/shared/discovery'
+import { modelTestProviders } from 'dsh-agent-host/remote/management/model-test'
 import { SettingsSchema } from '../src/policy.ts'
 
 describe('Doubao CLI provider', () => {

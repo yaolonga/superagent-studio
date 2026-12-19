@@ -8,7 +8,7 @@ import type { Store } from '../../../app/store.ts'
 import { type Variable } from '../../../app/execution-environment.ts'
 import { KV } from '../../../kv.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchOf, capped, inputMessage, inputResource, triggerMessage } from '../messages.ts'
-import type { ExecutionBrief, ExecutionInput, ExecutionTurn } from '../../contracts/hosted.ts'
+import type { ExecutionBrief, ExecutionInput, ExecutionTurn } from '@superagent-studio/contracts/hosted'
 import { canonicalDigest } from '../target-resolver.ts'
 
 export interface HostedInputDeps {

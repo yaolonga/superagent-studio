@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url'
 import { randomUUID } from 'node:crypto'
 import { expect, it, vi } from 'vitest'
 import { ticketStage } from '../src/core/index.ts'
-import { RemoteExecutionGateway } from '../src/execution/remote/gateway.ts'
+import { RemoteExecutionGateway } from 'dsh-agent-host/remote/gateway'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
 import { feishu, startRuntime } from './fixtures/host.ts'
@@ -64,7 +64,7 @@ it.skipIf(!windowsNode || !wslAddress)('runs a routed Ticket on a real Windows A
       }))
     }, { profileId: 'wsl-acceptance' })
 
-    const cli = fileURLToPath(new URL('../src/execution/remote/cli.ts', import.meta.url))
+    const cli = fileURLToPath(new URL('dsh-agent-host/remote/cli', import.meta.url))
     writeFileSync(join(directory, 'host.mjs'), `
 import { pathToFileURL } from 'node:url'
 import { readFileSync } from 'node:fs'

@@ -7,20 +7,20 @@ import {
   parseGitCredentialOutput,
   resolveDeploymentGitCredential,
 } from '../src/app/delivery/git-credentials.ts'
-import type { AttemptRef } from '../src/execution/contracts/hosted.ts'
-import { RemoteHostBridge } from '../src/execution/remote/host-bridge.ts'
-import { createLoopbackTransportPair } from '../src/execution/remote/json-rpc-peer.ts'
-import { RemoteNodeRegistry } from '../src/execution/remote/node-registry.ts'
+import type { AttemptRef } from '@superagent-studio/contracts/hosted'
+import { RemoteHostBridge } from 'dsh-agent-host/remote/host-bridge'
+import { createLoopbackTransportPair } from 'dsh-agent-host/remote/json-rpc-peer'
+import { RemoteNodeRegistry } from 'dsh-agent-host/remote/node-registry'
 import {
   GIT_BROKER_ENDPOINT_VAR,
   GIT_BROKER_LEASE_VAR,
   RemoteGitCredentialBroker,
-} from '../src/execution/remote/workspace/git-credential-broker.ts'
-import { providerEnvironment } from '../src/execution/providers/shared/provider-environment.ts'
+} from 'dsh-agent-host/remote/workspace/git-credential-broker'
+import { providerEnvironment } from 'dsh-agent-host/providers/shared/provider-environment'
 import { remoteGitVariables } from '../src/infra/environment.ts'
-import { resolveNodeGitPolicy } from '../src/infra/git-policy.ts'
-import { page as agentHostPage } from '../src/execution/remote/management/ui/page.ts'
-import { readAgentHostConfig, writeAgentHostConfig } from '../src/execution/remote/management/config.ts'
+import { resolveNodeGitPolicy } from '@superagent-studio/contracts/git-policy'
+import { page as agentHostPage } from 'dsh-agent-host/remote/management/ui/page'
+import { readAgentHostConfig, writeAgentHostConfig } from 'dsh-agent-host/remote/management/config'
 import { testDeployment } from './fixtures/deployment.ts'
 
 const tempDirs: string[] = []

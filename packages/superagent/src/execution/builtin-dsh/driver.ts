@@ -12,9 +12,9 @@ import type { Prompts } from '../../app/prompts.ts'
 import type { Store } from '../../app/store.ts'
 import { KV } from '../../kv.ts'
 import type { AcceptedOutcome } from '../application/execution-service.ts'
-import { compactToolArgs, mergeToolTranscriptEntry, settleRunningToolEntries, sliceTranscriptPage } from '../application/transcript-page.ts'
+import { compactToolArgs, mergeToolTranscriptEntry, settleRunningToolEntries, sliceTranscriptPage } from '@superagent-studio/contracts/transcript-page'
 import type { ExecutionDriver, ExecutionInspection, ExecutionReadContext, ExecutionReadPort, LegacyExecutionResourcePort,
-  PromptBinding, TranscriptEntry, TranscriptPage, TranscriptToolMeta } from '../contracts/index.ts'
+  PromptBinding, TranscriptEntry, TranscriptPage, TranscriptToolMeta } from '@superagent-studio/contracts'
 
 function inferDshToolCategory(name: string): TranscriptToolMeta['category'] {
   const lower = name.toLowerCase()

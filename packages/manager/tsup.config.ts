@@ -12,5 +12,6 @@ export default defineConfig({
   clean: true,
   splitting: true,
   sourcemap: false,
+  noExternal: ['@superagent-studio/contracts'],
   outExtension: () => ({ js: '.mjs' }),
 })

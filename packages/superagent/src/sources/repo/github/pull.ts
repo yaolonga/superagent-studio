@@ -9,7 +9,7 @@ import { githubPage, repoThreadId, repoThreadNumber, SOURCE, UserSchema, type Fo
 import { normalizeForgeBaseUrl } from '../provider.ts'
 import { nameRepoThread } from '../common.ts'
 import { repoOriginOf, sameRepoOrigin, triggerOriginOf } from '../identity.ts'
-import { canonicalDigest } from '../../../execution/providers/shared/canonical-digest.ts'
+import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
 
 const PullSchema = z.looseObject({
   title: z.string().optional(), state: z.string(), html_url: z.string(), user: UserSchema,

@@ -4,7 +4,7 @@ import { liveTicket, pendingAttentions, runningAssignment, type AttentionQuestio
 import { reportRelay } from '../../app/notices.ts'
 import type { Store } from '../../app/store.ts'
 import type { ExecutorToolsHost } from '../../app/tools/executor.ts'
-import type { AttemptRef, WorkerControlCall } from '../contracts/hosted.ts'
+import type { AttemptRef, WorkerControlCall } from '@superagent-studio/contracts/hosted'
 
 interface ApprovalHost {
   store: Pick<Store, 'tickets' | 'triggers'>

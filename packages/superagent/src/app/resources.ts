@@ -1,7 +1,7 @@
 /** Serves paginated context resources to orchestrator_read so large bodies stay out of model prompts until requested. */
 import { UserError, key, latestReport, reached, threadKey, type Ticket, type Trigger } from '../core/index.ts'
 import { batchOf, inputMessage, triggerMessage } from '../execution/application/messages.ts'
-import type { LegacyExecutionResourcePort } from '../execution/contracts/index.ts'
+import type { LegacyExecutionResourcePort } from '@superagent-studio/contracts'
 import { readGithub } from '../sources/repo/github/read.ts'
 import { feishuReferences, feishuRead } from '../sources/feishu/read.ts'
 import { feishuRef } from '../sources/feishu/index.ts'
@@ -22,7 +22,7 @@ import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
 import { listReportArtifacts } from './report-artifacts.ts'
 import { currentReviewTicket, needsReviewEvidence, readReviewEvidence } from './review-evidence.ts'
-import type { ArtifactStore } from '../execution/remote/artifacts/store.ts'
+import type { ArtifactStore } from 'dsh-agent-host/remote/artifacts/store'
 import type { TextCache } from './cache.ts'
 import type { CiTrials } from './ci-trial/index.ts'
 

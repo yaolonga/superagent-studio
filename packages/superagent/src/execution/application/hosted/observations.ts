@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto'
 import type { Store } from '../../../app/store.ts'
 import { key } from '../../../core/index.ts'
 import { KV } from '../../../kv.ts'
-import { sameAttemptRef, type AttemptObservation, type AttemptRef, type ExecutionEvent } from '../../contracts/hosted.ts'
+import { sameAttemptRef, type AttemptObservation, type AttemptRef, type ExecutionEvent } from '@superagent-studio/contracts/hosted'
 
 type Records = Pick<Store, 'get' | 'set' | 'atomic'>
 export interface HostedObservation {

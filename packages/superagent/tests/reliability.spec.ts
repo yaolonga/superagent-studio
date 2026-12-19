@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest'
-import type { Ticket, Trigger } from '../src/core/index.ts'
+import type { Ticket, Trigger } from '@superagent-studio/core'
 import { WorktreeCleaner, withWorkspaceLock } from '../src/execution/application/cleanup.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { dingtalkKind } from '../src/sources/dingtalk/index.ts'
-import { key } from '../src/core/index.ts'
+import { key } from '@superagent-studio/core'
 
 describe('Reliability guards', () => {
   it('skips TTL deletion if a ticket is resumed before WorktreeCleaner acquires the workspace lock', async () => {

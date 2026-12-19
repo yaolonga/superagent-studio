@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import { scopeParentOf } from '@deepseek-ai/dsh-scope'
-import { liveTicket, type Ticket } from '../../core/index.ts'
+import { liveTicket, type Ticket } from '@superagent-studio/core'
 import { mandateInstructions } from '../application/messages.ts'
 import { ticketOfSession } from '../application/ticket-execution.ts'
 import { SKILL_ENV_GUIDANCE } from '../../app/tools/skill-env.ts'

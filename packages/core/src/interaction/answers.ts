@@ -1,9 +1,9 @@
 import { key } from '@superagent-studio/contracts/ids'
-import { isoTime, latestAssignment, liveTicket, threadKey } from '../model.ts'
-import { EnginePart, type EngineOptions } from '../part.ts'
-import type { Tickets } from '../tickets.ts'
-import { pendingAttentions, setAttentions } from './pending.ts'
-import type { AnswerAttentionRequest, AnswerAttentionResult, AttentionOption } from './model.ts'
+import { isoTime, latestAssignment, liveTicket, threadKey } from '../model.js'
+import { EnginePart, type EngineOptions } from '../part.js'
+import type { Tickets } from '../tickets.js'
+import { pendingAttentions, setAttentions } from './pending.js'
+import type { AnswerAttentionRequest, AnswerAttentionResult, AttentionOption } from './model.js'
 
 interface AnswerAudit {
   ticketId: string; attentionId: string; assignmentId: string; optionId: string

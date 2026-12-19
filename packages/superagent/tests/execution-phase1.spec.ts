@@ -5,7 +5,7 @@ import { ExecutionService } from '../src/execution/application/execution-service
 import { SettingsSchema } from '../src/policy.ts'
 import { EmbeddedDshDriver } from '../src/execution/builtin-dsh/driver.ts'
 import type { ExecutionDriver } from '@superagent-studio/contracts'
-import type { Ticket, Assignment, AssessmentOutcome } from '../src/core/index.ts'
+import type { Ticket, Assignment, AssessmentOutcome } from '@superagent-studio/core'
 
 describe('Stage 1 execution boundary', () => {
   it('routes ExecutionService lifecycle and read ports to the configured ExecutionDriver', async () => {

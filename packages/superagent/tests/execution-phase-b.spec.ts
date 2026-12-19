@@ -22,7 +22,7 @@ import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema, type Settings } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
 import { Store } from '../src/app/store.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type {
   AgentAdapter,
   AgentHostServices,

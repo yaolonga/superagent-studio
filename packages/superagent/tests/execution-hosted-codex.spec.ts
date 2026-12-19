@@ -14,7 +14,7 @@ import { Store } from '../src/app/store.ts'
 import { Effects, Later } from '../src/app/effects.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { AttemptObservation, AttemptRef, ExecutionEventPayload, ExecutionGateway, StartSpec } from '@superagent-studio/contracts/hosted'
 
 let dir: string

@@ -1,5 +1,5 @@
 /** Normalizes DingTalk Stream bot payloads (text, picture, richText, and replies) into domain Triggers. */
-import { key, threadKey, type ChannelRef, type Trigger } from '../../core/index.ts'
+import { key, threadKey, type ChannelRef, type Trigger } from '@superagent-studio/core'
 import { family, record, type Key } from '../../kv.ts'
 import type { DingTalkBotMessage, DingTalkMessageContent, DingTalkRepliedMessage } from './client.ts'
 

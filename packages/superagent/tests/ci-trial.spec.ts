@@ -8,7 +8,7 @@ import { Store } from '../src/app/store.ts'
 import { readResource, resourceGrammar, type ResourceHost } from '../src/app/resources.ts'
 import { branchCiTrigger, ciTrigger } from '../src/sources/repo/github/trigger.ts'
 import { KV } from '../src/kv.ts'
-import type { Trigger } from '../src/core/index.ts'
+import type { Trigger } from '@superagent-studio/core'
 
 const sha = 'a'.repeat(40)
 const origin = { provider: 'github' as const, repository: 'acme/widgets' }

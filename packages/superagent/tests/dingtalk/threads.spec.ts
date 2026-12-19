@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { sourceContextOf, type SourceContextDeps } from '../../src/app/source-context.ts'
-import { Engine, MemoryRepositories, type Candidate, type Trigger } from '../../src/core/index.ts'
+import { Engine, MemoryRepositories, type Candidate, type Trigger } from '@superagent-studio/core'
 import { DingTalkConfigSchema, dingtalkKind, dingtalkRead, dingtalkRef, dingtalkTrigger, dingtalkTriggerId } from '../../src/sources/dingtalk/index.ts'
 import { processDingTalkMessage } from '../../src/sources/dingtalk/loops.ts'
 import { bindDingTalkState, clearDingTalkHistory, resolveDingTalkReplyThread } from '../../src/sources/dingtalk/read.ts'

@@ -1,5 +1,5 @@
 /** Hosted outcome handling is shared by launch, live observation and restart reconciliation. */
-import { latestAssignment, liveTicket, reportFreshness, type Assignment, type EngineForExecutor } from '../../../core/index.ts'
+import { latestAssignment, liveTicket, reportFreshness, type Assignment, type EngineForExecutor } from '@superagent-studio/core'
 import { resultRelay } from '../../../app/notices.ts'
 import type { Sessions } from '../../../app/sessions.ts'
 import type { Store } from '../../../app/store.ts'

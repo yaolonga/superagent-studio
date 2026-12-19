@@ -58,6 +58,7 @@
   },
   "dependencies": {
     "@superagent-studio/contracts": "workspace:*",
+    "@superagent-studio/core": "workspace:*",
     "dsh-agent-host": "workspace:*",
     "proper-lockfile": "4.1.2",
     "zod": "4.4.3"

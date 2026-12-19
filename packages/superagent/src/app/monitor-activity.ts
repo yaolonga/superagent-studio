@@ -1,7 +1,7 @@
 /** Runtime-local signals for transitions that cannot be reconstructed from current Ticket state. */
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionEvent } from '@deepseek-ai/dsh-session'
-import type { DomainEvent, OutboundMessage } from '../core/index.ts'
+import type { DomainEvent, OutboundMessage } from '@superagent-studio/core'
 import { ticketOfSession } from '../execution/application/ticket-execution.ts'
 import type { Store } from './store.ts'
 

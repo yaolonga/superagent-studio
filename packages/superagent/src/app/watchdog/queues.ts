@@ -1,5 +1,5 @@
 /** Read the controller's durable backlog, including work before admission and after a Ticket ends. */
-import { latestAssignment, type Ticket } from '../../core/index.ts'
+import { latestAssignment, type Ticket } from '@superagent-studio/core'
 import { KV } from '../../kv.ts'
 import type { Store } from '../store.ts'
 import type { WatchdogFinding } from './incidents.ts'

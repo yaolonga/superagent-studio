@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { Outbox, type OutboxHost } from '../../src/app/outbox.ts'
-import type { OutboundMessage } from '../../src/core/index.ts'
+import type { OutboundMessage } from '@superagent-studio/core'
 import { choiceText } from '../../src/infra/text.ts'
 import { SettingsSchema } from '../../src/policy.ts'
 import type { SourceKind } from '../../src/sources/kind.ts'

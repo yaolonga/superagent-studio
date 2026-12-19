@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { SettingsSchema } from '../src/policy.ts'
 import { ExecutionService } from '../src/execution/application/execution-service.ts'
 import { RouteInventory } from '../src/execution/application/route-inventory.ts'
@@ -8,7 +8,7 @@ import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-proto
 import { selectTicketExecutionRoute, planDispatch } from '../src/execution/application/route-policy.ts'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import type { ExecutionDriver } from '@superagent-studio/contracts'
-import type { AssessmentOutcome, Assignment } from '../src/core/index.ts'
+import type { AssessmentOutcome, Assignment } from '@superagent-studio/core'
 
 const accepted = { kind: 'accept', title: 'Fix the issue', scope: 'one change', reason: 'explicit request' } as const
 

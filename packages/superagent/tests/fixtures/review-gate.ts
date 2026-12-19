@@ -1,5 +1,5 @@
-import { Engine, MemoryRepositories } from '../../src/core/index.ts'
-import type { Assessor, Executor, Outbox, Policy, SourceScope, Trigger } from '../../src/core/index.ts'
+import { Engine, MemoryRepositories } from '@superagent-studio/core'
+import type { Assessor, Executor, Outbox, Policy, SourceScope, Trigger } from '@superagent-studio/core'
 
 export function setup(reviewGate = true, acceptanceCriteria?: string[]) {
   const repo = new MemoryRepositories()

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { Store } from '../src/app/store.ts'
 import { migrateExecutionOrigins } from '../src/app/migrations/execution-origins.ts'
 

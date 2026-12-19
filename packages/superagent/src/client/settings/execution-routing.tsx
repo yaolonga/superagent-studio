@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import type { ExecutorRouting } from '../../policy.ts'
-import type { RouteExclusion } from '../../core/model.ts'
+import type { RouteExclusion } from '@superagent-studio/core/model'
 import { Button, Icon, Input, Modal, SegmentedControl, Switch, Tag } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'
 import { Field, modelLabel, useSettings } from '../settings-kit.tsx'

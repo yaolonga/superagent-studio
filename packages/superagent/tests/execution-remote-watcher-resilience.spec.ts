@@ -6,7 +6,7 @@ import { Store } from '../src/app/store.ts'
 import { HostedAttemptWatcher } from '../src/execution/application/hosted/watcher.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import type { AttemptRef } from '@superagent-studio/contracts/hosted'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 
 let dir: string
 let store: Store

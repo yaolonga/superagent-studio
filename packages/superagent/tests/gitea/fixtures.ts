@@ -1,5 +1,5 @@
 import { vi } from 'vitest'
-import type { Thread, Ticket, Trigger } from '../../src/core/index.ts'
+import type { Thread, Ticket, Trigger } from '@superagent-studio/core'
 import { Commands } from '../../src/infra/commands.ts'
 import type { SourceContext } from '../../src/sources/host.ts'
 import { RepositoryConfigSchema } from '../../src/sources/repo/index.ts'

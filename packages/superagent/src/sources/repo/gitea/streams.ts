@@ -1,5 +1,5 @@
 /** Independent Gitea observation cursors and shared, cancellation-safe trigger ingestion. */
-import { threadKey } from '../../../core/index.ts'
+import { threadKey } from '@superagent-studio/core'
 import { sameName } from '../../../infra/text.ts'
 import type { SourceContext } from '../../host.ts'
 import { cursorAt, POLL_HORIZON_MS } from '../../poll.ts'

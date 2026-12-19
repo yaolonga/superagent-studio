@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { TICKET_STATES } from '../src/app/cards.ts'
 import { builtInBase, builtInParts, defaultPrompts } from '../src/app/prompts.ts'
-import { UserError } from '../src/core/index.ts'
+import { UserError } from '@superagent-studio/core'
 import { KV } from '../src/kv.ts'
 import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
 import { RESOURCES } from '../src/app/resources.ts'

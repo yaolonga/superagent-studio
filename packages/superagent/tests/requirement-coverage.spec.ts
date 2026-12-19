@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { canDeliverResult, canReviewReport, reportFreshness, UserError, type RequirementCheck } from '../src/core/index.ts'
+import { canDeliverResult, canReviewReport, reportFreshness, UserError, type RequirementCheck } from '@superagent-studio/core'
 import { setup } from './fixtures/review-gate.ts'
 
 const criteria = ['修复登录超时', '保留登录后跳转', '增加回归用例']

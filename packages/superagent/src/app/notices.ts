@@ -1,6 +1,6 @@
 /** Formats background notices and steering relays delivered to the main Session via the effect queue. */
 import { randomUUID } from 'node:crypto'
-import { followupOwners, key, latestReport, liveTicket, pendingAttentions, type DomainEvent, type Ticket, type WorkerReport } from '../core/index.ts'
+import { followupOwners, key, latestReport, liveTicket, pendingAttentions, type DomainEvent, type Ticket, type WorkerReport } from '@superagent-studio/core'
 import { triggerMessage } from '../execution/application/messages.ts'
 import { settingsPolicy } from '../policy.ts'
 import type { SourceRegistry } from '../sources/registry.ts'

@@ -4,7 +4,7 @@ import type { DshSuperagentKey } from './locales.ts'
 import type { Localized } from '../sources/kind.ts'
 import type { SetupProblem } from '../setup.ts'
 import type { Health } from '../sources/host.ts'
-import { reasonText, type Reason } from '../core/reasons.ts'
+import { reasonText, type Reason } from '@superagent-studio/core/reasons'
 
 export type T = Translate<DshSuperagentKey>
 export const translateKey = (t: T, key: string, values?: Record<string, string>) => t(key as DshSuperagentKey, values)

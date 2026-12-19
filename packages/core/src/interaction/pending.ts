@@ -1,7 +1,7 @@
 import { key } from '@superagent-studio/contracts/ids'
-import type { Attention, Ticket } from '../model.ts'
-import { UserError } from '../errors.ts'
-import type { AttentionOption, AttentionQuestion } from './model.ts'
+import type { Attention, Ticket } from '../model.js'
+import { UserError } from '../errors.js'
+import type { AttentionOption, AttentionQuestion } from './model.js'
 
 /** Old tickets only stored one attention; use that as the first pending request without a migration. */
 export function pendingAttentions(ticket: Pick<Ticket, 'attention' | 'attentions'>): Attention[] {

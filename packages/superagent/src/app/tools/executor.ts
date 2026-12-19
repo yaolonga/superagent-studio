@@ -1,6 +1,6 @@
 /** Executor Session tools for reading ticket context, acknowledging requests, managing threads, handing back out-of-scope triggers, and reporting status. */
 import { z } from 'zod'
-import { latestAssignment, liveTicket, reportableInputIds, UserError, type EngineForExecutor, type RequirementCheck, type Ticket } from '../../core/index.ts'
+import { latestAssignment, liveTicket, reportableInputIds, UserError, type EngineForExecutor, type RequirementCheck, type Ticket } from '@superagent-studio/core'
 import { IM_WORDS } from '../../infra/text.ts'
 import { claimPull, readPull } from '../../sources/repo/github/pull.ts'
 import type { SourceContext } from '../../sources/host.ts'

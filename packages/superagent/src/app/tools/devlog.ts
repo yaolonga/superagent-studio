@@ -1,6 +1,6 @@
 /** Shared `devlog_add` and `devlog_recall` tools for orchestrator and worker Sessions. */
 import { z } from 'zod'
-import type { Ticket } from '../../core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { DevlogStore } from '../devlog.ts'
 import type { Tool } from './tool.ts'
 

@@ -1,7 +1,7 @@
 /** SourceKind plugin contract: configuration schema, UI form fields, policy integration, channel adapter, and thread context reader. */
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { z } from 'zod'
-import type { OutboundMessage, ScopeResult, Trigger } from '../core/index.ts'
+import type { OutboundMessage, ScopeResult, Trigger } from '@superagent-studio/core'
 import type { Deployment } from '../deployment.ts'
 import type { Commands } from '../infra/commands.ts'
 import type { SourceContext, SourceHost } from './host.ts'
@@ -51,7 +51,7 @@ export interface SourceChannel<C> {
   interactive?: true
   /** Whether a reply may still go to `address`; without it, every address may receive replies. */
   allowed?(address: Record<string, string>, config: C): boolean
-  sendArtifact?(host: Pick<SourceContext, 'commands'>, message: OutboundMessage, artifact: import('../core/ports.ts').OutboundArtifact): Promise<import('../core/ports.ts').ArtifactDelivery>
+  sendArtifact?(host: Pick<SourceContext, 'commands'>, message: OutboundMessage, artifact: import('@superagent-studio/core/ports').OutboundArtifact): Promise<import('@superagent-studio/core/ports').ArtifactDelivery>
   /** Return `unknown` for ambiguous non-idempotent sends and `gone` for removed targets. Throw to retry. */
   send(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone' | 'unknown'>
   /** Returns the URL and label for `address`; `url` is empty when `links` lack the required deployment info. */

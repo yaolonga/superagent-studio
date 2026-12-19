@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import type { DispatchTrace, EngineForMainSession, Outcome, TicketExecutionRoute, Strength } from '../../core/index.ts'
+import type { DispatchTrace, EngineForMainSession, Outcome, TicketExecutionRoute, Strength } from '@superagent-studio/core'
 import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { RoleModelSchema, type ExecutorRouting, type RoleModel, type Settings } from '../../policy.ts'

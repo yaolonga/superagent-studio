@@ -1,6 +1,6 @@
 /** Normalizes Feishu live events, chat history items, and topic replies into domain Triggers. */
 import { z } from 'zod'
-import { key, type ChannelRef, type Trigger } from '../../core/index.ts'
+import { key, type ChannelRef, type Trigger } from '@superagent-studio/core'
 import type { FeishuMessage, FeishuRef } from './read.ts'
 
 export const SOURCE = 'feishu'

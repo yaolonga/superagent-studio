@@ -1,6 +1,6 @@
 /** Domain model of a proactive agent: the concepts and their invariants, independent of any source, policy, or executor. */
-import type { Reason } from './reasons.ts'
-import type { AttentionOption } from './interaction/model.ts'
+import type { Reason } from './reasons.js'
+import type { AttentionOption } from './interaction/model.js'
 
 /** Actor identity in the source's own vocabulary; Policy decides which actors may originate work on that Source. */
 export interface ActorRef { source: string; id: string }

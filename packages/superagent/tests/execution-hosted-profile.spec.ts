@@ -7,7 +7,7 @@ import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts
 import { SettingsSchema } from '../src/policy.ts'
 import type { EffectKind, EffectPayloads } from '../src/app/effects.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { CODEX_CAPABILITIES } from 'dsh-agent-host/providers/codex/adapter'
 import type { AttemptRef, ExecutionCommand, ExecutionTarget, StartSpec } from '@superagent-studio/contracts/hosted'
 

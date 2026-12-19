@@ -69,7 +69,7 @@ export interface Api {
   'GET workspaces': { response: WorkspacesView }
   'GET execution/monitor': { response: ExecutionMonitorView }
   'GET execution/provider-runtimes': { query?: { refresh?: string }; response: { providers: LocalProviderStatus[] } }
-  'POST execution/dispatch-preview': { body: import('../execution/application/route-policy.ts').DispatchSample; response: import('../core/model.ts').TicketExecutionRoute }
+  'POST execution/dispatch-preview': { body: import('../execution/application/route-policy.ts').DispatchSample; response: import('@superagent-studio/core/model').TicketExecutionRoute }
   'GET execution/codex-runtime': { query?: { refresh?: string }; response: CodexRuntimeStatus }
   'GET execution/claude-runtime': { query?: { refresh?: string }; response: ClaudeRuntimeStatus }
   'GET execution/cli-runtimes': { query?: { refresh?: string }; response: { providers: CliRuntimeProviderStatus[] } }

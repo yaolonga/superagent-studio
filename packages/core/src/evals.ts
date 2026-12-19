@@ -1,12 +1,12 @@
 /** Evals: the Thread-level assessments of queued Triggers, and the Decisions they end with. */
 import { key } from '@superagent-studio/contracts/ids'
-import { UserError } from './errors.ts'
-import { liveTicket, threadKey } from './model.ts'
-import type { Decision, DecisionKind, Evaluation, Mandate, MandateBasis, Strength, Thread, Trigger } from './model.ts'
-import type { AssessmentOutcome, Candidate, Policy } from './ports.ts'
-import { said, type Reason } from './reasons.ts'
-import { EnginePart, type EngineOptions } from './part.ts'
-import type { Tickets } from './tickets.ts'
+import { UserError } from './errors.js'
+import { liveTicket, threadKey } from './model.js'
+import type { Decision, DecisionKind, Evaluation, Mandate, MandateBasis, Strength, Thread, Trigger } from './model.js'
+import type { AssessmentOutcome, Candidate, Policy } from './ports.js'
+import { said, type Reason } from './reasons.js'
+import { EnginePart, type EngineOptions } from './part.js'
+import type { Tickets } from './tickets.js'
 
 /** An outcome for the Eval that holds a Trigger; `evalId` names the Eval it was judged for, so a later Eval refuses it. */
 export type Outcome = AssessmentOutcome & { evalId?: string; acceptanceKey?: string }

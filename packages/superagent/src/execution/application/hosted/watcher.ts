@@ -2,7 +2,7 @@
  * Hosted attempt watcher, `consumed` input-read synchronization, and exponential backoff transient retry scheduler (`R03`, `R09`).
  */
 import { randomUUID } from 'node:crypto'
-import { latestAssignment, liveTicket, runningAssignment, type EngineForExecutor } from '../../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type EngineForExecutor } from '@superagent-studio/core'
 import { Later, type Effects } from '../../../app/effects.ts'
 import type { Sessions } from '../../../app/sessions.ts'
 import type { Store } from '../../../app/store.ts'

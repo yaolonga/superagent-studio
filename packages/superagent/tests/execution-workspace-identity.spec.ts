@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { WorkspaceBinding } from '@superagent-studio/contracts/hosted'
 import { freezeHostedWorkspace, remoteHeadBranch } from '../src/execution/application/workspace-identity.ts'
 import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'

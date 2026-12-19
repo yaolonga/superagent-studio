@@ -1,6 +1,6 @@
 /** Cross-machine review always uses the control plane's configured forge and published artifacts. */
 import { createHash } from 'node:crypto'
-import { latestAssignment, reportFreshness, uncoveredInputs, UserError, type ExecutionRepository, type RequirementCheck, type Ticket } from '../core/index.ts'
+import { latestAssignment, reportFreshness, uncoveredInputs, UserError, type ExecutionRepository, type RequirementCheck, type Ticket } from '@superagent-studio/core'
 import { executionMatchesDeployment, executionRepository } from '../execution/application/repository-origin.ts'
 import type { ArtifactStore } from 'dsh-agent-host/remote/artifacts/store'
 import type { Commands } from '../infra/commands.ts'

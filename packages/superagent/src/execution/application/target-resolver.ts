@@ -3,7 +3,7 @@
  * resolves configured hosted execution targets, checks compatibility against declared
  * `ExecutionCapabilities`, and computes deterministic config digests across run/start/runtime.
  */
-import type { Ticket } from '../../core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { Settings } from '../../policy.ts'
 import { routeTarget } from './route-policy.ts'
 import { negotiateCapabilities, targetRequirements } from '@superagent-studio/contracts/eligibility'

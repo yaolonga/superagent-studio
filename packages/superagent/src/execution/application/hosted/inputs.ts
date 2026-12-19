@@ -1,7 +1,7 @@
 /**
  * Input formatting, attachment staging, devlog context recall, and runtime prompt-update helpers for `HostedAgentDriver`.
  */
-import type { Ticket, TicketInput, Trigger } from '../../../core/index.ts'
+import type { Ticket, TicketInput, Trigger } from '@superagent-studio/core'
 import type { DevlogStore } from '../../../app/devlog.ts'
 import type { Prompts } from '../../../app/prompts.ts'
 import type { Store } from '../../../app/store.ts'

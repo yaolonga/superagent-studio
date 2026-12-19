@@ -1,7 +1,7 @@
 /** Prepares a ticket workspace and validates its Git configuration before every worker entry. */
 import { mkdir, rmdir, stat } from 'node:fs/promises'
 import { dirname } from 'node:path'
-import type { Ticket } from '../core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { runAsWorker, verifyDirectory } from '../infra/environment.ts'
 import type { ExecutorHost } from './dsh.ts'
 

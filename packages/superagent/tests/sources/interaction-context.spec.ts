@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { answerFromSource, type SourceAnswerHost } from '../../src/app/interaction/source-answer.ts'
-import type { AnswerAttentionRequest, AnswerAttentionResult, ExecutionRepository, Thread, Ticket, Trigger } from '../../src/core/index.ts'
+import type { AnswerAttentionRequest, AnswerAttentionResult, ExecutionRepository, Thread, Ticket, Trigger } from '@superagent-studio/core'
 import type { Deployment } from '../../src/deployment.ts'
 import { SettingsSchema, settingsPolicy } from '../../src/policy.ts'
 import { dingtalkKind } from '../../src/sources/dingtalk/index.ts'

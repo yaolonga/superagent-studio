@@ -1,8 +1,8 @@
 /** Ports the core depends on. Sources, policies, assessors, executors, and channels are project-specific. */
 import type { Assignment, ChannelRef, Decision, DecisionKind, Mandate, MandateBasis, Strength, Thread, Ticket, TicketEndBy, TicketExecutionRoute, TicketOutcome, Trigger }
-  from './model.ts'
-import type { Reason } from './reasons.ts'
-import type { OutboundInteraction } from './interaction/model.ts'
+  from './model.js'
+import type { Reason } from './reasons.js'
+import type { OutboundInteraction } from './interaction/model.js'
 
 /** Gate admission result: either inadmissible with a reason code, or admissible with strength and MandateBasis. */
 export type GateResult = { admissible: false; reason: string } | { admissible: true; strength: Strength; basis: MandateBasis }
@@ -121,8 +121,8 @@ export interface Repositories {
   triggers: {
     get(id: string): Trigger | undefined
     save(trigger: Trigger): void
-    disposition(id: string): import('./model.ts').TriggerDisposition | undefined
-    saveDisposition(id: string, value: import('./model.ts').TriggerDisposition): void
+    disposition(id: string): import('./model.js').TriggerDisposition | undefined
+    saveDisposition(id: string, value: import('./model.js').TriggerDisposition): void
   }
   threads: {
     get(key: string): Thread | undefined

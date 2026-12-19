@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { authorizeDelivery } from '../src/app/delivery/authorization.ts'
 import type { AttemptRef } from '@superagent-studio/contracts/hosted'
 import { RepoDeliveryService, type DeliveryScope } from '../src/app/delivery/service.ts'

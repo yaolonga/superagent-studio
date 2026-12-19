@@ -1,6 +1,6 @@
 /** Compact, bounded model-facing projections of triggers, tickets, threads, and decisions; full texts stay behind readable resources. */
 import { heldReport, latestAssignment, latestReport, pendingAttentions, reasonText, reportFreshness, threadKey, ticketStage,
-  type Decision, type Mandate, type Thread, type Ticket, type TicketInput, type Trigger, type TriggerDisposition } from '../core/index.ts'
+  type Decision, type Mandate, type Thread, type Ticket, type TicketInput, type Trigger, type TriggerDisposition } from '@superagent-studio/core'
 import { pullOf } from '../sources/repo/github/pull.ts'
 import { batchLine, inputResource } from '../execution/application/messages.ts'
 

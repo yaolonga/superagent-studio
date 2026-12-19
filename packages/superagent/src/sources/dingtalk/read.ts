@@ -1,5 +1,5 @@
 /** Trigger-scoped DingTalk context reader backed by local retained conversation history and reply summaries. */
-import type { Trigger } from '../../core/index.ts'
+import type { Trigger } from '@superagent-studio/core'
 import { family } from '../../kv.ts'
 import { dingtalkImageKeys, readDingTalkAdmissionImage } from './image.ts'
 import { DINGTALK_REPLY_THREAD_TTL_MS, dingtalkRef, lookupDingTalkReplyThread, SOURCE, type DingTalkRef } from './trigger.ts'

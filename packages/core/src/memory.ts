@@ -1,6 +1,6 @@
 /** In-memory repository implementation for testing and ephemeral engine instances. */
-import { latestAssignment, type Decision, type Thread, type Ticket, type Trigger, type TriggerDisposition } from './model.ts'
-import type { Repositories } from './ports.ts'
+import { latestAssignment, type Decision, type Thread, type Ticket, type Trigger, type TriggerDisposition } from './model.js'
+import type { Repositories } from './ports.js'
 
 const clone = <T>(value: T): T => structuredClone(value)
 /**

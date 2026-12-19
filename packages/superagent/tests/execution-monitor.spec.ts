@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest'
 import { executionMonitor } from '../src/app/views/execution-monitor.ts'
 import { MonitorActivity } from '../src/app/monitor-activity.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { Store } from '../src/app/store.ts'
 import { KV } from '../src/kv.ts'
 

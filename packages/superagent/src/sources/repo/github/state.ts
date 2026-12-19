@@ -1,5 +1,5 @@
 /** Repository-scoped GitHub polling state; legacy unscoped records are migrated only with evidence. */
-import { key } from '../../../core/index.ts'
+import { key } from '@superagent-studio/core'
 import { family, record } from '../../../kv.ts'
 import type { Retry } from './index.ts'
 import type { ForgeOrigin } from './trigger.ts'

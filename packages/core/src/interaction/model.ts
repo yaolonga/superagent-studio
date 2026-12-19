@@ -1,4 +1,4 @@
-import type { Trigger } from '../model.ts'
+import type { Trigger } from '../model.js'
 
 /** A finite answer chosen by the human. Labels are data, never executable commands. */
 export interface AttentionOption { id: string; label: string }

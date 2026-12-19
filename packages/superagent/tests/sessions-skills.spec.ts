@@ -12,7 +12,7 @@ import { Sessions, type SessionsHost } from '../src/app/sessions.ts'
 import { createDshWorkerPolicy } from '../src/execution/builtin-dsh/worker-sessions.ts'
 import { defaultPrompts, type PromptVersion } from '../src/app/prompts.ts'
 import { skillEnvPendingDir, skillEnvTools, SKILL_ENV_GUIDANCE } from '../src/app/tools/skill-env.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { SettingsSchema } from '../src/policy.ts'
 
 describe('Session skill bindings', () => {

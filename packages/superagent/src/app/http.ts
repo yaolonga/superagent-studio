@@ -14,7 +14,7 @@ import { PromptConflict, SKILL_NAME, SKILL_PREFIX, TEAM_SECTIONS, builtInBase, b
 import { policyVersion, type RoleModel } from '../policy.ts'
 import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
-import { heldReport, latestAssignment, latestReport, UserError, type Engine, type EngineForPeople, type Ticket } from '../core/index.ts'
+import { heldReport, latestAssignment, latestReport, UserError, type Engine, type EngineForPeople, type Ticket } from '@superagent-studio/core'
 import { reportNeedsUpdate } from './cards.ts'
 import { currentDeliveryWait } from './watchdog/queues.ts'
 import type { Watchdog } from './watchdog.ts'

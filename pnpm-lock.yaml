@@ -65,6 +65,22 @@ importers:
         specifier: 6.0.3
         version: 6.0.3
 
+  packages/core:
+    dependencies:
+      '@superagent-studio/contracts':
+        specifier: workspace:*
+        version: link:../contracts
+    devDependencies:
+      '@types/node':
+        specifier: 22.20.0
+        version: 22.20.0
+      typescript:
+        specifier: 6.0.3
+        version: 6.0.3
+      vitest:
+        specifier: 4.1.8
+        version: 4.1.8(@types/node@22.20.0)(jsdom@29.1.1)(vite@6.4.6(@types/node@22.20.0)(yaml@2.9.1))
+
   packages/manager:
     dependencies:
       '@xterm/addon-fit':
@@ -125,6 +141,9 @@ importers:
       '@superagent-studio/contracts':
         specifier: workspace:*
         version: link:../contracts
+      '@superagent-studio/core':
+        specifier: workspace:*
+        version: link:../core
       dsh-agent-host:
         specifier: workspace:*
         version: link:../agent-host

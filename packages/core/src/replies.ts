@@ -1,12 +1,12 @@
 /** The Engine's messages to Channels, each by the rule that allows it. */
 import { key } from '@superagent-studio/contracts/ids'
-import { UserError } from './errors.ts'
-import { canDeliverResult, latestAssignment, liveTicket, reportFreshness, reviewBlocksResult, waitsForPerson } from './model.ts'
-import type { ChannelRef, Ticket, Trigger } from './model.ts'
-import type { ReplyStatus } from './ports.ts'
-import { EnginePart } from './part.ts'
-import { pendingAttentions } from './interaction/pending.ts'
-import type { OutboundInteraction } from './interaction/model.ts'
+import { UserError } from './errors.js'
+import { canDeliverResult, latestAssignment, liveTicket, reportFreshness, reviewBlocksResult, waitsForPerson } from './model.js'
+import type { ChannelRef, Ticket, Trigger } from './model.js'
+import type { ReplyStatus } from './ports.js'
+import { EnginePart } from './part.js'
+import { pendingAttentions } from './interaction/pending.js'
+import type { OutboundInteraction } from './interaction/model.js'
 
 /**
  * A message for a Channel, by purpose: an Executor's acknowledgement of a person's request it works on, the answer to a

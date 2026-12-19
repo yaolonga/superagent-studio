@@ -2,7 +2,7 @@
  * Startup reconciliation for hosted ticket runs: syncs observed input reads, reconciles
  * recovered active or orphaned attempts, and resumes or settles interrupted assignments.
  */
-import { latestAssignment, liveTicket, runningAssignment, type Assignment, type EngineForExecutor, type Ticket } from '../../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type Assignment, type EngineForExecutor, type Ticket } from '@superagent-studio/core'
 import type { Deployment } from '../../../deployment.ts'
 import type { Effects } from '../../../app/effects.ts'
 import type { Store } from '../../../app/store.ts'

@@ -1,5 +1,5 @@
 /** GitHub polling loops (notifications, repository streams, ticket PRs, CI) and compatibility re-exports. */
-import { key, type Thread, type Trigger } from '../../../core/index.ts'
+import { key, type Thread, type Trigger } from '@superagent-studio/core'
 import type { RepositoryConfig as GithubConfig } from '../index.ts'
 import { sameName } from '../../../infra/text.ts'
 import { CliError, validItems, type Tally } from '../../../infra/commands.ts'

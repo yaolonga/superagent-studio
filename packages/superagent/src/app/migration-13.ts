@@ -1,5 +1,5 @@
 /** Schema 13: namespace proven legacy GitHub history without assigning unknown history to today's repository. */
-import { key, said, threadKey, type ChannelRef, type Follow, type Thread, type Trigger } from '../core/index.ts'
+import { key, said, threadKey, type ChannelRef, type Follow, type Thread, type Trigger } from '@superagent-studio/core'
 import { KV, type Key } from '../kv.ts'
 import { githubState } from '../sources/repo/github/state.ts'
 import { repoThreadId, type ForgeOrigin } from '../sources/repo/github/trigger.ts'

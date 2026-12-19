@@ -1,5 +1,5 @@
 /** Repository deployment checks for restoring and launching a persisted worker assignment. */
-import type { ExecutionRepository, Ticket, Trigger } from '../../core/index.ts'
+import type { ExecutionRepository, Ticket, Trigger } from '@superagent-studio/core'
 import type { Deployment } from '../../deployment.ts'
 import { canonicalRepoOrigin, sameRepoOrigin, triggerOriginOf } from '../../sources/repo/identity.ts'
 

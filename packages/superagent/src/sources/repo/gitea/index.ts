@@ -1,5 +1,5 @@
 /** Gitea polling: failure-isolated notifications, observations, open PRs, and subscribed discussions. */
-import type { Thread } from '../../../core/index.ts'
+import type { Thread } from '@superagent-studio/core'
 import { sameName } from '../../../infra/text.ts'
 import { getGiteaIssue, GiteaApiError, listGiteaIssueComments, listGiteaNotifications } from './client.ts'
 import { pullGiteaChecks } from './read.ts'

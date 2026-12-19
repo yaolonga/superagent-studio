@@ -1,8 +1,8 @@
 /** Shared base class and configuration for Engine domain parts. */
-import { UserError } from './errors.ts'
-import { followupOwners, heldReport, latestAssignment, reached, reportableInputIds, threadKey, uncoveredInputs } from './model.ts'
-import type { Thread, ThreadRef, Ticket, Trigger } from './model.ts'
-import type { Assessor, AssessmentOutcome, DomainEvent, DomainEvents, Executor, Outbox, Policy, Repositories, SourceScope } from './ports.ts'
+import { UserError } from './errors.js'
+import { followupOwners, heldReport, latestAssignment, reached, reportableInputIds, threadKey, uncoveredInputs } from './model.js'
+import type { Thread, ThreadRef, Ticket, Trigger } from './model.js'
+import type { Assessor, AssessmentOutcome, DomainEvent, DomainEvents, Executor, Outbox, Policy, Repositories, SourceScope } from './ports.js'
 
 export interface EngineOptions {
   repo: Repositories

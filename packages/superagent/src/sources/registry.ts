@@ -1,5 +1,5 @@
 /** Registry of installed Source kinds, their configured instances, and the Engine's SourceScope implementation. */
-import type { ChannelRef, OutboundMessage, ScopeResult, SourceScope, Trigger } from '../core/index.ts'
+import type { ChannelRef, OutboundMessage, ScopeResult, SourceScope, Trigger } from '@superagent-studio/core'
 import type { Commands } from '../infra/commands.ts'
 import { HealthBoard, type HealthEntry } from '../infra/health.ts'
 import { AdmissionTableSchema, type Settings } from '../policy.ts'
@@ -101,7 +101,7 @@ export class SourceRegistry implements SourceScope {
       ? { ...message, text: choiceText(message.interaction.question, message.interaction.options) } : message
     return kind.channel.send({ commands }, outbound)
   }
-  async sendArtifact(message: OutboundMessage, artifact: import('../core/ports.ts').OutboundArtifact, commands: Commands) {
+  async sendArtifact(message: OutboundMessage, artifact: import('@superagent-studio/core/ports').OutboundArtifact, commands: Commands) {
     const sender = this.kinds.get(message.channel.source)?.channel?.sendArtifact
     return sender ? sender({ commands }, message, artifact) : { state: 'unsupported' as const }
   }

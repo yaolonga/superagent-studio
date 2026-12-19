@@ -1,9 +1,9 @@
 /** Trigger ingestion, thread correlation, subscription fan-out, and evaluation queuing. */
 import { key } from '@superagent-studio/contracts/ids'
-import { isoTime, liveTicket, threadKey } from './model.ts'
-import type { Ticket, Trigger } from './model.ts'
-import { EnginePart, type EngineOptions } from './part.ts'
-import type { Tickets } from './tickets.ts'
+import { isoTime, liveTicket, threadKey } from './model.js'
+import type { Ticket, Trigger } from './model.js'
+import { EnginePart, type EngineOptions } from './part.js'
+import type { Tickets } from './tickets.js'
 
 export type ReceiveResult = 'stored' | 'duplicate' | 'filtered'
 

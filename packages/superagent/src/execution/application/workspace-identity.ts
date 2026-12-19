@@ -1,9 +1,9 @@
 /** Stable Git identity shared by first dispatch and later hosted attempts. No node paths or credentials are derived here. */
-import type { Ticket } from '../../core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { ExecutionScope, WorkspaceBinding } from '@superagent-studio/contracts/hosted'
 import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
 import type { Store } from '../../app/store.ts'
-import { latestAssignment, liveTicket } from '../../core/index.ts'
+import { latestAssignment, liveTicket } from '@superagent-studio/core'
 import type { AttemptObservation, AttemptRef } from '@superagent-studio/contracts/hosted'
 
 import { remoteHeadBranch } from '@superagent-studio/contracts/workspace-branch'

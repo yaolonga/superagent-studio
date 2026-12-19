@@ -1,5 +1,5 @@
 /** Repository mutations are scoped by the host, never by repository/owner supplied in model text. */
-import { latestAssignment, liveTicket, runningAssignment, type Ticket } from '../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type Ticket } from '@superagent-studio/core'
 import type { AttemptRef } from '@superagent-studio/contracts/hosted'
 import { executionMatchesDeployment } from '../../execution/application/repository-origin.ts'
 import type { SourceContext } from '../../sources/host.ts'

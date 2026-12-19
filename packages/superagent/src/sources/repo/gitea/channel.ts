@@ -1,5 +1,5 @@
 /** Gitea outbound channel: posts idempotent issue/PR comments via REST API. */
-import type { OutboundMessage } from '../../../core/index.ts'
+import type { OutboundMessage } from '@superagent-studio/core'
 import { sameName } from '../../../infra/text.ts'
 import { normalizeForgeBaseUrl } from '../provider.ts'
 import { createGiteaIssueComment, listGiteaIssueComments } from './client.ts'

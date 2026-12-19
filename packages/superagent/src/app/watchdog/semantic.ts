@@ -1,4 +1,4 @@
-import { latestAssignment, ticketStage, type Ticket } from '../../core/index.ts'
+import { latestAssignment, ticketStage, type Ticket } from '@superagent-studio/core'
 import { KV } from '../../kv.ts'
 import type { Store } from '../store.ts'
 import { diagnose, diagnosticPayload, uncertain, type Diagnosis, type Stream } from './diagnosis.ts'

@@ -7,7 +7,7 @@ import { githubKind } from '../src/sources/repo/index.ts'
 import { githubChannel } from '../src/sources/repo/github/trigger.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema } from '../src/policy.ts'
-import { key, type OutboundMessage } from '../src/core/index.ts'
+import { key, type OutboundMessage } from '@superagent-studio/core'
 import { testDeployment } from './fixtures/deployment.ts'
 const sources = new SourceRegistry(() => SettingsSchema.parse({}))
 sources.register(feishuKind); sources.register(githubKind)

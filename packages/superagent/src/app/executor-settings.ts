@@ -1,5 +1,5 @@
 /** Project executor settings for readers and restore omitted direct-connection credentials on save. */
-import { UserError } from '../core/index.ts'
+import { UserError } from '@superagent-studio/core'
 import { remoteClientEndpoints, remoteClientUrlKey } from '@superagent-studio/contracts/connection-config'
 import type { Settings, SettingsOrigin } from '../policy.ts'
 

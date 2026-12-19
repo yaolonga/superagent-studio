@@ -1,5 +1,5 @@
 /** Worker message formatting kept independent of session recovery and workspace preparation. */
-import { key, threadKey, type Mandate, type PolicyEffect, type Ticket, type TicketInput, type Trigger } from '../../core/index.ts'
+import { key, threadKey, type Mandate, type PolicyEffect, type Ticket, type TicketInput, type Trigger } from '@superagent-studio/core'
 import type { Store } from '../../app/store.ts'
 
 /** Looks up a ticket's origin trigger in Store. */

@@ -1,5 +1,5 @@
 /** A separate timer inspects current obligations, even when an orchestration pass fails. */
-import { heldReport, latestAssignment, pendingAttentions, reportFreshness, ticketStage, uncoveredInputs, type Ticket } from '../core/index.ts'
+import { heldReport, latestAssignment, pendingAttentions, reportFreshness, ticketStage, uncoveredInputs, type Ticket } from '@superagent-studio/core'
 import type { HealthEntry } from '../infra/health.ts'
 import { KV } from '../kv.ts'
 import type { Store } from './store.ts'

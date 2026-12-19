@@ -1,5 +1,5 @@
 /** Ticket stage classification and retry eligibility (docs/003). */
-import { latestAssignment, reportFreshness, reviewBlocksResult, waitsForPerson, type Ticket } from './model.ts'
+import { latestAssignment, reportFreshness, reviewBlocksResult, waitsForPerson, type Ticket } from './model.js'
 
 /** High-level execution stage of a ticket: waiting on a person, actively working or queued, idle between turns, or ended. */
 export type TicketStage = { stage: 'person'; action: 'delivery' | 'answer' | 'review' | 'blocked' | 'failed' }

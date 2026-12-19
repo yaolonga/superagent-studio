@@ -1,5 +1,5 @@
 /** Source message link resolution and candidate card assembly for the main Session. */
-import type { Candidate, Ticket, Trigger } from '../core/index.ts'
+import type { Candidate, Ticket, Trigger } from '@superagent-studio/core'
 import type { Commands } from '../infra/commands.ts'
 import { readFeishuLink } from '../sources/feishu/read.ts'
 import { feishuRef, feishuSettings } from '../sources/feishu/index.ts'

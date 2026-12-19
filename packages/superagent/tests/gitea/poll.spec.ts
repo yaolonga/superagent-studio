@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Ticket } from '../../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { pollGiteaRound } from '../../src/sources/repo/gitea/index.ts'
 import { at, comment, harness, issue, mockGitea, notification, NOW, REPO, RETRIES, SCOPE, SINCE, thread } from './fixtures.ts'
 

@@ -1,14 +1,14 @@
 /** What the Executor and its workers report about the Assignments that run tickets. */
 import { randomUUID } from 'node:crypto'
-import { UserError } from './errors.ts'
-import { heldReport, latestAssignment, latestReport, liveTicket, priorCoveredInputIds, reportableInputIds, reportFreshness, runningAssignment, uncoveredInputs } from './model.ts'
-import type { ReportState, RequirementCheck, Ticket } from './model.ts'
-import { EnginePart, type EngineOptions } from './part.ts'
-import type { Replies } from './replies.ts'
-import { automatic, type Tickets } from './tickets.ts'
-import { buildAttentions, pendingAttentions, setAttentions } from './interaction/pending.ts'
-import { nextCoverage } from './interaction/coverage.ts'
-import type { AttentionOption, AttentionQuestion } from './interaction/model.ts'
+import { UserError } from './errors.js'
+import { heldReport, latestAssignment, latestReport, liveTicket, priorCoveredInputIds, reportableInputIds, reportFreshness, runningAssignment, uncoveredInputs } from './model.js'
+import type { ReportState, RequirementCheck, Ticket } from './model.js'
+import { EnginePart, type EngineOptions } from './part.js'
+import type { Replies } from './replies.js'
+import { automatic, type Tickets } from './tickets.js'
+import { buildAttentions, pendingAttentions, setAttentions } from './interaction/pending.js'
+import { nextCoverage } from './interaction/coverage.js'
+import type { AttentionOption, AttentionQuestion } from './interaction/model.js'
 
 /** What an Assignment reports: a worker's report, or the Executor's own (`waiting` after an idle turn, `failed` after an error). */
 export interface WorkerReport {

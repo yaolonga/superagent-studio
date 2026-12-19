@@ -3,7 +3,7 @@ import { execFileSync } from 'node:child_process'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { WorktreeCleaner, defaultRemoveWorktree, expiredWorktrees } from '../src/execution/application/cleanup.ts'
 import { SettingsSchema } from '../src/policy.ts'
 

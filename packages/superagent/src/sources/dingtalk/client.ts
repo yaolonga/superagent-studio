@@ -4,7 +4,7 @@
  */
 import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
-import type { ArtifactDelivery, OutboundArtifact, OutboundMessage } from '../../core/index.ts'
+import type { ArtifactDelivery, OutboundArtifact, OutboundMessage } from '@superagent-studio/core'
 import { checkedImText } from '../../infra/text.ts'
 import { DEFAULT_MAX_MEDIA_BYTES, IMAGE_MIME_BY_EXT, extractLocalMarkdownImages, extractLocalMarkdownMedia } from '../media.ts'
 

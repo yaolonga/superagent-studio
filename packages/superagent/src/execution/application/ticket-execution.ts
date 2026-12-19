@@ -1,6 +1,6 @@
 /** Pure helpers naming a ticket's worker session and deriving a newly accepted ticket's Execution metadata. */
 import { join } from 'node:path'
-import type { AssessmentOutcome, Execution, Ticket } from '../../core/index.ts'
+import type { AssessmentOutcome, Execution, Ticket } from '@superagent-studio/core'
 import type { Settings } from '../../policy.ts'
 import { executionRoot } from '../../app/execution-environment.ts'
 import { WorktreeNameSchema } from '../../app/assessment.ts'

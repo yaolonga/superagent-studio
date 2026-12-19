@@ -2,7 +2,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import type { Agent } from '@deepseek-ai/dsh-agent'
-import { runningAssignment, type Assignment, type Ticket } from '../../core/index.ts'
+import { runningAssignment, type Assignment, type Ticket } from '@superagent-studio/core'
 import { DshExecutor, type ExecutorHost } from '../../executor/dsh.ts'
 import { workerSessionId } from '../application/ticket-execution.ts'
 import { transcriptEntry } from '../../app/context.ts'

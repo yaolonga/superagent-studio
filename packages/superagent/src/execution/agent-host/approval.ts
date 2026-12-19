@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto'
 import { setTimeout as pause } from 'node:timers/promises'
-import { liveTicket, pendingAttentions, runningAssignment, type AttentionQuestion } from '../../core/index.ts'
+import { liveTicket, pendingAttentions, runningAssignment, type AttentionQuestion } from '@superagent-studio/core'
 import { reportRelay } from '../../app/notices.ts'
 import type { Store } from '../../app/store.ts'
 import type { ExecutorToolsHost } from '../../app/tools/executor.ts'

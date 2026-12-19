@@ -1,6 +1,6 @@
 /** A patrol records observations and queues alerts in the same transaction. No domain commands run here. */
 import { randomUUID } from 'node:crypto'
-import { key } from '../../core/index.ts'
+import { key } from '@superagent-studio/core'
 import { KV } from '../../kv.ts'
 import type { Store } from '../store.ts'
 

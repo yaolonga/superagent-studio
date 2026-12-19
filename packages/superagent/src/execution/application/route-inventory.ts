@@ -1,4 +1,4 @@
-import type { DispatchTrace, TicketExecutionRoute, Trigger } from '../../core/index.ts'
+import type { DispatchTrace, TicketExecutionRoute, Trigger } from '@superagent-studio/core'
 import type { ExecutorRouting, Settings } from '../../policy.ts'
 import type { AgentProvider, RuntimeProbe } from '@superagent-studio/contracts/hosted'
 import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'

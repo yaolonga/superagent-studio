@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { Engine, MemoryRepositories, pendingAttentions } from '../../src/core/index.ts'
-import type { AnswerAttentionRequest, Attention, AttentionQuestion, OutboundMessage, Policy, Ticket, Trigger } from '../../src/core/index.ts'
+import { Engine, MemoryRepositories, pendingAttentions } from '../../src/index.ts'
+import type { AnswerAttentionRequest, Attention, AttentionQuestion, OutboundMessage, Policy, Ticket, Trigger } from '../../src/index.ts'
 
 const actor = { source: 'dingtalk', id: 'alice' }
 const channel = { source: 'dingtalk', thread: 'dingtalk:cid:root', address: { conversationId: 'cid', senderId: 'alice', conversationType: '2' } }

@@ -3,7 +3,7 @@ import type { Deployment } from '../../deployment.ts'
 import { sameName } from '../../infra/text.ts'
 import { normalizeForgeBaseUrl, type ForgeKind } from './provider.ts'
 import type { ForgeOrigin } from './github/trigger.ts'
-import type { Thread, Trigger } from '../../core/index.ts'
+import type { Thread, Trigger } from '@superagent-studio/core'
 import { repoThreadNumber } from './github/trigger.ts'
 
 export type RepoOriginInput = {

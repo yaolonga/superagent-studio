@@ -4,7 +4,7 @@ import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
 import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
 import { matchesCommandReceipt, sameAttemptRef } from '@superagent-studio/contracts/hosted'
 import type { Store } from '../../../app/store.ts'
-import type { EngineForExecutor } from '../../../core/index.ts'
+import type { EngineForExecutor } from '@superagent-studio/core'
 import type {
   CommandRecord,
   AttemptRef,

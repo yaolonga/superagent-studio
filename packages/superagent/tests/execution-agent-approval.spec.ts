@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
-import { Engine, MemoryRepositories, pendingAttentions } from '../src/core/index.ts'
-import type { Ticket, Trigger } from '../src/core/index.ts'
+import { Engine, MemoryRepositories, pendingAttentions } from '@superagent-studio/core'
+import type { Ticket, Trigger } from '@superagent-studio/core'
 import { requestToolApproval } from '../src/execution/agent-host/approval.ts'
 
 const actor = { source: 'dingtalk', id: 'alice' }

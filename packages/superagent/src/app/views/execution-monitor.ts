@@ -1,5 +1,5 @@
 /** Metadata only: never inspect a transcript, contact an AgentHost, or probe providers while polling. */
-import { latestAssignment, ticketStage, type ThreadFacts, type Ticket } from '../../core/index.ts'
+import { latestAssignment, ticketStage, type ThreadFacts, type Ticket } from '@superagent-studio/core'
 import { KV } from '../../kv.ts'
 import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
 import { hostedObservations, type HostedObservation } from '../../execution/application/hosted/observations.ts'

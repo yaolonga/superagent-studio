@@ -5,7 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 import { z } from 'zod'
-import { liveTicket, runningAssignment, type Ticket } from '../../core/index.ts'
+import { liveTicket, runningAssignment, type Ticket } from '@superagent-studio/core'
 import { defaultCredentialPaths, guardAllowPaths, guardDecision, repositoryCredentialPaths } from '../../app/guard.ts'
 import type { Store } from '../../app/store.ts'
 import { executorTools, type ExecutorToolsHost } from '../../app/tools/executor.ts'

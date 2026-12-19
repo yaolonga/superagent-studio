@@ -1,6 +1,6 @@
 /** DingTalk background Stream loop: maintains WebSocket connection, caches chat labels and history, and dispatches triggers. */
 import { setTimeout as delay } from 'node:timers/promises'
-import { threadKey } from '../../core/index.ts'
+import { threadKey } from '@superagent-studio/core'
 import { KV } from '../../kv.ts'
 import {
   openDingTalkStream,

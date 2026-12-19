@@ -3,7 +3,7 @@
  * per-ticket lifecycle and read operations across `EmbeddedDshDriver` and `HostedAgentDriver`
  * using the Ticket's dispatch snapshot for its entire lifetime.
  */
-import type { AssessmentOutcome, Assignment, Executor, Ticket } from '../../core/index.ts'
+import type { AssessmentOutcome, Assignment, Executor, Ticket } from '@superagent-studio/core'
 import type { Settings } from '../../policy.ts'
 import type {
   ExecutionDriver,

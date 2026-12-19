@@ -16,7 +16,7 @@ import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts
 import { Store } from '../src/app/store.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import type { AttemptRef, ExecutionCommand, StartSpec, ToolBinding } from '@superagent-studio/contracts/hosted'
 
 let dir: string

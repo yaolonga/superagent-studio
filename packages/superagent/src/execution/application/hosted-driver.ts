@@ -3,7 +3,7 @@
  * composing `TargetResolver`, `HostedAttemptWatcher`, and `createHostedReaders`.
  */
 import { randomUUID } from 'node:crypto'
-import { latestAssignment, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '../../core/index.ts'
+import { latestAssignment, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '@superagent-studio/core'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Deployment, Machine } from '../../deployment.ts'
 import type { Store } from '../../app/store.ts'

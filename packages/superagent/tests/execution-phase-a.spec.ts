@@ -11,7 +11,7 @@ import { CODEX_CAPABILITIES, CodexAdapter } from 'dsh-agent-host/providers/codex
 import { Store } from '../src/app/store.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
-import { Engine, reportFreshness, type Ticket } from '../src/core/index.ts'
+import { Engine, reportFreshness, type Ticket } from '@superagent-studio/core'
 import type { AttemptRef, StartSpec, ToolBinding } from '@superagent-studio/contracts/hosted'
 
 let dir: string

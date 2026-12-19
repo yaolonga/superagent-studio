@@ -1,5 +1,5 @@
 /** Freezes the repository of legacy executions from historical evidence before recovery can run them. */
-import type { ExecutionRepository } from '../../core/index.ts'
+import type { ExecutionRepository } from '@superagent-studio/core'
 import { canonicalRepoOrigin, triggerOriginOf } from '../../sources/repo/identity.ts'
 import type { RepoOriginInput } from '../../sources/repo/identity.ts'
 import type { Store } from '../store.ts'

@@ -1,6 +1,6 @@
 /** A CI observation can produce evidence only. This service has no Ticket, Agent or delivery port. */
 import { randomBytes } from 'node:crypto'
-import { key, type Trigger } from '../../core/index.ts'
+import { key, type Trigger } from '@superagent-studio/core'
 import { KV } from '../../kv.ts'
 import { observedBranchCi } from '../../sources/repo/github/trigger.ts'
 import { canonicalRepoOrigin, sameRepoOrigin, type RepoOriginInput } from '../../sources/repo/identity.ts'

@@ -1,5 +1,5 @@
 /** Upgrade repository Thread identities and persisted GitHub provider defaults for schema 12. */
-import { threadKey, type ChannelRef, type Decision, type Thread, type Ticket, type Trigger } from '../core/index.ts'
+import { threadKey, type ChannelRef, type Decision, type Thread, type Ticket, type Trigger } from '@superagent-studio/core'
 import type { ForgeOrigin } from '../sources/repo/github/trigger.ts'
 import { repoThreadId, SOURCE } from '../sources/repo/github/trigger.ts'
 import { repoOriginOf, sameRepoOrigin, triggerOriginOf } from '../sources/repo/identity.ts'

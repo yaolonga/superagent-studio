@@ -1,15 +1,15 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from '@superagent-studio/contracts/ids'
-import { UserError } from './errors.ts'
+import { UserError } from './errors.js'
 import { canApproveClosedReport, canReviewReport, heldReport, latestAssignment, liveTicket, readUntil, reportableInputIds, reportFreshness,
-  reviewBlocksResult, runningAssignment, settled, threadKey, uncoveredInputs, waitsForPerson } from './model.ts'
+  reviewBlocksResult, runningAssignment, settled, threadKey, uncoveredInputs, waitsForPerson } from './model.js'
 import type { Assignment, ChannelRef, Evaluation, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
-  Trigger, TriggerDisposition } from './model.ts'
-import type { AssessmentOutcome } from './ports.ts'
-import { EnginePart, type EngineOptions } from './part.ts'
-import type { Replies } from './replies.ts'
-import { canRetry } from './stage.ts'
-import { pendingAttentions, setAttentions } from './interaction/pending.ts'
+  Trigger, TriggerDisposition } from './model.js'
+import type { AssessmentOutcome } from './ports.js'
+import { EnginePart, type EngineOptions } from './part.js'
+import type { Replies } from './replies.js'
+import { canRetry } from './stage.js'
+import { pendingAttentions, setAttentions } from './interaction/pending.js'
 
 const sameChannel = (a: ChannelRef, b: ChannelRef): boolean => JSON.stringify(a) === JSON.stringify(b)
 /** Whether an Input is a message no person wrote, such as CI's, a bot's, or the main Session's note. */

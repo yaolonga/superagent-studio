@@ -11,7 +11,7 @@ import { RemoteExecutionGateway } from 'dsh-agent-host/remote/gateway'
 import { createLoopbackTransportPair, JsonRpcPeer } from 'dsh-agent-host/remote/json-rpc-peer'
 import { CODEX_CAPABILITIES } from 'dsh-agent-host/providers/codex/adapter'
 import type { AttemptRef, ExecutionCommand, StartSpec } from '@superagent-studio/contracts/hosted'
-import type { Ticket } from '../src/core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 
 let dir: string
 let store: Store

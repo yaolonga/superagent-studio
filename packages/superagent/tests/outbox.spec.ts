@@ -2,7 +2,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 import { z } from 'zod'
 import { ticketCard } from '../src/app/cards.ts'
-import { key, type OutboundMessage } from '../src/core/index.ts'
+import { key, type OutboundMessage } from '@superagent-studio/core'
 import { Commands } from '../src/infra/commands.ts'
 import type { SourceKind } from '../src/sources/kind.ts'
 import { feishu, startRuntime, type Host } from './fixtures/host.ts'

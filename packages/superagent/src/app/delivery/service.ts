@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
-import type { Ticket } from '../../core/index.ts'
+import type { Ticket } from '@superagent-studio/core'
 import { createForgeChangePort, ForgeChangeError, type ForgeChangePort, type ForgeDeliveryReceipt, type PullSnapshot } from '../../sources/repo/change-port.ts'
 import { branchName, validateCreate, validateNumber, validateUpdate } from '../../sources/repo/changes/common.ts'
 import { pullsOf, ticketBranch } from '../../sources/repo/github/pull.ts'

@@ -1,5 +1,5 @@
 /** DingTalk outbound channel: sends replies via OpenAPI / SessionWebhook and constructs channel links. */
-import type { OutboundMessage } from '../../core/index.ts'
+import type { OutboundMessage } from '@superagent-studio/core'
 import { sendDingTalkMessage } from './client.ts'
 import { boundDingTalkState, type DingTalkStateReader } from './read.ts'
 import { dingtalkTriggerId, recordDingTalkReplyThread } from './trigger.ts'

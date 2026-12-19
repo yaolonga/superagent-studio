@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
-import { canApproveClosedReport, canDeliverResult, canReviewReport, legacyCoveredInputIds, reportFreshness, UserError, ticketStage } from '../src/core/index.ts'
-import type { Trigger } from '../src/core/index.ts'
+import { canApproveClosedReport, canDeliverResult, canReviewReport, legacyCoveredInputIds, reportFreshness, UserError, ticketStage } from '@superagent-studio/core'
+import type { Trigger } from '@superagent-studio/core'
 import { ticketExecution } from '../src/executor/dsh.ts'
 import { resultRelay } from '../src/app/notices.ts'
 import { SettingsSchema } from '../src/policy.ts'

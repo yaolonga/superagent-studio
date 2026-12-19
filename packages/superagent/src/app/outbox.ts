@@ -1,5 +1,5 @@
 /** Reliable outbound message delivery backed by persistent receipts and retried reply effects. */
-import { canDeliverResult, heldReport, latestAssignment, reportFreshness, type OutboundMessage, type Outbox as OutboxPort, type ReplyStatus } from '../core/index.ts'
+import { canDeliverResult, heldReport, latestAssignment, reportFreshness, type OutboundMessage, type Outbox as OutboxPort, type ReplyStatus } from '@superagent-studio/core'
 import type { Commands } from '../infra/commands.ts'
 import { checkedImText, choiceText } from '../infra/text.ts'
 import type { SourceRegistry } from '../sources/registry.ts'

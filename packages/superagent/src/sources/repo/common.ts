@@ -1,5 +1,5 @@
 /** Shared repository helpers for CI check snapshots, thread naming, and idempotent reply markers across GitHub, Gitea, and future forges. */
-import { key, type ThreadFact } from '../../core/index.ts'
+import { key, type ThreadFact } from '@superagent-studio/core'
 import { sameName } from '../../infra/text.ts'
 import { record } from '../../kv.ts'
 import { githubState } from './github/state.ts'

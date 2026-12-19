@@ -1,7 +1,7 @@
 /** Controller-side evidence for a remote Attempt. No provider prose or tool arguments enter the Watchdog context. */
 import { randomUUID } from 'node:crypto'
 import type { Store } from '../../../app/store.ts'
-import { key } from '../../../core/index.ts'
+import { key } from '@superagent-studio/core'
 import { KV } from '../../../kv.ts'
 import { sameAttemptRef, type AttemptObservation, type AttemptRef, type ExecutionEvent } from '@superagent-studio/contracts/hosted'
 

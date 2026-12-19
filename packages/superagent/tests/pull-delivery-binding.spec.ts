@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { SourceContext } from '../src/sources/host.ts'
 import type { Pull } from '../src/sources/repo/github/pull.ts'
 import { claimPull, observePull } from '../src/sources/repo/github/pull.ts'
-import type { Ticket, Trigger } from '../src/core/index.ts'
+import type { Ticket, Trigger } from '@superagent-studio/core'
 
 const origin = { provider: 'github' as const, repository: 'acme/widgets' }
 const deployment = { repository: origin.repository, github: { login: 'agent-bot' } }

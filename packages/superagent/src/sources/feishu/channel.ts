@@ -2,7 +2,7 @@
 import { copyFile, mkdtemp, rm } from 'node:fs/promises'
 import { basename, dirname, extname, join } from 'node:path'
 import { tmpdir } from 'node:os'
-import { key, type ArtifactDelivery, type OutboundArtifact, type OutboundMessage } from '../../core/index.ts'
+import { key, type ArtifactDelivery, type OutboundArtifact, type OutboundMessage } from '@superagent-studio/core'
 import { CliError } from '../../infra/commands.ts'
 import { checkedImText } from '../../infra/text.ts'
 import type { SourceContext } from '../host.ts'

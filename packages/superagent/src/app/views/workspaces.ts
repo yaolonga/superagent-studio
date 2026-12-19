@@ -1,5 +1,5 @@
 /** Workspace and worker-session projections grouped by repository worktree and execution driver. */
-import { latestAssignment, liveTicket, ticketStage, type Ticket, type TicketStage } from '../../core/index.ts'
+import { latestAssignment, liveTicket, ticketStage, type Ticket, type TicketStage } from '@superagent-studio/core'
 import type { ExecutionTarget, Placement } from '@superagent-studio/contracts/hosted'
 import type { Store } from '../store.ts'
 import { newestFirst } from './records.ts'

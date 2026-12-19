@@ -1,6 +1,6 @@
 /** Full-snapshot requirement checks. Input decisions and independent review remain separate facts. */
-import { UserError } from '../errors.ts'
-import type { ReportState, RequirementCheck, Ticket } from '../model.ts'
+import { UserError } from '../errors.js'
+import type { ReportState, RequirementCheck, Ticket } from '../model.js'
 
 interface CoverageReport {
   state: ReportState

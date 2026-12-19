@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react'
-import type { TicketExecutionRoute } from '../core/model.ts'
+import type { TicketExecutionRoute } from '@superagent-studio/core/model'
 import { cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
 import { Icon, Tag } from './controls.tsx'
 import { usePanel } from './provider.tsx'

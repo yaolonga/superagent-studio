@@ -1136,14 +1136,105 @@ mediaTheme.addEventListener('change', () => {
   } catch { applyTheme('system') }
 })
 try { applyTheme(localStorage.getItem('agenthost-theme') || 'system') } catch { applyTheme('system') }
+let selfUpdateTarget = null
+let selfUpdateBusy = false
+function setSelfUpdateToast(text, mode = 'busy') {
+  const node = $('actionToast')
+  if (!node) return
+  node.replaceChildren()
+  if (mode === 'busy') {
+    const spin = document.createElement('span')
+    spin.className = 'toast-spin'
+    spin.setAttribute('aria-hidden', 'true')
+    node.append(spin)
+  }
+  const span = document.createElement('span')
+  span.textContent = text
+  node.append(span)
+  node.className = 'toast' + (mode === 'error' ? ' error' : mode === 'ok' ? ' ok' : '')
+  node.hidden = false
+}
+function hideSelfUpdateToastLater(delay = 3600) {
+  setTimeout(() => {
+    if (!selfUpdateBusy && $('actionToast')) $('actionToast').hidden = true
+  }, delay)
+}
+async function checkSelfUpdate(refresh = false) {
+  if (closed) return
+  try {
+    const info = await request('/api/self-update' + (refresh ? '?refresh=1' : ''))
+    if (closed || !info) return
+    const verEl = $('selfVersion')
+    if (verEl && info.current) {
+      verEl.textContent = 'v' + info.current
+      verEl.title = info.registry ? 'AgentHost · ' + info.registry : 'AgentHost'
+      verEl.hidden = false
+    }
+    const btn = $('selfUpdateBtn')
+    if (!btn) return
+    if (info.updateAvailable && info.latest) {
+      selfUpdateTarget = info.latest
+      btn.textContent = '⬇ 更新到 ' + info.latest
+      btn.title = '当前 v' + info.current + '，点击通过 npm 更新到 v' + info.latest + ' 并重启'
+      btn.disabled = selfUpdateBusy
+      btn.hidden = false
+    } else {
+      selfUpdateTarget = null
+      btn.hidden = true
+    }
+  } catch { /* non-blocking background version check */ }
+}
+async function waitForRestartAndReload() {
+  for (let i = 0; i < 40; i++) {
+    await new Promise(resolve => setTimeout(resolve, 1000))
+    try {
+      const res = await fetch('/api/status', { cache: 'no-store' })
+      if (res.ok) { location.reload(); return }
+    } catch { /* still restarting */ }
+  }
+  selfUpdateBusy = false
+  setSelfUpdateToast('服务仍在重启，请稍后手动刷新页面', 'ok')
+  hideSelfUpdateToastLater(6000)
+}
+$('selfUpdateBtn')?.addEventListener('click', async () => {
+  if (!selfUpdateTarget || selfUpdateBusy || closed) return
+  const target = selfUpdateTarget
+  const current = $('selfVersion')?.textContent || ''
+  if (!confirm('确认将 dsh-agent-host ' + current + ' 更新到 v' + target + '？\n运行中有任务时会拒绝强杀；更新成功后会自动重启服务。')) return
+  selfUpdateBusy = true
+  const btn = $('selfUpdateBtn')
+  btn.disabled = true
+  btn.textContent = '更新中…'
+  setSelfUpdateToast('正在更新 AgentHost 到 v' + target + '…', 'busy')
+  try {
+    const result = await request('/api/self-update', 'POST', { version: target })
+    setSelfUpdateToast(result.message || ('已更新到 v' + target), 'ok')
+    if (result.restarting) {
+      await waitForRestartAndReload()
+      return
+    }
+    selfUpdateBusy = false
+    btn.hidden = true
+    void checkSelfUpdate(true)
+    hideSelfUpdateToastLater(4500)
+  } catch (e) {
+    selfUpdateBusy = false
+    btn.disabled = false
+    btn.textContent = '⬇ 更新到 ' + target
+    setSelfUpdateToast(e.message || '更新失败', 'error')
+    hideSelfUpdateToastLater(6000)
+  }
+})
 $('topbarRefresh')?.addEventListener('click', () => {
   void refreshStatus()
   void refreshProviders()
   void refreshWorkspaces()
+  void checkSelfUpdate(true)
 })
 enhanceAllSelects()
 showPanel(location.hash.replace(/^#/, ''))
 void refreshProviders()
+void checkSelfUpdate(false)
 load()
 statusTimer = setInterval(refreshStatus, 3000)
 `

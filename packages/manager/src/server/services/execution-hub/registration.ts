@@ -129,6 +129,13 @@ export function registrationInfo(value: unknown): ExecutionHubNode['node'] {
   }
 }
 
+export function readSelfUpdateCapability(value: unknown): { version: 1; packageName: string } | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  const data = value as Record<string, unknown>
+  if (data.version !== 1 || typeof data.packageName !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/.test(data.packageName)) return undefined
+  return { version: 1, packageName: data.packageName }
+}
+
 export function readAgentAuthTerminalCapability(value: unknown, providerIds: string[]): AgentAuthTerminalCapability | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
   const data = value as Record<string, unknown>

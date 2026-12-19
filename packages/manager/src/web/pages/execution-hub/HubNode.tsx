@@ -1,4 +1,4 @@
-import type { ExecutionHubNode } from '@shared/types'
+import type { ExecutionHubNode, ExecutionHubNodeUpdateCheck } from '@shared/types'
 import { Fragment, useId, useState } from 'react'
 import { Icon } from '../../components/Icons'
 import { AgentStrategyIcon, agentName } from '../../components/agent-icons'
@@ -82,13 +82,17 @@ function AgentList({ node, onConfigure, onTest, onLogin }: {
 interface NodeProps {
   node: ExecutionHubNode
   busy: boolean
+  updateInfo?: ExecutionHubNodeUpdateCheck
+  checkingUpdate?: boolean
+  onCheckUpdate?(node: ExecutionHubNode): void
+  onApplyUpdate?(node: ExecutionHubNode, version: string): void
   onAction(node: ExecutionHubNode, operation: (typeof actions)[number][0]): void
   onConfigure(node: ExecutionHubNode, providerId: string): void
   onLogin?(node: ExecutionHubNode, providerId: string): void
   onTest(node: ExecutionHubNode, providerId: string): void
 }
 
-export function HubNode({ node, busy, onAction, onConfigure, onTest, onLogin }: NodeProps) {
+export function HubNode({ node, busy, updateInfo, checkingUpdate, onCheckUpdate, onApplyUpdate, onAction, onConfigure, onTest, onLogin }: NodeProps) {
   const { hostname, ip, platform, arch, agentHostVersion, providers } = node.node
   const displayName = ip || hostname
   return (
@@ -106,6 +110,19 @@ export function HubNode({ node, busy, onAction, onConfigure, onTest, onLogin }: 
         <span>{providers.length} 个智能体</span>
         {!node.nodeConnected && <span>最近在线 {new Date(node.nodeSeenAt).toLocaleString('zh-CN')}</span>}
         <div className="hub-node-actions">
+          {node.node.selfUpdate && onCheckUpdate && onApplyUpdate && (
+            updateInfo?.updateAvailable && updateInfo.latest ? (
+              <button type="button" className="btn-primary" disabled={busy || checkingUpdate || !node.nodeConnected}
+                onClick={() => onApplyUpdate(node, updateInfo.latest!)}>
+                更新到 {updateInfo.latest}
+              </button>
+            ) : (
+              <button type="button" disabled={busy || checkingUpdate || !node.nodeConnected}
+                onClick={() => onCheckUpdate(node)}>
+                {checkingUpdate ? '检查中…' : '检查更新'}
+              </button>
+            )
+          )}
           {actions.map(([operation, label]) => (
             <button type="button" key={operation} disabled={busy || !node.nodeConnected} onClick={() => onAction(node, operation)}>
               {label}

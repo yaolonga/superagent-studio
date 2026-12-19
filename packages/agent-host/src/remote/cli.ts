@@ -20,6 +20,7 @@ import { RemoteHostBridge } from './host-bridge.ts'
 import { detectNodeIp } from './network-address.ts'
 import { recoverInterruptedAttempts } from './recover-interrupted.ts'
 import { registerHubHost, type HubLinkStatus } from './hub-host.ts'
+import { readAgentHostVersion, type AgentHostSelfUpdateResult } from './management/self-update.ts'
 import { createRemoteControlToolService } from './control-tool-service.ts'
 import { connectWebSocketTransport, RemoteWsServer } from './ws-transport.ts'
 import { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
@@ -104,8 +105,10 @@ export interface RunningRemoteAgentHost {
   reconfigureConnections?(next: Pick<RemoteAgentHostConfig, 'listen' | 'servers' | 'serversEnabled' | 'hub'>): Promise<void>
   reconnectServer?(url: string): Promise<boolean>
   refreshProviders?(): Promise<void>
+  runningCount?(): number
   stop(): Promise<void>
   setLifecycleHandler(handler: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>): void
+  setSelfUpdateHandler?(handler: (input: { version?: string; registry?: string }) => Promise<AgentHostSelfUpdateResult>): void
 }
 
 const DEFAULT_RECONNECT_DELAYS = [1000, 2000, 5000, 10_000, 30_000] as const
@@ -266,11 +269,12 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   )
   const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog, config.providerPolicies, status)
   const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
-  const agentHostVersion = config.agentHostVersion ?? '0.2.0'
+  const agentHostVersion = config.agentHostVersion ?? readAgentHostVersion()
   const nodeIp = detectNodeIp()
   recoverInterruptedAttempts(db, ledger, config.nodeId, nodeIncarnation)
 
   let lifecycleHandler: ((action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>) | undefined
+  let selfUpdateHandler: ((input: { version?: string; registry?: string }) => Promise<AgentHostSelfUpdateResult>) | undefined
 
   const agentHost = new AgentHost({
     nodeId: config.nodeId,
@@ -783,6 +787,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
       lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
         accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
       }),
+      ...(selfUpdateHandler ? { selfUpdate: input => selfUpdateHandler!(input) } : {}),
     })
   }
 
@@ -899,8 +904,12 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
       db.close()
       release()
     },
+    runningCount,
     setLifecycleHandler(handler) {
       lifecycleHandler = handler
+    },
+    setSelfUpdateHandler(handler) {
+      selfUpdateHandler = handler
     },
   }
 }

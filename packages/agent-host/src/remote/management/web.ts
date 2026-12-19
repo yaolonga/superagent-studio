@@ -11,6 +11,7 @@ import { xtermCss, xtermFitJs, xtermJs } from './ui/xterm-assets.ts'
 import { routeLocalAgentConfig } from './agent-config-web.ts'
 import { createLocalProviderActions, type LocalProviderActionsDeps } from './local-provider-actions.ts'
 import { listAgentHostWorkspaces, pruneCleanRemoteWorkspaces, removeRemoteWorkspaceDirectory } from './workspaces.ts'
+import { checkAgentHostUpdate, installAgentHostUpdate, readAgentHostVersion, type AgentHostSelfUpdateResult, type AgentHostUpdateCheckResult } from './self-update.ts'
 
 function localAddresses() {
   const addresses = new Set<string>()
@@ -40,6 +41,9 @@ interface WebLifecycle {
   applyConnections?(): Promise<ApplyConnectionsResult>
   reconnectServer?(url: string): Promise<boolean>
   refreshProviders?(): Promise<void>
+  runningCount?(): number
+  checkSelfUpdate?(refresh?: boolean): Promise<AgentHostUpdateCheckResult>
+  selfUpdate?(input: { version?: string; registry?: string }): Promise<AgentHostSelfUpdateResult>
   workspaceStateDir?(): string
 }
 
@@ -73,6 +77,30 @@ export function startAgentHostWeb(configPathInput: string | undefined, ui: Agent
       if (req.method === 'GET' && url.pathname === '/assets/xterm.css') { res.writeHead(200, { 'content-type': 'text/css; charset=utf-8', 'cache-control': 'public, max-age=86400' }); res.end(xtermCss); return }
       if (req.method === 'GET' && url.pathname === '/api/config') { json(200, readAgentHostConfig(configPath)); return }
       if (req.method === 'GET' && url.pathname === '/api/addresses') { json(200, localAddresses()); return }
+      if (req.method === 'GET' && url.pathname === '/api/self-update') {
+        res.setHeader('cache-control', 'no-store')
+        const refresh = url.searchParams.get('refresh') === '1'
+        const result = lifecycle?.checkSelfUpdate
+          ? await lifecycle.checkSelfUpdate(refresh)
+          : await checkAgentHostUpdate({ refresh })
+        json(200, result)
+        return
+      }
+      if (req.method === 'POST' && url.pathname === '/api/self-update') {
+        const body = await readBody(req) as { version?: unknown; registry?: unknown }
+        const version = typeof body?.version === 'string' && body.version.trim() ? body.version.trim() : undefined
+        const registry = typeof body?.registry === 'string' && body.registry.trim() ? body.registry.trim() : undefined
+        const result = lifecycle?.selfUpdate
+          ? await lifecycle.selfUpdate({ ...(version ? { version } : {}), ...(registry ? { registry } : {}) })
+          : await installAgentHostUpdate({
+            currentVersion: readAgentHostVersion(),
+            activeCount: lifecycle?.runningCount?.() ?? 0,
+            ...(version ? { targetVersion: version } : {}),
+            ...(registry ? { registry } : {}),
+          })
+        json(200, result)
+        return
+      }
       if (req.method === 'GET' && url.pathname === '/api/status') {
         const connections = lifecycle?.connectionsStatus?.()
         json(200, {

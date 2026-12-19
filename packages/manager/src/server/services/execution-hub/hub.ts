@@ -7,7 +7,7 @@ import { HOST, PORT } from '../../infra/exec.js'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { authenticateHubToken, createHubClient, HubStoreError, listHubClients, revokeHubClient, type HubClientType } from './store.js'
 import { listHubConnectionAddresses } from './connection-addresses.js'
-import { readAgentAuthTerminalCapability, registrationInfo } from './registration.js'
+import { readAgentAuthTerminalCapability, readSelfUpdateCapability, registrationInfo } from './registration.js'
 import { configRevisionPattern, HubAgentConfigError, readAgentConfigCapability, routeHubAgentConfig } from './agent-config.js'
 import { HubNodeRpc, HubNodeRpcError } from './node-rpc.js'
 import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, readModelTestResult } from '../agent-model-test-protocol.js'
@@ -134,6 +134,8 @@ export class ExecutionHub {
           const agentAuthTerminal = readAgentAuthTerminalCapability(message.params.agentAuthTerminal,
             nodeInfo.providers.filter(item => item.probe.state === 'available').map(item => item.providerId))
           if (agentAuthTerminal) nodeInfo.agentAuthTerminal = agentAuthTerminal
+          const selfUpdate = readSelfUpdateCapability(message.params.selfUpdate)
+          if (selfUpdate) nodeInfo.selfUpdate = selfUpdate
         const previous = this.nodes.get(nodeId)
         if (previous && previous.nodeCredentialId !== credentialId) return socket.close(4003, 'Node already registered')
         if (previous) this.disconnectNode(previous, 'Node reconnected')
@@ -148,6 +150,7 @@ export class ExecutionHub {
           ...(agentConfig ? { agentConfigVersion: agentConfig.version } : {}),
           ...(agentModelTest ? { agentModelTestVersion: agentModelTest.version } : {}),
             ...(agentAuthTerminal ? { agentAuthTerminalVersion: agentAuthTerminal.version } : {}),
+          ...(selfUpdate ? { selfUpdateVersion: selfUpdate.version } : {}),
         } }))
       } catch { socket.close(4002, 'Invalid registration') }
     })
@@ -379,6 +382,18 @@ export class ExecutionHub {
     if (result?.accepted !== true) throw new Error(result?.message ?? '执行器节点未接受操作')
     return result
   }
+  async selfUpdateNode(nodeId: string, input: { action: 'check' | 'apply'; refresh?: boolean; version?: string; registry?: string }): Promise<unknown> {
+    const node = this.nodes.get(nodeId)
+    if (!node?.node || node.node.readyState !== WebSocket.OPEN) throw new Error('执行器节点当前未连接 Hub')
+    if (!node.nodeInfo.selfUpdate) throw new Error('该节点 AgentHost 版本暂不支持远程自更新')
+    if (input.action === 'check') {
+      return node.rpc.request('node.selfUpdate.check', { refresh: input.refresh === true }, { timeoutMs: 15_000 })
+    }
+    return node.rpc.request('node.selfUpdate.apply', {
+      ...(input.version ? { version: input.version } : {}),
+      ...(input.registry ? { registry: input.registry } : {}),
+    }, { timeoutMs: 190_000 })
+  }
   revokeClient(id: string): boolean {
     const client = revokeHubClient(id)
     if (!client) return false
@@ -461,6 +476,18 @@ export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url
       .then(result => context.json(res, 200, { ok: true, result }))
       .catch(error => context.json(res, 409, { ok: false, error: String((error as Error).message ?? error) }))
       .then(() => true)
+  }
+  const selfUpdate = /^\/api\/execution-hub\/nodes\/([^/]+)\/self-update$/.exec(url.pathname)
+  if (selfUpdate && req.method === 'POST') {
+    const nodeId = decodeURIComponent(selfUpdate[1]!)
+    return context.readBody(req).then(body => {
+      const actionType = body?.action === 'apply' ? 'apply' : 'check'
+      const version = typeof body?.version === 'string' && body.version.trim() ? body.version.trim() : undefined
+      const registry = typeof body?.registry === 'string' && body.registry.trim() ? body.registry.trim() : undefined
+      return hub.selfUpdateNode(nodeId, { action: actionType, refresh: body?.refresh === true, version, registry })
+        .then(result => context.json(res, 200, { ok: true, result }))
+        .catch(error => context.json(res, 409, { ok: false, error: String((error as Error).message ?? error) }))
+    }).then(() => true)
   }
   return false
 }

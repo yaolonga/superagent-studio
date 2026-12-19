@@ -550,6 +550,8 @@ dialog .footer{
       <span id="topbarNode" class="topbar-node mono" hidden></span>
     </div>
     <div class="topbar-right">
+      <span id="selfVersion" class="topbar-node mono" hidden></span>
+      <button type="button" id="selfUpdateBtn" class="update-pill" hidden></button>
       <button type="button" id="topbarRefresh" class="sm">刷新</button>
     </div>
   </header>

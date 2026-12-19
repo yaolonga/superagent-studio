@@ -3,6 +3,8 @@ import type {
   ExecutionHubClient,
   ExecutionHubConnectionAddress,
   ExecutionHubNode,
+  ExecutionHubNodeUpdateCheck,
+  ExecutionHubNodeUpdateResult,
   ManagerServerSettingsResponse,
 } from '@shared/types'
 import { type ComponentProps, type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
@@ -85,6 +87,8 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
   const [selectedAddress, setSelectedAddress] = useState('')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [busy, setBusy] = useState(false)
+  const [nodeUpdates, setNodeUpdates] = useState<Record<string, ExecutionHubNodeUpdateCheck>>({})
+  const [checkingNodes, setCheckingNodes] = useState<Record<string, boolean>>({})
   const [agentConfig, setAgentConfig] = useState<{ node: ExecutionHubNode; providerId: string }>()
   const [agentTest, setAgentTest] = useState<{ node: ExecutionHubNode; providerId: string }>()
   const [agentLogin, setAgentLogin] = useState<{ node: ExecutionHubNode; providerId: string }>()
@@ -194,6 +198,56 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
       setBusy(false)
     }
   }
+  const checkNodeUpdate = async (node: ExecutionHubNode) => {
+    setCheckingNodes(prev => ({ ...prev, [node.nodeId]: true }))
+    try {
+      const response = await client.executionHubNodeSelfUpdate(node.nodeId, { action: 'check', refresh: true })
+      if (!response.ok || !response.result) throw new Error(response.error || '检查更新失败')
+      const info = response.result as ExecutionHubNodeUpdateCheck
+      setNodeUpdates(prev => ({ ...prev, [node.nodeId]: info }))
+      if (info.status === 'update-available' && info.latest) {
+        onToast(`发现新版本 ${info.packageName} v${info.latest}`)
+      } else if (info.status === 'unpublished') {
+        onToast(`${info.packageName} 尚未发布到该节点配置的 npm 源`)
+      } else if (info.status === 'unavailable') {
+        onToast(`检查更新失败：${info.error || '网络不可用'}`, true)
+      } else {
+        onToast(`节点 ${node.node.ip || node.node.hostname} 已是最新版本 v${info.current}`)
+      }
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), true)
+    } finally {
+      setCheckingNodes(prev => ({ ...prev, [node.nodeId]: false }))
+    }
+  }
+
+  const applyNodeUpdate = async (node: ExecutionHubNode, version: string) => {
+    const label = node.node.ip || node.node.hostname
+    const ok = await onConfirm({
+      title: '更新远程 AgentHost',
+      message: `确认将节点「${label}」的 dsh-agent-host 从 v${node.node.agentHostVersion} 更新到 v${version}？运行中有任务时节点会拒绝强杀。`,
+      confirmLabel: '立即更新',
+    })
+    if (!ok) return
+    setBusy(true)
+    try {
+      const response = await client.executionHubNodeSelfUpdate(node.nodeId, { action: 'apply', version })
+      if (!response.ok || !response.result) throw new Error(response.error || '更新失败')
+      const result = response.result as ExecutionHubNodeUpdateResult
+      onToast(result.message || `已触发更新到 v${version}`)
+      setNodeUpdates(prev => {
+        const next = { ...prev }
+        delete next[node.nodeId]
+        return next
+      })
+      await load()
+    } catch (error) {
+      onToast(error instanceof Error ? error.message : String(error), true)
+    } finally {
+      setBusy(false)
+    }
+  }
+
   const action = async (node: ExecutionHubNode, operation: 'start' | 'restart' | 'stop') => {
     setBusy(true)
     try {
@@ -303,6 +357,10 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                           displayedNodes.length ? (
                             displayedNodes.map((node) => (
                               <HubNode key={node.nodeId} node={node} busy={busy} onAction={action}
+                                updateInfo={nodeUpdates[node.nodeId]}
+                                checkingUpdate={checkingNodes[node.nodeId]}
+                                onCheckUpdate={checkNodeUpdate}
+                                onApplyUpdate={applyNodeUpdate}
                                 onLogin={openLogin}
                                 onConfigure={(target, providerId) => setAgentConfig({ node: target, providerId })}
                                 onTest={(target, providerId) => setAgentTest({ node: target, providerId })} />

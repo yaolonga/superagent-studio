@@ -134,6 +134,14 @@ export const client = {
       `/api/execution-hub/nodes/${encodeURIComponent(nodeId)}/${action}`,
       { method: 'POST' },
     ),
+  executionHubNodeSelfUpdate: (
+    nodeId: string,
+    body: { action: 'check'; refresh?: boolean } | { action: 'apply'; version?: string; registry?: string },
+  ) =>
+    api<{ ok: boolean; result?: unknown; error?: string }>(
+      `/api/execution-hub/nodes/${encodeURIComponent(nodeId)}/self-update`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
   managerServerSettings: () => api<ManagerServerSettingsResponse>('/api/server-settings'),
   saveManagerServerSettings: (input: ManagerServerSettings) =>
     api<ManagerServerSettingsResponse>('/api/server-settings', {

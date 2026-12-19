@@ -5,6 +5,7 @@ import { agentHostUiUrl, readAgentHostConfig, readAgentHostStartupConfig, readAg
 import { spawnDetachedAgentHost, waitForDetachedAgentHost } from './process.ts'
 import { registerAgentHostProcess, type AgentHostExecutionState } from './process-control.ts'
 import { startAgentHostWeb } from './web.ts'
+import { installAgentHostUpdate, readAgentHostVersion } from './self-update.ts'
 
 export async function runManagedAgentHost(configPath: string, daemon: boolean, ui: AgentHostUiAddress, entryFile: string,
   startRemote: (config: RemoteAgentHostConfig) => Promise<RunningRemoteAgentHost>): Promise<void> {
@@ -41,6 +42,7 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
       activeRuntimeConfig = config
       activeStateDir = config.stateDir
       runtime.setLifecycleHandler(onRemoteAction)
+      runtime.setSelfUpdateHandler?.(input => applySelfUpdate(input))
       execution = 'running'
       console.log(`[dsh-agent-host] node=${runtime.nodeId} incarnation=${runtime.nodeIncarnation}${daemon ? ' (daemon)' : ''}`)
       if (runtime.listening) {
@@ -112,6 +114,17 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
     activeRuntimeConfig = undefined
   })().catch(error => { shuttingDown = undefined; throw error })
 
+  const applySelfUpdate = (input: { version?: string; registry?: string }) => {
+    if (lifecycleBusy()) throw new Error('AgentHost 正在执行其他启停操作，请稍后重试。')
+    return installAgentHostUpdate({
+      currentVersion: readAgentHostVersion(),
+      activeCount: runtime?.runningCount?.() ?? 0,
+      ...(input.version ? { targetVersion: input.version } : {}),
+      ...(input.registry ? { registry: input.registry } : {}),
+      scheduleRestart: () => { void finishStop(ui).catch(exitFailure) },
+    })
+  }
+
   const web = startAgentHostWeb(configPath, ui, {
     start: () => startExecution(false),
     restart: () => startExecution(true),
@@ -122,6 +135,8 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
     connectionsStatus: () => runtime?.connectionsStatus?.(),
     applyConnections,
     reconnectServer,
+    runningCount: () => runtime?.runningCount?.() ?? 0,
+    selfUpdate: applySelfUpdate,
     refreshProviders: async () => {
       if (runtime && execution === 'running' && runtime.refreshProviders) {
         await runtime.refreshProviders()

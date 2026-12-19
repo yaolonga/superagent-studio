@@ -879,7 +879,29 @@ export interface ExecutionHubNode {
     agentConfigRevisions?: Record<string, string>
     agentModelTest?: import('./agent-model-test.js').AgentModelTestCapability
     agentAuthTerminal?: import('./agent-auth-terminal.js').AgentAuthTerminalCapability
+    selfUpdate?: { version: 1; packageName: string }
   }
+}
+
+export interface ExecutionHubNodeUpdateCheck {
+  packageName: string
+  current: string
+  latest?: string
+  updateAvailable: boolean
+  registry?: string
+  checkedAt: string
+  status: 'up-to-date' | 'update-available' | 'unpublished' | 'unavailable'
+  error?: string
+}
+
+export interface ExecutionHubNodeUpdateResult {
+  ok: boolean
+  packageName: string
+  from: string
+  to: string
+  registry?: string
+  restarting: boolean
+  message: string
 }
 
 export interface ExecutionHubClient {

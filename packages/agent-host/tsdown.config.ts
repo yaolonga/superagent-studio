@@ -2,6 +2,8 @@ import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { defineConfig } from 'tsdown'
 
+const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
+
 // Inline xterm.js static assets into the standalone CLI bundle so single-file deploys need no node_modules,
 // while letting unbundled Node/Vitest execution resolve them via standard createRequire + readFileSync.
 const inlineXterm = {
@@ -29,6 +31,9 @@ export default defineConfig({
   target: 'es2024',
   dts: false,
   clean: true,
+  define: {
+    __AGENT_HOST_VERSION__: JSON.stringify(pkg.version),
+  },
   plugins: [inlineXterm],
   deps: {
     neverBundle: ['node-pty'],

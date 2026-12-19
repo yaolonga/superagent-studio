@@ -1,0 +1,20 @@
+{
+  "name": "superagent-studio",
+  "private": true,
+  "type": "module",
+  "description": "SuperAgent Studio — Unified Monorepo for Manager, AgentHost, and SuperAgent runtime & host adapters",
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "typecheck": "pnpm -r --stream typecheck",
+    "build": "pnpm -r --stream build",
+    "test": "pnpm -r --workspace-concurrency=1 --stream test",
+    "manager:build": "pnpm --filter dsh-superagent-manager build",
+    "manager:start": "pnpm --filter dsh-superagent-manager start",
+    "manager:build:start": "pnpm --filter dsh-superagent-manager build:start",
+    "manager:stop": "pnpm --filter dsh-superagent-manager manager:stop",
+    "superagent:build": "pnpm --filter dsh-superagent build",
+    "superagent:test": "pnpm --filter dsh-superagent test"
+  }
+}

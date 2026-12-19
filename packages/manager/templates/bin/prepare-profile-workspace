@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Mounts profile-bound skills into a worktree (or repo) and excludes them via git info/exclude.
+set -euo pipefail
+
+BASE="@ROOT@"
+PROFILE=""
+DIR=""
+EXECUTOR="dsh"
+TARGET_SUBDIR=""
+MCP_LAYOUT=""
+LINK_NODE_MODULES="0"
+
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --profile) PROFILE="${2:-}"; shift 2 ;;
+    --dir) DIR="${2:-}"; shift 2 ;;
+    --executor) EXECUTOR="${2:-dsh}"; shift 2 ;;
+    --skill-dir) TARGET_SUBDIR="$2"; shift 2 ;;
+    --mcp-layout) MCP_LAYOUT="$2"; shift 2 ;;
+    --link-node-modules) LINK_NODE_MODULES="1"; shift ;;
+    *) echo "[WARN] ignore unknown arg: $1" >&2; shift ;;
+  esac
+done
+
+if [ -z "$PROFILE" ] || [ -z "$DIR" ] || [ ! -d "$DIR" ]; then
+  echo "[WARN] prepare-profile-workspace requires valid --profile and --dir" >&2
+  exit 0
+fi
+
+# Old Profile prepare commands still pass --executor.
+if [ -z "$TARGET_SUBDIR" ]; then
+  case "$EXECUTOR" in
+    claude-code) TARGET_SUBDIR=".claude/skills" ;;
+    *) TARGET_SUBDIR=".agents/skills" ;;
+  esac
+fi
+if [ -z "$MCP_LAYOUT" ]; then
+  if [ "$EXECUTOR" = "dsh" ]; then MCP_LAYOUT="dsh-overlay"; else MCP_LAYOUT="workspace-json"; fi
+fi
+if ! [[ "$TARGET_SUBDIR" =~ ^\.[a-z0-9_-]+/skills$ ]] || [ "$TARGET_SUBDIR" = ".git/skills" ]; then
+  echo "[ERROR] invalid skill directory" >&2
+  exit 2
+fi
+case "$MCP_LAYOUT" in dsh-overlay|workspace-json) ;; *) echo "[ERROR] invalid MCP layout" >&2; exit 2 ;; esac
+
+ensure_git_exclude() {
+  local rule="$1"
+  if ! git -C "$DIR" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    return 0
+  fi
+  local rel_exclude
+  rel_exclude=$(git -C "$DIR" rev-parse --git-path info/exclude 2>/dev/null || true)
+  if [ -z "$rel_exclude" ]; then
+    return 0
+  fi
+  local exclude_file="$rel_exclude"
+  case "$exclude_file" in
+    /*) ;;
+    *) exclude_file="$DIR/$exclude_file" ;;
+  esac
+  mkdir -p "$(dirname "$exclude_file")"
+  touch "$exclude_file"
+  if ! grep -Fxq "$rule" "$exclude_file" 2>/dev/null; then
+    printf '%s\n' "$rule" >> "$exclude_file"
+  fi
+}
+
+PROFILE_SKILLS_DIR="$BASE/data/projects/$PROFILE/skills"
+if [ -d "$PROFILE_SKILLS_DIR" ]; then
+  TARGET_DIR="$DIR/$TARGET_SUBDIR"
+  mkdir -p "$TARGET_DIR"
+  for item in "$PROFILE_SKILLS_DIR"/*; do
+    [ -e "$item" ] || [ -L "$item" ] || continue
+    skill_id="$(basename "$item")"
+    dest="$TARGET_DIR/$skill_id"
+    if [ -e "$dest" ] && [ ! -L "$dest" ]; then
+      echo "[WARN] $PROFILE: skip mounting skill '$skill_id' — non-symlink path already exists in worktree ($dest)" >&2
+      continue
+    fi
+    target="$(readlink -f "$item" 2>/dev/null || printf '%s' "$item")"
+    ln -sfn "$target" "$dest"
+  done
+  ensure_git_exclude "$TARGET_SUBDIR/"
+fi
+
+PROFILE_MCP_JSON="$BASE/data/projects/$PROFILE/mcp.json"
+if [ "$MCP_LAYOUT" = "workspace-json" ] && [ -f "$PROFILE_MCP_JSON" ]; then
+  dest_mcp="$DIR/.mcp.json"
+  if [ -e "$dest_mcp" ] && [ ! -L "$dest_mcp" ]; then
+    echo "[WARN] $PROFILE: skip mounting .mcp.json — non-symlink file already exists ($dest_mcp)" >&2
+  else
+    ln -sfn "$PROFILE_MCP_JSON" "$dest_mcp"
+    ensure_git_exclude ".mcp.json"
+  fi
+fi
+
+if [ "$LINK_NODE_MODULES" = "1" ]; then
+  REPO_NM="$BASE/data/projects/$PROFILE/repo/node_modules"
+  if [ -d "$REPO_NM" ] && [ ! -e "$DIR/node_modules" ] && [ ! -L "$DIR/node_modules" ]; then
+    ln -sfn "$REPO_NM" "$DIR/node_modules"
+    ensure_git_exclude "node_modules/"
+  fi
+fi

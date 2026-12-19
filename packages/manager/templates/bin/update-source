@@ -1,0 +1,92 @@
+#!/usr/bin/env bash
+# Deploys the newest commit of the fork's work branch into the running service.
+#
+#   update-source            # pull master, build if needed, restart
+#   update-source --dry-run  # show what would change
+#   BRANCH=other update-source
+#
+# A failed build leaves the service untouched, so a broken commit never goes live.
+set -euo pipefail
+
+BASE="@ROOT@"
+SRC="$BASE/source"
+BRANCH="${BRANCH:-master}"
+DRY="${1:-}"
+export PATH="$BASE/node/bin:$BASE/cli/bin:$BASE/bin:$PATH"
+
+cd "$SRC"
+BEFORE=$(git rev-parse HEAD)
+BEFORE_DESC=$(git log --oneline -1 "$BEFORE")
+
+echo "== fetch origin/$BRANCH =="
+# github.com over TLS from WSL is unreliable (HTTP/2 framing errors, GnuTLS
+# -110): try direct first, then retry through the Windows proxy on the WSL
+# gateway, which needs "allow LAN" enabled in the proxy.
+USED_PROXY=""
+if ! git fetch --no-tags origin 2>/tmp/update-fetch.err; then
+  GW=$(ip route | awk '/default/ {print $3; exit}')
+  PROXY="http://${PROXY_HOST:-$GW}:${PROXY_PORT:-7897}"
+  echo "  direct fetch failed; retrying through $PROXY"
+  http_proxy="$PROXY" https_proxy="$PROXY" no_proxy=localhost,127.0.0.1 \
+    git fetch --no-tags origin || { cat /tmp/update-fetch.err >&2; exit 1; }
+  USED_PROXY="$PROXY"
+fi
+AFTER=$(git rev-parse "origin/$BRANCH")
+
+if [ "$BEFORE" = "$AFTER" ]; then
+  echo "  already at $BEFORE_DESC — nothing to deploy"
+  exit 0
+fi
+
+echo "  from: $BEFORE_DESC"
+echo "  to:   $(git log --oneline -1 "$AFTER")"
+echo "  changes:"
+git --no-pager diff --stat "$BEFORE" "$AFTER" | tail -10 | sed 's/^/    /'
+
+CHANGED=$(git diff --name-only "$BEFORE" "$AFTER")
+need() { printf '%s\n' "$CHANGED" | grep -qE "$1"; }
+
+NEED_INSTALL=0; need '^(pnpm-lock\.yaml|package\.json)$' && NEED_INSTALL=1
+NEED_BUILD=0;   need '^(src/|tsdown\.config\.ts$|package\.json)' && NEED_BUILD=1
+NEED_RESTART=0; need '^(src/|prompts/|locale/|skills/|cordis\.patch\.yml$|package\.json|tsdown\.config\.ts$)' && NEED_RESTART=1
+
+if [ "$DRY" = "--dry-run" ]; then
+  echo "  dry-run: install=$NEED_INSTALL build=$NEED_BUILD restart=$NEED_RESTART"
+  exit 0
+fi
+
+git checkout -f -B deploy "$AFTER" >/dev/null
+
+run_net() {
+  if [ -n "$USED_PROXY" ]; then
+    http_proxy="$USED_PROXY" https_proxy="$USED_PROXY" no_proxy=localhost,127.0.0.1 "$@"
+  else
+    "$@"
+  fi
+}
+
+if [ "$NEED_INSTALL" = "1" ]; then
+  echo "== pnpm install (lock or manifest changed) =="
+  run_net pnpm install --prefer-offline 2>&1 | tail -3 | sed 's/^/  /'
+fi
+
+if [ "$NEED_BUILD" = "1" ]; then
+  echo "== pnpm build =="
+  if ! pnpm build 2>&1 | tail -10 | sed 's/^/  /'; then
+    echo "BUILD FAILED: the service still runs $BEFORE_DESC; fix the commit and retry" >&2
+    exit 1
+  fi
+fi
+
+if [ "$NEED_RESTART" = "1" ]; then
+  echo "== restart =="
+  "$BASE/bin/superagent-service" restart 2>&1 | tail -6 | sed 's/^/  /' || true
+  echo "== status =="
+  set +e
+  "$BASE/bin/superagent-service" status 2>&1 | grep -E '"(runtime|github)"|errors' | sed 's/^/  /'
+  set -e
+else
+  echo "== no runtime change: build and restart skipped =="
+fi
+
+echo "deployed $(git log --oneline -1)"

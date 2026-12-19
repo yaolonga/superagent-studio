@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Network Proxy",
+    "description": "Routes the desktop app's outbound traffic through a proxy: direct, follow the Windows system proxy, or a manual HTTP/HTTPS proxy. Adds a Settings page and a read/test tool."
+  }
+}

@@ -1,0 +1,59 @@
+.local-agent-auth-terminal {
+  width: min(960px, calc(100vw - 32px));
+  max-height: min(780px, calc(100dvh - 32px));
+  padding: 0;
+  color: var(--dsw-alias-label-primary);
+}
+.local-agent-auth-terminal:not([open]) {
+  display: none;
+}
+.local-agent-auth-terminal::backdrop {
+  background: rgb(15 23 42 / 50%);
+}
+.local-agent-auth-heading {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.local-agent-auth-heading h2 {
+  margin: 0;
+}
+.local-agent-auth-body {
+  display: grid;
+  gap: 10px;
+}
+.local-agent-auth-body > p,
+.local-agent-auth-body > output {
+  display: block;
+  margin: 0;
+}
+.local-agent-auth-terminal-host {
+  height: min(54vh, 480px);
+  min-height: 260px;
+  overflow: hidden;
+  padding: 10px;
+  border: 1px solid var(--dsw-alias-border-l3);
+  border-radius: 10px;
+  background: #10131a;
+}
+.local-agent-auth-terminal-host .xterm {
+  height: 100%;
+}
+.local-agent-auth-terminal-host .xterm-viewport {
+  overflow-y: auto;
+}
+.local-agent-auth-footnote {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+}
+@media (max-width: 640px) {
+  .local-agent-auth-terminal {
+    width: calc(100vw - 16px);
+    max-height: calc(100dvh - 16px);
+  }
+  .local-agent-auth-terminal-host {
+    min-height: 220px;
+    height: 48vh;
+    padding: 6px;
+  }
+}

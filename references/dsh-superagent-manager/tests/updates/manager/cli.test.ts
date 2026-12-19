@@ -1,0 +1,300 @@
+import { createHash } from 'node:crypto'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { gzipSync } from 'node:zlib'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { parseManagerCliArguments } from '../../../src/server/cli-args.js'
+import { runManagerCliUpdate } from '../../../src/server/commands/update.js'
+import {
+  readManagerContext,
+  type ManagerContext,
+} from '../../../src/server/services/updates/manager/context.js'
+import { createManagerStore } from '../../../src/server/services/updates/manager/store.js'
+
+function managerArchive(version: string, executionMarker: string): Buffer {
+  const recordExecution = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(executionMarker)}, 'unexpected execution');`
+  const files = {
+    'package/package.json': JSON.stringify({
+      name: 'dsh-superagent-manager',
+      version,
+      type: 'module',
+      managerUpdateProtocol: 1,
+      engines: { node: '>=20.11' },
+      scripts: {
+        preinstall: `node -e ${JSON.stringify(`require('node:fs').writeFileSync(${JSON.stringify(executionMarker)}, 'install')`)}`,
+      },
+    }),
+    'package/dist/server/cli.mjs': `if (process.argv.includes('--help')) console.log('Manager CLI'); else { await import('node:fs').then(fs => fs.writeFileSync(${JSON.stringify(executionMarker)}, 'service')); throw new Error('禁止启动服务'); }`,
+    'package/dist/server/index.mjs': `${recordExecution}\nimport './chunk.mjs';`,
+    'package/dist/server/chunk.mjs': 'export const value = 1;',
+    'package/dist/web/index.html': '<script type="module" src="/assets/main.js"></script>',
+    'package/dist/web/assets/main.js': 'console.log("isolated frontend");',
+    'package/scripts/init.sh': '#!/bin/sh\nexit 1\n',
+    'package/scripts/gen-shims.sh': '#!/bin/sh\nexit 1\n',
+    'package/templates/bin/dsh': '#!/bin/sh\nexit 1\n',
+    'package/templates/bin/prepare-profile-workspace': '#!/bin/sh\nexit 1\n',
+    'package/templates/bin/new-project': '#!/bin/sh\nexit 1\n',
+    'package/templates/bin/configure-project.py': 'raise RuntimeError("禁止执行项目配置")\n',
+  }
+  const blocks: Buffer[] = []
+  for (const [filename, source] of Object.entries(files)) {
+    const content = Buffer.from(source)
+    const header = Buffer.alloc(512)
+    header.write(filename, 0, 100)
+    header.write('0000600\0', 100, 8)
+    header.write(`${content.length.toString(8).padStart(11, '0')}\0`, 124, 12)
+    header.fill(32, 148, 156)
+    header[156] = 48
+    header.write('ustar\0', 257, 6)
+    header.write(
+      `${header
+        .reduce((sum, byte) => sum + byte, 0)
+        .toString(8)
+        .padStart(6, '0')}\0 `,
+      148,
+      8,
+    )
+    blocks.push(header, content, Buffer.alloc((512 - (content.length % 512)) % 512))
+  }
+  return gzipSync(Buffer.concat([...blocks, Buffer.alloc(1024)]))
+}
+
+describe('Manager CLI 到真实隔离安装器的集成', () => {
+  const packageName = 'dsh-superagent-manager'
+  const repo = 'example/manager'
+  let temporaryRoot: string
+  let launcherRoot: string
+  let context: ManagerContext
+  let executionMarker: string
+  let registry: string
+  let archive: Buffer
+  let metadata: any
+  let originalLauncher: { manifest: string; cli: string }
+  const tarball = 'https://cdn.example.test/npm/manager.tgz'
+
+  const configureNpmVersion = (version: string) => {
+    archive = managerArchive(version, executionMarker)
+    metadata = {
+      name: packageName,
+      'dist-tags': { latest: version },
+      versions: {
+        [version]: {
+          name: packageName,
+          version,
+          dist: { tarball, integrity: `sha512-${createHash('sha512').update(archive).digest('base64')}` },
+        },
+      },
+    }
+  }
+  const store = () => createManagerStore(context.storeDir)
+  const update = (argv: string[], selectedContext = context) =>
+    runManagerCliUpdate(parseManagerCliArguments(argv), selectedContext)
+  const expectLauncherUntouched = () => {
+    expect(readFileSync(join(launcherRoot, 'package.json'), 'utf8')).toBe(originalLauncher.manifest)
+    expect(readFileSync(join(launcherRoot, 'dist', 'server', 'cli.mjs'), 'utf8')).toBe(originalLauncher.cli)
+    expect(existsSync(executionMarker)).toBe(false)
+    expect(existsSync(join(context.storeDir, 'install.lock'))).toBe(false)
+  }
+
+  beforeEach(() => {
+    temporaryRoot = mkdtempSync(join(tmpdir(), 'manager-cli-integration-'))
+    launcherRoot = join(temporaryRoot, "launcher with space's copy")
+    mkdirSync(join(launcherRoot, 'dist', 'server'), { recursive: true })
+    originalLauncher = {
+      manifest: JSON.stringify({ name: packageName, version: '0.3.0' }),
+      cli: 'throw new Error("launcher不得在安装时运行")',
+    }
+    writeFileSync(join(launcherRoot, 'package.json'), originalLauncher.manifest)
+    writeFileSync(join(launcherRoot, 'dist', 'server', 'cli.mjs'), originalLauncher.cli)
+    context = readManagerContext({
+      packageRoot: launcherRoot,
+      launcherRoot,
+      storeDir: join(temporaryRoot, 'updates'),
+      runtimeRoot: join(temporaryRoot, 'runtime'),
+      port: 4193,
+      host: '127.0.0.1',
+      wslDistro: '',
+      supervised: false,
+    })
+    executionMarker = join(temporaryRoot, 'unexpected-execution.txt')
+    registry = 'https://registry.npmjs.org'
+    vi.stubEnv('npm_config_registry', registry)
+    vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    configureNpmVersion('0.4.0')
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: string | URL) => {
+        const url = String(input)
+        if (url === `${registry}/${packageName}`) return new Response(JSON.stringify(metadata))
+        if (url === tarball) return new Response(new Uint8Array(archive))
+        return new Response('禁止真实网络访问', { status: 403 })
+      }),
+    )
+  })
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllGlobals()
+    vi.unstubAllEnvs()
+    const resolved = resolve(temporaryRoot)
+    if (!resolved.startsWith(resolve(tmpdir(), 'manager-cli-integration-')))
+      throw new Error('拒绝清理测试目录以外的路径')
+    rmSync(resolved, { recursive: true, force: true })
+  })
+
+  it('update --source npm解析latest并真实校验包、持久化ready与active，不执行脚本或覆盖launcher', async () => {
+    await update(['update', '--source', 'npm'])
+    const job = store().readJob()
+    expect(job).toMatchObject({
+      phase: 'ready',
+      source: 'npm',
+      repo: `npm:${packageName}`,
+      registry,
+      from: '0.3.0',
+      to: '0.4.0',
+      tag: '0.4.0',
+      ownerPid: process.pid,
+    })
+    expect(store().readActive()).toMatchObject({
+      packageRoot: job!.candidateRoot,
+      version: '0.4.0',
+      launcherVersion: '0.3.0',
+      previousRoot: launcherRoot,
+      previousVersion: '0.3.0',
+    })
+    const manifest = JSON.parse(readFileSync(join(job!.candidateRoot!, 'package.json'), 'utf8'))
+    expect(manifest.version).toBe('0.4.0')
+    expect(manifest.scripts.preinstall).toContain('node -e')
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([
+      `${registry}/${packageName}`,
+      tarball,
+    ])
+    expectLauncherUntouched()
+  })
+
+  it('相同CLI参数复用ready包，不重复下载或丢失原始回滚信息', async () => {
+    const argv = ['update', '--source', 'npm']
+    await update(argv)
+    const jobBefore = readFileSync(join(context.storeDir, 'job.json'), 'utf8')
+    const activeBefore = readFileSync(join(context.storeDir, 'active.json'), 'utf8')
+    vi.mocked(fetch).mockClear()
+    await update(argv)
+    expect(fetch).not.toHaveBeenCalled()
+    expect(readFileSync(join(context.storeDir, 'job.json'), 'utf8')).toBe(jobBefore)
+    expect(readFileSync(join(context.storeDir, 'active.json'), 'utf8')).toBe(activeBefore)
+    expectLauncherUntouched()
+  })
+
+  it('显式--version与自定义registry选择指定稳定版，不被latest覆盖', async () => {
+    registry = 'https://mirror.example.test/npm'
+    metadata['dist-tags'].latest = '0.5.0'
+    await update(['update', '--source', 'npm', '--version', 'v0.4.0', '--registry', `${registry}/`])
+    expect(store().readJob()).toMatchObject({
+      phase: 'ready',
+      source: 'npm',
+      registry,
+      tag: '0.4.0',
+      to: '0.4.0',
+    })
+    expect(store().readActive()).toMatchObject({ version: '0.4.0', launcherVersion: '0.3.0' })
+    expect(String(vi.mocked(fetch).mock.calls[0][0])).toBe(`${registry}/${packageName}`)
+    expectLauncherUntouched()
+  })
+
+  it('SRI摘要不匹配会失败并保留已有active和原始launcher', async () => {
+    const previous = {
+      packageRoot: join(context.storeDir, 'releases', 'old', 'package'),
+      version: '0.3.1',
+      launcherVersion: '0.3.0',
+      previousRoot: launcherRoot,
+      previousVersion: '0.3.0',
+    }
+    store().writeActive(previous)
+    const activeBefore = readFileSync(join(context.storeDir, 'active.json'), 'utf8')
+    metadata.versions['0.4.0'].dist.integrity = `sha512-${Buffer.alloc(64).toString('base64')}`
+    await expect(update(['update', '--source', 'npm'])).rejects.toThrow('SRI 完整性校验失败')
+    expect(store().readJob()).toMatchObject({ phase: 'failed', source: 'npm', from: '0.3.1', to: '0.4.0' })
+    expect(readFileSync(join(context.storeDir, 'active.json'), 'utf8')).toBe(activeBefore)
+    expect(store().readJob()!.candidateRoot).toBeUndefined()
+    expectLauncherUntouched()
+  })
+
+  it('摘要正确但包内版本不符仍拒绝应用', async () => {
+    archive = managerArchive('0.5.0', executionMarker)
+    metadata.versions['0.4.0'].dist.integrity =
+      `sha512-${createHash('sha512').update(archive).digest('base64')}`
+    await expect(update(['update', '--source', 'npm'])).rejects.toThrow('名称或版本')
+    expect(store().readJob()).toMatchObject({ phase: 'failed', to: '0.4.0' })
+    expect(store().readActive()).toBeNull()
+    expectLauncherUntouched()
+  })
+
+  it('低于当前版本的npm目标在元数据解析后、归档下载和落任务前拒绝', async () => {
+    configureNpmVersion('0.2.0')
+    await expect(update(['update', '--source', 'npm', '--version', '0.2.0'])).rejects.toThrow('不支持降级')
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => String(url))).toEqual([`${registry}/${packageName}`])
+    expect(store().readJob()).toBeNull()
+    expect(store().readActive()).toBeNull()
+    expectLauncherUntouched()
+  })
+
+  it('外部npm升级launcher后，旧ready任务不能绕过降级保护重新激活旧版', async () => {
+    await update(['update', '--source', 'npm', '--version', '0.4.0'])
+    writeFileSync(join(launcherRoot, 'package.json'), JSON.stringify({ name: packageName, version: '0.5.0' }))
+    const updatedContext = readManagerContext({ ...context, launcherVersion: '0.5.0' })
+    const activeBefore = readFileSync(join(context.storeDir, 'active.json'), 'utf8')
+    vi.mocked(fetch).mockClear()
+    await expect(update(['update', '--source', 'npm', '--version', '0.4.0'], updatedContext)).rejects.toThrow(
+      '不支持降级',
+    )
+    expect(readFileSync(join(context.storeDir, 'active.json'), 'utf8')).toBe(activeBefore)
+    expect(existsSync(executionMarker)).toBe(false)
+  })
+
+  it.each([
+    ['指定Release', ['update', '--tag', 'v0.4.0', '--repo', repo], 2],
+    ['最新Release', ['update', '--repo', repo], 3],
+  ])('%s沿用同一隔离安装和active协议', async (_label, argv, requests) => {
+    const assetUrl = `https://github.com/${repo}/releases/download/v0.4.0/${packageName}-0.4.0.tgz`
+    const release = {
+      tag_name: 'v0.4.0',
+      draft: false,
+      prerelease: false,
+      assets: [
+        {
+          name: `${packageName}-0.4.0.tgz`,
+          size: archive.length,
+          browser_download_url: assetUrl,
+          digest: `sha256:${createHash('sha256').update(archive).digest('hex')}`,
+        },
+      ],
+    }
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      const url = String(input)
+      if (
+        [
+          `https://api.github.com/repos/${repo}/releases/latest`,
+          `https://api.github.com/repos/${repo}/releases/tags/v0.4.0`,
+        ].includes(url)
+      )
+        return new Response(JSON.stringify(release))
+      if (url === assetUrl) return new Response(new Uint8Array(archive))
+      return new Response('禁止真实网络访问', { status: 403 })
+    })
+    await update(argv as string[])
+    expect(store().readJob()).toMatchObject({
+      phase: 'ready',
+      source: 'release',
+      repo,
+      tag: 'v0.4.0',
+      to: '0.4.0',
+    })
+    expect(store().readActive()).toMatchObject({
+      version: '0.4.0',
+      launcherVersion: '0.3.0',
+      previousRoot: launcherRoot,
+    })
+    expect(fetch).toHaveBeenCalledTimes(requests as number)
+    expectLauncherUntouched()
+  })
+})

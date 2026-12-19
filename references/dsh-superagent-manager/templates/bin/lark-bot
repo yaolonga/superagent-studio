@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# Feishu bot identity for dsh-superagent. Its own CLI configuration directory keeps
+# the bot apart from any personal lark-cli login for the same app.
+set -euo pipefail
+BASE="@ROOT@"
+export PATH="$BASE/node/bin:$BASE/lark/bin:$PATH"
+export LARKSUITE_CLI_CONFIG_DIR="$HOME/.lark-cli-dsh-superagent"
+exec "$BASE/lark/bin/lark-cli" "$@"

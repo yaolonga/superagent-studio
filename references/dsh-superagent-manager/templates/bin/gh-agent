@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BASE="@ROOT@"
+unset GH_TOKEN GITHUB_TOKEN GH_ENTERPRISE_TOKEN GITHUB_ENTERPRISE_TOKEN
+export GH_CONFIG_DIR="$BASE/gh-agent-config"
+exec "$BASE/gh/bin/gh" "$@"

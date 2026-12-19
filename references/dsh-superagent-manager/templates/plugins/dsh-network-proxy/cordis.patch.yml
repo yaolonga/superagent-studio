@@ -1,0 +1,3 @@
+- insert:
+    - id: network-proxy-plugin
+      name: dsh-network-proxy

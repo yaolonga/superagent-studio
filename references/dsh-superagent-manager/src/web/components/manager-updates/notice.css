@@ -1,0 +1,70 @@
+.modal-card.manager-update-notice {
+  width: min(540px, calc(100vw - 32px));
+  padding: 0;
+  margin: auto;
+  color: var(--dsw-alias-label-primary);
+}
+.manager-update-notice:not([open]) {
+  display: none;
+}
+.manager-update-notice::backdrop {
+  background: color-mix(in srgb, #000 40%, transparent);
+}
+.manager-update-notice .modal-head h2 {
+  flex: 1;
+}
+.manager-update-notice .modal-body > p {
+  margin: 0;
+}
+.manager-update-notice-icon {
+  display: inline-flex;
+  color: var(--dsw-alias-label-secondary);
+}
+.manager-update-notice-versions {
+  display: flex;
+  align-items: center;
+  gap: 20px;
+  padding: 14px 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-module-platform);
+}
+.manager-update-notice-versions > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.manager-update-notice-versions .muted {
+  font-size: 12px;
+}
+.manager-update-notice-versions strong {
+  font-size: 19px;
+  overflow-wrap: anywhere;
+}
+.manager-update-notice-release {
+  min-width: 0;
+}
+.manager-update-notice-release .row {
+  justify-content: space-between;
+  font-size: 13px;
+}
+.manager-update-notice-release strong {
+  overflow-wrap: anywhere;
+}
+.manager-update-notice-release time {
+  font-size: 12px;
+}
+.manager-update-notice-release pre {
+  margin: 10px 0 0;
+  max-height: min(240px, 30vh);
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+  font-size: 13px;
+  line-height: 1.65;
+}
+.manager-update-notice-hint {
+  font-size: 12px;
+}

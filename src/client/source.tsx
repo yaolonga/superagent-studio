@@ -9,10 +9,11 @@ import { sourceMark } from './marks.ts'
 import { usePanel, usePanelData } from './provider.tsx'
 import { setupPage, settingsRoute, type Route } from './route.ts'
 import { ConfigHistory, Fields, SourceField, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { SourceIcon } from './source-icons.tsx'
 import { actorName, healthText, localized, readableMarkers, reasonLabel, valueLabel, when } from './text.ts'
 import { CheckSetupButton, Hint, LabelValue, LoadState, SetupMessage, StatusHead, When } from './widgets.tsx'
 
-function SourceCard({ source }: { source: SourceView }) {
+function SourceCard({ source, onDirty }: { source: SourceView; onDirty?: (dirty: boolean) => void }) {
   const { t, call } = usePanel()
   const { running } = usePanelData()
   const { reload } = useSettings()
@@ -21,6 +22,7 @@ function SourceCard({ source }: { source: SourceView }) {
     { id: source.id }); await reload(); return added }
   const draft = useBlockDraft(`source:${source.id}`, source.value, source.revision, undefined,
     value => safeSourceDraft(value, source.fields))
+  useEffect(() => { onDirty?.(draft.dirty) }, [draft.dirty, onDirty])
   const value = draft.value
   const { problem, value: saved } = source
   const changed = (key: string) => String(value.config[key] ?? '') !== String(saved.config[key] ?? '')
@@ -41,9 +43,11 @@ function SourceCard({ source }: { source: SourceView }) {
   const visible = (spec: FieldSpec) => !spec.visibleWhen || value.config[spec.visibleWhen.field] === spec.visibleWhen.equals
   const visibleFields = source.fields.filter(visible)
   const advanced = visibleFields.filter(spec => spec.advanced)
+  const iconId = source.id === 'github' && value.config.provider === 'gitea' ? 'gitea' : source.id
   return <form id={`dt-source-${source.id}`} className="dt-card" onSubmit={event => { void draft.submit(event) }}>
     <Fields disabled={draft.busy}>
       <div className="dt-card-head">
+        <SourceIcon id={iconId} size={20} />
         <div className="dt-row-main">
           <div className="dt-row-title">
             <span className="dt-card-title">{localized(t, source.title)}</span>{description && <InfoTip text={description} />}
@@ -69,10 +73,52 @@ function SourceCard({ source }: { source: SourceView }) {
 }
 
 export function SourceSettings({ focus }: { focus?: string }) {
+  const { t } = usePanel()
   const { sources } = useSettings().settings
-  useEffect(() => { if (focus) document.getElementById(`dt-source-${focus}`)?.scrollIntoView?.({ block: 'start' }) }, [focus])
+  const [selected, setSelected] = useState<string | undefined>(focus)
+  const [dirtyMap, setDirtyMap] = useState<Record<string, boolean>>({})
+  useEffect(() => {
+    if (!focus) return
+    setSelected(focus)
+    document.getElementById(`dt-source-${focus}`)?.scrollIntoView?.({ block: 'start' })
+  }, [focus])
+  const active = sources.find(source => source.id === selected) ?? sources[0]
+  const activeId = active?.id
   return <div className="dt-form">
-    {sources.map(source => <SourceCard key={source.id} source={source} />)}
+    {sources.length > 1 && (
+      <div className="dt-subtabs dt-exec-tabs" role="tablist" aria-label={t('sourceTabsLabel')}>
+        {sources.map(source => (
+          <button
+            key={source.id}
+            type="button"
+            role="tab"
+            id={`dt-source-tab-${source.id}`}
+            aria-controls={`dt-source-panel-${source.id}`}
+            aria-selected={source.id === activeId}
+            className="dt-subtab"
+            onClick={() => setSelected(source.id)}
+          >
+            <SourceIcon id={source.id === 'github' && source.value.config.provider === 'gitea' ? 'gitea' : source.id} size={16} />
+            <span>{localized(t, source.title)}</span>
+            {dirtyMap[source.id] && <span className="dt-changed-dot" aria-hidden="true" />}
+          </button>
+        ))}
+      </div>
+    )}
+    {sources.map(source => (
+      <div
+        key={source.id}
+        role="tabpanel"
+        id={`dt-source-panel-${source.id}`}
+        aria-labelledby={`dt-source-tab-${source.id}`}
+        hidden={sources.length > 1 && source.id !== activeId}
+      >
+        <SourceCard
+          source={source}
+          onDirty={dirty => setDirtyMap(prev => prev[source.id] === dirty ? prev : { ...prev, [source.id]: dirty })}
+        />
+      </div>
+    ))}
     <ConfigHistory blocks={['source:']} />
   </div>
 }
@@ -115,7 +161,7 @@ function SourceRow({ source }: { source: SourceStatusRow }) {
   return <li className="dt-row">
     <Dot state={dot} label={state} />
     <div className="dt-row-main">
-      <div className="dt-row-title"><span className="dt-row-name">{localized(t, source.title)}</span><span className="dt-status-text"
+      <div className="dt-row-title"><SourceIcon id={source.id} size={16} /><span className="dt-row-name">{localized(t, source.title)}</span><span className="dt-status-text"
         data-state={dot}>{state}</span></div>
       <div className="dt-row-meta">
         {received > 0 && <LabelValue label={t('sourceReceivedLabel')}

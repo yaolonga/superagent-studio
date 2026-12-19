@@ -7,21 +7,24 @@
  */
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
-import { arch, hostname, platform } from 'node:os'
+import { arch, homedir, hostname, platform } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import { pathToFileURL } from 'node:url'
 import { AgentHost, LocalExecutionGateway } from '../agent-host/host.ts'
 import { ExecutionLedgerStore } from '../application/ledger.ts'
 import type { AttemptRef, ExecutionTurn, StartSpec } from '../contracts/hosted.ts'
-import type { NodeLifecycleResult } from '../contracts/remote-protocol.ts'
+import type { NodeLifecycleResult, RemoteTransport } from '../contracts/remote-protocol.ts'
+import { remoteClientUrlKey } from './connection-config.ts'
 import { RemoteHostBridge } from './host-bridge.ts'
+import { detectNodeIp } from './network-address.ts'
 import { recoverInterruptedAttempts } from './recover-interrupted.ts'
-import { registerHubHost } from './hub-host.ts'
+import { registerHubHost, type HubLinkStatus } from './hub-host.ts'
 import { createRemoteControlToolService } from './control-tool-service.ts'
 import { connectWebSocketTransport, RemoteWsServer } from './ws-transport.ts'
 import { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
-import { createEndpointGateway, EndpointOwnership } from './endpoint-ownership.ts'
+import { cloneUrlForRepository, RemoteGitCredentialBroker } from './workspace/git-credential-broker.ts'
+import { createEndpointGateway, createEndpointWorkspaceRemover, EndpointOwnership } from './endpoint-ownership.ts'
 import { sameAttemptRef } from './ownership.ts'
 import { ArtifactStore } from './artifacts/store.ts'
 import { artifactError } from './artifacts/protocol.ts'
@@ -32,6 +35,7 @@ import { runAgentHostCommand } from './management/commands.ts'
 import { runManagedAgentHost } from './management/managed-host.ts'
 import { parseLegacyAgentHostArgs } from './management/legacy-config.ts'
 import { createRemoteProviders } from './management/providers.ts'
+import { syncAgentHostManagedHomes } from './management/provider-model-config.ts'
 import { NodeAgentConfigError, type AgentConfigAccess, type NodeAgentPolicies } from './management/agent-config-protocol.ts'
 import { NodeAgentConfigStore } from './management/agent-config-store.ts'
 import { NodeAgentConfigService, priorNodeRuntimeConfig } from './management/agent-config.ts'
@@ -41,8 +45,10 @@ import { resolveNodeGitPolicy, type NodeGitPolicy } from '../../infra/git-policy
 export { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
 
 export interface RemoteServerEndpoint {
+  readonly name?: string
   readonly url: string
   readonly token?: string
+  readonly enabled?: boolean
 }
 
 export interface RemoteAgentHostConfig {
@@ -60,10 +66,44 @@ export interface RemoteAgentHostConfig {
   readonly reconnectDelaysMs?: readonly number[]
 }
 
+export type AgentHostLinkState = 'connecting' | 'connected' | 'reconnecting' | 'error'
+
+export interface AgentHostServerStatus {
+  readonly name?: string
+  readonly url: string
+  readonly state: AgentHostLinkState
+  readonly connectedAt?: string
+  readonly error?: string
+}
+
+export interface AgentHostListenStatus {
+  readonly state: 'listening' | 'connected'
+  readonly host: string
+  readonly port: number
+  readonly connectedAt?: string
+}
+
+export interface AgentHostHubStatus {
+  readonly url: string
+  readonly state: AgentHostLinkState
+  readonly connectedAt?: string
+  readonly error?: string
+}
+
+export interface AgentHostConnectionsStatus {
+  readonly listen?: AgentHostListenStatus
+  readonly servers: readonly AgentHostServerStatus[]
+  readonly hub?: AgentHostHubStatus
+}
+
 export interface RunningRemoteAgentHost {
   readonly nodeId: string
   readonly nodeIncarnation: string
   readonly listening?: { readonly host: string; readonly port: number }
+  connectionsStatus?(): AgentHostConnectionsStatus
+  reconfigureConnections?(next: Pick<RemoteAgentHostConfig, 'listen' | 'servers' | 'serversEnabled' | 'hub'>): Promise<void>
+  reconnectServer?(url: string): Promise<boolean>
+  refreshProviders?(): Promise<void>
   stop(): Promise<void>
   setLifecycleHandler(handler: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>): void
 }
@@ -189,32 +229,55 @@ export async function startRemoteAgentHost(input: RemoteAgentHostConfig): Promis
 async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDir: string, db: DatabaseSync,
   release: () => void): Promise<RunningRemoteAgentHost> {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL')
+  syncAgentHostManagedHomes(resolvedStateDir)
   const ledger = new ExecutionLedgerStore(db)
   const artifactInbox = new ArtifactStore(db, join(resolvedStateDir, 'inbound-artifacts'))
   const ownership = new EndpointOwnership(db)
   const gitPolicy = resolveNodeGitPolicy(config.gitPolicy)
-  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, status } = createRemoteProviders(
-    config.nodeId, resolvedStateDir, defaultLocalProviderCatalog, gitPolicy)
-  const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog, config.providerPolicies, status)
-  const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
-  const agentHostVersion = config.agentHostVersion ?? '0.2.0'
-  recoverInterruptedAttempts(db, ledger, config.nodeId, nodeIncarnation)
-
   const bridges = new Set<RemoteHostBridge>()
   const bridgesByEndpoint = new Map<string, RemoteHostBridge>()
-  let listener: RemoteWsServer | undefined
-  let lifecycleHandler: ((action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>) | undefined
-  const endpointKey = (endpoint: RemoteServerEndpoint) => `${endpoint.url}\0${endpoint.token ?? ''}`
   const bridgeForAttempt = (ref: AttemptRef): RemoteHostBridge | undefined => {
     const endpoint = ownership.endpointFor(ref)
     return endpoint ? bridgesByEndpoint.get(endpoint) : undefined
   }
+  let gitBroker: RemoteGitCredentialBroker | undefined
+  if (gitPolicy.mode === 'managed-scoped') {
+    gitBroker = new RemoteGitCredentialBroker({
+      stateDir: resolvedStateDir,
+      gitPolicy,
+      isAttemptActive: ref => {
+        const attempt = ledger.getAttempt(ref.attemptId)
+        return !!attempt && sameAttemptRef(attempt, ref) && attempt.observation.state !== 'terminal' && ledger.isCurrentAttempt(ref)
+      },
+      requestCredential: async (request, signal) => {
+        const bridge = bridgeForAttempt(request.ref)
+        if (!bridge || !bridge.gitCredentialBrokerNegotiated) {
+          throw new Error('REMOTE_GIT_CREDENTIAL_BROKER_UNSUPPORTED: Control plane connection is unavailable or does not support scoped Git credentials')
+        }
+        return bridge.requestGitCredential(request, 15_000, signal)
+      },
+    })
+    await gitBroker.start()
+  }
+  const gitCredentialBrokerVersion = gitBroker ? (1 as const) : undefined
+  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, status } = createRemoteProviders(
+    config.nodeId, resolvedStateDir, defaultLocalProviderCatalog, gitPolicy,
+    ref => gitBroker?.environmentForAttempt(ref.attemptId) ?? {},
+  )
+  const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(db), defaultLocalProviderCatalog, config.providerPolicies, status)
+  const nodeIncarnation = `inc-${randomUUID().slice(0, 12)}`
+  const agentHostVersion = config.agentHostVersion ?? '0.2.0'
+  const nodeIp = detectNodeIp()
+  recoverInterruptedAttempts(db, ledger, config.nodeId, nodeIncarnation)
+
+  let lifecycleHandler: ((action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>) | undefined
 
   const agentHost = new AgentHost({
     nodeId: config.nodeId,
     nodeIncarnation,
     ledger,
     registry,
+    onAttemptFinished: attemptId => { gitBroker?.revokeAttempt(attemptId) },
     toolService: createRemoteControlToolService(
       ctx => ctx.kind === 'agent-host' ? bridgeForAttempt(ctx.ref) : undefined,
       async ({ ref }, input, signal) => {
@@ -247,25 +310,38 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
         if (spec.workspace.repository && gitPolicy.mode === 'unavailable') {
           throw new Error('REMOTE_GIT_UNAVAILABLE: this AgentHost does not allow repository operations')
         }
+        let gitEnv: Record<string, string | undefined> | undefined
         if (spec.workspace.repository && gitPolicy.mode === 'managed-scoped') {
-          throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNIMPLEMENTED: managed-scoped credentials are not available on this AgentHost')
+          if (!gitBroker) {
+            throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNAVAILABLE: Git credential broker is not running on this AgentHost')
+          }
+          const originUrl = cloneUrlForRepository(spec.workspace.repository)
+          if (/^https?:\/\//i.test(originUrl) && !bridge?.gitCredentialBrokerNegotiated) {
+            throw new Error('REMOTE_GIT_CREDENTIAL_BROKER_UNSUPPORTED: The connected SuperAgent control plane does not support managed-scoped Git credentials')
+          }
+          gitEnv = gitBroker.issueLease(command.ref, spec.workspace.repository)
         }
         let preparedGit: { headBranch: string; baseBranch: string } | undefined
-        const workDir = await ensureRemoteWorkspace(
-          resolvedStateDir,
-          command.ref,
-          command.spec.workspace.directory,
-          command.spec.workspace.repository,
-          spec.workspace.baseBranch ?? spec.workspace.branch,
-          { gitPolicy, headBranch: spec.workspace.headBranch, gitIdentity: spec.workspace.gitIdentity, onPrepared: binding => { preparedGit = binding } },
-        )
-        const initialTurn = await localizeTurnArtifacts(bridge, command.ref, workDir, command.initialTurn)
-        return {
-          ...command,
-          spec: { ...spec, ...(runtimeConfig ? { runtimeOptions: runtimeConfig.values, nodeRuntimeConfig: runtimeConfig } : {}),
-            workspace: { ...spec.workspace, ...preparedGit, directory: workDir },
-          },
-          initialTurn,
+        try {
+          const workDir = await ensureRemoteWorkspace(
+            resolvedStateDir,
+            command.ref,
+            command.spec.workspace.directory,
+            command.spec.workspace.repository,
+            spec.workspace.baseBranch ?? spec.workspace.branch,
+            { gitPolicy, gitEnv, headBranch: spec.workspace.headBranch, gitIdentity: spec.workspace.gitIdentity, onPrepared: binding => { preparedGit = binding } },
+          )
+          const initialTurn = await localizeTurnArtifacts(bridge, command.ref, workDir, command.initialTurn)
+          return {
+            ...command,
+            spec: { ...spec, ...(runtimeConfig ? { runtimeOptions: runtimeConfig.values, nodeRuntimeConfig: runtimeConfig } : {}),
+              workspace: { ...spec.workspace, ...preparedGit, directory: workDir },
+            },
+            initialTurn,
+          }
+        } catch (error) {
+          gitBroker?.revokeAttempt(command.ref.attemptId)
+          throw error
         }
       }
       if (command.kind === 'submit') {
@@ -293,125 +369,298 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   const runningCount = () => agentHost.runningCount()
 
   let stopped = false
-  const timers = new Set<ReturnType<typeof setTimeout>>()
-  const scheduledEndpoints = new Set<string>()
-  const reconnectAttempts = new Map<string, number>()
-  const stableConnections = new Map<string, ReturnType<typeof setTimeout>>()
   const delays = config.reconnectDelaysMs?.length ? config.reconnectDelaysMs : DEFAULT_RECONNECT_DELAYS
+  const sanitizeConnectionError = (error: unknown, secret?: string): string | undefined => {
+    const raw = error instanceof Error ? error.message : typeof error === 'string' ? error : ''
+    if (!raw) return undefined
+    const cleaned = secret ? raw.replaceAll(secret, '[redacted]') : raw
+    return cleaned.replace(/\s+/g, ' ').trim().slice(0, 160) || undefined
+  }
 
-  const connectLoop = (endpoint: RemoteServerEndpoint, attempt = 0) => {
-    if (stopped) return
-    void (async () => {
-      let bridge: RemoteHostBridge | undefined
-      const key = endpointKey(endpoint)
-      try {
-        const transport = await connectWebSocketTransport(endpoint.url, endpoint.token)
-        if (stopped) {
-          transport.close(1000, 'Host stopping')
-          return
+  interface ServerHandle {
+    endpoint: RemoteServerEndpoint
+    readonly urlKey: string
+    stopped: boolean
+    reconnectAttempts: number
+    reconnectTimer?: ReturnType<typeof setTimeout>
+    stableTimer?: ReturnType<typeof setTimeout>
+    transport?: RemoteTransport
+    bridge?: RemoteHostBridge
+    status: AgentHostServerStatus
+    stop(reason?: string): void
+  }
+
+  const serverHandles = new Map<string, ServerHandle>()
+  let activeServerOrder: string[] = []
+
+  const serverUrlKey = (url: string) => remoteClientUrlKey(url) ?? url
+
+  const createServerHandle = (endpoint: RemoteServerEndpoint): ServerHandle => {
+    const urlKey = serverUrlKey(endpoint.url)
+    const handle: ServerHandle = {
+      endpoint,
+      urlKey,
+      stopped: false,
+      reconnectAttempts: 0,
+      status: {
+        ...(endpoint.name ? { name: endpoint.name } : {}),
+        url: endpoint.url,
+        state: 'connecting',
+      },
+      stop(reason = 'Connection disabled') {
+        if (handle.stopped) return
+        handle.stopped = true
+        if (handle.reconnectTimer) {
+          clearTimeout(handle.reconnectTimer)
+          handle.reconnectTimer = undefined
         }
-        let ready = false
-        const remoteGateway = createEndpointGateway({
-          endpoint: endpoint.url, nodeId: config.nodeId, ownership, ledger, local: localGateway,
-          ready: () => ready,
-          accept: command => agentHost.accept(command),
-        })
-        bridge = new RemoteHostBridge(transport, {
-          nodeId: config.nodeId,
-          nodeIncarnation,
-          directBindingVersion: 1,
-          nodeOptionOverridesVersion: 1,
-          hostname: hostname(),
-          platform: platform(),
-          arch: arch(),
-          agentHostVersion,
-          stateDir: resolvedStateDir,
-          gateway: remoteGateway,
-          artifactInbox,
-          runningCount,
-          probeRuntime,
-          probeGit,
-          lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
-            accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
-          }),
-        })
-        bridges.add(bridge)
-        const ack = await bridge.connectHandshake()
-        if (stopped) return
-        if (!ack.accepted) {
-          bridges.delete(bridge)
-          if (bridgesByEndpoint.get(endpoint.url) === bridge) bridgesByEndpoint.delete(endpoint.url)
-          bridge.close(4002, ack.error.message)
-          console.error(`[dsh-agent-host] Handshake rejected for node ${config.nodeId}: ${ack.error.code}: ${ack.error.message}`)
-          if (ack.error.retryable) {
-            scheduleReconnect(endpoint, Math.max(attempt, reconnectAttempts.get(key) ?? 0) + 1)
+        if (handle.stableTimer) {
+          clearTimeout(handle.stableTimer)
+          handle.stableTimer = undefined
+        }
+        if (handle.bridge) {
+          const closingBridge = handle.bridge
+          handle.bridge = undefined
+          bridges.delete(closingBridge)
+          if (bridgesByEndpoint.get(handle.endpoint.url) === closingBridge) {
+            bridgesByEndpoint.delete(handle.endpoint.url)
           }
-          return
+          closingBridge.close(1000, reason)
+        } else if (handle.transport) {
+          const closingTransport = handle.transport
+          handle.transport = undefined
+          closingTransport.close(1000, reason)
         }
-        if (!ack.owner || !ownership.pin(endpoint.url, ack.owner)) {
-          bridges.delete(bridge)
-          bridge.close(4003, 'Control-plane owner mismatch')
-          console.error('[dsh-agent-host] 主动连接的控制器不匹配，请使用 routes 核对已有绑定')
-          return
-        }
-        ready = true
-        bridgesByEndpoint.set(endpoint.url, bridge)
-        const stableTimer = setTimeout(() => {
-          stableConnections.delete(key)
-          reconnectAttempts.set(key, 0)
-        }, Math.max(ack.heartbeatTimeoutMs, 1000))
-        stableTimer.unref?.()
-        stableConnections.set(key, stableTimer)
-        transport.onClose(() => {
-          ready = false
-          bridges.delete(bridge!)
-          if (bridgesByEndpoint.get(endpoint.url) === bridge) bridgesByEndpoint.delete(endpoint.url)
-          const stable = stableConnections.get(key)
-          if (stable) clearTimeout(stable)
-          stableConnections.delete(key)
-          if (!stopped) scheduleReconnect(endpoint, (reconnectAttempts.get(key) ?? attempt) + 1)
-        })
-        bridge.confirmBinding(ack.controlPlaneIncarnation)
-      } catch {
-        if (bridge) {
-          bridges.delete(bridge)
-          if (bridgesByEndpoint.get(endpoint.url) === bridge) bridgesByEndpoint.delete(endpoint.url)
-          bridge.close(1011, 'Connection setup failed')
-        }
-        if (!stopped) scheduleReconnect(endpoint, Math.max(attempt, reconnectAttempts.get(key) ?? 0) + 1)
+      },
+    }
+
+    const setStatus = (patch: { state: AgentHostLinkState; connectedAt?: string; error?: string }) => {
+      handle.status = {
+        ...(handle.endpoint.name ? { name: handle.endpoint.name } : {}),
+        url: handle.endpoint.url,
+        state: patch.state,
+        ...(patch.connectedAt ? { connectedAt: patch.connectedAt } : {}),
+        ...(patch.error ? { error: patch.error } : {}),
       }
-    })()
+    }
+
+    const scheduleReconnect = (nextAttempt: number) => {
+      if (stopped || handle.stopped || handle.reconnectTimer) return
+      handle.reconnectAttempts = nextAttempt
+      const delay = delays[Math.min(Math.max(0, nextAttempt - 1), delays.length - 1)]!
+      handle.reconnectTimer = setTimeout(() => {
+        handle.reconnectTimer = undefined
+        connectLoop(nextAttempt)
+      }, delay)
+    }
+
+    const connectLoop = (attempt = 0) => {
+      if (stopped || handle.stopped) return
+      void (async () => {
+        let bridge: RemoteHostBridge | undefined
+        const currentEndpoint = handle.endpoint
+        const prevError = handle.status.error
+        setStatus({
+          state: attempt > 0 ? 'reconnecting' : 'connecting',
+          ...(attempt > 0 && prevError ? { error: prevError } : {}),
+        })
+        try {
+          const transport = await connectWebSocketTransport(currentEndpoint.url, currentEndpoint.token)
+          if (stopped || handle.stopped) {
+            transport.close(1000, stopped ? 'Host stopping' : 'Connection disabled')
+            return
+          }
+          handle.transport = transport
+          let ready = false
+          const remoteGateway = createEndpointGateway({
+            endpoint: currentEndpoint.url, nodeId: config.nodeId, ownership, ledger, local: localGateway,
+            ready: () => ready && !handle.stopped,
+            accept: command => agentHost.accept(command),
+          })
+          bridge = new RemoteHostBridge(transport, {
+            nodeId: config.nodeId,
+            nodeIncarnation,
+            directBindingVersion: 1,
+            nodeOptionOverridesVersion: 1,
+            ...(gitCredentialBrokerVersion ? { gitCredentialBrokerVersion } : {}),
+            hostname: hostname(),
+            ...(nodeIp ? { ip: nodeIp } : {}),
+            platform: platform(),
+            arch: arch(),
+            agentHostVersion,
+            stateDir: resolvedStateDir,
+            gateway: remoteGateway,
+            artifactInbox,
+            runningCount,
+            probeRuntime,
+            probeGit,
+            removeWorkspace: createEndpointWorkspaceRemover({
+              endpoint: currentEndpoint.url,
+              ownership,
+              ready: () => ready && !handle.stopped,
+              stateDir: resolvedStateDir,
+            }),
+            lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
+              accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
+            }),
+          })
+          handle.bridge = bridge
+          bridges.add(bridge)
+          const ack = await bridge.connectHandshake()
+          if (stopped || handle.stopped) {
+            bridges.delete(bridge)
+            if (bridgesByEndpoint.get(currentEndpoint.url) === bridge) bridgesByEndpoint.delete(currentEndpoint.url)
+            bridge.close(1000, stopped ? 'Host stopping' : 'Connection disabled')
+            return
+          }
+          if (!ack.accepted) {
+            bridges.delete(bridge)
+            if (bridgesByEndpoint.get(currentEndpoint.url) === bridge) bridgesByEndpoint.delete(currentEndpoint.url)
+            if (handle.bridge === bridge) handle.bridge = undefined
+            if (handle.transport === transport) handle.transport = undefined
+            bridge.close(4002, ack.error.message)
+            console.error(`[dsh-agent-host] Handshake rejected for node ${config.nodeId}: ${ack.error.code}: ${ack.error.message}`)
+            const errorDetail = sanitizeConnectionError(`${ack.error.code}: ${ack.error.message}`, currentEndpoint.token)
+            if (ack.error.retryable) {
+              setStatus({ state: 'reconnecting', error: errorDetail })
+              scheduleReconnect(Math.max(attempt, handle.reconnectAttempts) + 1)
+            } else {
+              setStatus({ state: 'error', error: errorDetail })
+            }
+            return
+          }
+          if (!ack.owner || !ownership.pin(currentEndpoint.url, ack.owner)) {
+            bridges.delete(bridge)
+            if (handle.bridge === bridge) handle.bridge = undefined
+            if (handle.transport === transport) handle.transport = undefined
+            bridge.close(4003, 'Control-plane owner mismatch')
+            console.error('[dsh-agent-host] 主动连接的控制器不匹配，请使用 routes 核对已有绑定')
+            setStatus({ state: 'error', error: '控制器归属不匹配，请核对路由绑定' })
+            return
+          }
+          ready = true
+          bridgesByEndpoint.set(currentEndpoint.url, bridge)
+          setStatus({ state: 'connected', connectedAt: new Date().toISOString() })
+          if (handle.stableTimer) clearTimeout(handle.stableTimer)
+          handle.stableTimer = setTimeout(() => {
+            handle.stableTimer = undefined
+            handle.reconnectAttempts = 0
+          }, Math.max(ack.heartbeatTimeoutMs, 1000))
+          handle.stableTimer.unref?.()
+          transport.onClose(() => {
+            ready = false
+            bridges.delete(bridge!)
+            if (bridgesByEndpoint.get(currentEndpoint.url) === bridge) bridgesByEndpoint.delete(currentEndpoint.url)
+            if (handle.bridge === bridge) handle.bridge = undefined
+            if (handle.transport === transport) handle.transport = undefined
+            if (handle.stableTimer) {
+              clearTimeout(handle.stableTimer)
+              handle.stableTimer = undefined
+            }
+            if (!stopped && !handle.stopped) {
+              setStatus({ state: 'reconnecting', error: '连接已断开，正在重连' })
+              scheduleReconnect(Math.max(attempt, handle.reconnectAttempts) + 1)
+            }
+          })
+          bridge.confirmBinding(ack.controlPlaneIncarnation)
+        } catch (error) {
+          if (bridge) {
+            bridges.delete(bridge)
+            if (bridgesByEndpoint.get(currentEndpoint.url) === bridge) bridgesByEndpoint.delete(currentEndpoint.url)
+            if (handle.bridge === bridge) handle.bridge = undefined
+            bridge.close(1011, 'Connection setup failed')
+          }
+          handle.transport = undefined
+          if (!stopped && !handle.stopped) {
+            setStatus({
+              state: 'reconnecting',
+              error: sanitizeConnectionError(error, currentEndpoint.token) ?? '连接失败',
+            })
+            scheduleReconnect(Math.max(attempt, handle.reconnectAttempts) + 1)
+          }
+        }
+      })()
+    }
+
+    connectLoop(0)
+    return handle
   }
 
-  const scheduleReconnect = (endpoint: RemoteServerEndpoint, nextAttempt: number) => {
-    const key = endpointKey(endpoint)
-    if (stopped || scheduledEndpoints.has(key)) return
-    reconnectAttempts.set(key, nextAttempt)
-    scheduledEndpoints.add(key)
-    const delay = delays[Math.min(Math.max(0, nextAttempt - 1), delays.length - 1)]!
-    const timer = setTimeout(() => {
-      timers.delete(timer)
-      scheduledEndpoints.delete(key)
-      connectLoop(endpoint, nextAttempt)
-    }, delay)
-    timers.add(timer)
+  const applyServers = (nextServers: readonly RemoteServerEndpoint[]) => {
+    const desired = new Map<string, RemoteServerEndpoint>()
+    const order: string[] = []
+    for (const endpoint of nextServers) {
+      const key = serverUrlKey(endpoint.url)
+      desired.set(key, endpoint)
+      order.push(key)
+    }
+    for (const [key, handle] of serverHandles) {
+      const next = desired.get(key)
+      if (!next) {
+        handle.stop('Connection disabled')
+        serverHandles.delete(key)
+        continue
+      }
+      if (handle.endpoint.url !== next.url || (handle.endpoint.token ?? '') !== (next.token ?? '')) {
+        handle.stop('Connection updated')
+        serverHandles.delete(key)
+      } else {
+        handle.endpoint = next
+        handle.status = {
+          ...(next.name ? { name: next.name } : {}),
+          url: handle.status.url,
+          state: handle.status.state,
+          ...(handle.status.connectedAt ? { connectedAt: handle.status.connectedAt } : {}),
+          ...(handle.status.error ? { error: handle.status.error } : {}),
+        }
+      }
+    }
+    for (const [key, endpoint] of desired) {
+      if (!serverHandles.has(key)) {
+        serverHandles.set(key, createServerHandle(endpoint))
+      }
+    }
+    activeServerOrder = order
   }
 
-  const hub = config.hub ? { ...config.hub, endpointUrl: new URL('/ws/execution-hub/node', config.hub.endpointUrl).toString() } : undefined
+  let listener: RemoteWsServer | undefined
   let listening: { host: string; port: number } | undefined
-  if (config.listen) {
-    listener = new RemoteWsServer({
-      host: config.listen.host,
-      port: config.listen.port,
-      authTokens: [config.listen.token],
+  let activeListenConfig: NonNullable<RemoteAgentHostConfig['listen']> | undefined
+  let listenConnectedAt: string | undefined
+  let listenGen = 0
+  const listenBridges = new Set<RemoteHostBridge>()
+
+  const stopListen = async () => {
+    listenGen += 1
+    const endpoint = activeListenConfig ? `direct://${activeListenConfig.host}:${activeListenConfig.port}` : undefined
+    activeListenConfig = undefined
+    listening = undefined
+    listenConnectedAt = undefined
+    for (const bridge of listenBridges) {
+      bridges.delete(bridge)
+      if (endpoint && bridgesByEndpoint.get(endpoint) === bridge) bridgesByEndpoint.delete(endpoint)
+      bridge.close(1000, 'Listener stopped')
+    }
+    listenBridges.clear()
+    const current = listener
+    listener = undefined
+    await current?.stop()
+  }
+
+  const startListen = async (listenCfg: NonNullable<RemoteAgentHostConfig['listen']>) => {
+    const gen = ++listenGen
+    const endpoint = `direct://${listenCfg.host}:${listenCfg.port}`
+    const nextListener = new RemoteWsServer({
+      host: listenCfg.host,
+      port: listenCfg.port,
+      authTokens: [listenCfg.token],
       onTransport: (transport, authorizedNodeId) => {
-        if (stopped) return transport.close(1001, 'AgentHost stopping')
+        if (stopped || listenGen !== gen) return transport.close(1001, 'AgentHost listener stopped')
         if (authorizedNodeId && authorizedNodeId !== config.nodeId) return transport.close(4003, 'Node credential mismatch')
-        const endpoint = `direct://${config.listen!.host}:${config.listen!.port}`
         let bridge: RemoteHostBridge | undefined
         const remoteGateway = createEndpointGateway({
           endpoint, nodeId: config.nodeId, ownership, ledger, local: localGateway,
-          ready: () => !!bridge && bridgesByEndpoint.get(endpoint) === bridge,
+          ready: () => !!bridge && listenGen === gen && bridgesByEndpoint.get(endpoint) === bridge,
           accept: command => agentHost.accept(command),
         })
         bridge = new RemoteHostBridge(transport, {
@@ -419,7 +668,9 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           nodeIncarnation,
           directBindingVersion: 1,
           nodeOptionOverridesVersion: 1,
+          ...(gitCredentialBrokerVersion ? { gitCredentialBrokerVersion } : {}),
           hostname: hostname(),
+          ...(nodeIp ? { ip: nodeIp } : {}),
           platform: platform(),
           arch: arch(),
           agentHostVersion,
@@ -429,73 +680,222 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           runningCount,
           probeRuntime,
           probeGit,
+          removeWorkspace: createEndpointWorkspaceRemover({
+            endpoint,
+            ownership,
+            ready: () => !!bridge && listenGen === gen && bridgesByEndpoint.get(endpoint) === bridge,
+            stateDir: resolvedStateDir,
+          }),
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
           }),
         })
         bridges.add(bridge)
+        listenBridges.add(bridge)
         void bridge.connectHandshake().then(ack => {
-          if (stopped) return
+          if (stopped || listenGen !== gen) {
+            bridges.delete(bridge!)
+            listenBridges.delete(bridge!)
+            bridge!.close(1001, 'AgentHost listener stopped')
+            return
+          }
           if (!ack.accepted) {
-            bridges.delete(bridge)
-            bridge.close(4002, ack.error.message)
+            bridges.delete(bridge!)
+            listenBridges.delete(bridge!)
+            bridge!.close(4002, ack.error.message)
             return
           }
           if (!ack.owner || !ownership.pin(endpoint, ack.owner)) {
-            bridges.delete(bridge)
-            bridge.close(4003, 'Control-plane owner mismatch')
+            bridges.delete(bridge!)
+            listenBridges.delete(bridge!)
+            bridge!.close(4003, 'Control-plane owner mismatch')
             return
           }
           const superseded = bridgesByEndpoint.get(endpoint)
           if (superseded && superseded !== bridge) {
             bridges.delete(superseded)
+            listenBridges.delete(superseded)
             superseded.close(4008, 'Replaced by a newer authenticated connection')
           }
-          bridgesByEndpoint.set(endpoint, bridge)
+          bridgesByEndpoint.set(endpoint, bridge!)
+          listenConnectedAt = new Date().toISOString()
           transport.onClose(() => {
             bridges.delete(bridge!)
-            if (bridgesByEndpoint.get(endpoint) === bridge) bridgesByEndpoint.delete(endpoint)
+            listenBridges.delete(bridge!)
+            if (bridgesByEndpoint.get(endpoint) === bridge) {
+              bridgesByEndpoint.delete(endpoint)
+              listenConnectedAt = undefined
+            }
           })
-          bridge.confirmBinding(ack.controlPlaneIncarnation)
+          bridge!.confirmBinding(ack.controlPlaneIncarnation)
         }).catch(() => {
           bridges.delete(bridge!)
-          bridge.close(1011, 'Handshake failed')
+          listenBridges.delete(bridge!)
+          bridge!.close(1011, 'Handshake failed')
         })
       },
     })
-    listening = await listener.start()
+    listening = await nextListener.start()
+    listener = nextListener
+    activeListenConfig = { ...listenCfg }
   }
 
-  const stopHub = hub && registerHubHost({
-    hub, delays, bridges: bridgesByEndpoint, ledger, ownership, local: localGateway,
-    accept: command => agentHost.accept(command),
-    nodeAgentConfig,
-    host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
-      agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount },
-    lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
-      accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
-    }),
-  })
-  for (const endpoint of config.servers) connectLoop(endpoint, 0)
+  const applyListen = async (nextListen: RemoteAgentHostConfig['listen']) => {
+    const same = !!activeListenConfig && !!nextListen
+      && activeListenConfig.host === nextListen.host
+      && activeListenConfig.port === nextListen.port
+      && activeListenConfig.token === nextListen.token
+    if (same) return
+    await stopListen()
+    if (nextListen) await startListen(nextListen)
+  }
+
+  type NormalizedHubConfig = NonNullable<RemoteAgentHostConfig['hub']>
+  let activeHubConfig: NormalizedHubConfig | undefined
+  let stopHubFn: (() => Promise<void>) | undefined
+  let hubStatus: HubLinkStatus | undefined
+  let hubGen = 0
+
+  const normalizeHubConfig = (hubCfg: RemoteAgentHostConfig['hub']): NormalizedHubConfig | undefined =>
+    hubCfg ? { ...hubCfg, endpointUrl: new URL('/ws/execution-hub/node', hubCfg.endpointUrl).toString() } : undefined
+
+  const stopHub = async () => {
+    hubGen += 1
+    activeHubConfig = undefined
+    hubStatus = undefined
+    const current = stopHubFn
+    stopHubFn = undefined
+    await current?.()
+  }
+
+  const startHub = (hubCfg: NormalizedHubConfig) => {
+    const gen = ++hubGen
+    activeHubConfig = hubCfg
+    hubStatus = { state: 'connecting' }
+    stopHubFn = registerHubHost({
+      hub: hubCfg, delays, bridges: bridgesByEndpoint, ledger, ownership, local: localGateway,
+      accept: command => agentHost.accept(command),
+      nodeAgentConfig,
+      onStatus: status => { if (hubGen === gen) hubStatus = status },
+      host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), ...(nodeIp ? { ip: nodeIp } : {}), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
+        ...(gitCredentialBrokerVersion ? { gitCredentialBrokerVersion } : {}),
+        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount },
+      lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
+        accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
+      }),
+    })
+  }
+
+  const applyHub = async (nextHubRaw: RemoteAgentHostConfig['hub']) => {
+    const nextHub = normalizeHubConfig(nextHubRaw)
+    const same = !!activeHubConfig && !!nextHub
+      && activeHubConfig.endpointUrl === nextHub.endpointUrl
+      && activeHubConfig.token === nextHub.token
+      && (activeHubConfig.agentConfigAccess ?? undefined) === (nextHub.agentConfigAccess ?? undefined)
+      && (activeHubConfig.agentModelTestEnabled !== false) === (nextHub.agentModelTestEnabled !== false)
+    if (same) return
+    await stopHub()
+    if (nextHub) startHub(nextHub)
+  }
+
+  try {
+    if (config.listen) await startListen(config.listen)
+    if (config.hub) startHub(normalizeHubConfig(config.hub)!)
+    applyServers(config.servers)
+  } catch (error) {
+    await gitBroker?.close()
+    throw error
+  }
+
+  let reconfiguring = Promise.resolve()
+  const runSerialized = <T>(fn: () => Promise<T>): Promise<T> => {
+    const task = reconfiguring.then(fn, fn)
+    reconfiguring = task.then(() => undefined, () => undefined)
+    return task
+  }
+
+  const connectionsStatus = (): AgentHostConnectionsStatus => {
+    const listenEndpoint = activeListenConfig ? `direct://${activeListenConfig.host}:${activeListenConfig.port}` : undefined
+    const listenConnected = !!listenEndpoint && bridgesByEndpoint.has(listenEndpoint)
+    return {
+      ...(listening ? {
+        listen: {
+          state: listenConnected ? 'connected' : 'listening',
+          host: listening.host,
+          port: listening.port,
+          ...(listenConnected && listenConnectedAt ? { connectedAt: listenConnectedAt } : {}),
+        },
+      } : {}),
+      servers: activeServerOrder
+        .map(key => serverHandles.get(key)?.status)
+        .filter((item): item is AgentHostServerStatus => !!item),
+      ...(activeHubConfig && hubStatus ? {
+        hub: {
+          url: activeHubConfig.endpointUrl,
+          state: hubStatus.state,
+          ...(hubStatus.connectedAt ? { connectedAt: hubStatus.connectedAt } : {}),
+          ...(hubStatus.error ? { error: hubStatus.error } : {}),
+        },
+      } : {}),
+    }
+  }
 
   return {
     nodeId: config.nodeId,
     nodeIncarnation,
-    ...(listening ? { listening } : {}),
+    get listening() { return listening },
+    connectionsStatus,
+    reconfigureConnections(next) {
+      return runSerialized(async () => {
+        if (stopped) throw new Error('AgentHost 已停止')
+        const resolved = activeAgentHostConfig({
+          ...config,
+          listen: next.listen,
+          servers: next.servers,
+          serversEnabled: next.serversEnabled,
+          hub: next.hub,
+        }, { allowDynamicPort: true })
+        await applyListen(resolved.listen)
+        applyServers(resolved.servers)
+        await applyHub(resolved.hub)
+      })
+    },
+    reconnectServer(url) {
+      return runSerialized(async () => {
+        if (stopped) return false
+        const key = serverUrlKey(url)
+        const existing = serverHandles.get(key)
+        if (!existing) return false
+        const endpoint = existing.endpoint
+        existing.stop('Manual reconnect')
+        serverHandles.set(key, createServerHandle(endpoint))
+        return true
+      })
+    },
+    refreshProviders() {
+      return runSerialized(async () => {
+        if (stopped) return
+        await probeRuntime({ refresh: true })
+        if (activeHubConfig && runningCount() === 0) {
+          const hubCfg = activeHubConfig
+          await stopHub()
+          if (!stopped) startHub(hubCfg)
+        }
+      })
+    },
     async stop() {
       stopped = true
-      await stopHub?.()
-      for (const timer of timers) clearTimeout(timer)
-      timers.clear()
-      for (const timer of stableConnections.values()) clearTimeout(timer)
-      stableConnections.clear()
-      reconnectAttempts.clear()
-      scheduledEndpoints.clear()
+      await reconfiguring.catch(() => {})
+      await stopHub()
+      for (const handle of serverHandles.values()) handle.stop('Daemon shutdown')
+      serverHandles.clear()
+      activeServerOrder = []
+      await stopListen()
       for (const bridge of bridges) bridge.close(1000, 'Daemon shutdown')
       bridges.clear()
       bridgesByEndpoint.clear()
-      await listener?.stop()
       await agentHost.shutdown()
+      await gitBroker?.close()
       db.close()
       release()
     },
@@ -506,6 +906,10 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
 }
 
 async function main(argv: string[]): Promise<void> {
+  if (process.platform !== 'win32' && !process.env.HOME?.trim()) {
+    const resolved = homedir()
+    if (resolved) process.env.HOME = resolved
+  }
   const entry = process.argv[1]!
   await runAgentHostCommand(argv, entry,
     (configPath, daemon, ui) => runManagedAgentHost(configPath, daemon, ui, entry, startRemoteAgentHost), parseLegacyAgentHostArgs)

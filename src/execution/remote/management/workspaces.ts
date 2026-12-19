@@ -1,9 +1,10 @@
 import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
-import { existsSync, lstatSync, readdirSync } from 'node:fs'
+import { existsSync, lstatSync, readdirSync, realpathSync, rmSync, rmdirSync } from 'node:fs'
 import { DatabaseSync } from 'node:sqlite'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
+import { canonicalDigest } from '../../providers/shared/canonical-digest.ts'
 
 const execFileAsync = promisify(execFile)
 const MAX_WORKSPACES = 200
@@ -59,6 +60,19 @@ export interface AgentHostWorkspaceInventory {
   ledgerAvailable: boolean
   truncated: boolean
   workspaces: AgentHostWorkspace[]
+}
+
+export interface WorkspaceRemoveResult {
+  readonly removed: boolean
+  readonly directory: string
+  readonly reason?: 'not-found' | 'active' | 'dirty' | 'forbidden' | 'failed'
+  readonly message?: string
+}
+
+export interface WorkspacePruneResult {
+  readonly removed: string[]
+  readonly skipped: number
+  readonly errors: Array<{ directory: string; message: string }>
 }
 
 function isWithin(path: string, root: string): boolean {
@@ -251,4 +265,156 @@ export async function listAgentHostWorkspaces(inputStateDir: string): Promise<Ag
     }
   }
   return { stateDir, ledgerAvailable: available, truncated, workspaces }
+}
+
+function isBusyAttempt(attempt: LedgerAttempt): boolean {
+  const state = attempt.observation.state
+  const ownedWork = attempt.observation.ownedWork
+  if (state === 'starting' || state === 'running' || state === 'stopping') return true
+  if (ownedWork === 'active') return true
+  if (ownedWork === 'unknown' && state !== 'terminal') return true
+  return false
+}
+
+function ownerNamespace(controllerId: string, profileId: string): string {
+  return canonicalDigest([controllerId, profileId]).slice(0, 32)
+}
+
+function removeEmptyParent(dir: string, stopAt: string): void {
+  try {
+    if (normalizePath(dir) === normalizePath(stopAt) || !isWithin(dir, stopAt)) return
+    if (readdirSync(dir).length === 0) rmdirSync(dir)
+  } catch { /* Best-effort empty directory cleanup */ }
+}
+
+/**
+ * Safely removes a remote worktree or workspace directory on the AgentHost.
+ * Refuses active workspaces, paths outside approved roots, and (unless `force`) dirty checkouts.
+ */
+export async function removeRemoteWorkspaceDirectory(
+  inputStateDir: string,
+  directory: string,
+  options: { force?: boolean; owner?: { controllerId: string; profileId: string; ticketId?: string } } = {},
+): Promise<WorkspaceRemoveResult> {
+  const stateDir = resolve(inputStateDir)
+  const target = resolve(directory)
+  if (!approvedWorkspacePath(target, stateDir)) {
+    return { removed: false, directory: target, reason: 'forbidden', message: '目标路径不在 AgentHost 工作区目录内' }
+  }
+
+  const workByOwnerRoot = join(stateDir, 'work-by-owner')
+  const legacyWorkRoot = join(stateDir, 'work')
+  if (options.owner) {
+    const { controllerId, profileId, ticketId } = options.owner
+    if (!controllerId?.trim() || !profileId?.trim()) {
+      return { removed: false, directory: target, reason: 'forbidden', message: '缺少控制面与 Profile 归属信息' }
+    }
+    const expectedNamespaceRoot = join(workByOwnerRoot, ownerNamespace(controllerId, profileId))
+    const expectedLegacyRoot = join(legacyWorkRoot, profileId)
+    const inNamespace = ticketId
+      ? isWithin(target, join(expectedNamespaceRoot, canonicalDigest(ticketId).slice(0, 24)))
+      : isWithin(target, expectedNamespaceRoot)
+    const inLegacy = isWithin(target, expectedLegacyRoot)
+    if (!inNamespace && !inLegacy) {
+      return { removed: false, directory: target, reason: 'forbidden', message: '工作区不属于当前控制面或 Profile' }
+    }
+  }
+
+  if (!existsSync(target)) {
+    return { removed: false, directory: target, reason: 'not-found', message: '工作区目录不存在' }
+  }
+
+  let actual: string
+  try {
+    const stat = lstatSync(target)
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      return { removed: false, directory: target, reason: 'forbidden', message: '目标路径不是有效的工作区目录' }
+    }
+    actual = realpathSync(target)
+  } catch {
+    return { removed: false, directory: target, reason: 'not-found', message: '工作区目录不可访问' }
+  }
+  if (!approvedWorkspacePath(actual, stateDir)) {
+    return { removed: false, directory: target, reason: 'forbidden', message: '工作区真实路径越界' }
+  }
+
+  const { attempts } = readLedger(stateDir)
+  const targetKey = normalizePath(target)
+  const matchingAttempts = attempts.filter(attempt => {
+    const dir = attemptDirectory(attempt)
+    return !!dir && normalizePath(dir) === targetKey
+  })
+  if (options.owner && matchingAttempts.some(attempt =>
+    (attempt.controllerId && attempt.controllerId !== options.owner!.controllerId)
+    || attempt.profileId !== options.owner!.profileId
+    || (options.owner!.ticketId && attempt.ticketId !== options.owner!.ticketId)
+  )) {
+    return { removed: false, directory: target, reason: 'forbidden', message: '工作区账本归属与请求方不一致' }
+  }
+  if (matchingAttempts.some(isBusyAttempt)) {
+    return { removed: false, directory: target, reason: 'active', message: '工作区仍有运行中或未确认停止的任务' }
+  }
+
+  try {
+    const gitEntry = join(actual, '.git')
+    if (existsSync(gitEntry)) {
+      const gitStat = lstatSync(gitEntry)
+      if (!gitStat.isFile()) {
+        return { removed: false, directory: target, reason: 'forbidden', message: '非 linked worktree 目录，拒绝自动删除' }
+      }
+      if (!options.force) {
+        const status = await gitSummary(actual)
+        if (status.kind === 'dirty') {
+          return { removed: false, directory: target, reason: 'dirty', message: `工作区存在 ${status.changed} 项未提交改动` }
+        }
+      }
+      const { stdout } = await execFileAsync('git', ['-C', actual, 'rev-parse', '--git-common-dir'], {
+        windowsHide: true, timeout: 15_000,
+      })
+      const commonDir = resolve(actual, stdout.trim())
+      const args = ['--git-dir', commonDir, 'worktree', 'remove', ...(options.force ? ['--force'] : []), '--', actual]
+      await execFileAsync('git', args, { windowsHide: true, timeout: 30_000 })
+      await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'prune'], { windowsHide: true, timeout: 15_000 }).catch(() => {})
+    } else {
+      const entries = readdirSync(actual)
+      if (entries.length > 0 && !options.force) {
+        return { removed: false, directory: target, reason: 'dirty', message: '目录非空，请确认后强制清理' }
+      }
+      rmSync(actual, { recursive: true, force: true })
+    }
+    if (isWithin(target, workByOwnerRoot)) {
+      const ticketDir = dirname(target)
+      const nsDir = dirname(ticketDir)
+      removeEmptyParent(ticketDir, nsDir)
+    }
+    return { removed: true, directory: target }
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error)
+    return { removed: false, directory: target, reason: 'failed', message }
+  }
+}
+
+/** Removes all ended, confirmed-stopped, clean workspaces on this AgentHost while preserving active or dirty ones. */
+export async function pruneCleanRemoteWorkspaces(inputStateDir: string): Promise<WorkspacePruneResult> {
+  const stateDir = resolve(inputStateDir)
+  const inventory = await listAgentHostWorkspaces(stateDir)
+  const removed: string[] = []
+  const errors: Array<{ directory: string; message: string }> = []
+  let skipped = 0
+  for (const ws of inventory.workspaces) {
+    if (!ws.exists) continue
+    const cleanState = ws.ownership === 'ledger'
+      && (ws.state === 'terminal' || (ws.state === 'idle' && ws.ownedWork === 'confirmed-stopped'))
+      && ws.ownedWork !== 'active' && ws.ownedWork !== 'unknown'
+    const cleanGit = ws.git?.kind === 'clean' || ws.git?.kind === 'not-git'
+    if (!cleanState || !cleanGit) {
+      skipped++
+      continue
+    }
+    const result = await removeRemoteWorkspaceDirectory(stateDir, ws.directory, { force: false })
+    if (result.removed) removed.push(ws.directory)
+    else if (result.reason === 'failed') errors.push({ directory: ws.directory, message: result.message || '清理失败' })
+    else skipped++
+  }
+  return { removed, skipped, errors }
 }

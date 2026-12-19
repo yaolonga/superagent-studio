@@ -6,6 +6,7 @@ import { MAX_AGENT_CONFIG_BYTES, NodeAgentConfigError, nodeAgentConfigResponse }
 import { NodeAgentConfigStore } from './agent-config-store.ts'
 import { NodeAgentConfigService } from './agent-config.ts'
 import { readAgentHostConfig } from './config.ts'
+import { syncAgentHostManagedHomes } from './provider-model-config.ts'
 
 export async function routeLocalAgentConfig(req: IncomingMessage, res: ServerResponse, path: string, configPath: string,
   json: (status: number, value: unknown) => void): Promise<boolean> {
@@ -16,6 +17,7 @@ export async function routeLocalAgentConfig(req: IncomingMessage, res: ServerRes
     const definition = defaultLocalProviderCatalog.get(providerId)
     if (!definition?.configuration?.remoteDefaults?.length) throw new NodeAgentConfigError('unsupportedProvider')
     const config = readAgentHostConfig(configPath)
+    syncAgentHostManagedHomes(config.stateDir)
     let body: Record<string, unknown> | undefined
     if (req.method === 'PUT') {
       if (req.headers['content-type']?.split(';')[0]?.trim() !== 'application/json') throw new NodeAgentConfigError('invalidRequest')

@@ -2,6 +2,7 @@
  * Shared building blocks for local CLI provider discovery: common status vocabulary, the default `--version` probe, and a
  * refreshable status cache, so each provider's discovery module only holds what is specific to that CLI.
  */
+import { homedir } from 'node:os'
 import { execCliCommand } from '../../agent-host/process-tree.ts'
 import type { RemoteModelOption } from '../../contracts/remote-protocol.ts'
 import type { CliConfigurationCapabilities } from './agent-defaults.ts'
@@ -35,13 +36,27 @@ export interface ProviderRuntimeStatus extends CliRuntimeStatusBase {
 /** Runs a CLI with arguments and returns its stdout; injectable so tests can avoid spawning real binaries. */
 export type CliExecProbe = (binaryPath: string, args: string[], signal?: AbortSignal) => Promise<{ stdout: string }>
 
+/** Ensures POSIX child processes always receive an absolute HOME even under systemd services. */
+export function withDefaultHomeEnv(
+  env?: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+  fallbackHome: () => string = homedir,
+): NodeJS.ProcessEnv {
+  const merged: NodeJS.ProcessEnv = { ...(env ?? process.env) }
+  if (platform !== 'win32' && !merged.HOME?.trim()) {
+    const resolved = fallbackHome()
+    if (resolved) merged.HOME = resolved
+  }
+  return merged
+}
+
 /** Runs a version check with a bounded timeout, defaulting to eight seconds. */
 export function defaultCliExecProbe(env?: NodeJS.ProcessEnv, timeout = 8000): CliExecProbe {
   return async (binaryPath, args, signal) => {
     const { stdout } = await execCliCommand(binaryPath, args, {
       timeout,
       ...(signal ? { signal } : {}),
-      ...(env ? { env } : {}),
+      env: withDefaultHomeEnv(env),
     })
     return { stdout }
   }

@@ -1,15 +1,16 @@
 // @vitest-environment jsdom
 // The overview.
-import { expect, it } from 'vitest'
+import { beforeEach, expect, it } from 'vitest'
 import { en, zh } from '../src/client/locales.ts'
-import { usePanel, mount, remount, all, find, tab, click, text } from './fixtures/panel.tsx'
+import { usePanel, mount, remount, all, find, tab, click, text, at } from './fixtures/panel.tsx'
 import { server, droppedReply, threadSummary } from './fixtures/panel-server.ts'
 
 usePanel()
+beforeEach(() => at({ page: 'overview' }))
 it('leads the overview with the pending Tickets, then problems, the last day and the Executor, each linking to its stage', async () => {
   await mount()
   expect(tab(zh['tab.overview']).getAttribute('aria-selected')).toBe('true')
-  expect(all('[role="tab"]').map(tab => tab.textContent)).toEqual(['概览', '来源', '触发', '评估', '执行', '实时监控', '工作区', '设置'])
+  expect(all('[role="tab"]').map(tab => tab.textContent)).toEqual(['实时监控', '概览', '来源', '触发', '评估', '执行', '工作区', '设置'])
   expect(all('.dt-section-title').map(title => title.textContent)).toEqual(['待处理工单2', '系统问题2', '过去 24 小时详情 ›', '执行器详情 ›'])
   expect(all('.dt-cards .dt-ticket-stage').map(item => item.textContent)).toEqual(['待回答', '待处理失败'])
   expect(all('.dt-cards .dt-att-what').map(item => item.textContent)).toEqual(['飞书 来源异常', '评估未完成：这个文案好奇怪'])
@@ -191,4 +192,24 @@ it('says when no Source is on, an Eval is past its deadline or a message keeps f
   await click(tab(zh['tab.overview']))
   await click('评估超时未决定：#9 迟迟未决')
   expect(server.requests.some(request => request.path.startsWith('threads/github:9'))).toBe(true)
+})
+
+it('shows a recovery button when the main Session stops and clears the alert after confirmation', async () => {
+  server.health = { master: { state: 'error', detail: '主 Session 异常退出或已停止' } }
+  server.watchdogIncidents = [{
+    id: 'master:stopped',
+    kind: 'master_stopped',
+    nodeId: undefined,
+    level: 0,
+    firstSeenAt: '2026-12-18T00:00:00Z',
+    lastSeenAt: '2026-12-18T00:00:10Z',
+  }]
+  await mount()
+  expect(all('.dt-cards .dt-att-what').map(item => item.textContent)).toContain(zh.problemRuntime.replace('{name}', zh['health.master']))
+  expect(text()).toContain('主 Session 异常退出或已停止')
+  expect(text()).toContain(zh['watchdogIncident.master_stopped'])
+  await click(find(zh.recoverMasterSession, '.dt-row-buttons button'))
+  await click(zh.confirm)
+  expect(server.requests.some(request => request.method === 'POST' && request.path === 'master/recover')).toBe(true)
+  expect(text()).not.toContain('主 Session 异常退出或已停止')
 })

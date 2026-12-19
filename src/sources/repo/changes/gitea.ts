@@ -2,22 +2,22 @@
 import { z } from 'zod'
 import type { Commands } from '../../../infra/commands.ts'
 import { sameName } from '../../../infra/text.ts'
-import { GiteaApiError, createGiteaPull, getGiteaBranch, getGiteaPull, getGiteaRepo, getGiteaUser, listGiteaIssueComments, listGiteaPulls, postGiteaIssueComment } from '../gitea/client.ts'
+import { GiteaApiError, createGiteaPull, getGiteaBranch, getGiteaPull, getGiteaRepo, getGiteaUser, listGiteaIssueComments, listGiteaPulls, postGiteaIssueComment, updateGiteaPull } from '../gitea/client.ts'
 import { pullGiteaChecks } from '../gitea/read.ts'
-import type { ForgeChangePort, ForgeCapabilities, ForgeDeliveryReceipt, PullSnapshot, CreateOrAdoptPullInput, CommentReceipt, ResolveReceipt } from './contract.ts'
+import type { ForgeChangePort, ForgeCapabilities, ForgeDeliveryReceipt, PullSnapshot, CreateOrAdoptPullInput, UpdatePullInput, UpdatePullReceipt, CommentReceipt, ResolveReceipt } from './contract.ts'
 import { ForgeChangeError } from './contract.ts'
-import { assertSameComment, beforeWrite, branchName, commentContent, validateCreate, validateNumber } from './common.ts'
+import { assertSameComment, beforeWrite, branchName, commentContent, validateCreate, validateNumber, validateUpdate } from './common.ts'
 
 const Hash = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i)
 const User = z.looseObject({ login: z.string().min(1) })
 const Repo = z.looseObject({ full_name: z.string().min(1) }).nullable()
 const Pull = z.looseObject({
-  number: z.number().int().positive(), state: z.string(), html_url: z.string().optional(), merged: z.boolean().optional(), user: User,
+  number: z.number().int().positive(), title: z.string().optional(), state: z.string(), html_url: z.string().optional(), merged: z.boolean().optional(), user: User,
   head: z.looseObject({ ref: z.string(), sha: Hash, repo: Repo }),
   base: z.looseObject({ ref: z.string(), repo: Repo }),
 })
 const Comment = z.looseObject({ id: z.number().int().positive(), body: z.string().optional(), user: User, html_url: z.string().optional() })
-const capabilities: ForgeCapabilities = Object.freeze({ createPull: true, updatePull: false, commentPull: true, replyReview: false, resolveReviewThread: false })
+const capabilities: ForgeCapabilities = Object.freeze({ createPull: true, updatePull: true, commentPull: true, replyReview: false, resolveReviewThread: false })
 
 export class GiteaChangePort implements ForgeChangePort {
   constructor(private readonly commands: Commands) {
@@ -66,6 +66,12 @@ export class GiteaChangePort implements ForgeChangePort {
       state: pr.merged ? 'merged' : pr.state, url: pr.html_url ?? this.url(pr.number), checks, capabilities }
   }
 
+  private assertTargetRepo(pr: z.infer<typeof Pull>): void {
+    if (!sameName(pr.base.repo?.full_name ?? '', this.repo)) {
+      throw new ForgeChangeError('PR_IDENTITY_MISMATCH', 'PR base repository does not match the configured deployment')
+    }
+  }
+
   private assertIdentity(pr: z.infer<typeof Pull>): void {
     if (!sameName(pr.base.repo?.full_name ?? '', this.repo) || !sameName(pr.head.repo?.full_name ?? '', this.repo) || !sameName(pr.user.login, this.actor)) {
       throw new ForgeChangeError('PR_IDENTITY_MISMATCH', 'PR author and repository do not match the configured deployment')
@@ -107,10 +113,40 @@ export class GiteaChangePort implements ForgeChangePort {
     return this.receipt(created, 'created')
   }
 
+  async updatePull(input: UpdatePullInput, signal?: AbortSignal): Promise<UpdatePullReceipt> {
+    validateNumber(input.prNumber)
+    validateUpdate(input)
+    const active = this.signal(signal)
+    const current = await this.pull(input.prNumber, active)
+    this.assertIdentity(current)
+    if (current.state !== 'open' || current.merged) {
+      throw new ForgeChangeError('PR_CONFLICT', 'Only an open, unmerged PR can be updated')
+    }
+    await this.assertActor(active)
+    beforeWrite(input, active)
+    const updated = Pull.parse(await updateGiteaPull(this.config.baseUrl, this.config.token, this.repo, input.prNumber, {
+      ...(input.title !== undefined ? { title: input.title } : {}),
+      ...(input.body !== undefined ? { body: input.body } : {}),
+    }, fetch, active))
+    if (updated.number !== input.prNumber || updated.state !== 'open' || updated.merged) {
+      throw new ForgeChangeError('PR_IDENTITY_MISMATCH', 'Forge returned an unexpected PR state after metadata update')
+    }
+    this.assertIdentity(updated)
+    return {
+      provider: 'gitea',
+      repository: this.repo,
+      pr_number: updated.number,
+      url: updated.html_url ?? this.url(updated.number),
+      title: updated.title ?? input.title ?? current.title ?? '',
+      updated: true,
+      capabilities,
+    }
+  }
+
   async commentPull(input: Parameters<ForgeChangePort['commentPull']>[0], signal?: AbortSignal): Promise<CommentReceipt> {
     const active = this.signal(signal)
     const { marker, content } = commentContent(this.repo, input.prNumber, 'comment', input.idempotencyKey, input.body)
-    this.assertIdentity(await this.pull(input.prNumber, active))
+    this.assertTargetRepo(await this.pull(input.prNumber, active))
     const comments = z.array(Comment).parse(await listGiteaIssueComments(this.config.baseUrl, this.config.token, this.repo, input.prNumber, fetch, active))
     const existing = comments.find(comment => sameName(comment.user.login, this.actor) && (comment.body ?? '').includes(marker))
     if (existing) {

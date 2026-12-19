@@ -21,11 +21,14 @@ export function agentHostUiUrl({ host, port }: AgentHostUiAddress): string {
   return `http://${host === '::1' ? '[::1]' : host}:${port}`
 }
 
+export function isLoopbackUiHost(host: string): boolean {
+  return host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.startsWith('127.'))
+}
+
 export function validateAgentHostUi({ host, port }: AgentHostUiAddress, allowDynamicPort = false): void {
-  const loopback = typeof host === 'string'
-    && (host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.startsWith('127.')))
-  if (!loopback) {
-    throw new Error('AgentHost 管理页地址（ui.host 或 --ui-host）仅允许 localhost 或回环 IP')
+  const validHost = typeof host === 'string' && (host === 'localhost' || isIP(host) !== 0)
+  if (!validHost) {
+    throw new Error('AgentHost 管理页地址（ui.host 或 --ui-host）必须为 localhost 或有效的 IP 地址')
   }
   if (!Number.isInteger(port) || port < (allowDynamicPort ? 0 : 1) || port > 65535) {
     throw new Error('AgentHost 管理页端口（ui.port 或 --ui-port）必须为 1 到 65535 的整数')
@@ -101,17 +104,25 @@ export function activeAgentHostConfig(value: RemoteAgentHostConfig, options: { a
   }
   if (value.gitPolicy !== undefined) resolveNodeGitPolicy(value.gitPolicy)
   if (!Array.isArray(value.servers)) throw new Error('servers 必须是数组')
-  const servers = value.serversEnabled === false ? [] : value.servers
+  const configuredServers = value.serversEnabled === false ? [] : value.servers
   const listen = value.listen?.enabled === false ? undefined : value.listen
   const hub = value.hub?.enabled === false ? undefined : value.hub
-  if (value.serversEnabled && !servers.length) throw new Error('启用客户端后请至少添加一个 SuperAgent 地址')
+  if (value.serversEnabled && !configuredServers.length) throw new Error('启用客户端后请至少添加一个 SuperAgent 地址')
   const addresses = new Set<string>()
-  for (const server of servers) {
+  const servers: RemoteAgentHostConfig['servers'][number][] = []
+  for (const server of configuredServers) {
+    if (server?.enabled !== undefined && typeof server.enabled !== 'boolean') {
+      throw new Error('连接开关必须为布尔值')
+    }
+    if (server?.name !== undefined && (typeof server.name !== 'string' || server.name.trim().length > 80)) {
+      throw new Error('SuperAgent 名称必须为 80 字以内的文本')
+    }
     if (typeof server?.url !== 'string' || !server.url.trim()) throw new Error('每个 server 都必须填写 WebSocket 地址')
     const endpoint = remoteClientUrlKey(server.url)
     if (!endpoint) throw new Error('server 地址必须使用 ws:// 或 wss://，不能包含用户名、密码、空白或片段')
     if (addresses.has(endpoint)) throw new Error('不能重复连接同一 SuperAgent 地址')
     addresses.add(endpoint)
+    if (server.enabled !== false) servers.push(server)
   }
   if (hub) {
     if (!hub.endpointUrl?.trim() || !hub.token?.trim()) throw new Error('Hub 地址和 Token 必须同时填写')
@@ -141,11 +152,24 @@ export function writeAgentHostConfig(input: unknown, path?: string): AgentHostFi
   const configPath = resolveConfigPath(path)
   const stateDir = expandAgentHostPath(value.stateDir?.trim() || dirname(configPath))
   const nodeId = configuredNodeId(value.nodeId, stateDir)
+  const servers = Array.isArray(value.servers)
+    ? value.servers.map(server => {
+        if (!server || typeof server !== 'object') return server
+        const name = typeof server.name === 'string' ? server.name.trim() : server.name
+        const enabled = server.enabled
+        const { name: _name, enabled: _enabled, ...rest } = server
+        return {
+          ...(name ? { name } : {}),
+          ...rest,
+          ...(enabled === false ? { enabled: false } : {}),
+        }
+      })
+    : value.servers ?? []
   const config: AgentHostFileConfig = {
     ...value,
     nodeId,
     stateDir,
-    servers: value.servers ?? [],
+    servers,
   }
   activeAgentHostConfig(config)
   mkdirSync(dirname(configPath), { recursive: true })

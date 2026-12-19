@@ -42,6 +42,7 @@ it('lists Tickets under Execution by who they wait on, with the Executor state a
 })
 
 it('stops an open Ticket from its page after confirmation', async () => {
+  at({ page: 'overview' })
   await mount()
   await click('修复回归')
   await click(zh.stop)
@@ -52,6 +53,7 @@ it('stops an open Ticket from its page after confirmation', async () => {
 })
 
 it('shows a Ticket with its stage, its Mandate details with the Trigger and Decision behind it, its Threads, and the rest behind disclosures', async () => {
+  at({ page: 'overview' })
   await mount()
   await click(all('.dt-open').find(button => button.textContent === '修复回归')!)
   expect(document.querySelector('.dt-page-title h2')?.textContent).toBe('修复回归')
@@ -92,6 +94,7 @@ it('links a question to its Channel, folds consecutive automated messages among 
     reply: t1.channels[0] })
   server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'answer', attention, attentions, attentionCount, inputs: [ci('i3',
     '2026-09-22T00:06:00Z', 1), ci('i2', '2026-09-22T00:05:00Z', 0)] }
+  at({ page: 'overview' })
   await mount()
   await click(all('.dt-open').find(button => button.textContent === '修复回归')!)
   expect(all('.dt-banner a').map(link => [link.textContent, link.getAttribute('href')])).toEqual([['去飞书回答',
@@ -124,6 +127,7 @@ it('shows every pending question with a total, text options and its own source l
   server.person = [pending]
   server.ticketDetails.t1 = { ...t1, stage: 'person', action: 'answer', attention: pending.attention,
     attentions: pending.attentions, attentionCount: pending.attentionCount }
+  at({ page: 'overview' })
   await mount()
   expect(all('.dt-ticket-meta .dt-tag').map(tag => tag.textContent)).toContain('共 3 个问题')
   await click(all('.dt-open').find(button => button.textContent === '修复回归')!)

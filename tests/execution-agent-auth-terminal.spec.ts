@@ -1,6 +1,6 @@
 import type { IPty } from 'node-pty'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentAuthTerminalManager } from '../src/execution/remote/management/auth-terminal.ts'
+import { AgentAuthTerminalManager, spawnPipedFallback } from '../src/execution/remote/management/auth-terminal.ts'
 import { splitAgentAuthTerminalOutput } from '../src/execution/contracts/agent-auth-terminal.ts'
 import { defaultLocalProviderCatalog } from '../src/execution/providers/registry.ts'
 
@@ -103,5 +103,22 @@ describe('AgentHost Manager authentication terminal', () => {
     expect(manager.activeCount).toBe(0)
     await vi.advanceTimersByTimeAsync(1000)
     expect(killed).toBe(1)
+  })
+
+  it('supports piped child fallback when native node-pty is unavailable', async () => {
+    const pty = spawnPipedFallback(process.execPath, ['-e', 'process.stdout.write("READY\\n"); process.stdin.once("data", d => { process.stdout.write("GOT:" + d.toString().trim() + "\\n"); process.exit(0) })'], {
+      cwd: process.cwd(),
+      env: Object.fromEntries(Object.entries(process.env).filter((entry): entry is [string, string] => typeof entry[1] === 'string')),
+    })
+    let output = ''
+    const done = new Promise<number>(resolve => {
+      pty.onData(chunk => {
+        output += chunk
+        if (output.includes('READY')) pty.write('hello\n')
+      })
+      pty.onExit(({ exitCode }) => resolve(exitCode))
+    })
+    expect(await done).toBe(0)
+    expect(output).toContain('GOT:hello')
   })
 })

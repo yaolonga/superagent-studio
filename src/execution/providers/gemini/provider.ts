@@ -13,10 +13,12 @@ export const geminiProvider = {
   versionArgs: ['--version'],
   executionConfiguration: geminiConfiguration,
   configSchemaVersion: 2,
+  configHome: { from: 'DSH_SUPERAGENT_GEMINI_HOME', to: 'GEMINI_CLI_HOME' },
   authenticationTerminal: {
     credentialCompatibility: 'unknown',
     createLaunch: () => ({
       args: [],
+      configHome: { from: 'DSH_SUPERAGENT_GEMINI_HOME', to: 'GEMINI_CLI_HOME' },
       instructions: '首次启动时选择 Google 登录；如需重新登录，在 Gemini CLI 中输入 /auth signin。登录凭据保存在 AgentHost 运行用户的配置目录中。',
     }),
   },

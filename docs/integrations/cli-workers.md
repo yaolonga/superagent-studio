@@ -1,6 +1,6 @@
 # 本机和远程 CLI Worker
 
-插件和独立 AgentHost 共用 26 种外部 CLI 的执行器目录。Codex 和 Claude Code 沿用各自的原生适配器，下面 24 种工具通过 [ACP 标准输入输出协议](https://agentclientprotocol.com/protocol/transports) 接入。原来的内置 DSH 仍是默认选择。图标是随插件打包的本地 SVG 标识。
+插件和独立 AgentHost 共用 27 种外部 CLI 的执行器目录。Codex 和 Claude Code 沿用各自的原生适配器，下面 25 种工具通过 [ACP 标准输入输出协议](https://agentclientprotocol.com/protocol/transports) 接入。原来的内置 DSH 仍是默认选择。图标是随插件打包的本地 SVG 标识。
 
 ## 浏览智能体与节点
 
@@ -20,7 +20,7 @@
 
 | 内置 CLI | 测试模型 | 执行默认模型 | Manager 登录终端 |
 | --- | --- | --- | --- |
-| Codex、Claude Code、Gemini、CodeBuddy | 默认或临时指定 | 各自的专属配置 | 支持 |
+| Codex、Claude Code、Gemini、CodeBuddy、Doubao CLI | 默认或临时指定 | 各自的专属配置 | 支持 |
 | Qwen Code、OpenCode、Kimi Code、GitHub Copilot CLI | 默认或临时指定 | 运行时核对会话支持的模型 | 支持 |
 | Cursor CLI | 默认或临时指定 | 运行时核对会话支持的模型 | 在执行机自行登录 |
 | 下表其余 17 种 CLI | 仅 CLI 默认模型 | 在执行机配置 | 在执行机自行登录 |
@@ -110,6 +110,7 @@ Gemini 继续使用 ACP 通信，并单独声明可配置能力。本机和远�
 | `junie` | JetBrains Junie | `junie --acp=true` | 4289.3.0 | [Junie ACP 发行项](https://github.com/JetBrains/junie-acp-release)。安装包可能需要从应用目录解析可执行文件 |
 | `droid` | Factory Droid | `droid exec --output-format acp-daemon` | 1.33.0 | [Factory Droid CLI](https://factory.ai/product/cli)。目录采用上游禁用自动更新的两个变量 |
 | `codebuddy` | CodeBuddy Code | `codebuddy --acp` | 2.191.1 | [CodeBuddy CLI](https://www.codebuddy.cn/cli/) 的 [npm 入口](https://registry.npmjs.org/@tencent-ai/codebuddy-code/2.191.1) 还包括 `codebuddy-code` |
+| `doubao` | Doubao CLI | `doubao acp serve` | 2.41.1 | [Doubao CLI](https://www.npmjs.com/package/@bytedance/doubao-cli)（`@bytedance/doubao-cli`），固定 `DOUBAO_CLI_NO_UPDATE_CHECK=1` |
 | `cline` | Cline CLI | `cline --acp` | 3.0.76 | [Cline](https://cline.bot) 的 [CLI 入口](https://registry.npmjs.org/cline/3.0.76) |
 | `pi` | pi ACP | `pi-acp` | 0.0.36 | 需另装 [pi-acp 适配器](https://github.com/svkozak/pi-acp) |
 | `amp` | Amp ACP | `amp-acp` | 0.13.0 | [amp-acp](https://github.com/tao12345666333/amp-acp) |

@@ -66,6 +66,15 @@ it('前台启动时可在管理页完成首次配置，网页重启执行连接�
     await expect(fetch(`http://${host}:${executionPort}/ws/nodes`)).rejects.toThrow()
     expect(await (await fetch(`http://${host}:${replacementPort}/ws/nodes`)).status).toBeGreaterThan(0)
 
+    // Stopping only the execution runtime closes the execution listener while keeping the management UI alive.
+    expect(await (await control('stop-execution')).json()).toMatchObject({ ok: true })
+    expect(await agentHostStatus(configPath)).toMatchObject({ pid: child.pid, running: true, execution: 'stopped' })
+    expect((await fetch(origin)).ok).toBe(true)
+    await expect(fetch(`http://${host}:${replacementPort}/ws/nodes`)).rejects.toThrow()
+    expect(await (await control('start')).json()).toMatchObject({ ok: true })
+    expect(await agentHostStatus(configPath)).toMatchObject({ pid: child.pid, execution: 'running' })
+    expect(await (await fetch(`http://${host}:${replacementPort}/ws/nodes`)).status).toBeGreaterThan(0)
+
     expect(await (await control('stop')).json()).toMatchObject({ ok: true })
     expect(await exit).toEqual([0, null])
     expect(await agentHostStatus(configPath)).toMatchObject({ state: 'stopped', pid: null })
@@ -132,12 +141,12 @@ it('从 JSON 分别加载管理页和执行监听，重启采用新地址并拒�
 
     const newUiPort = await freePort()
     const newOrigin = `http://${host}:${newUiPort}`
-    save({ host: '0.0.0.0', port: newUiPort })
+    save({ host: 'invalid-host', port: newUiPort })
     await expect(invoke(configPath, 'restart', '-d')).rejects.toMatchObject({ stderr: expect.stringContaining('ui.host') })
     expect(await agentHostStatus(configPath)).toMatchObject({ pid: first.pid, execution: 'running' })
 
-    save({ host, port: newUiPort })
-    expect((await invoke(configPath, 'restart', '-d')).stdout).toContain(newOrigin)
+    save({ host: '0.0.0.0', port: newUiPort })
+    expect((await invoke(configPath, 'restart', '-d')).stdout).toContain(`http://0.0.0.0:${newUiPort}`)
     expect(await (await fetch(newOrigin)).text()).toContain('AgentHost 管理')
     await expect(fetch(origin)).rejects.toThrow()
     expect((await fetch(executionUrl)).status).toBeGreaterThan(0)

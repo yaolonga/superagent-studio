@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
 import type { Ticket } from '../../core/index.ts'
 import { createForgeChangePort, ForgeChangeError, type ForgeChangePort, type ForgeDeliveryReceipt, type PullSnapshot } from '../../sources/repo/change-port.ts'
-import { branchName, validateCreate, validateNumber } from '../../sources/repo/changes/common.ts'
+import { branchName, validateCreate, validateNumber, validateUpdate } from '../../sources/repo/changes/common.ts'
 import { pullsOf, ticketBranch } from '../../sources/repo/github/pull.ts'
 import { sameRepoOrigin } from '../../sources/repo/identity.ts'
 import type { SourceContext } from '../../sources/host.ts'
@@ -20,13 +20,13 @@ export interface DeliveryServiceHost {
   readonly readLocalHead?: (directory: string, signal: AbortSignal) => Promise<string>
 }
 export interface CreateDeliveryInput { head_sha: string; title: string; body: string; head_ref?: string; draft?: boolean; idempotency_key?: string }
+export interface UpdateDeliveryInput { pr_number?: number; title?: string; body?: string }
 export interface CommentInput { pr_number?: number; body: string; idempotency_key?: string }
 export interface ReplyInput extends CommentInput { comment_id: string }
 export interface ResolveInput { pr_number?: number; thread_id: string }
 export type DeliveryReceipt = ForgeDeliveryReceipt & { receipt_id: string }
 const now = () => new Date().toISOString()
 const digest = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const exec = promisify(execFile)
 const activeIntentStates = new Set(['pending', 'created', 'adopted', 'reported'])
 
 /** One Runtime owns its database; these queues serialize concurrent MCP calls before Forge marker checks. */
@@ -95,6 +95,17 @@ export class RepoDeliveryService {
         throw this.failure(error, signal)
       }
     })
+  }
+
+  async update(scope: DeliveryScope, input: UpdateDeliveryInput, signal: AbortSignal) {
+    validateUpdate(input)
+    return this.mutate(scope, input, 'update', signal, (bound, prNumber, _key, beforeWrite) =>
+      bound.port.updatePull({
+        prNumber,
+        ...(input.title !== undefined ? { title: input.title } : {}),
+        ...(input.body !== undefined ? { body: input.body } : {}),
+        beforeWrite,
+      }, signal))
   }
 
   async comment(scope: DeliveryScope, input: CommentInput, signal: AbortSignal) {

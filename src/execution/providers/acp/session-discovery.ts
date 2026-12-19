@@ -3,8 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import { spawnProcessTree } from '../../agent-host/process-tree.ts'
+import { withDefaultHomeEnv } from '../shared/discovery.ts'
 import type { AcpCliProvider, AcpSessionMetadata } from './catalog.ts'
-import { AcpTransport, isRecord } from './transport.ts'
+import { AcpFailure, AcpTransport, isRecord } from './transport.ts'
 
 interface SessionMetadataProbeOptions {
   env?: NodeJS.ProcessEnv
@@ -29,7 +30,7 @@ export async function probeAcpSessionMetadata(provider: AcpCliProvider, binary: 
       ? { [provider.configHome.to]: configHomePath }
       : {}
     worker = spawnProcessTree({ command: binary, args: [...provider.args, ...(strategy.extraArgs ?? [])], cwd: directory,
-      env: { ...scrubbedParentEnv(), ...options.env, ...provider.env, ...strategy.env, ...configHomeEnv }, keepStdinOpen: true })
+      env: withDefaultHomeEnv({ ...scrubbedParentEnv(), ...options.env, ...provider.env, ...strategy.env, ...configHomeEnv }), keepStdinOpen: true })
     rpc = new AcpTransport(worker, { bridgeToken: () => undefined, update: async () => {},
       permission: async () => ({ outcome: { outcome: 'cancelled' } }) })
     timer = setTimeout(() => rpc?.close(new Error('ACP configuration probe timed out.')), options.timeoutMs ?? strategy.timeoutMs ?? 8000)
@@ -39,8 +40,15 @@ export async function probeAcpSessionMetadata(provider: AcpCliProvider, binary: 
       clientInfo: { name: 'dsh-superagent-discovery', version: '1.0.0' } })
     if (!isRecord(initialized) || initialized.protocolVersion !== 1 || !isRecord(initialized.agentCapabilities)) return {}
     options.signal?.throwIfAborted()
-    const session = await rpc.request('session/new', { cwd: directory, mcpServers: [] })
-    return strategy.read(session)
+    try {
+      const session = await rpc.request('session/new', { cwd: directory, mcpServers: [] })
+      return strategy.read(session)
+    } catch (error) {
+      if (error instanceof AcpFailure && error.providerCode === '-32000') {
+        return { authentication: 'required' }
+      }
+      throw error
+    }
   } finally {
     if (timer) clearTimeout(timer)
     options.signal?.removeEventListener('abort', abort)

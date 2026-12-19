@@ -82,6 +82,7 @@ export interface WorktreeCleanerHost {
   readonly intervalMs?: number
   readonly now?: () => number
   readonly remove?: (directory: string, root: string) => Promise<boolean>
+  readonly removeRemote?: (ticket: Ticket) => Promise<boolean>
 }
 
 /** Hourly TTL cleaner for ended ticket worktrees. */
@@ -91,11 +92,13 @@ export class WorktreeCleaner {
   private readonly intervalMs: number
   private readonly now: () => number
   private readonly remove: (directory: string, root: string) => Promise<boolean>
+  private readonly removeRemote?: (ticket: Ticket) => Promise<boolean>
 
   constructor(private readonly host: WorktreeCleanerHost) {
     this.intervalMs = host.intervalMs ?? 60 * 60_000
     this.now = host.now ?? (() => Date.now())
     this.remove = host.remove ?? defaultRemoveWorktree
+    this.removeRemote = host.removeRemote
   }
 
   /** Triggers a cleanup sweep if `intervalMs` has elapsed (or `force` is true). */
@@ -131,6 +134,14 @@ export class WorktreeCleaner {
           if (this.host.store.execution?.listAttemptsForTicket(ticket.id).some(needsWorkspaceCheck)) return false
           const endedMs = Date.parse(latest.ended.at)
           if (!Number.isFinite(endedMs) || nowMs - endedMs < ttlMs) return false
+          const isRemote = latest.executionRoute?.kind === 'hosted-agent'
+            && !!latest.executionRoute.nodeId && latest.executionRoute.nodeId !== 'self'
+          if (isRemote) {
+            if (!this.removeRemote) return false
+            const remoteRemoved = await this.removeRemote(latest)
+            if (remoteRemoved) await this.remove(dir, root).catch(() => false)
+            return remoteRemoved
+          }
           return this.remove(dir, root)
         })
         if (deleted) removed.push(dir)

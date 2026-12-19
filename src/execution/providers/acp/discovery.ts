@@ -141,7 +141,7 @@ export function readGeminiLocalFallback(options: Pick<AcpRuntimeDiscoveryOptions
 } {
   const env = options.env ?? process.env
   const home = options.homeDir ?? homedir()
-  const geminiHome = join(env.GEMINI_CLI_HOME?.trim() || home, '.gemini')
+  const geminiHome = join(env.DSH_SUPERAGENT_GEMINI_HOME?.trim() || env.GEMINI_CLI_HOME?.trim() || home, '.gemini')
   const settings = readJsonObject(join(geminiHome, 'settings.json'))
   const modelRecord = settings?.model && typeof settings.model === 'object' && !Array.isArray(settings.model)
     ? settings.model as Record<string, unknown>
@@ -161,7 +161,14 @@ export function readGeminiLocalFallback(options: Pick<AcpRuntimeDiscoveryOptions
     ? security.auth as Record<string, unknown>
     : undefined
   const selectedType = typeof auth?.selectedType === 'string' ? auth.selectedType : undefined
-  const hasApiKey = Boolean(env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim())
+  let dotEnvHasKey = false
+  try {
+    const dotEnvPath = join(geminiHome, '.env')
+    if (existsSync(dotEnvPath)) {
+      dotEnvHasKey = /^\s*(?:GEMINI_API_KEY|GOOGLE_API_KEY)\s*=\s*\S+/m.test(readFileSync(dotEnvPath, 'utf8'))
+    }
+  } catch { /* ignore unreadable .env */ }
+  const hasApiKey = Boolean(env.GEMINI_API_KEY?.trim() || env.GOOGLE_API_KEY?.trim() || dotEnvHasKey)
   const hasOauth = existsSync(join(geminiHome, 'oauth_creds.json')) || existsSync(join(geminiHome, 'google_accounts.json'))
   const authentication: ProviderRuntimeStatus['authentication'] = hasApiKey || hasOauth
     ? 'known-valid'
@@ -264,8 +271,9 @@ export async function discoverAcpRuntime(provider: AcpCliProvider, options: AcpR
         } catch { options.signal?.throwIfAborted() }
       }
       options.signal?.throwIfAborted()
-      return { state: 'available', binaryPath: candidate.path, source: candidate.source, authentication,
-        ...(version ? { binaryVersion: version } : {}), ...(homeDir ? { homeDir } : {}), ...metadata, checkedAt }
+      const { authentication: metadataAuth, ...metadataRest } = metadata
+      return { state: 'available', binaryPath: candidate.path, source: candidate.source, authentication: metadataAuth ?? authentication,
+        ...(version ? { binaryVersion: version } : {}), ...(homeDir ? { homeDir } : {}), ...metadataRest, checkedAt }
     } catch (error) {
       options.signal?.throwIfAborted()
       if (error instanceof MissingAcpFlag) unsupported ??= { state: 'misconfigured', authentication,

@@ -1,6 +1,6 @@
 /** Shared validation and deterministic markers, without coupling provider implementations to each other. */
 import { createHash } from 'node:crypto'
-import { ForgeChangeError, type CreateOrAdoptPullInput, type ForgeWriteGuard } from './contract.ts'
+import { ForgeChangeError, type CreateOrAdoptPullInput, type ForgeWriteGuard, type UpdatePullInput } from './contract.ts'
 
 export function branchName(value: string): boolean {
   return !!value && value !== '@' && value.length <= 512 && !/[\x00-\x20\x7f~^:?*\[\\]/.test(value)
@@ -15,6 +15,18 @@ export function validateCreate(input: CreateOrAdoptPullInput): void {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i.test(input.headSha)) throw new ForgeChangeError('INVALID_HEAD_SHA', 'head_sha must be a full SHA-1 or SHA-256')
   if (!input.title.trim() || input.title.length > 1024) throw new ForgeChangeError('INVALID_PR_TITLE', 'title is empty or too long')
   if (input.body.length > 65_000) throw new ForgeChangeError('INVALID_PR_BODY', 'body is too long')
+}
+
+export function validateUpdate(input: Pick<UpdatePullInput, 'title' | 'body'>): void {
+  if (input.title === undefined && input.body === undefined) {
+    throw new ForgeChangeError('INVALID_PR_UPDATE', 'At least one of title or body is required')
+  }
+  if (input.title !== undefined && (!input.title.trim() || input.title.length > 1024)) {
+    throw new ForgeChangeError('INVALID_PR_TITLE', 'title is empty or too long')
+  }
+  if (input.body !== undefined && input.body.length > 65_000) {
+    throw new ForgeChangeError('INVALID_PR_BODY', 'body is too long')
+  }
 }
 
 export function validateNumber(number: number | undefined): asserts number is number {

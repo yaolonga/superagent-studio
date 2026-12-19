@@ -2,7 +2,7 @@ import type { ExecutionLedgerStore } from '../application/ledger.ts'
 import { AGENT_MODEL_TEST_VERSION, agentModelTestInput, modelTestFailure, type AgentModelTestResult } from '../contracts/agent-model-test.ts'
 import type { ExecutionCommand, ExecutionGateway } from '../contracts/hosted.ts'
 import type { NodeLifecycleResult, RemoteTransport } from '../contracts/remote-protocol.ts'
-import { createEndpointGateway, type EndpointOwnership } from './endpoint-ownership.ts'
+import { createEndpointGateway, createEndpointWorkspaceRemover, type EndpointOwnership } from './endpoint-ownership.ts'
 import { RemoteHostBridge, type RemoteHostBridgeConfig } from './host-bridge.ts'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
 import { connectWebSocketTransport } from './ws-transport.ts'
@@ -13,6 +13,13 @@ import { modelTestProviders, runAgentModelTest } from './management/model-test.t
 import { AgentAuthTerminalManager } from './management/auth-terminal.ts'
 import { AGENT_AUTH_TERMINAL_VERSION, splitAgentAuthTerminalOutput, type AgentAuthTerminalEvent } from '../contracts/agent-auth-terminal.ts'
 import { defaultLocalProviderCatalog } from '../providers/registry.ts'
+
+export type HubLinkState = 'connecting' | 'connected' | 'reconnecting' | 'error'
+export interface HubLinkStatus {
+  readonly state: HubLinkState
+  readonly connectedAt?: string
+  readonly error?: string
+}
 
 interface RegistrationOptions {
   hub: { endpointUrl: string; token: string; agentConfigAccess?: AgentConfigAccess; agentModelTestEnabled?: boolean }
@@ -25,6 +32,7 @@ interface RegistrationOptions {
   local: ExecutionGateway
   accept: (command: ExecutionCommand) => Awaited<ReturnType<ExecutionGateway['dispatch']>>
   delays: readonly number[]
+  onStatus?: (status: HubLinkStatus) => void
 }
 
 interface Attachment { channelId: string; clientId: string }
@@ -42,17 +50,26 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
   let testConnection: AbortController | undefined
   const channels = new Set<RemoteTransport>()
 
-  const disconnect = () => {
+  const sanitizeReason = (reason?: string) => {
+    if (!reason) return undefined
+    const cleaned = hub.token ? reason.replaceAll(hub.token, '[redacted]') : reason
+    return cleaned.replace(/\s+/g, ' ').trim().slice(0, 160) || undefined
+  }
+
+  const disconnect = (reason?: string) => {
     registration = undefined
     clearInterval(heartbeat)
     for (const channel of channels) channel.close(4004, 'Hub disconnected')
     channels.clear()
     if (stopped || retry) return
+    const safeReason = sanitizeReason(reason)
+    options.onStatus?.({ state: 'reconnecting', ...(safeReason ? { error: safeReason } : {}) })
     retry = setTimeout(() => { retry = undefined; void connect() }, delays[Math.min(failures++, delays.length - 1)])
   }
 
   async function connect() {
     let transport: RemoteTransport | undefined
+    options.onStatus?.({ state: failures > 0 ? 'reconnecting' : 'connecting' })
     try {
       const [providers, gitStatus] = await Promise.all([host.probeRuntime({ refresh: true }), host.probeGit?.()])
       if (stopped) return
@@ -150,9 +167,9 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
           void attach(transport, attachment, providers)
         }
       })
-      const { nodeId, nodeIncarnation, hostname, platform, arch, agentHostVersion, stateDir } = host
+      const { nodeId, nodeIncarnation, hostname, ip, platform, arch, agentHostVersion, stateDir } = host
       const ack = await peer.request<unknown, { version: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
-        version: 2, nodeId, nodeIncarnation, hostname, platform, arch, agentHostVersion, stateDir, providers,
+        version: 2, nodeId, nodeIncarnation, hostname, ...(ip ? { ip } : {}), platform, arch, agentHostVersion, stateDir, providers,
         ...(gitStatus ? { gitStatus } : {}),
         ...(configBinding?.capability.providers.length ? { agentConfig: configBinding.capability } : {}),
         ...(testProviders.length ? { agentModelTest: { version: AGENT_MODEL_TEST_VERSION, providers: testProviders } } : {}),
@@ -164,17 +181,21 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       modelTestReady.resolve(ack.agentModelTestVersion === AGENT_MODEL_TEST_VERSION)
       authenticationReady.resolve(ack.agentAuthTerminalVersion === AGENT_AUTH_TERMINAL_VERSION)
       failures = 0
+      options.onStatus?.({ state: 'connected', connectedAt: new Date().toISOString() })
       heartbeat = setInterval(() => {
         void peer.request('hub.ping', {}, 10_000).catch(() => {
           if (transport === registration) peer.close(4008, 'Hub heartbeat timeout')
         })
       }, 15_000)
       heartbeat.unref?.()
-    } catch {
+    } catch (error) {
       if (stopped || (transport && transport !== registration)) return
+      const detail = sanitizeReason(error instanceof Error ? error.message : String(error))
       console.error('[dsh-agent-host] Hub 注册失败，将重试。请检查地址、执行器 Token 和 Manager 版本。')
-      if (transport) transport.close(4002, 'Registration failed')
-      else disconnect()
+      if (transport) {
+        disconnect(detail)
+        transport.close(4002, 'Registration failed')
+      } else disconnect(detail)
     }
   }
 
@@ -189,11 +210,23 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       if (stopped || parent !== registration) return channel.close(4004, 'Registration changed')
       channels.add(channel)
       let route: string | undefined
+      let bridge: RemoteHostBridge | undefined
       const gateway = createEndpointGateway({
         endpoint: () => route, nodeId: host.nodeId, ownership, ledger: options.ledger, local: options.local,
         ready: () => !!route && bridges.get(route) === bridge, accept: options.accept,
       })
-      const bridge = new RemoteHostBridge(channel, { ...host, gateway })
+      bridge = new RemoteHostBridge(channel, {
+        ...host,
+        gateway,
+        ...(host.stateDir ? {
+          removeWorkspace: createEndpointWorkspaceRemover({
+            endpoint: () => route,
+            ownership,
+            ready: () => !!route && bridges.get(route) === bridge,
+            stateDir: host.stateDir,
+          }),
+        } : {}),
+      })
       channel.onClose(() => {
         channels.delete(channel!)
         if (route && bridges.get(route) === bridge) bridges.delete(route)

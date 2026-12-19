@@ -131,6 +131,11 @@ except FileNotFoundError:
 config = dict(previous)
 config.setdefault('nodeId', 'kylin-' + host.replace('.', '-'))
 config.setdefault('stateDir', root + '/state')
+ui = dict(config.get('ui') or {})
+if not ui.get('host') or ui.get('host') in ('127.0.0.1', 'localhost', '::1'):
+    ui['host'] = '0.0.0.0'
+ui.setdefault('port', 19831)
+config['ui'] = ui
 servers = config.get('servers', [])
 endpoint = next((dict(item) for item in servers if item.get('url') == url), None)
 if (config.get('hub') or {}).get('enabled', bool(config.get('hub'))) or any(item.get('url') != url for item in servers):

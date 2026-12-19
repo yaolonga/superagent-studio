@@ -1,5 +1,6 @@
 import type { RemoteNodeRecord } from '../contracts/remote-protocol.ts'
 import type { RemoteNodeRegistry } from './node-registry.ts'
+import { validNodeIp } from './network-address.ts'
 import { connectWebSocketTransport } from './ws-transport.ts'
 
 interface HubDiscoveryResponse {
@@ -13,6 +14,7 @@ interface HubDiscoveryResponse {
     node?: {
       nodeIncarnation?: string
       hostname?: string
+      ip?: string
       platform?: string
       arch?: string
       agentHostVersion?: string
@@ -118,12 +120,14 @@ export class HubDiscoveryClient {
       const hubNodes = body.nodes.filter((node): node is typeof node & { nodeId: string } => !!node.nodeId && node.nodeConnected !== false)
       this.inventory = hubNodes.map(node => {
         const snapshot = node.node
+        const snapshotIp = validNodeIp(snapshot?.ip)
         const detail = snapshot && snapshot.nodeIncarnation && snapshot.hostname && snapshot.platform && snapshot.arch
           && snapshot.agentHostVersion && Array.isArray(snapshot.providers)
           ? {
               nodeId: node.nodeId,
               nodeIncarnation: snapshot.nodeIncarnation,
               hostname: snapshot.hostname,
+              ...(snapshotIp ? { ip: snapshotIp } : {}),
               platform: snapshot.platform,
               arch: snapshot.arch,
               agentHostVersion: snapshot.agentHostVersion,

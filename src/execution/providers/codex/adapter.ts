@@ -222,7 +222,7 @@ export class CodexAdapter implements AgentAdapter {
         const env = providerEnvironment(scrubbed, host, ticketId, {
           ...bridge?.env,
           ...(codexHome ? { CODEX_HOME: codexHome } : {}),
-        })
+        }, openSpec.ref)
 
         state = 'running'
         ownedWork = 'active'

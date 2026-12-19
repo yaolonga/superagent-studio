@@ -58,6 +58,6 @@ export function sessionCli<const Cli extends AcpCliProvider>(cli: Cli, login?: {
     prepare: (args, values): AcpLaunch => ({ args, sessionModel: profileSchema.parse(values).model, permission: () => 'ask' }),
     prepareModelTest: (args, model): AcpLaunch => ({ args, sessionModel: model }),
     sessionMetadata: { fallback: {}, read: sessionModelMetadata },
-    ...(login ? { authenticationTerminal: { credentialCompatibility: 'unknown' as const, createLaunch: () => login } } : {}),
+    ...(login ? { authenticationTerminal: { credentialCompatibility: 'unknown' as const, createLaunch: () => ({ ...login, ...(cli.configHome ? { configHome: cli.configHome } : {}) }) } } : {}),
   } satisfies AcpCliProvider
 }

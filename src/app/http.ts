@@ -69,6 +69,7 @@ export interface HttpHost {
   readonly masterId: string
   readonly lastPassAt: string | null
   readonly watchdog: Pick<Watchdog, 'summary'>
+  recoverMasterSession?(): Promise<{ recovered: true; status: 'idle' | 'running' }>
   /** Resolves once startup finishes or setup determines what is still missing. */
   readonly ready: Promise<void>
   /** Resolved deployment; throws if read while waiting for setup (`!configured()`). */
@@ -309,7 +310,13 @@ function routes(runtime: HttpHost): Routes {
     'GET tickets/:id/transcript': ({ params, query }) =>
       runtime.executor.readAttemptTranscript({ kind: 'control', subjectKey: runtime.masterId }, ticket(params.id), query.attemptId || undefined, query.cursor),
     'GET execution/monitor': () => executionMonitor({ store, activity: runtime.monitorActivity,
-      runningTicketIds: runtime.runningTicketIds, owner: { controllerId: runtime.masterId, profileId: runtime.machine.profileId } }),
+      runningTicketIds: runtime.runningTicketIds, owner: { controllerId: runtime.masterId, profileId: runtime.machine.profileId },
+      sources: runtime.sources, health: runtime.health,
+      setup: { problem: runtime.setupProblem, feishuProblem: runtime.feishuProblem },
+      remoteNodes: () => {
+        const nodes = runtime.remoteNodes?.(false)
+        return Array.isArray(nodes) ? nodes : []
+      } }),
     'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
     'GET execution/provider-runtimes': ({ query }) => runtime.providerRuntimes?.(wantsRefresh(query)) ?? { providers: [] },
     'POST execution/dispatch-preview': async ({ body, signal }) => {
@@ -359,6 +366,10 @@ function routes(runtime: HttpHost): Routes {
     },
     'POST tickets/:id/artifact-deliveries/:receipt/retry': ({ params }) => ({ retried: runtime.retryArtifact?.(ticket(params.id), params.receipt) ?? false }),
     'POST executor/pause': async ({ body }) => runtime.settings.pause(z.object({ paused: z.boolean() }).parse(await body()).paused, 'panel'),
+    'POST master/recover': async () => {
+      if (!runtime.recoverMasterSession) throw new RouteError(404, 'Master recovery unavailable')
+      return runtime.recoverMasterSession()
+    },
     'GET execution/agent-defaults': () => {
       const { executor } = store.settings()
       return { revision: store.blockRevision('executor'), supported: agentConfigurations.supportedVersions,

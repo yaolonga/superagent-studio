@@ -312,7 +312,7 @@ export class ClaudeAdapter implements AgentAdapter {
         const claudeHome = openSpec.runtime.credentialRef || defaultClaudeHome
         const mergedEnv = providerEnvironment(scrubbed, host, ticketId, {
           ...(claudeHome ? { CLAUDE_CONFIG_DIR: claudeHome } : {}),
-        })
+        }, openSpec.ref)
         if (typeof mergedEnv.ANTHROPIC_BASE_URL === 'string' && /\/v1\/?$/i.test(mergedEnv.ANTHROPIC_BASE_URL.trim())) {
           mergedEnv.ANTHROPIC_BASE_URL = normalizeAnthropicBaseUrl(mergedEnv.ANTHROPIC_BASE_URL)
         }

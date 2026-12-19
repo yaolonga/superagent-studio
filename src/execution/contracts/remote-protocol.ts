@@ -112,12 +112,14 @@ export interface NodeHelloParams {
   nodeId: string
   nodeIncarnation: string
   hostname: string
+  ip?: string
   platform: string
   arch: string
   agentHostVersion: string
   /** Direct AgentHost sends node.bound only after the controller and Profile have been pinned. */
   directBindingVersion?: 1
   nodeOptionOverridesVersion?: 1
+  gitCredentialBrokerVersion?: 1
   artifactUploadVersion?: number
   artifactDownloadVersion?: number
   stateDir?: string
@@ -138,6 +140,7 @@ export type NodeHelloResult =
       artifactUploadVersion?: number
       artifactDownloadVersion?: number
       nodeOptionOverridesVersion?: 1
+      gitCredentialBrokerVersion?: 1
       /** Stable owner of this direct connection, independent of process incarnation. */
       owner?: { controllerId: string; profileId: string }
     }
@@ -149,6 +152,21 @@ export type NodeHelloResult =
 export interface RuntimeProbeParams {
   providerId?: string
   refresh?: boolean
+}
+
+export interface WorkspaceRemoveParams {
+  controllerId: string
+  profileId: string
+  ticketId: string
+  directory: string
+  force?: boolean
+}
+
+export interface WorkspaceRemoveResult {
+  readonly removed: boolean
+  readonly directory: string
+  readonly reason?: 'not-found' | 'active' | 'dirty' | 'forbidden' | 'failed'
+  readonly message?: string
 }
 
 export interface NodeLifecycleResult {
@@ -190,6 +208,7 @@ export interface ControlToHostRequests {
   'gateway.getCommand': { params: { commandId: string }; result: CommandRecord | null }
   'runtime.probe': { params: RuntimeProbeParams; result: RemoteProviderSnapshot[] }
   'node.gitStatus': { params: { refresh?: boolean }; result: NodeGitStatus | null }
+  'workspace.remove': { params: WorkspaceRemoveParams; result: WorkspaceRemoveResult }
 }
 
 export interface ArtifactFetchParams {
@@ -202,11 +221,25 @@ export interface ArtifactFetchResult {
   contentBase64: string
 }
 
+export interface GitCredentialRequestParams {
+  ref: AttemptRef
+  protocol: string
+  host: string
+  path: string
+}
+
+export interface GitCredentialResult {
+  username: string
+  password: string
+  expiresAt?: Timestamp
+}
+
 /** Host -> Control JSON-RPC requests. */
 export interface HostToControlRequests {
   'node.hello': { params: NodeHelloParams; result: NodeHelloResult }
   'control.call': { params: ControlRequest; result: ControlResponse }
   'artifact.fetch': { params: ArtifactFetchParams; result: ArtifactFetchResult }
+  'git.credential': { params: GitCredentialRequestParams; result: GitCredentialResult }
 }
 
 export interface RemoteNotifications {
@@ -236,10 +269,12 @@ export interface RemoteNodeRecord {
   nodeId: string
   nodeIncarnation: string
   hostname: string
+  ip?: string
   platform: string
   arch: string
   agentHostVersion: string
   nodeOptionOverridesVersion?: 1
+  gitCredentialBrokerVersion?: 1
   stateDir?: string
   gitStatus?: NodeGitStatus
   status: 'online' | 'offline'

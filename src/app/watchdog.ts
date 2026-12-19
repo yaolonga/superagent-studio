@@ -190,6 +190,7 @@ export interface WatchdogHost {
   readonly store: Store
   readonly health?: HealthEntry
   readonly onPatrol?: (tickets: Ticket[], state: WatchdogState) => void
+  readonly checkMaster?: (nowMs: number, stallMs: number) => WatchdogFinding[]
   paused(): boolean
   relay(id: string, text: string): void
   readonly intervalMs?: number | (() => number)
@@ -215,7 +216,13 @@ export class Watchdog {
   start(): void {
     if (this.timer) return
     const check = () => {
-      try { this.tick() }
+      try {
+        const masterFindings = this.host.checkMaster?.(this.now(), (this.host.thresholds ?? DEFAULT_THRESHOLDS).deliveryFailingMs) ?? []
+        const activeKeys = new Set(this.status?.active.map(item => item.key) ?? [])
+        const masterChanged = masterFindings.some(item => !activeKeys.has(item.key))
+          || (masterFindings.length === 0 && (this.status?.active.some(item => item.kind === 'master_stopped' || item.kind === 'master_stalled') ?? false))
+        this.tick(masterChanged)
+      }
       catch {
         this.host.health?.set({ state: 'error', at: new Date(this.now()).toISOString(), detail: 'Watchdog patrol failed. Retrying.' })
       }
@@ -243,7 +250,8 @@ export class Watchdog {
       && nowMs < (this.nextCheckAt ?? Infinity)) return []
     const { store, thresholds = DEFAULT_THRESHOLDS } = this.host
     const tickets = store.tickets.open()
-    const findings = [...patrolFindings(tickets, nowMs, thresholds, store), ...backlog(store, nowMs, thresholds.deliveryFailingMs)]
+    const masterFindings = this.host.checkMaster?.(nowMs, thresholds.deliveryFailingMs) ?? []
+    const findings = [...masterFindings, ...patrolFindings(tickets, nowMs, thresholds, store), ...backlog(store, nowMs, thresholds.deliveryFailingMs)]
     const state = store.atomic(() => recordPatrol(store, findings, nowMs, interval, (id, text) => this.host.relay(id, text)))
     this.lastRunAt = nowMs
     this.activeIncidents = state.active.length

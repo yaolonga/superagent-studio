@@ -58,6 +58,16 @@ function deliveryTools(host: ExecutorToolsHost, ticket: Ticket, execution?: Exec
       execute: (args, signal) => host.delivery!.create(scope, args, signal),
     }),
     tool({
+      name: 'repo_pr_update',
+      description: 'Update the title and/or body of the open Ticket delivery PR authored by the configured account. Cannot change base branch or PR state.',
+      schema: z.object({
+        pr_number: z.number().int().positive().optional(),
+        title: z.string().trim().min(1).max(1024).optional(),
+        body: z.string().max(65000).optional(),
+      }).strict(),
+      execute: (args, signal) => host.delivery!.update(scope, args, signal),
+    }),
+    tool({
       name: 'repo_pr_comment',
       description: 'Add an idempotent top-level comment to the Ticket delivery PR.',
       schema: z.object({ pr_number: z.number().int().positive().optional(), body: z.string().trim().min(1).max(60000), idempotency_key: IdempotencySchema }).strict(),

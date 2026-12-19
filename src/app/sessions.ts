@@ -14,6 +14,7 @@ import type { Effects } from './effects.ts'
 import type { Followup } from './notices.ts'
 import type { Variable } from './execution-environment.ts'
 import { RetryHealth } from './retry-health.ts'
+import type { MasterSessionMonitor } from './master-health.ts'
 import { initializeRoleModel } from './role-models.ts'
 import { bundledSkills } from './skill-files.ts'
 import { SKILL_PREFIX, type PromptVersion, type Prompts } from './prompts.ts'
@@ -32,6 +33,7 @@ export interface SessionsHost {
   readonly effects: Pick<Effects, 'enqueue' | 'enqueueFollowup' | 'handle' | 'idle' | 'pending'>
   /** The `models` health entry, which reports managed sessions waiting on a model-budget retry. */
   readonly health: HealthEntry
+  readonly masterMonitor?: MasterSessionMonitor
   readonly masterId: string
   readonly stateDir?: string
   /** Skill environment manifest: protected from every tool, and the reason the prompt names skill_env and run_skill_command. */
@@ -119,15 +121,27 @@ export class Sessions {
     ctx.on('agent/disposed', ({ agent }) => {
       this.release(agent)
       this.retryHealth.clear(agent.id); this.updateModelHealth()
+      this.host.masterMonitor?.onDisposed(agent)
     })
     ctx.on('session/event', (session, event) => {
+      this.host.masterMonitor?.onSessionEvent(String(session.id), event)
       const agent = ctx.agents.get(session.id)
       const binding = agent && agent.session === session ? this.bindings.get(agent) : undefined
       if (!agent || !binding || binding.subagent) return
       this.retryHealth.observe(agent.id, event)
       this.updateModelHealth()
     })
-    ctx.on('agent/created', async ({ agent }) => { await this.decorate(agent); return undefined })
+    ctx.on('agent/created', async ({ agent }) => {
+      this.host.masterMonitor?.onCreated(agent)
+      await this.decorate(agent)
+      return undefined
+    })
+    ctx.on('agent/error', ({ agent, turn, step, error }) => {
+      this.host.masterMonitor?.onError(agent, turn, step, error)
+    })
+    ctx.on('agent/assistant-stream', ({ agent }) => {
+      this.host.masterMonitor?.onStreamActivity(agent)
+    })
     // Opening a Session in DSH's Web UI before its first turn may select the default preset for it: select ours again. After
     // its first turn DSH refuses any selection, which leaves it as it is.
     ctx.inject(['agentPresets'], child => {
@@ -140,6 +154,7 @@ export class Sessions {
       })
     })
     ctx.on('agent/status', ({ agent, status }) => {
+      this.host.masterMonitor?.onStatus(agent, status)
       if (status === 'idle' && !this.host.closing()) { this.retryHealth.clear(agent.id); this.updateModelHealth() }
     })
   }

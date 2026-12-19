@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import type { NodeLifecycleResult } from '../../contracts/remote-protocol.ts'
 import type { RemoteAgentHostConfig, RunningRemoteAgentHost } from '../cli.ts'
-import { agentHostUiUrl, readAgentHostStartupConfig, readAgentHostStateDir, readAgentHostUi, type AgentHostUiAddress } from './config.ts'
+import { agentHostUiUrl, readAgentHostConfig, readAgentHostStartupConfig, readAgentHostStateDir, readAgentHostUi, type AgentHostUiAddress } from './config.ts'
 import { spawnDetachedAgentHost, waitForDetachedAgentHost } from './process.ts'
 import { registerAgentHostProcess, type AgentHostExecutionState } from './process-control.ts'
 import { startAgentHostWeb } from './web.ts'
@@ -10,6 +10,7 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
   startRemote: (config: RemoteAgentHostConfig) => Promise<RunningRemoteAgentHost>): Promise<void> {
   const registration = await registerAgentHostProcess(configPath)
   let runtime: RunningRemoteAgentHost | undefined
+  let activeRuntimeConfig: RemoteAgentHostConfig | undefined
   let activeStateDir: string | undefined
   let execution: AgentHostExecutionState = 'needs-config'
   let lastError: string | undefined
@@ -35,7 +36,9 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
     changing = (async () => {
       await runtime?.stop()
       runtime = undefined
+      activeRuntimeConfig = undefined
       runtime = await startRemote(config)
+      activeRuntimeConfig = config
       activeStateDir = config.stateDir
       runtime.setLifecycleHandler(onRemoteAction)
       execution = 'running'
@@ -50,18 +53,80 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
     finally { changing = undefined }
   }
 
+  const stopExecutionOnly = async () => {
+    if (changing || shuttingDown || remoteAction) {
+      throw new Error('AgentHost 正在执行其他启停操作，请稍后重试。')
+    }
+    if (!runtime || execution !== 'running') throw new Error('执行器当前未运行。')
+    changing = (async () => {
+      await runtime?.stop()
+      runtime = undefined
+      activeRuntimeConfig = undefined
+      execution = 'stopped'
+      lastError = undefined
+    })()
+    try { await changing }
+    finally { changing = undefined }
+  }
+
+  const applyConnections = async () => {
+    if (changing || shuttingDown || remoteAction) {
+      throw new Error('AgentHost 正在执行其他启停操作，请稍后重试。')
+    }
+    if (!runtime || execution !== 'running' || !activeRuntimeConfig || !runtime.reconfigureConnections) {
+      return { applied: false, requiresRestart: false, message: '执行器未运行，配置已保存，请启动执行器使其生效' }
+    }
+    const { ui: _ui, ...saved } = readAgentHostConfig(configPath)
+    const coreChanged = saved.nodeId !== activeRuntimeConfig.nodeId
+      || saved.stateDir !== activeRuntimeConfig.stateDir
+      || JSON.stringify(saved.gitPolicy ?? null) !== JSON.stringify(activeRuntimeConfig.gitPolicy ?? null)
+      || JSON.stringify(saved.providerPolicies ?? null) !== JSON.stringify(activeRuntimeConfig.providerPolicies ?? null)
+    if (coreChanged) {
+      return { applied: false, requiresRestart: true, message: '节点 ID、State 目录或策略已变更，请重启执行器使其生效' }
+    }
+    await runtime.reconfigureConnections({
+      listen: saved.listen,
+      servers: saved.servers,
+      serversEnabled: saved.serversEnabled,
+      hub: saved.hub,
+    })
+    activeRuntimeConfig = {
+      ...activeRuntimeConfig,
+      listen: saved.listen,
+      servers: saved.servers,
+      serversEnabled: saved.serversEnabled,
+      hub: saved.hub,
+    }
+    return { applied: true, requiresRestart: false, message: '连接配置已热生效（仅更新变更通道）' }
+  }
+
+  const reconnectServer = async (url: string) => {
+    if (!runtime || execution !== 'running' || !runtime.reconnectServer) return false
+    return runtime.reconnectServer(url)
+  }
+
   const stopExecution = () => shuttingDown ??= (async () => {
     await changing?.catch(() => {})
     await runtime?.stop()
     runtime = undefined
+    activeRuntimeConfig = undefined
   })().catch(error => { shuttingDown = undefined; throw error })
 
   const web = startAgentHostWeb(configPath, ui, {
     start: () => startExecution(false),
     restart: () => startExecution(true),
+    stopExecution: stopExecutionOnly,
     stop: stopExecution,
     afterStop: () => { void finishStop().catch(exitFailure) },
     executionError: () => lastError,
+    connectionsStatus: () => runtime?.connectionsStatus?.(),
+    applyConnections,
+    reconnectServer,
+    refreshProviders: async () => {
+      if (runtime && execution === 'running' && runtime.refreshProviders) {
+        await runtime.refreshProviders()
+      }
+    },
     workspaceStateDir: () => runtime && activeStateDir ? activeStateDir : readAgentHostStateDir(configPath),
   })
   try { await once(web, 'listening') }

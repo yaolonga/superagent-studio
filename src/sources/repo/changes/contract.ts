@@ -38,6 +38,22 @@ export interface CreateOrAdoptPullInput extends ForgeWriteGuard {
   draft?: boolean
 }
 
+export interface UpdatePullInput extends ForgeWriteGuard {
+  prNumber: number
+  title?: string
+  body?: string
+}
+
+export interface UpdatePullReceipt {
+  provider: ForgeKind
+  repository: string
+  pr_number: number
+  url: string
+  title: string
+  updated: true
+  capabilities: ForgeCapabilities
+}
+
 /** The application adds its persisted receipt_id; a provider cannot declare the Ticket ready or bind it. */
 export interface ForgeDeliveryReceipt {
   provider: ForgeKind
@@ -73,6 +89,7 @@ export interface ForgeChangePort {
   inspectPull(input: { prNumber?: number }, signal?: AbortSignal): Promise<PullSnapshot>
   inspectRemoteBranch(branch: string, signal?: AbortSignal): Promise<{ exists: boolean; sha?: string }>
   createOrAdoptPull(input: CreateOrAdoptPullInput, signal?: AbortSignal): Promise<ForgeDeliveryReceipt>
+  updatePull(input: UpdatePullInput, signal?: AbortSignal): Promise<UpdatePullReceipt>
   commentPull(input: ForgeWriteGuard & { prNumber: number; body: string; idempotencyKey: string }, signal?: AbortSignal): Promise<CommentReceipt>
   replyReview(input: ForgeWriteGuard & { prNumber: number; threadRootCommentId: string; body: string; idempotencyKey: string }, signal?: AbortSignal): Promise<CommentReceipt>
   resolveReviewThread(input: ForgeWriteGuard & { prNumber: number; threadId: string }, signal?: AbortSignal): Promise<ResolveReceipt>

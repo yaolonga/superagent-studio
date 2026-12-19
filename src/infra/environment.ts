@@ -62,23 +62,27 @@ export function agentVariables(stateDir: string): Record<string, string | undefi
 /**
  * Environment used by Git commands on a remote AgentHost.
  *
- * A remote node may intentionally use its native Git Credential Manager or a
- * user-owned credential helper. Clear inherited repository/credential
- * overrides, but keep global/system Git configuration and GIT_ASKPASS intact.
+ * - `host-native`: keeps global/system Git configuration and GIT_ASKPASS intact
+ *   so the node's own Git Credential Manager or user helper works non-interactively.
+ * - `managed-scoped`: isolates Git from host global/system configs and askpass,
+ *   requiring an explicit per-Attempt scoped gitconfig + credential broker lease.
  */
 export function remoteGitVariables(policy: NodeGitPolicy, platform = process.platform): Record<string, string | undefined> {
+  const managed = policy.mode === 'managed-scoped'
   return {
     ...Object.fromEntries(GIT_LOCATION.map(name => [name, undefined])),
     GH_TOKEN: undefined,
     GITHUB_TOKEN: undefined,
     GIT_CONFIG_COUNT: undefined,
     GIT_CONFIG_PARAMETERS: undefined,
-    GIT_CONFIG_NOSYSTEM: undefined,
+    GIT_CONFIG_NOSYSTEM: managed ? '1' : undefined,
+    ...(managed ? { GIT_CONFIG_GLOBAL: platform === 'win32' ? 'NUL' : '/dev/null', GIT_ASKPASS: '', SSH_ASKPASS: undefined } : {}),
     GIT_AUTHOR_NAME: undefined,
     GIT_COMMITTER_NAME: undefined,
     GIT_AUTHOR_EMAIL: undefined,
     GIT_COMMITTER_EMAIL: undefined,
     GIT_TERMINAL_PROMPT: '0',
+    ...(policy.lfs === 'disabled' ? { GIT_LFS_SKIP_SMUDGE: '1' } : {}),
     ...(platform === 'win32' ? { GCM_INTERACTIVE: 'never' } : {}),
   }
 }

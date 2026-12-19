@@ -7,6 +7,7 @@ import type { Store } from '../store.ts'
 export type FindingKind = 'stalled_worker' | 'coverage_stalled' | 'review_overdue' | 'attention_overdue' | 'delivery_failing'
   | 'input_waiting' | 'input_unread' | 'input_unresolved' | 'launch_waiting' | 'worker_failed'
   | 'assessment_waiting' | 'reply_waiting' | 'artifact_waiting' | 'cancellation_waiting' | 'writer_unconfirmed'
+  | 'master_stopped' | 'master_stalled'
 
 export interface WatchdogFinding {
   key: string
@@ -41,6 +42,7 @@ export interface WatchdogState {
 const levels = [0, 30 * 60_000, 2 * 3_600_000]
 
 function resolution(store: Store, incident: Incident): string {
+  if (incident.kind === 'master_stopped' || incident.kind === 'master_stalled') return 'main session recovered'
   if (incident.kind === 'assessment_waiting') return 'assessment no longer awaiting delivery'
   if ((incident.kind === 'cancellation_waiting' || incident.kind === 'writer_unconfirmed') && incident.attemptId) {
     const observed = store.execution.getAttempt(incident.attemptId)?.observation
@@ -88,10 +90,12 @@ export function recordPatrol(store: Store, findings: WatchdogFinding[], now: num
   const closed = [...prior.values()].map(item => ({ ...item, closedAt: at, resolution: resolution(store, item) }))
   const state = { lastPatrolAt: at, active, recent: [...closed, ...previous?.recent ?? []].slice(0, 100) }
   store.set(KV.watchdog.incidents, state)
+  // Do not relay master-session failures back to the stopped/stalled master Session itself.
+  const relayable = due.filter(item => item.kind !== 'master_stopped' && item.kind !== 'master_stalled')
   // Keep the main Session's context bounded even if many tickets are waiting on one node.
-  due.sort((a, b) => (a.nodeId ?? '').localeCompare(b.nodeId ?? '') || a.id.localeCompare(b.id))
-  for (let i = 0; i < due.length; i += 20) {
-    const batch = due.slice(i, i + 20)
+  relayable.sort((a, b) => (a.nodeId ?? '').localeCompare(b.nodeId ?? '') || a.id.localeCompare(b.id))
+  for (let i = 0; i < relayable.length; i += 20) {
+    const batch = relayable.slice(i, i + 20)
     relay(key('watchdog', ...batch.map(item => `${item.id}:${item.level}`)), JSON.stringify({
       kind: 'watchdog_patrol', at, findings: batch.map(alert),
       note: 'Inspect the current evidence with orchestrator_read. A pending receipt or unavailable node does not prove failure. This notice grants no permission to retry, approve, change targets or send messages.',

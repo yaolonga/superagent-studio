@@ -32,6 +32,7 @@ function refreshModelChoices(form) {
       input.add(stale)
     }
     input.value = selected
+    syncSelectUi(input)
   }
 }
 function renderAgentConfig(form) {
@@ -53,11 +54,7 @@ function renderAgentConfig(form) {
     } else if (field.kind === 'model') {
       input.placeholder = inherited
       input.maxLength = 200
-      const list = document.createElement('datalist')
-      list.id = 'node-agent-models-' + field.key
-      for (const model of form.models) list.append(new Option(model, model))
-      input.setAttribute('list', list.id)
-      group.append(list)
+      input.autocomplete = 'off'
     } else {
       input.type = 'number'
       input.min = field.min
@@ -71,6 +68,14 @@ function renderAgentConfig(form) {
       configSave.disabled = !agentConfigPatch()
     })
     group.prepend(field.label, input)
+    if (input.tagName === 'SELECT') {
+      enhanceSelect(input)
+    } else if (field.kind === 'model') {
+      enhanceCombobox(input, () => [
+        { value: '', label: inherited },
+        ...(form.models || []).map(model => ({ value: model, label: model })),
+      ])
+    }
     if (field.hint) {
       const hint = document.createElement('small')
       hint.className = 'muted'
@@ -121,7 +126,7 @@ function openAgentConfig(provider) {
   configDialog.showModal()
   void loadAgentConfig()
 }
-configDialog.addEventListener('close', () => { configRequest++ })
+configDialog.addEventListener('close', () => { closeOpenDropdown(); configRequest++ })
 $('closeAgentConfig').onclick = () => configDialog.close()
 configReload.onclick = () => void loadAgentConfig()
 configSave.onclick = async () => {
@@ -133,6 +138,7 @@ configSave.onclick = async () => {
   const operationId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('')
   configSave.disabled = configReload.disabled = true
   for (const element of configFields.querySelectorAll('input, select')) element.disabled = true
+  syncAllSelects(configFields)
   feedback(configFeedback, '保存中…')
   try {
     const result = await fetchAgentConfig('PUT', { schemaVersion, baseRevision: revision, operationId, patch })
@@ -143,6 +149,7 @@ configSave.onclick = async () => {
     if (requestId !== configRequest) return
     feedback(configFeedback, error.message, true)
     for (const element of configFields.querySelectorAll('input, select')) element.disabled = false
+    syncAllSelects(configFields)
     configReload.disabled = false
   }
 }

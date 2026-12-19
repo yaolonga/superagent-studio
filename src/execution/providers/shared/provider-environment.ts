@@ -1,4 +1,5 @@
 import { delimiter } from 'node:path'
+import type { AttemptRef } from '../../contracts/hosted.ts'
 import { agentVariables, remoteGitVariables, withoutDirectory, workerBin } from '../../../infra/environment.ts'
 import type { LocalProviderAdapterHost } from './registration.ts'
 
@@ -8,10 +9,12 @@ export function providerEnvironment(
   host: LocalProviderAdapterHost,
   ticketId: string,
   extra: Record<string, string | undefined> = {},
+  ref?: AttemptRef,
 ): Record<string, string | undefined> {
   const hostEnv = host.environmentForTicket(ticketId)
   const gitEnv = host.gitPolicy ? remoteGitVariables(host.gitPolicy) : agentVariables(host.stateDir)
-  const env: Record<string, string | undefined> = { ...parent, ...hostEnv, ...gitEnv, ...extra }
+  const attemptEnv = ref ? (host.environmentForAttempt?.(ref) ?? {}) : {}
+  const env: Record<string, string | undefined> = { ...parent, ...hostEnv, ...gitEnv, ...attemptEnv, ...extra }
   if (host.gitPolicy) {
     env.PATH = parent.PATH ?? process.env.PATH ?? ''
   } else {

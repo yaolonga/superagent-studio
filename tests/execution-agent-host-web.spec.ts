@@ -28,10 +28,16 @@ type FormTest = (form: {
   save: () => Promise<void>
 }) => Promise<void>
 
-async function withManagementPage(run: FormTest) {
+async function withManagementPage(run: FormTest, options?: {
+  lifecycle?: Parameters<typeof startAgentHostWeb>[2] | ((configPath: string) => Parameters<typeof startAgentHostWeb>[2])
+  seedConfig?: Parameters<typeof writeAgentHostConfig>[0]
+  initialStatus?: string
+}) {
   const directory = mkdtempSync(join(tmpdir(), 'agent-host-web-'))
   const path = join(directory, 'config.json')
-  const server = startAgentHostWeb(path, { host: '127.0.0.1', port: 0 })
+  if (options?.seedConfig) writeAgentHostConfig(options.seedConfig, path)
+  const lifecycle = typeof options?.lifecycle === 'function' ? options.lifecycle(path) : options?.lifecycle
+  const server = startAgentHostWeb(path, { host: '127.0.0.1', port: 0 }, lifecycle)
   let dom: JSDOM | undefined
   try {
     await once(server, 'listening')
@@ -51,7 +57,7 @@ async function withManagementPage(run: FormTest) {
       await vi.waitFor(() => expect(input('#save').disabled).toBe(false))
       expect(input('#saveMessage').textContent).toContain('配置已保存')
     }
-    await vi.waitFor(() => expect(input('#status').textContent).toBe('已停止'), { timeout: 3000 })
+    await vi.waitFor(() => expect(input('#status').textContent).toBe(options?.initialStatus ?? '已停止'), { timeout: 3000 })
     // Provider inventory also includes a short, asynchronous Git preflight.
     // Finish the initial request before a test can tear down this document.
     await vi.waitFor(() => expect(input('#providerCount').textContent).toMatch(/^已检测到 \d+ \/ \d+$/), { timeout: 5000 })
@@ -151,6 +157,7 @@ it('管理页可同时开启三条路径，保存及移除多条连接，停用�
     expect(input('#listenExample').textContent).toContain('ws://10.20.30.40:19840/ws/nodes')
     input('#listenToken').value = 'listen-token'
     input('#addServer').click()
+    input('.server:first-child .name').value = ' 货车项目 '
     input('.server:first-child .url').value = 'ws://first.test/ws/nodes'
     input('.server:first-child .token').value = 'first-token'
     input('.server:last-child .url').value = 'ws://second.test/ws/nodes'
@@ -161,9 +168,11 @@ it('管理页可同时开启三条路径，保存及移除多条连接，停用�
     const saved = readAgentHostStartupConfig(path)
     expect(saved).toMatchObject({
       listen: { enabled: true, host: '10.20.30.40', port: 19840, token: 'listen-token' },
-      servers: [{ url: 'ws://first.test/ws/nodes', token: 'first-token' }, { url: 'ws://second.test/ws/nodes', token: 'second-token' }],
+      servers: [{ name: '货车项目', url: 'ws://first.test/ws/nodes', token: 'first-token' }, { url: 'ws://second.test/ws/nodes', token: 'second-token' }],
       hub: { enabled: true, endpointUrl: 'wss://manager.test', token: 'hub-token' },
     })
+    expect(input('.server:first-child .name').value).toBe('货车项目')
+    expect(input('#overviewConnections').textContent).toContain('货车项目')
     input('.server:first-child button').click()
     input('#listenEnabled').click()
     input('#hubEnabled').click()
@@ -210,5 +219,129 @@ it('直连和 Hub 更换目的地后不复用旧 Token，等价地址和其他�
     input('.server:last-child .url').value = 'wss://changed.test/ws/nodes'
     await save()
     expect(readAgentHostStartupConfig(path).servers[1]).toMatchObject({ url: 'wss://changed.test/ws/nodes', token: '' })
+  })
+}, 10000)
+
+it('管理页实时展示各条连接的在线状态与重连错误，未生效修改标示待保存重启', async () => {
+  await withManagementPage(async ({ document, Event, input }) => {
+    await vi.waitFor(() => expect(input('#serversStatus').textContent).toBe('已连接 1/2'))
+    expect(input('#listenStatus').textContent).toBe('已接入 SuperAgent')
+    expect(input('#hubStatus').textContent).toBe('重连中')
+    expect(input('#hubStatusDetail').textContent).toContain('ECONNREFUSED')
+    const rows = document.querySelectorAll('#servers .server')
+    expect(rows).toHaveLength(2)
+    expect(rows[0]!.querySelector('.server-status-badge')?.textContent).toBe('已连接')
+    expect(rows[1]!.querySelector('.server-status-badge')?.textContent).toBe('重连中')
+    expect(rows[1]!.querySelector('.server-status-detail')?.textContent).toContain('connect ETIMEDOUT')
+    expect(input('#overviewConnections').textContent).toContain('已接入 SuperAgent')
+    expect(input('#overviewConnections').textContent).toContain('已连接 1/2')
+    expect(input('#overviewConnections').textContent).toContain('重连中')
+
+    // Editing a server URL in the form immediately marks that row as pending apply.
+    input('#addServer').click()
+    const newUrl = document.querySelector<HTMLInputElement>('#servers .server:last-child .url')!
+    newUrl.value = 'ws://new-env.test/ws/nodes'
+    newUrl.dispatchEvent(new Event('input'))
+    expect(document.querySelector('#servers .server:last-child .server-status-badge')?.textContent).toBe('待保存生效')
+  }, {
+    seedConfig: {
+      listen: { enabled: true, host: '127.0.0.1', port: 19840, token: 'listen-token' },
+      serversEnabled: true,
+      servers: [
+        { name: '测试环境', url: 'ws://first.test:80/ws/nodes', token: 'token-1' },
+        { name: '生产环境', url: 'ws://second.test/ws/nodes', token: 'token-2' },
+      ],
+      hub: { enabled: true, endpointUrl: 'wss://manager.test', token: 'hub-token' },
+    },
+    lifecycle: {
+      start: async () => {},
+      restart: async () => {},
+      stop: async () => {},
+      afterStop: () => {},
+      executionError: () => undefined,
+      connectionsStatus: () => ({
+        listen: { state: 'connected', host: '127.0.0.1', port: 19840, connectedAt: '2026-12-18T08:00:00.000Z' },
+        servers: [
+          { name: '测试环境', url: 'ws://first.test/ws/nodes', state: 'connected', connectedAt: '2026-12-18T08:00:01.000Z' },
+          { name: '生产环境', url: 'ws://second.test/ws/nodes', state: 'reconnecting', error: 'connect ETIMEDOUT' },
+        ],
+        hub: { url: 'wss://manager.test/ws/execution-hub/node', state: 'reconnecting', error: 'ECONNREFUSED' },
+      }),
+    },
+  })
+}, 10000)
+
+it('支持单条客户端断开/连接/重连、通道独立启停，以及单独停止执行器', async () => {
+  let activeListen = true
+  let activeServers = new Set(['ws://first.test/ws/nodes', 'ws://second.test/ws/nodes'])
+  const reconnected: string[] = []
+  let executionStopped = false
+  let processStopped = false
+  await withManagementPage(async ({ path, document, input }) => {
+    await vi.waitFor(() => expect(input('#serversStatus').textContent).toBe('已连接 2/2'))
+    // Disconnect only the second client; first client and listen remain connected.
+    const secondRow = () => document.querySelectorAll('#servers .server')[1]!
+    secondRow().querySelector<HTMLButtonElement>('.server-disconnect')!.click()
+    await vi.waitFor(() => expect(input('#serversStatus').textContent).toBe('已连接'))
+    expect(readAgentHostConfig(path).servers[1]).toMatchObject({ url: 'ws://second.test/ws/nodes', token: 'token-2', enabled: false })
+    expect(readAgentHostStartupConfig(path).servers).toHaveLength(1)
+    expect(secondRow().querySelector('.server-status-badge')?.textContent).toBe('已停用')
+
+    // Reconnect the first client directly.
+    const firstRow = () => document.querySelectorAll('#servers .server')[0]!
+    firstRow().querySelector<HTMLButtonElement>('.server-reconnect')!.click()
+    await vi.waitFor(() => expect(reconnected).toEqual(['ws://first.test/ws/nodes']))
+
+    // Re-connect the second client without touching listen or first client.
+    secondRow().querySelector<HTMLButtonElement>('.server-connect')!.click()
+    await vi.waitFor(() => expect(input('#serversStatus').textContent).toBe('已连接 2/2'))
+    expect(readAgentHostStartupConfig(path).servers).toHaveLength(2)
+
+    // Stop only the listen channel via its independent channel button.
+    const listenBtn = document.querySelector<HTMLButtonElement>('[data-channel-btn="listen"]')!
+    expect(listenBtn.textContent).toBe('停止监听')
+    listenBtn.click()
+    await vi.waitFor(() => expect(listenBtn.textContent).toBe('启动监听'))
+    expect(activeListen).toBe(false)
+    expect(activeServers.size).toBe(2)
+
+    // Stop only execution via /api/stop-execution (management page stays alive).
+    const stopExecRes = await fetch(new URL('/api/stop-execution', document.URL), { method: 'POST' })
+    expect(stopExecRes.status).toBe(200)
+    expect(executionStopped).toBe(true)
+    expect(processStopped).toBe(false)
+  }, {
+    seedConfig: {
+      listen: { enabled: true, host: '127.0.0.1', port: 19840, token: 'listen-token' },
+      serversEnabled: true,
+      servers: [
+        { name: '环境A', url: 'ws://first.test/ws/nodes', token: 'token-1' },
+        { name: '环境B', url: 'ws://second.test/ws/nodes', token: 'token-2' },
+      ],
+    },
+    lifecycle: configPath => ({
+      start: async () => { executionStopped = false },
+      restart: async () => {},
+      stopExecution: async () => { executionStopped = true },
+      stop: async () => { processStopped = true },
+      afterStop: () => {},
+      executionError: () => undefined,
+      applyConnections: async () => {
+        const cfg = readAgentHostConfig(configPath)
+        activeListen = !!cfg.listen && cfg.listen.enabled !== false
+        activeServers = new Set(
+          cfg.serversEnabled === false ? [] : cfg.servers.filter(s => s.enabled !== false).map(s => s.url),
+        )
+        return { applied: true, requiresRestart: false, message: '连接配置已热生效（仅更新变更通道）' }
+      },
+      reconnectServer: async url => {
+        reconnected.push(url)
+        return activeServers.has(url)
+      },
+      connectionsStatus: () => executionStopped ? undefined : ({
+        ...(activeListen ? { listen: { state: 'listening' as const, host: '127.0.0.1', port: 19840 } } : {}),
+        servers: [...activeServers].map(url => ({ url, state: 'connected' as const })),
+      }),
+    }),
   })
 }, 10000)

@@ -241,7 +241,7 @@ export function RemoteNodesSection({
                         {t(node.status === 'online' ? 'remoteNodeOnline' : 'remoteNodeOffline')}
                       </Tag>
                       {hubItem?.status === 'connected-here' && <Tag tone="info">{t('remoteNodeViaHub')}</Tag>}
-                      <span className="dt-hint">{node.hostname} · {node.platform}/{node.arch}</span>
+                      <span className="dt-hint">{node.ip || node.hostname} · {node.platform}/{node.arch}</span>
                     </span>
                     <span className="dt-row-meta dt-node-providers">
                       {available.map(p => (
@@ -256,6 +256,7 @@ export function RemoteNodesSection({
                   {open && (
                     <div className="dt-node-body">
                       <KeyValues rows={[
+                        ...node.ip ? [['IP', <span className="dt-mono">{node.ip}</span>] as [string, ReactNode]] : [],
                         [t('remoteNodeHostLabel'), <span className="dt-mono">{node.hostname} ({node.platform}/{node.arch})</span>],
                         ...node.stateDir ? [[t('remoteNodeStateDirLabel'), <span className="dt-mono">{node.stateDir}</span>] as [string, ReactNode]] : [],
                         [t('remoteNodeVersionLabel'), <span className="dt-mono">v{node.agentHostVersion}</span>],
@@ -312,7 +313,7 @@ export function RemoteNodesSection({
             <strong className="dt-mono">{item.nodeId}</strong>
             <Tag tone={item.status === 'connected-here' ? 'success' : 'warning'}>{t(`remoteHubNode.${item.status}`)}</Tag>
             {item.error && <span className="dt-hint" role="alert">{item.error}</span>}
-            {item.node && <span className="dt-hint">{item.node.hostname} · {item.node.platform}/{item.node.arch}</span>}
+            {item.node && <span className="dt-hint">{item.node.ip || item.node.hostname} · {item.node.platform}/{item.node.arch}</span>}
           </div>)}</div> : !hubNodesError && <Hint>{t('remoteHubInventoryEmpty')}</Hint>}
         </Section>}
       </div>

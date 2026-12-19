@@ -38,6 +38,9 @@ import { ControlToolService } from '../execution/agent-host/tool-service.ts'
 import { createBuiltinLocalProviderCatalog } from '../execution/providers/registry.ts'
 import { ProviderRuntimeInventory, type ProviderRuntimeFilter } from '../execution/providers/runtime-inventory.ts'
 import { RemoteNodeRegistry } from '../execution/remote/node-registry.ts'
+import { JsonRpcRemoteError } from '../execution/remote/json-rpc-peer.ts'
+import { REMOTE_ERROR_CODES } from '../execution/contracts/remote-protocol.ts'
+import { resolveDeploymentGitCredential } from './delivery/git-credentials.ts'
 import { DirectClientPool } from '../execution/remote/direct/client-pool.ts'
 import { RoutedExecutionGateway } from '../execution/remote/routed-gateway.ts'
 import { RemoteWsServer } from '../execution/remote/ws-transport.ts'
@@ -65,6 +68,7 @@ import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
 import { Watchdog } from './watchdog.ts'
+import { MasterSessionMonitor } from './master-health.ts'
 import { SemanticWatchdog } from './watchdog/semantic.ts'
 import { CiTrials } from './ci-trial/index.ts'
 import { feishuSettings } from '../sources/feishu/index.ts'
@@ -112,6 +116,7 @@ export class Runtime extends Service implements SourceHost {
   readonly outbox: Outbox
   readonly engine: Engine
   readonly passes: Passes
+  readonly masterMonitor: MasterSessionMonitor
   readonly watchdog: Watchdog
   readonly semanticWatchdog: SemanticWatchdog
   readonly ciTrials: CiTrials
@@ -183,7 +188,15 @@ export class Runtime extends Service implements SourceHost {
         feishuPageSize: () => feishuSettings(sources).readPageSize,
         dingtalkPageSize: () => dingtalkSettings(sources).readPageSize, sourceLink: link,
         get execution() { return runtime.executor.legacyReader } }
-      const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterId,
+      const masterHealth = board.claim('master', { state: 'ready', detail: '主 Session 初始化中' })
+      const masterMonitor = this.masterMonitor = new MasterSessionMonitor({
+        masterId,
+        health: masterHealth,
+        getAgent: id => ctx.agents.get(id),
+        closing: () => this.closing(),
+        paused: () => this.paused(),
+      })
+      const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterMonitor, masterId,
         stateDir: machine.stateDir, lifetime: this.lifetime,
         skillEnvFile: machine.skillEnvFile,
         closing: () => this.closing(), environment,
@@ -359,6 +372,55 @@ export class Runtime extends Service implements SourceHost {
             error: { code: decision.code, message: decision.message, phase: 'tool', retryable: false },
           }))
         },
+        onGitCredential: async (nodeId, params, requestSignal) => {
+          const decision = authorizeRuntimeRemoteExecution({
+            controllerId: this.masterId,
+            nodeId,
+            profileId: machine.profileId,
+            attempt: store.execution.getAttempt(params.ref.attemptId),
+            ref: params.ref,
+            action: 'callback',
+          })
+          if (!decision.allowed) {
+            throw new JsonRpcRemoteError({
+              code: REMOTE_ERROR_CODES.UNAUTHORIZED,
+              message: decision.message,
+              data: { code: decision.code, message: decision.message, phase: 'prepare', retryable: false },
+            })
+          }
+          const ticket = store.tickets.get(params.ref.scope.ticketId)
+          const run = store.execution.getRunByAssignment(params.ref.scope.assignmentId)
+          const assignment = ticket ? latestAssignment(ticket) : undefined
+          const deployment = deploymentOf()
+          if (this.lifetime.aborted
+            || !deployment
+            || run?.currentAttemptId !== params.ref.attemptId
+            || !ticket || !liveTicket(ticket)
+            || !assignment || assignment.id !== params.ref.scope.assignmentId
+            || (assignment.state !== 'pending' && assignment.state !== 'running')
+            || !store.execution.isCurrentAttempt(params.ref)
+            || !executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deployment)
+            || !settingsPolicy(store.settings(), sources).revalidate(ticket.mandate)) {
+            throw new JsonRpcRemoteError({
+              code: REMOTE_ERROR_CODES.UNAUTHORIZED,
+              message: 'Current execution and mandate must authorize scoped Git credentials',
+              data: { code: 'ATTEMPT_INVALID', message: 'Current execution and mandate must authorize scoped Git credentials', phase: 'prepare', retryable: false },
+            })
+          }
+          const controller = new AbortController()
+          const onAbort = () => controller.abort()
+          const onRequestAbort = () => controller.abort(requestSignal.reason)
+          this.lifetime.addEventListener('abort', onAbort, { once: true })
+          requestSignal.addEventListener('abort', onRequestAbort, { once: true })
+          if (this.lifetime.aborted) onAbort()
+          if (requestSignal.aborted) onRequestAbort()
+          try {
+            return await resolveDeploymentGitCredential(deployment, params, controller.signal)
+          } finally {
+            this.lifetime.removeEventListener('abort', onAbort)
+            requestSignal.removeEventListener('abort', onRequestAbort)
+          }
+        },
         artifactUploads: {
           store: artifacts,
           authorize: (nodeId, ref) => {
@@ -501,6 +563,7 @@ export class Runtime extends Service implements SourceHost {
       })
       this.watchdog = new Watchdog({
         onPatrol: (tickets, state) => { void this.semanticWatchdog.patrol(tickets, state) },
+        checkMaster: (nowMs, stallMs) => masterMonitor.findings(nowMs, stallMs),
         store, health: board.claim('watchdog'),
         paused: () => this.paused(),
         relay: (id, text) => sessions.relay(id, text),
@@ -510,6 +573,24 @@ export class Runtime extends Service implements SourceHost {
         store,
         stateDir: machine.stateDir,
         paused: () => this.closing() || this.paused(),
+        removeRemote: async ticket => {
+          const nodeId = ticket.executionRoute?.nodeId
+          const profileId = machine.profileId
+          if (!nodeId || nodeId === 'self' || !profileId || !this.remoteRegistry?.getPeer(nodeId)) return false
+          const remoteAttempt = [...store.execution.listAttemptsForTicket(ticket.id)]
+            .reverse()
+            .find(attempt => attempt.scope.nodeId === nodeId && !!attempt.observation.workspaceDirectory)
+          const remoteDir = remoteAttempt?.observation.workspaceDirectory
+          if (!remoteDir) return false
+          const result = await this.remoteRegistry.removeWorkspace(nodeId, {
+            controllerId: this.masterId,
+            profileId,
+            ticketId: ticket.id,
+            directory: remoteDir,
+            force: false,
+          })
+          return result.removed
+        },
       })
       const evaluateDue = () => { engine.evaluateDue(); evals.set(evalsHealth(store)); void cleaner.tick().catch(report) }
       const receive = (trigger: Trigger) => {
@@ -663,6 +744,7 @@ export class Runtime extends Service implements SourceHost {
     this.sessions.install()
     this.executor.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
+    this.masterMonitor.markInitialized()
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
@@ -679,12 +761,25 @@ export class Runtime extends Service implements SourceHost {
     this.watchdog.start()
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
   }
+  async recoverMasterSession(): Promise<{ recovered: true; status: 'idle' | 'running' }> {
+    if (this.closing()) throw new Error('Orchestrator is stopping')
+    const existing = this.ctx.agents.get(this.masterId as SessionId)
+    if (existing && existing.status === 'running') {
+      existing.cancel({ kind: 'user' }, { keepInbox: true })
+      await Promise.race([existing.whenIdle(), new Promise(resolve => setTimeout(resolve, 3000))])
+    }
+    const agent = await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
+    this.masterMonitor.markRecovered()
+    this.passes.request()
+    this.watchdog.tick(true)
+    return { recovered: true, status: agent.status }
+  }
   private httpHost(): HttpHost {
     const runtime = this
     const { store, artifacts, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks, setup, passes } = this
     return { store, artifacts, commands: this.commands, sources, prompts, sessions, settings, engine, executor, health, machine, masterId, sourceLinks,
       monitorActivity: this.activity, runningTicketIds: this.runningTicketIds,
-      watchdog: this.watchdog, get ready() { return runtime.ready }, get lastPassAt() { return passes.lastPassAt },
+      watchdog: this.watchdog, recoverMasterSession: () => runtime.recoverMasterSession(), get ready() { return runtime.ready }, get lastPassAt() { return passes.lastPassAt },
       retryArtifact: (ticketId, receiptId) => this.outbox.retryArtifact(ticketId, receiptId),
       get deployment() { return setup.deployment },
       get setupProblem() { return setup.problem }, get feishuProblem() { return setup.feishuProblem },

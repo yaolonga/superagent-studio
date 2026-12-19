@@ -261,6 +261,7 @@ describe('AgentHost 本机管理配置', () => {
     let inbound: Awaited<ReturnType<typeof connectWebSocketTransport>> | undefined
     try {
       expect(host.listening?.port).toBeGreaterThan(0)
+      expect(host.connectionsStatus?.().listen).toMatchObject({ state: 'listening', port: host.listening!.port })
       inbound = await connectWebSocketTransport(`ws://${host.listening!.host}:${host.listening!.port}/ws/nodes`, 'listen-token')
       registries[1]!.bindTransport(inbound)
       await vi.waitFor(() => expect(handshakes).toHaveBeenCalledTimes(3), { timeout: 3000 })
@@ -277,12 +278,80 @@ describe('AgentHost 本机管理配置', () => {
         expect(onHubRegistered).toHaveBeenCalledWith(expect.objectContaining({ providers: expect.arrayContaining([
           expect.objectContaining({ providerId: 'gemini' }),
         ]) }), expect.anything())
+        expect(host.connectionsStatus?.()).toMatchObject({
+          listen: { state: 'connected', port: host.listening!.port },
+          servers: [
+            { url: serverA, state: 'connected' },
+            { url: serverB, state: 'connected' },
+          ],
+          hub: { state: 'connected' },
+        })
       }, { timeout: 3000 })
       acpProbe.mockResolvedValue(missing)
       await registries[0]!.refreshAllNodes()
       expect(probe).toHaveBeenCalledTimes(2)
       expect(geminiProbes()).toBe(2)
       expect(registries[0]!.getNode(host.nodeId)?.providers).toEqual([])
+
+      // Hot-disable serverB only: serverA, listen, and Hub must stay online without re-handshaking.
+      const handshakesBefore = handshakes.mock.calls.length
+      await host.reconfigureConnections!({
+        listen: { enabled: true, host: '127.0.0.1', port: 0, token: 'listen-token' },
+        serversEnabled: true,
+        servers: [
+          { url: serverA, token: 'token' },
+          { url: serverB, token: 'token', enabled: false },
+        ],
+        hub: { enabled: true, endpointUrl: hubUrl, token: 'hub-token' },
+      })
+      await vi.waitFor(() => {
+        expect(registries[2]!.getNode(host.nodeId)?.status).toBe('offline')
+      }, { timeout: 3000 })
+      expect(registries[0]!.getNode(host.nodeId)?.status).toBe('online')
+      expect(registries[1]!.getNode(host.nodeId)?.status).toBe('online')
+      expect(host.connectionsStatus?.()).toMatchObject({
+        listen: { state: 'connected' },
+        servers: [{ url: serverA, state: 'connected' }],
+        hub: { state: 'connected' },
+      })
+      expect(handshakes).toHaveBeenCalledTimes(handshakesBefore)
+
+      // Hot-disable Hub only: serverA and listen stay online.
+      await host.reconfigureConnections!({
+        listen: { enabled: true, host: '127.0.0.1', port: 0, token: 'listen-token' },
+        serversEnabled: true,
+        servers: [
+          { url: serverA, token: 'token' },
+          { url: serverB, token: 'token', enabled: false },
+        ],
+        hub: { enabled: false, endpointUrl: hubUrl, token: 'hub-token' },
+      })
+      expect(host.connectionsStatus?.().hub).toBeUndefined()
+      expect(registries[0]!.getNode(host.nodeId)?.status).toBe('online')
+      expect(registries[1]!.getNode(host.nodeId)?.status).toBe('online')
+
+      // Hot re-enable serverB and manually reconnect serverA.
+      await host.reconfigureConnections!({
+        listen: { enabled: true, host: '127.0.0.1', port: 0, token: 'listen-token' },
+        serversEnabled: true,
+        servers: [
+          { url: serverA, token: 'token' },
+          { url: serverB, token: 'token', enabled: true },
+        ],
+        hub: { enabled: false, endpointUrl: hubUrl, token: 'hub-token' },
+      })
+      await vi.waitFor(() => {
+        expect(registries[2]!.getNode(host.nodeId)?.status).toBe('online')
+        expect(host.connectionsStatus?.().servers).toMatchObject([
+          { url: serverA, state: 'connected' },
+          { url: serverB, state: 'connected' },
+        ])
+      }, { timeout: 3000 })
+      expect(await host.reconnectServer!(serverA)).toBe(true)
+      await vi.waitFor(() => {
+        expect(registries[0]!.getNode(host.nodeId)?.status).toBe('online')
+        expect(host.connectionsStatus?.().servers[0]).toMatchObject({ url: serverA, state: 'connected' })
+      }, { timeout: 3000 })
     } finally {
       firstProbe.resolve(missing)
       inbound?.close(1000, 'test complete')
@@ -292,8 +361,10 @@ describe('AgentHost 本机管理配置', () => {
     }
   }, 10000)
 
-  it('管理界面拒绝绑定到非本机地址', () => {
-    expect(() => startAgentHostWeb(undefined, { host: '0.0.0.0', port: 19831 }))
-      .toThrow(/仅允许 localhost 或回环 IP/)
+  it('管理界面支持绑定 0.0.0.0 并拒绝无效地址', () => {
+    const server = startAgentHostWeb(undefined, { host: '0.0.0.0', port: 0 })
+    server.close()
+    expect(() => startAgentHostWeb(undefined, { host: 'invalid-host', port: 19831 }))
+      .toThrow(/ui\.host/)
   })
 })

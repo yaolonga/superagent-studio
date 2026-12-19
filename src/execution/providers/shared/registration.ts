@@ -1,5 +1,5 @@
 import type { ToolSchemaInfo } from '../../agent-host/tool-service.ts'
-import type { AgentAdapter, AgentRuntime, ExecutionCapabilities, JsonValue } from '../../contracts/hosted.ts'
+import type { AgentAdapter, AgentRuntime, AttemptRef, ExecutionCapabilities, JsonValue } from '../../contracts/hosted.ts'
 import { resolveAgentOptions, type AgentExecutionConfiguration, type AgentOptionDefinition, type AgentOptionSettings, type AgentPlacement } from './agent-defaults.ts'
 import { canonicalDigest } from './canonical-digest.ts'
 import type { ProviderRuntimeStatus } from './discovery.ts'
@@ -12,6 +12,8 @@ export interface LocalProviderAdapterHost {
   readonly gitPolicy?: NodeGitPolicy
   toolsForTicket(ticketId: string): ToolSchemaInfo[]
   environmentForTicket(ticketId: string): Record<string, string>
+  /** Optional per-Attempt environment overrides (e.g. managed-scoped Git broker lease). */
+  environmentForAttempt?(ref: AttemptRef): Record<string, string | undefined>
 }
 
 export interface LocalProviderRuntimeEnv {

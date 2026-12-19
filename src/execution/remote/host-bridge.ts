@@ -8,6 +8,8 @@ import {
   type ArtifactFetchResult,
   type ControlToHostRequests,
   type EventsBatchNotification,
+  type GitCredentialRequestParams,
+  type GitCredentialResult,
   type HeartbeatNotification,
   type HostToControlRequests,
   type NodeBoundNotification,
@@ -19,6 +21,8 @@ import {
   type RemoteProviderSnapshot,
   type RemoteTransport,
   type RuntimeProbeParams,
+  type WorkspaceRemoveParams,
+  type WorkspaceRemoveResult,
 } from '../contracts/remote-protocol.ts'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
 import { ARTIFACT_UPLOAD_VERSION } from './artifacts/protocol.ts'
@@ -30,11 +34,13 @@ export interface RemoteHostBridgeConfig {
   readonly nodeId: string
   readonly nodeIncarnation: string
   readonly hostname: string
+  readonly ip?: string
   readonly platform: string
   readonly arch: string
   readonly agentHostVersion: string
   readonly directBindingVersion?: 1
   readonly nodeOptionOverridesVersion?: 1
+  readonly gitCredentialBrokerVersion?: 1
   readonly stateDir?: string
   readonly gateway: ExecutionGateway
   readonly artifactInbox?: ArtifactStore
@@ -42,6 +48,7 @@ export interface RemoteHostBridgeConfig {
   readonly probeGit?: (refresh?: boolean) => Promise<NodeGitStatus> | NodeGitStatus
   readonly listActiveAttempts?: () => RemoteAttemptSummary[]
   readonly runningCount?: () => number
+  readonly removeWorkspace?: (params: WorkspaceRemoveParams) => Promise<WorkspaceRemoveResult> | WorkspaceRemoveResult
   readonly lifecycle?: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult> | NodeLifecycleResult
 }
 
@@ -55,6 +62,11 @@ export class RemoteHostBridge {
   downloads?: ArtifactDownloader
   private heartbeatTimer?: ReturnType<typeof setInterval>
   private nodeOptionOverridesNegotiated = false
+  private _gitCredentialBrokerNegotiated = false
+
+  get gitCredentialBrokerNegotiated(): boolean {
+    return this._gitCredentialBrokerNegotiated
+  }
 
   constructor(private readonly transport: RemoteTransport, private readonly config: RemoteHostBridgeConfig) {
     this.peer = new JsonRpcPeer(transport)
@@ -97,6 +109,15 @@ export class RemoteHostBridge {
       'node.gitStatus',
       ({ refresh }) => this.config.probeGit?.(refresh) ?? null,
     )
+    this.peer.onRequest<ControlToHostRequests['workspace.remove']['params'], ControlToHostRequests['workspace.remove']['result']>(
+      'workspace.remove',
+      params => this.config.removeWorkspace?.(params) ?? {
+        removed: false,
+        directory: params?.directory ?? '',
+        reason: 'failed',
+        message: 'Workspace cleanup handler is not configured on this AgentHost',
+      },
+    )
     this.peer.onRequest<{ action: 'start' | 'restart' | 'stop'; requestId: string }, NodeLifecycleResult>(
       'node.lifecycle',
       ({ action }) => this.config.lifecycle?.(action) ?? {
@@ -116,11 +137,13 @@ export class RemoteHostBridge {
       nodeId: this.config.nodeId,
       nodeIncarnation: this.config.nodeIncarnation,
       hostname: this.config.hostname,
+      ...(this.config.ip ? { ip: this.config.ip } : {}),
       platform: this.config.platform,
       arch: this.config.arch,
       agentHostVersion: this.config.agentHostVersion,
       ...(this.config.directBindingVersion ? { directBindingVersion: this.config.directBindingVersion } : {}),
       ...(this.config.nodeOptionOverridesVersion ? { nodeOptionOverridesVersion: this.config.nodeOptionOverridesVersion } : {}),
+      ...(this.config.gitCredentialBrokerVersion ? { gitCredentialBrokerVersion: this.config.gitCredentialBrokerVersion } : {}),
       ...(this.config.stateDir ? { stateDir: this.config.stateDir } : {}),
       ...(gitStatus ? { gitStatus } : {}),
       providers,
@@ -135,6 +158,7 @@ export class RemoteHostBridge {
     )
     if (result.accepted) {
       this.nodeOptionOverridesNegotiated = this.config.nodeOptionOverridesVersion === 1 && result.nodeOptionOverridesVersion === 1
+      this._gitCredentialBrokerNegotiated = this.config.gitCredentialBrokerVersion === 1 && result.gitCredentialBrokerVersion === 1
       if (result.owner && result.artifactUploadVersion === ARTIFACT_UPLOAD_VERSION && this.transport.binary) {
         this.artifacts = new ArtifactSender(this.peer, this.transport.binary)
       }
@@ -168,6 +192,10 @@ export class RemoteHostBridge {
 
   fetchArtifact(ref: import('../contracts/hosted.ts').AttemptRef, path: string, timeoutMs = 30_000, signal?: AbortSignal): Promise<ArtifactFetchResult> {
     return this.peer.request('artifact.fetch', { ref, path }, timeoutMs, signal)
+  }
+
+  requestGitCredential(params: GitCredentialRequestParams, timeoutMs = 15_000, signal?: AbortSignal): Promise<GitCredentialResult> {
+    return this.peer.request('git.credential', params, timeoutMs, signal)
   }
 
   pushEvents(batch: EventsBatchNotification): void {

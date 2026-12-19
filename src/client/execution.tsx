@@ -246,7 +246,7 @@ export function ExecutionSettings() {
     }),
     ...(remoteNodes ?? []).flatMap(node => node.providers.map(({ providerId, defaultModel, probe }): RoutingOption => ({
       target: { id: routingTargetId(node.nodeId, providerId), kind: 'hosted-agent', providerId, nodeId: node.nodeId, strategy: { kind: 'fixed' } },
-      model: configuredModel(providerId, 'remote') || defaultModel, hostname: node.hostname,
+      model: configuredModel(providerId, 'remote') || defaultModel, hostname: node.ip || node.hostname,
       runningCount: node.status === 'online' ? node.runningCount : undefined,
       status: node.status !== 'online' ? 'offline' : routeEligibility(registrations.get(providerId)?.capabilities, probe.capabilities,
         probe, value.allowInternalSubagents),

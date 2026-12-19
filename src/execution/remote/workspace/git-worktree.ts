@@ -11,6 +11,8 @@ export interface PreparedGitWorkspace { headBranch: string; baseBranch: string }
 
 export interface RemoteWorkspaceGitOptions {
   readonly gitPolicy?: NodeGitPolicy
+  /** Per-Attempt Git environment overrides (required for `managed-scoped` mode). */
+  readonly gitEnv?: Record<string, string | undefined>
   readonly headBranch?: string
   readonly gitIdentity?: { name: string; email: string }
   readonly onPrepared?: (workspace: PreparedGitWorkspace) => void
@@ -22,6 +24,7 @@ function fail(code: string, message: string): never {
 
 interface GitCommandOptions {
   readonly gitPolicy: NodeGitPolicy
+  readonly gitEnv?: Record<string, string | undefined>
   readonly timeout: number
 }
 
@@ -30,7 +33,7 @@ function git(args: string[], options: GitCommandOptions): Promise<{ stdout: stri
     const child = execFile('git', args, {
       windowsHide: true,
       timeout: options.timeout,
-      env: { ...process.env, ...remoteGitVariables(options.gitPolicy) },
+      env: { ...process.env, ...remoteGitVariables(options.gitPolicy), ...options.gitEnv },
     }, (error, stdout, stderr) => {
       if (error) {
         Object.assign(error, { stdout, stderr })
@@ -183,7 +186,7 @@ export async function ensureRemoteWorkspace(
   options: RemoteWorkspaceGitOptions = {},
 ): Promise<string> {
   const gitPolicy = resolveNodeGitPolicy(options.gitPolicy)
-  const commandOptions: GitCommandOptions = { gitPolicy, timeout: 30_000 }
+  const commandOptions: GitCommandOptions = { gitPolicy, ...(options.gitEnv ? { gitEnv: options.gitEnv } : {}), timeout: 30_000 }
   const { workspace, legacyWorkspace, namespace, ticketKey, folder } = workspaceLocation(stateDir, ref, controlDir)
   return withPathLock(workspace, async () => {
     if (!existsSync(workspace) && existsSync(legacyWorkspace)) {
@@ -198,8 +201,8 @@ export async function ensureRemoteWorkspace(
     if (gitPolicy.mode === 'unavailable') {
       throw new Error('REMOTE_GIT_UNAVAILABLE: this AgentHost does not allow repository operations')
     }
-    if (gitPolicy.mode === 'managed-scoped') {
-      throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNIMPLEMENTED: managed-scoped credentials are not available on this AgentHost')
+    if (gitPolicy.mode === 'managed-scoped' && !options.gitEnv?.GIT_CONFIG_GLOBAL) {
+      throw new Error('REMOTE_GIT_MANAGED_CREDENTIALS_UNAVAILABLE: managed-scoped Git environment was not provisioned for this Attempt')
     }
     if (!isAllowedGitOrigin(gitPolicy, origin)) {
       throw new Error('REMOTE_GIT_ORIGIN_FORBIDDEN: repository origin is not allowed by this AgentHost policy')

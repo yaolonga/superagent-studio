@@ -7,7 +7,7 @@ import { resolveConfigPath, type AgentHostUiAddress } from './config.ts'
 
 interface Owner { pid: number; instance: string }
 type Action = 'status' | 'stop'
-export type AgentHostExecutionState = 'needs-config' | 'starting' | 'running' | 'failed'
+export type AgentHostExecutionState = 'needs-config' | 'starting' | 'running' | 'failed' | 'stopped'
 interface StatusDetails { ui: AgentHostUiAddress; execution: AgentHostExecutionState }
 type ProcessState = 'starting' | 'running' | 'stopping' | 'stopped'
 export interface AgentHostProcessStatus extends Partial<StatusDetails> {

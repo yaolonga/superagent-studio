@@ -233,6 +233,32 @@ export function createServerSocketTransport(socket: Duplex, initialHead: Buffer 
   }
 }
 
+/** Completes an RFC 6455 WebSocket Upgrade handshake on an existing HTTP server socket and returns a JSON transport. */
+export function acceptWebSocketUpgrade(
+  req: IncomingMessage,
+  socket: Duplex,
+  head: Buffer,
+  subprotocol?: string,
+): RemoteTransport | undefined {
+  const key = req.headers['sec-websocket-key']
+  if (typeof key !== 'string' || !key) {
+    socket.end('HTTP/1.1 400 Bad Request\r\n\r\n')
+    return undefined
+  }
+  const accept = createHash('sha1').update(`${key}${WS_GUID}`).digest('base64')
+  const headers = [
+    'HTTP/1.1 101 Switching Protocols',
+    'Upgrade: websocket',
+    'Connection: Upgrade',
+    `Sec-WebSocket-Accept: ${accept}`,
+    ...(subprotocol ? [`Sec-WebSocket-Protocol: ${subprotocol}`] : []),
+    '',
+    '',
+  ]
+  socket.write(headers.join('\r\n'))
+  return createServerSocketTransport(socket, head)
+}
+
 export interface RemoteWsServerOptions {
   readonly host?: string
   readonly port: number

@@ -79,6 +79,7 @@ export interface AgentHostConfig {
   readonly toolService: ToolService
   readonly verifyConfigRevision?: boolean
   readonly prepareCommand?: (command: ExecutionCommand) => Promise<ExecutionCommand>
+  readonly onAttemptFinished?: (attemptId: string) => void
   canRecoverCommand?(command: ExecutionCommand): Promise<{ ok: true } | { ok: false; code?: string; reason: string }> | { ok: true } | { ok: false; code?: string; reason: string }
   resolveRuntime(runtimeId: string, spec: StartSpec): AgentRuntime | undefined | Promise<AgentRuntime | undefined>
   resolveBinding(ref: AttemptRef, bindingId: string): ToolBinding | undefined
@@ -113,12 +114,14 @@ export class AgentHost implements ExecutionGateway {
         const entry = this.sessions.get(attemptId)
         if (!entry) return undefined
         this.config.toolService.revokeAttempt(attemptId)
+        this.config.onAttemptFinished?.(attemptId)
         return entry.session.cancel(reason, new Date(Date.now() + 5000).toISOString())
       },
       closeSession: async attemptId => {
         const entry = this.sessions.get(attemptId)
         if (!entry) return
         this.sessions.delete(attemptId)
+        this.config.onAttemptFinished?.(attemptId)
         await entry.session.close()
       },
     }
@@ -143,6 +146,7 @@ export class AgentHost implements ExecutionGateway {
           } else if (payload.kind === 'attempt.status' || payload.kind === 'attempt.terminal') {
             observation = { ...payload.observation, lastEventSeq: event.seq }
             if (payload.kind === 'attempt.terminal') observation.state = 'terminal'
+            if (observation.state === 'terminal') this.config.onAttemptFinished?.(ref.attemptId)
             if (observation.state === 'terminal' || (observation.state === 'idle' && observation.ownedWork === 'confirmed-stopped')) {
               const active = this.sessions.get(ref.attemptId)
               if (active) delete active.turn
@@ -501,6 +505,7 @@ export class AgentHost implements ExecutionGateway {
 
   private async handleCancel(ref: AttemptRef, reason: string, deadline: string): Promise<void> {
     this.config.toolService.revokeAttempt(ref.attemptId)
+    this.config.onAttemptFinished?.(ref.attemptId)
     const active = this.sessions.get(ref.attemptId)
     if (!active) {
       const stored = this.config.ledger.getAttempt(ref.attemptId)
@@ -599,6 +604,7 @@ export class AgentHost implements ExecutionGateway {
     const entries = [...this.sessions.entries()]
     await Promise.allSettled(entries.map(async ([attemptId, entry]) => {
       this.config.toolService.revokeAttempt(attemptId)
+      this.config.onAttemptFinished?.(attemptId)
       const deadline = new Date(Date.now() + 5000).toISOString()
       const obs = await entry.session.cancel('dsh-superagent stopped', deadline)
       await entry.session.close()

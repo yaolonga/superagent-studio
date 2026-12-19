@@ -36,7 +36,17 @@ function ProblemLine({ problem, onChanged }: { problem: Problem; onChanged: () =
       <ConfirmButton variant="outline" icon="play" label={t('resumeProcessing')} title={t('resumeProcessing')}
         message={t('resumeProcessingConfirm')}
         onConfirm={async () => { await call('POST executor/pause', { body: { paused: false } }); await onChanged() }} />)
-    case 'runtime-error': return row(t('problemRuntime', { name: valueLabel(t, 'health', problem.name) }), raw(problem.detail), undefined)
+    case 'runtime-error': return row(
+      t('problemRuntime', { name: valueLabel(t, 'health', problem.name) }),
+      raw(problem.detail),
+      undefined,
+      undefined,
+      problem.name === 'master'
+        ? <ConfirmButton variant="outline" icon="refresh" label={t('recoverMasterSession')} title={t('recoverMasterSession')}
+            message={t('recoverMasterSessionConfirm')}
+            onConfirm={async () => { await call('POST master/recover'); await onChanged() }} />
+        : undefined,
+    )
     case 'source-error': {
       const health = problem.source.health
       return row(t('sourceError', { source: localized(t, problem.source.title) }), health.code ? worded(healthText(t, health))

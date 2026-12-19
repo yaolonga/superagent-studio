@@ -8,7 +8,7 @@ import { requireWorkerProcessTree, spawnProcessTree, type ManagedProcess } from 
 import { structuredExecutionError } from '../../application/transient-error.ts'
 import type {
   AgentAdapter, AgentHostServices, AgentOpenSpec, AgentProvider, AgentRuntime, AgentSession, AttemptObservation,
-  ConversationRef, ExecutionError, ExecutionEventPayload, ExecutionTurn, InputReceipt,
+  AttemptRef, ConversationRef, ExecutionError, ExecutionEventPayload, ExecutionTurn, InputReceipt,
   JsonValue, RecoveryObservation, RuntimeProbe,
 } from '../../contracts/hosted.ts'
 import type { LocalProviderAdapterHost } from '../shared/registration.ts'
@@ -20,6 +20,7 @@ import { parseRuntimeOptions, runtimeSchemaOf } from '../shared/agent-defaults.t
 import { AcpFailure, AcpTransport, isRecord } from './transport.ts'
 import { AcpUpdates } from './updates.ts'
 import { selectSessionModel } from './session-options.ts'
+import { withDefaultHomeEnv } from '../shared/discovery.ts'
 import { providerEnvironment } from '../shared/provider-environment.ts'
 
 const version = '1.0.0'
@@ -80,12 +81,12 @@ function validateOpen({ spec, runtime, workspace, purpose }: AgentOpenSpec, prov
   return provider.prepare?.(provider.args, values) ?? { args: provider.args }
 }
 
-function environment(provider: AcpCliProvider, host: LocalProviderAdapterHost | undefined, ticketId: string) {
-  const parent = scrubbedParentEnv()
+function environment(provider: AcpCliProvider, host: LocalProviderAdapterHost | undefined, ref: AttemptRef) {
+  const parent = withDefaultHomeEnv(scrubbedParentEnv())
   const home = provider.configHome && process.env[provider.configHome.from]?.trim()
   const config = provider.configHome && home && isAbsolute(home) ? { [provider.configHome.to]: home } : {}
   if (!host) return { ...parent, ...provider.env, ...config }
-  return providerEnvironment(parent, host, ticketId, { ...provider.env, ...config })
+  return providerEnvironment(parent, host, ref.scope.ticketId, { ...provider.env, ...config }, ref)
 }
 
 /** Binds a trusted installed CLI to the hosted execution contract through ACP v1. */
@@ -181,7 +182,7 @@ class AcpSession implements AgentSession {
     const { runtime, workspace, ref } = this.open
     const worker = spawnProcessTree({
       command: binaryFor(runtime), args: this.launch.args, cwd: workspace.directory,
-      env: { ...environment(this.provider, this.host, ref.scope.ticketId), ...this.launch.env }, keepStdinOpen: true,
+      env: { ...environment(this.provider, this.host, ref), ...this.launch.env }, keepStdinOpen: true,
     })
     this.observation.state = 'starting'
     this.observation.ownedWork = 'active'

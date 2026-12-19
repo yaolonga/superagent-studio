@@ -3,15 +3,15 @@ import { z } from 'zod'
 import { CliError, type Commands } from '../../../infra/commands.ts'
 import { sameName } from '../../../infra/text.ts'
 import { pullChecks } from '../github/read.ts'
-import type { ForgeChangePort, ForgeCapabilities, ForgeDeliveryReceipt, PullSnapshot, CreateOrAdoptPullInput, CommentReceipt, ResolveReceipt } from './contract.ts'
+import type { ForgeChangePort, ForgeCapabilities, ForgeDeliveryReceipt, PullSnapshot, CreateOrAdoptPullInput, UpdatePullInput, UpdatePullReceipt, CommentReceipt, ResolveReceipt } from './contract.ts'
 import { ForgeChangeError } from './contract.ts'
-import { assertSameComment, beforeWrite, branchName, commentContent, validateCreate, validateNumber } from './common.ts'
+import { assertSameComment, beforeWrite, branchName, commentContent, validateCreate, validateNumber, validateUpdate } from './common.ts'
 
 const Hash = z.string().regex(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/i)
 const User = z.looseObject({ login: z.string().min(1) })
 const Repo = z.looseObject({ full_name: z.string().min(1) }).nullable()
 const Pull = z.looseObject({
-  number: z.number().int().positive(), state: z.string(), html_url: z.string().optional(), merged: z.boolean().optional(), user: User,
+  number: z.number().int().positive(), title: z.string().optional(), state: z.string(), html_url: z.string().optional(), merged: z.boolean().optional(), user: User,
   head: z.looseObject({ ref: z.string(), sha: Hash, repo: Repo }),
   base: z.looseObject({ ref: z.string(), sha: Hash, repo: Repo }),
 })
@@ -23,7 +23,7 @@ const Thread = z.looseObject({
   id: z.string(), isResolved: z.boolean(), viewerCanResolve: z.boolean(),
   pullRequest: z.looseObject({ number: z.number().int().positive(), repository: z.looseObject({ nameWithOwner: z.string() }) }),
 })
-const capabilities: ForgeCapabilities = Object.freeze({ createPull: true, updatePull: false, commentPull: true, replyReview: true, resolveReviewThread: true })
+const capabilities: ForgeCapabilities = Object.freeze({ createPull: true, updatePull: true, commentPull: true, replyReview: true, resolveReviewThread: true })
 
 export class GithubChangePort implements ForgeChangePort {
   constructor(private readonly commands: Commands) {}
@@ -74,6 +74,12 @@ export class GithubChangePort implements ForgeChangePort {
     return items
   }
 
+  private assertTargetRepo(pr: z.infer<typeof Pull>): void {
+    if (!sameName(pr.base.repo?.full_name ?? '', this.repo)) {
+      throw new ForgeChangeError('PR_IDENTITY_MISMATCH', 'PR base repository does not match the configured deployment')
+    }
+  }
+
   private assertIdentity(pr: z.infer<typeof Pull>): void {
     if (!sameName(pr.base.repo?.full_name ?? '', this.repo) || !sameName(pr.head.repo?.full_name ?? '', this.repo) || !sameName(pr.user.login, this.actor)) {
       throw new ForgeChangeError('PR_IDENTITY_MISMATCH', 'PR author and repository do not match the configured deployment')
@@ -117,9 +123,38 @@ export class GithubChangePort implements ForgeChangePort {
     return this.receipt(created, 'created')
   }
 
+  async updatePull(input: UpdatePullInput, signal?: AbortSignal): Promise<UpdatePullReceipt> {
+    validateNumber(input.prNumber)
+    validateUpdate(input)
+    const current = await this.pull(input.prNumber, signal)
+    this.assertIdentity(current)
+    if (current.state !== 'open' || current.merged) {
+      throw new ForgeChangeError('PR_CONFLICT', 'Only an open, unmerged PR can be updated')
+    }
+    const args = ['--method', 'PATCH']
+    if (input.title !== undefined) args.push('-f', `title=${input.title}`)
+    if (input.body !== undefined) args.push('-f', `body=${input.body}`)
+    await this.assertActor(signal)
+    beforeWrite(input, this.api(signal).signal)
+    const updated = await this.api(signal).api(Pull, `pulls/${input.prNumber}`, ...args)
+    if (updated.number !== input.prNumber || updated.state !== 'open' || updated.merged) {
+      throw new ForgeChangeError('PR_IDENTITY_MISMATCH', 'Forge returned an unexpected PR state after metadata update')
+    }
+    this.assertIdentity(updated)
+    return {
+      provider: 'github',
+      repository: this.repo,
+      pr_number: updated.number,
+      url: updated.html_url ?? this.url(updated.number),
+      title: updated.title ?? input.title ?? current.title ?? '',
+      updated: true,
+      capabilities,
+    }
+  }
+
   async commentPull(input: Parameters<ForgeChangePort['commentPull']>[0], signal?: AbortSignal): Promise<CommentReceipt> {
     const { marker, content } = commentContent(this.repo, input.prNumber, 'comment', input.idempotencyKey, input.body)
-    this.assertIdentity(await this.pull(input.prNumber, signal))
+    this.assertTargetRepo(await this.pull(input.prNumber, signal))
     const comments = await this.list(Comment, `issues/${input.prNumber}/comments?per_page=100`, signal)
     const existing = comments.find(comment => sameName(comment.user.login, this.actor) && (comment.body ?? '').includes(marker))
     if (existing) {
@@ -137,7 +172,7 @@ export class GithubChangePort implements ForgeChangePort {
     if (!/^[1-9][0-9]*$/.test(input.threadRootCommentId) || !Number.isSafeInteger(Number(input.threadRootCommentId))) throw new ForgeChangeError('INVALID_REVIEW_COMMENT', 'comment_id must be a positive safe integer')
     const rootId = Number(input.threadRootCommentId)
     const { marker, content } = commentContent(this.repo, input.prNumber, `reply:${rootId}`, input.idempotencyKey, input.body)
-    this.assertIdentity(await this.pull(input.prNumber, signal))
+    this.assertTargetRepo(await this.pull(input.prNumber, signal))
     const comments = await this.list(Comment, `pulls/${input.prNumber}/comments?per_page=100`, signal)
     const root = comments.find(comment => comment.id === rootId)
     if (!root || root.in_reply_to_id != null) throw new ForgeChangeError('REVIEW_COMMENT_NOT_IN_PR', 'The comment must be a review thread root in this PR')
@@ -165,7 +200,7 @@ export class GithubChangePort implements ForgeChangePort {
   async resolveReviewThread(input: Parameters<ForgeChangePort['resolveReviewThread']>[0], signal?: AbortSignal): Promise<ResolveReceipt> {
     validateNumber(input.prNumber)
     if (!input.threadId.trim() || input.threadId.length > 512) throw new ForgeChangeError('INVALID_REVIEW_THREAD', 'A bounded thread_id is required')
-    this.assertIdentity(await this.pull(input.prNumber, signal))
+    this.assertTargetRepo(await this.pull(input.prNumber, signal))
     const query = 'query($id:ID!){node(id:$id){... on PullRequestReviewThread{id isResolved viewerCanResolve pullRequest{number repository{nameWithOwner}}}}}'
     const inspected = await this.graphql(query, 'id', input.threadId, signal)
     const parsed = Thread.safeParse(inspected.node)

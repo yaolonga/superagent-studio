@@ -82,6 +82,7 @@ export interface Api {
   'POST tickets/:id/review': { body: { decision: 'approve' | 'reject'; note?: string; reportVersion?: string; fingerprint?: string }; response: { reviewed: true } }
   'POST tickets/:id/artifact-deliveries/:receipt/retry': { response: { retried: boolean } }
   'POST executor/pause': { body: { paused: boolean }; response: { paused: boolean } }
+  'POST master/recover': { response: { recovered: true; status: 'idle' | 'running' } }
   'PUT settings/:block': { body: { value: unknown; revision: number }; response: { revision: number; restarting: boolean } }
   'GET policy/history': { response: HistoryView }
   'POST policy-sync/:id': { response: { policy: unknown } }

@@ -4,7 +4,7 @@ import { authorizeDelivery } from '../src/app/delivery/authorization.ts'
 import type { AttemptRef } from '../src/execution/contracts/hosted.ts'
 import { RepoDeliveryService, type DeliveryScope } from '../src/app/delivery/service.ts'
 import type { DeliveryIntent } from '../src/app/delivery/store.ts'
-import type { ForgeCapabilities, ForgeChangePort, ForgeDeliveryReceipt, PullSnapshot, CommentReceipt, ResolveReceipt } from '../src/sources/repo/change-port.ts'
+import type { ForgeCapabilities, ForgeChangePort, ForgeDeliveryReceipt, PullSnapshot, CommentReceipt, ResolveReceipt, UpdatePullReceipt } from '../src/sources/repo/change-port.ts'
 import type { SourceContext } from '../src/sources/host.ts'
 import type { Deployment } from '../src/deployment.ts'
 import { testDeployment } from './fixtures/deployment.ts'
@@ -41,7 +41,7 @@ class MemoryDeliveryIntents {
 }
 
 type ForgeDouble = ForgeChangePort & {
-  calls: { inspectBranch: number; create: number; comment: number; reply: number; resolve: number }
+  calls: { inspectBranch: number; create: number; update: number; comment: number; reply: number; resolve: number }
   commentKeys: string[]
   replyKeys: string[]
   remoteSha: string
@@ -52,7 +52,7 @@ type ForgeDouble = ForgeChangePort & {
 }
 
 function forgeDouble(): ForgeDouble {
-  const calls = { inspectBranch: 0, create: 0, comment: 0, reply: 0, resolve: 0 }
+  const calls = { inspectBranch: 0, create: 0, update: 0, comment: 0, reply: 0, resolve: 0 }
   const port: Partial<ForgeDouble> = {
     calls,
     commentKeys: [],
@@ -75,6 +75,14 @@ function forgeDouble(): ForgeDouble {
       input.beforeWrite?.()
       calls.create++
       return deliveryReceipt(input.head, input.base, input.headSha, calls.create === 1 ? 'created' : 'adopted')
+    },
+    updatePull: async function (input: Parameters<ForgeChangePort['updatePull']>[0]) {
+      input.beforeWrite?.(); calls.update++
+      return {
+        provider: 'github', repository, pr_number: input.prNumber,
+        url: 'https://github.com/' + repository + '/pull/' + input.prNumber,
+        title: input.title ?? 'Fix delivery', updated: true, capabilities,
+      } as UpdatePullReceipt
     },
     commentPull: async function (input: Parameters<ForgeChangePort['commentPull']>[0]) {
       input.beforeWrite?.(); calls.comment++; port.commentKeys!.push(input.idempotencyKey)
@@ -282,7 +290,7 @@ describe('RepoDeliveryService authorization and delivery intent', () => {
 })
 
 describe('repository delivery tool schema and report boundary', () => {
-  it('exposes five delivery tools only when a service is present and rejects repository/base selectors', async () => {
+  it('exposes six delivery tools only when a service is present and rejects repository/base/state selectors', async () => {
     const h = fixture()
     const { executorTools } = await import('../src/app/tools/executor.ts')
     const host = {
@@ -290,27 +298,44 @@ describe('repository delivery tool schema and report boundary', () => {
       sessions: { relay: () => {}, notify: () => {} }, resources: {}, github: h.source, sendReplies: async () => {}, delivery: h.service,
     }
     const tools = new Map(executorTools(host as never, h.tickets.get(h.scope.ticketId)!).map(tool => [tool.name, tool]))
-    const expected = ['repo_pr_inspect', 'repo_pr_create_or_adopt', 'repo_pr_comment', 'repo_review_reply', 'repo_review_thread_resolve']
+    const expected = ['repo_pr_inspect', 'repo_pr_create_or_adopt', 'repo_pr_update', 'repo_pr_comment', 'repo_review_reply', 'repo_review_thread_resolve']
     expect(expected.every(name => tools.has(name))).toBe(true)
     expect(tools.get('repo_pr_create_or_adopt')!.schema.safeParse({ head_sha: headSha, title: 'Fix', body: 'Details', owner: 'evil' }).success).toBe(false)
+    expect(tools.get('repo_pr_update')!.schema.safeParse({ pr_number: 7, title: 'Fix', base: 'main' }).success).toBe(false)
+    expect(tools.get('repo_pr_update')!.schema.safeParse({ pr_number: 7, body: 'Body', state: 'closed' }).success).toBe(false)
+    expect(tools.get('repo_pr_update')!.schema.safeParse({ pr_number: 7, body: 'Body', repository }).success).toBe(false)
+    expect(tools.get('repo_pr_update')!.schema.safeParse({ body: 'Updated visual evidence' }).success).toBe(true)
     expect(tools.get('repo_pr_inspect')!.schema.safeParse({ pr_number: 7, repository, base: 'main' }).success).toBe(false)
     expect(tools.get('repo_review_reply')!.schema.safeParse({ comment_id: '1', body: 'reply', repository }).success).toBe(false)
     expect(tools.get('repo_review_thread_resolve')!.schema.safeParse({ thread_id: 'thread', base: 'main' }).success).toBe(false)
     expect(executorTools({ ...host, delivery: undefined } as never, h.tickets.get(h.scope.ticketId)!).some(tool => tool.name.startsWith('repo_'))).toBe(false)
   })
 
-  it('routes inspect/comment/reply/resolve through the bound intent and marks it reported only explicitly', async () => {
+  it('routes inspect/update/comment/reply/resolve through the bound intent and marks it reported only explicitly', async () => {
     const h = fixture()
     const signal = new AbortController().signal
     const created = await h.service.create(h.scope, { head_sha: headSha, title: 'Fix', body: 'Details' }, signal)
     expect(await h.service.inspect(h.scope, {}, signal)).toMatchObject({ pr_number: 7, head_sha: headSha })
+    expect(await h.service.update(h.scope, { title: 'Fix v2', body: 'Before/After updated' }, signal)).toMatchObject({ pr_number: 7, title: 'Fix v2', updated: true })
     expect(await h.service.comment(h.scope, { body: 'Looks good', idempotency_key: 'comment-1' }, signal)).toMatchObject({ pr_number: 7, state: 'created' })
     expect(await h.service.reply(h.scope, { comment_id: '11', body: 'Applied', idempotency_key: 'reply-1' }, signal)).toMatchObject({ pr_number: 7, state: 'created' })
     expect(await h.service.resolve(h.scope, { thread_id: 'thread-1' }, signal)).toMatchObject({ pr_number: 7, thread_id: 'thread-1', resolved: true })
-    expect(h.port.calls).toMatchObject({ comment: 1, reply: 1, resolve: 1 })
+    expect(h.port.calls).toMatchObject({ update: 1, comment: 1, reply: 1, resolve: 1 })
     expect(h.intents.values()[0]?.state).toBe('created')
     h.service.markReported(h.scope.ticketId, h.scope.assignmentId, created.pr_number)
     expect(h.intents.values()[0]?.state).toBe('reported')
+  })
+
+  it('validates update inputs and refuses stale or occupied PR metadata updates', async () => {
+    const h = fixture()
+    const signal = new AbortController().signal
+    await h.service.create(h.scope, { head_sha: headSha, title: 'Fix', body: 'Details' }, signal)
+    await expect(h.service.update(h.scope, {}, signal)).rejects.toMatchObject({ code: 'INVALID_PR_UPDATE' })
+    expect(h.port.calls.update).toBe(0)
+
+    h.setCurrent(false)
+    await expect(h.service.update(h.scope, { body: 'Updated' }, signal)).rejects.toMatchObject({ code: 'ATTEMPT_INVALID' })
+    expect(h.port.calls.update).toBe(0)
   })
 
   it('forwards one explicit comment/reply idempotency key stably across different bodies', async () => {
@@ -333,7 +358,7 @@ describe('repository delivery tool schema and report boundary', () => {
       provider: 'github', repository, baseBranch: 'main', state: 'created', receiptId: 'receipt-other', prNumber: 7,
       createdAt: at, updatedAt: at })
     await expect(h.service.inspect(h.scope, { pr_number: 7 }, new AbortController().signal)).rejects.toMatchObject({ code: 'PR_NOT_OWNED' })
-    expect(h.port.calls.inspectBranch + h.port.calls.create + h.port.calls.comment + h.port.calls.reply + h.port.calls.resolve).toBe(0)
+    expect(h.port.calls.inspectBranch + h.port.calls.create + h.port.calls.update + h.port.calls.comment + h.port.calls.reply + h.port.calls.resolve).toBe(0)
   })
 
   it('rejects a PR occupied by another active Ticket before a review mutation', async () => {
@@ -343,9 +368,10 @@ describe('repository delivery tool schema and report boundary', () => {
     h.intents.save({ intentKey: 'other-pr', ticketId: 'another-ticket', assignmentId: 'another-assignment', branch: 'ticket/other/work', headSha,
       provider: 'github', repository, forgeSite: '', baseBranch: 'main', state: 'created', receiptId: 'receipt-other', prNumber: created.pr_number,
       createdAt: at, updatedAt: at })
+    await expect(h.service.update(h.scope, { pr_number: 7, body: 'updated' }, new AbortController().signal)).rejects.toMatchObject({ code: 'PR_OCCUPIED' })
     await expect(h.service.comment(h.scope, { pr_number: 7, body: 'hello' }, new AbortController().signal)).rejects.toMatchObject({ code: 'PR_OCCUPIED' })
     expect(h.port.calls.create).toBe(1)
-    expect(h.port.calls.comment + h.port.calls.reply + h.port.calls.resolve).toBe(0)
+    expect(h.port.calls.update + h.port.calls.comment + h.port.calls.reply + h.port.calls.resolve).toBe(0)
   })
 
   it('keeps PR creation separate from readiness and marks the intent reported only through orchestrator_report', async () => {

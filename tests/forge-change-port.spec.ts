@@ -14,7 +14,7 @@ const deployment = (provider: 'github' | 'gitea' = 'github') => ({
   ...(provider === 'gitea' ? { gitea: { baseUrl: 'https://forge.example.test', token: 'control-plane-test-secret', login: ACTOR } } : {}),
 }) as Deployment
 const pull = () => ({
-  id: 10, number: 10, title: input.title, body: input.body, user: { id: 7, login: ACTOR }, state: 'open',
+  id: 10, number: 10, title: input.title, body: input.body, user: { id: 7, login: ACTOR }, state: 'open', merged: false,
   html_url: 'https://forge.example.test/team/repo/pulls/10', created_at: '2026-12-18T00:00:00Z', updated_at: '2026-12-18T00:00:00Z',
   head: { ref: HEAD, sha: SHA, repo: { full_name: REPO } }, base: { ref: BASE, sha: OTHER_SHA, repo: { full_name: REPO } },
 })
@@ -33,7 +33,7 @@ function github() {
       return signal ? new TestCommands(() => deployment(), {}, AbortSignal.any([this.signal, signal])) : this
     }
     override async gh<T>(args: string[]): Promise<T> {
-      const path = args[1]!, post = args.includes('POST')
+      const path = args[1]!, post = args.includes('POST'), patch = args.includes('PATCH')
       let result: unknown
       if (path === 'user') { state.onUser(); result = { login: state.actor } }
       else if (path === 'graphql') {
@@ -49,6 +49,13 @@ function github() {
       } else if (path === `repos/${REPO}/pulls?state=open&per_page=100`) result = [state.invalidPull ? [...state.pulls, { unknown: true }] : state.pulls]
       else if (path === `repos/${REPO}/pulls` && post) {
         state.writes.push('create'); const pr = pull(); state.pulls.push(pr); result = pr
+      } else if (path === `repos/${REPO}/pulls/10` && patch) {
+        state.writes.push('update')
+        let pr = state.pulls.find(item => item.number === 10)
+        if (!pr) { pr = pull(); state.pulls.push(pr) }
+        if (args.some(arg => arg.startsWith('title='))) pr.title = field(args, 'title')
+        if (args.some(arg => arg.startsWith('body='))) pr.body = field(args, 'body')
+        result = pr
       } else if (path === `repos/${REPO}/pulls/10`) result = state.pulls.find(pr => pr.number === 10) ?? pull()
       else if (path.includes('/check-runs')) result = [{ check_runs: [] }]
       else if (path.includes('/statuses?')) result = [[]]
@@ -70,7 +77,7 @@ function github() {
 function gitea() {
   const state = { pulls: [] as Pull[], comments: [] as Comment[], actor: ACTOR, branchSha: SHA, missingBranch: false, writes: [] as string[], requests: [] as string[], onUser: () => {} }
   const transport = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
-    const path = new URL(String(url)).pathname.replace('/api/v1', ''), post = init?.method === 'POST'
+    const path = new URL(String(url)).pathname.replace('/api/v1', ''), post = init?.method === 'POST', patch = init?.method === 'PATCH'
     state.requests.push(path)
     let data: unknown
     if (path === '/user') { state.onUser(); data = { id: 7, login: state.actor } }
@@ -80,7 +87,15 @@ function gitea() {
       data = { name: HEAD, commit: { id: state.branchSha } }
     } else if (path === `/repos/${REPO}/pulls` && !post) data = state.pulls
     else if (path === `/repos/${REPO}/pulls` && post) { state.writes.push('create'); const pr = pull(); state.pulls.push(pr); data = pr }
-    else if (path === `/repos/${REPO}/pulls/10`) data = state.pulls.find(pr => pr.number === 10) ?? pull()
+    else if (path === `/repos/${REPO}/pulls/10` && patch) {
+      state.writes.push('update')
+      const body = JSON.parse(String(init?.body)) as { title?: string; body?: string }
+      let pr = state.pulls.find(item => item.number === 10)
+      if (!pr) { pr = pull(); state.pulls.push(pr) }
+      if (body.title !== undefined) pr.title = body.title
+      if (body.body !== undefined) pr.body = body.body
+      data = pr
+    } else if (path === `/repos/${REPO}/pulls/10`) data = state.pulls.find(pr => pr.number === 10) ?? pull()
     else if (path.includes('/statuses')) data = []
     else if (path === `/repos/${REPO}/issues/10/comments` && !post) data = state.comments
     else if (path === `/repos/${REPO}/issues/10/comments` && post) {
@@ -177,6 +192,45 @@ describe('ForgeChangePort provider contract', () => {
         await expect(port.commentPull({ prNumber: 10, body: 'Review fixed', idempotencyKey: 'key', beforeWrite: () => { if (!current) throw new Error('stale fence') } })).rejects.toThrow('stale fence')
         expect(state.writes).toEqual([])
       })
+
+      it('updates title and/or body of an open actor-authored PR', async () => {
+        const { port, state } = setup(); state.pulls.push(pull())
+        expect(await port.updatePull({ prNumber: 10, title: 'Updated title', body: 'Updated body' }))
+          .toMatchObject({ pr_number: 10, title: 'Updated title', updated: true })
+        expect(await port.updatePull({ prNumber: 10, body: 'Refreshed Before/After screenshots' }))
+          .toMatchObject({ pr_number: 10, title: 'Updated title', updated: true })
+        expect(state.pulls[0]).toMatchObject({ title: 'Updated title', body: 'Refreshed Before/After screenshots' })
+        expect(state.writes).toEqual(['update', 'update'])
+      })
+
+      it('rejects empty, closed, merged, or non-owned PR updates without mutation', async () => {
+        const empty = setup()
+        await expect(empty.port.updatePull({ prNumber: 10 })).rejects.toMatchObject({ code: 'INVALID_PR_UPDATE' })
+        expect(empty.state.writes).toEqual([])
+
+        const closed = setup(); closed.state.pulls.push({ ...pull(), state: 'closed' })
+        await expect(closed.port.updatePull({ prNumber: 10, body: 'Edit' })).rejects.toMatchObject({ code: 'PR_CONFLICT' })
+        expect(closed.state.writes).toEqual([])
+
+        const merged = setup(); merged.state.pulls.push({ ...pull(), merged: true })
+        await expect(merged.port.updatePull({ prNumber: 10, body: 'Edit' })).rejects.toMatchObject({ code: 'PR_CONFLICT' })
+        expect(merged.state.writes).toEqual([])
+
+        const human = setup(); human.state.pulls.push({ ...pull(), user: { id: 99, login: 'human-author' } })
+        await expect(human.port.updatePull({ prNumber: 10, body: 'Edit' })).rejects.toMatchObject({ code: 'PR_IDENTITY_MISMATCH' })
+        expect(human.state.writes).toEqual([])
+
+        const fork = setup(); fork.state.pulls.push({ ...pull(), head: { ref: HEAD, sha: SHA, repo: { full_name: 'fork/repo' } } })
+        await expect(fork.port.updatePull({ prNumber: 10, body: 'Edit' })).rejects.toMatchObject({ code: 'PR_IDENTITY_MISMATCH' })
+        expect(fork.state.writes).toEqual([])
+      })
+
+      it('fences PR metadata updates after awaited reads', async () => {
+        const { port, state } = setup(); let current = true
+        state.onUser = () => { current = false }
+        await expect(port.updatePull({ prNumber: 10, title: 'Revised', beforeWrite: () => { if (!current) throw new Error('stale fence') } })).rejects.toThrow('stale fence')
+        expect(state.writes).toEqual([])
+      })
     })
   }
 })
@@ -235,6 +289,24 @@ describe('GitHub review control', () => {
     await expect(port.resolveReviewThread({ prNumber: 10, threadId: 'thread-1', beforeWrite: () => { if (!current) throw new Error('stale') } })).rejects.toThrow('stale')
     expect(state.writes).toEqual([])
   })
+
+  it('allows commenting, replying, and resolving review threads on a human-authored source PR targeting this repo', async () => {
+    const gh = github()
+    const humanPull = { ...pull(), user: { id: 99, login: 'human-author' }, head: { ref: 'feature', sha: SHA, repo: { full_name: 'human-author/repo' } } }
+    gh.state.pulls.push(humanPull)
+    gh.state.reviewComments.push({ id: 21, body: 'Please fix', user: { id: 2, login: 'reviewer' }, created_at: '2026-12-18T00:00:00Z' })
+    expect(await gh.port.commentPull({ prNumber: 10, body: 'Addressed', idempotencyKey: 'c-1' })).toMatchObject({ state: 'created' })
+    expect(await gh.port.replyReview({ prNumber: 10, threadRootCommentId: '21', body: 'Fixed', idempotencyKey: 'r-1' })).toMatchObject({ state: 'created' })
+    expect(await gh.port.resolveReviewThread({ prNumber: 10, threadId: 'thread-1' })).toMatchObject({ resolved: true })
+
+    const gt = gitea()
+    gt.state.pulls.push(humanPull)
+    expect(await gt.port.commentPull({ prNumber: 10, body: 'Addressed', idempotencyKey: 'c-1' })).toMatchObject({ state: 'created' })
+
+    const wrongBase = github()
+    wrongBase.state.pulls.push({ ...humanPull, base: { ref: BASE, sha: OTHER_SHA, repo: { full_name: 'other/repo' } } })
+    await expect(wrongBase.port.commentPull({ prNumber: 10, body: 'Addressed', idempotencyKey: 'c-1' })).rejects.toMatchObject({ code: 'PR_IDENTITY_MISMATCH' })
+  })
 })
 
 describe('Gitea capability negotiation and provider selection', () => {
@@ -252,7 +324,7 @@ describe('Gitea capability negotiation and provider selection', () => {
     await expect(port.resolveReviewThread({ prNumber: 10, threadId: 'thread' })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
     await expect(port.createOrAdoptPull({ ...input, draft: true })).rejects.toMatchObject({ code: 'UNSUPPORTED_CAPABILITY' })
     expect(state.requests).toEqual([])
-    expect(port.capabilities()).toMatchObject({ createPull: true, updatePull: false, commentPull: true, replyReview: false, resolveReviewThread: false })
+    expect(port.capabilities()).toMatchObject({ createPull: true, updatePull: true, commentPull: true, replyReview: false, resolveReviewThread: false })
   })
 
   it('routes by configured deployment, with GitHub as the legacy default', () => {

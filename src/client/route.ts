@@ -4,7 +4,7 @@ import type { SetupPlace } from '../setup.ts'
 import { DECISION_FILTERS, type DecisionFilter } from './api.ts'
 import type { T } from './text.ts'
 
-export const TABS = ['overview', 'source', 'trigger', 'eval', 'execution', 'monitor', 'workspaces', 'settings'] as const
+export const TABS = ['monitor', 'overview', 'source', 'trigger', 'eval', 'execution', 'workspaces', 'settings'] as const
 export type Tab = typeof TABS[number]
 export const SETTINGS_GROUPS = ['source', 'eval', 'execution', 'prompts', 'env', 'deployment'] as const
 export type SettingsGroup = typeof SETTINGS_GROUPS[number]
@@ -16,7 +16,7 @@ export type Route = { page: 'overview' | 'source' | 'monitor'; id?: undefined; q
   | { page: 'execution'; id: string; query?: undefined }
   | { page: 'workspaces'; id?: string; query?: { driver?: string; attempt?: string } }
   | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; source?: string; version?: string } }
-export const HOME: Route = { page: 'overview' }
+export const HOME: Route = { page: 'monitor' }
 export const settingsRoute = (group: SettingsGroup, query: { source?: string; version?: string } = {}): Route =>
   ({ page: 'settings', query: { group, ...query } })
 export const setupPage = (place: SetupPlace): Route =>

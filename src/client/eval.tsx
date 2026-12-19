@@ -1,5 +1,5 @@
 /** Eval status view (Decision log) and Eval settings group (Policy rules, per-Source admission, and assessor settings). */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { ADMISSION_DEFAULTS, ADMISSION_OPTIONS, type Admission, type AdmissionCell } from '../admission.ts'
 import type { AdmissionRowView } from '../sources/kind.ts'
 import { LIMITS } from '../limits.ts'
@@ -9,6 +9,7 @@ import { SaveBar } from './draft.tsx'
 import { useAction, usePanel } from './provider.tsx'
 import { DecisionLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, SourceField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
+import { SourceIcon } from './source-icons.tsx'
 import { localized, valueLabel, when } from './text.ts'
 import { Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
 
@@ -133,7 +134,11 @@ function AdmissionTable({ rows, labels, table, explicit, onChange }: {
   </Section>
 }
 
-function PolicyBlock() {
+function PolicyBlock({ activeSection, onDirty, onRevealSection }: {
+  activeSection: 'rules' | 'admission'
+  onDirty?: (dirty: { rules: boolean; admission: boolean }) => void
+  onRevealSection?: (section: 'rules' | 'admission') => void
+}) {
   const { t } = usePanel()
   const { settings: { blocks, sources, policyVersion }, reload } = useSettings()
   const draft = useBlockDraft('policy', blocks.policy.value, blocks.policy.revision)
@@ -142,6 +147,9 @@ function PolicyBlock() {
   const parts = sources.filter(source => source.installed && source.policy)
   const [tab, setTab] = useState<string>()
   const current = parts.find(source => source.id === tab) ?? parts[0]
+  const rulesDirty = JSON.stringify(policy.rules) !== JSON.stringify(blocks.policy.value.rules)
+  const admissionDirty = JSON.stringify(policy.sources) !== JSON.stringify(blocks.policy.value.sources)
+  useEffect(() => { onDirty?.({ rules: rulesDirty, admission: admissionDirty }) }, [rulesDirty, admissionDirty, onDirty])
   const edit = (next: Partial<typeof policy>) => draft.edit({ ...policy, ...next })
   const toggle = (id: string) => { const next = new Set(expanded); if (next.has(id)) next.delete(id); else next.add(id); setExpanded(next) }
   const insert = (rule: Rule, at: number) => {
@@ -149,8 +157,14 @@ function PolicyBlock() {
     edit({ rules: [...policy.rules.slice(0, at), rule, ...policy.rules.slice(at)] })
   }
   // Expand all rules when native form validation fails inside a collapsed rule.
-  const reveal = (target: EventTarget) => { if (target instanceof Element
-    && target.closest('.dt-rules')) setExpanded(new Set(policy.rules.map(rule => rule.id))) }
+  const reveal = (target: EventTarget) => {
+    if (target instanceof Element && target.closest('.dt-rules')) {
+      onRevealSection?.('rules')
+      setExpanded(new Set(policy.rules.map(rule => rule.id)))
+    } else if (target instanceof Element && target.closest('[data-eval-section="admission"]')) {
+      onRevealSection?.('admission')
+    }
+  }
   const part = (id: string) => (policy.sources[id] ?? { allowed: [] }) as Part
   const add = () => insert({ id: crypto.randomUUID(), name: '', enabled: true, instruction: '' }, policy.rules.length)
   return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}
@@ -161,39 +175,45 @@ function PolicyBlock() {
         <LabelValue label={t('policyVersion')} value={<span className="dt-mono">{policyVersion.slice(0, 8)}</span>} /><InfoTip
           text={t('policyVersionHint')} />
       </p>
-      <Section title={t('rules')} hint={t('rulesHint')} action={<Button variant="ghost" size="sm" icon={<Icon name="plus" />}
-        onClick={add}>{t('addRule')}</Button>}>
-        {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
-          expanded={expanded.has(rule.id)}
-          onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next
-            : item) })}
-          onDuplicate={() => insert({ ...rule, id: crypto.randomUUID(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },
-            index + 1)}
-          onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
-            : <Hint>{t('rulesEmpty')}</Hint>}
-      </Section>
-      {current && <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
-        {parts.length > 1 && <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
-          {parts.map(source => <button key={source.id} type="button" role="tab" aria-selected={source === current} className="dt-subtab"
-            onClick={() => setTab(source.id)}>
-            {localized(t, source.title)}
-          </button>)}
-        </div>}
-        <SourcePart key={current.id} source={current} part={part(current.id)}
-          saved={(blocks.policy.value.sources[current.id] ?? {}) as Part} dirty={draft.dirty}
-          reload={reload} onChange={next => edit({ sources: { ...policy.sources,
-            [current.id]: next as typeof policy.sources[string] } })} />
-      </Section>}
+      <div data-eval-section="rules" hidden={activeSection !== 'rules'}>
+        <Section title={t('rules')} hint={t('rulesHint')} action={<Button variant="ghost" size="sm" icon={<Icon name="plus" />}
+          onClick={add}>{t('addRule')}</Button>}>
+          {policy.rules.length ? <ul className="dt-rules">{policy.rules.map((rule, index) => <RuleRow key={rule.id} rule={rule}
+            expanded={expanded.has(rule.id)}
+            onToggle={() => toggle(rule.id)} onChange={next => edit({ rules: policy.rules.map((item, position) => position === index ? next
+              : item) })}
+            onDuplicate={() => insert({ ...rule, id: crypto.randomUUID(), name: `${rule.name}${t('copySuffix')}`.slice(0, LIMITS.ruleName) },
+              index + 1)}
+            onRemove={() => edit({ rules: policy.rules.filter((_, position) => position !== index) })} />)}</ul>
+              : <Hint>{t('rulesEmpty')}</Hint>}
+        </Section>
+      </div>
+      {current && <div data-eval-section="admission" hidden={activeSection !== 'admission'}>
+        <Section title={t('policyPerSource')} hint={t('policyPerSourceHint')}>
+          {parts.length > 1 && <div className="dt-subtabs" role="tablist" aria-label={t('policyPerSource')}>
+            {parts.map(source => <button key={source.id} type="button" role="tab" aria-selected={source === current} className="dt-subtab"
+              onClick={() => setTab(source.id)}>
+              <SourceIcon id={source.id === 'github' && source.value.config.provider === 'gitea' ? 'gitea' : source.id} size={15} />
+              <span>{localized(t, source.title)}</span>
+            </button>)}
+          </div>}
+          <SourcePart key={current.id} source={current} part={part(current.id)}
+            saved={(blocks.policy.value.sources[current.id] ?? {}) as Part} dirty={draft.dirty}
+            reload={reload} onChange={next => edit({ sources: { ...policy.sources,
+              [current.id]: next as typeof policy.sources[string] } })} />
+        </Section>
+      </div>}
     </Fields>
     <SaveBar {...draft} onDiscard={draft.discard} />
   </form>
 }
 
-function EvalBlock() {
+function EvalBlock({ onDirty }: { onDirty?: (dirty: boolean) => void }) {
   const { t } = usePanel()
   const block = useSettings().settings.blocks.eval
   const saved = { ...block.value, timeoutSeconds: String(block.value.timeoutSeconds) }
   const draft = useBlockDraft('eval', saved, block.revision, value => ({ ...value, timeoutSeconds: numberOf(value.timeoutSeconds) }))
+  useEffect(() => { onDirty?.(draft.dirty) }, [draft.dirty, onDirty])
   const value = draft.value
   const edit = (next: Partial<typeof value>) => draft.edit({ ...value, ...next })
   return <form className="dt-form dt-block" onSubmit={event => { void draft.submit(event) }}>
@@ -216,10 +236,49 @@ function EvalBlock() {
   </form>
 }
 
+type EvalSettingsTab = 'rules' | 'admission' | 'eval'
+
 export function EvalSettings({ version }: { version?: string | undefined }) {
+  const { t } = usePanel()
+  const { sources } = useSettings().settings
+  const hasAdmission = sources.some(source => source.installed && source.policy)
+  const [activeTab, setActiveTab] = useState<EvalSettingsTab>('rules')
+  const [policyDirty, setPolicyDirty] = useState({ rules: false, admission: false })
+  const [evalDirty, setEvalDirty] = useState(false)
+  const tabs: { id: EvalSettingsTab; label: string; dirty: boolean }[] = [
+    { id: 'rules', label: t('evalTabRules'), dirty: policyDirty.rules },
+    ...(hasAdmission ? [{ id: 'admission' as const, label: t('evalTabAdmission'), dirty: policyDirty.admission }] : []),
+    { id: 'eval', label: t('evalTabModel'), dirty: evalDirty },
+  ]
+  const currentTab: EvalSettingsTab = activeTab === 'admission' && !hasAdmission ? 'rules' : activeTab
   return <div className="dt-form">
-    <PolicyBlock />
-    <EvalBlock />
+    <div className="dt-subtabs dt-exec-tabs" role="tablist" aria-label={t('evalTabsLabel')}>
+      {tabs.map(item => (
+        <button
+          key={item.id}
+          type="button"
+          role="tab"
+          id={`dt-eval-tab-${item.id}`}
+          aria-controls={`dt-eval-panel-${item.id}`}
+          aria-selected={currentTab === item.id}
+          className="dt-subtab"
+          onClick={() => setActiveTab(item.id)}
+        >
+          <span>{item.label}</span>
+          {item.dirty && <span className="dt-changed-dot" aria-hidden="true" />}
+        </button>
+      ))}
+    </div>
+    <div role="tabpanel" id={`dt-eval-panel-${currentTab === 'eval' ? 'rules' : currentTab}`} hidden={currentTab === 'eval'}>
+      <PolicyBlock
+        activeSection={currentTab === 'admission' ? 'admission' : 'rules'}
+        onDirty={next => setPolicyDirty(prev => prev.rules === next.rules && prev.admission === next.admission ? prev : next)}
+        onRevealSection={section => setActiveTab(section)}
+      />
+    </div>
+    <div role="tabpanel" id="dt-eval-panel-eval" aria-labelledby="dt-eval-tab-eval" hidden={currentTab !== 'eval'}>
+      <EvalBlock onDirty={dirty => setEvalDirty(prev => prev === dirty ? prev : dirty)} />
+    </div>
     <ConfigHistory blocks={['policy', 'eval']} versions {...version ? { focus: version } : {}} />
   </div>
 }

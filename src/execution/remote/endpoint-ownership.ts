@@ -1,10 +1,11 @@
 /** Persists the controller and Profile pinned to each direct or Hub route. */
 import type { DatabaseSync } from 'node:sqlite'
 import type { AttemptRef, ExecutionCommand, ExecutionError, ExecutionGateway } from '../contracts/hosted.ts'
-import { REMOTE_ERROR_CODES } from '../contracts/remote-protocol.ts'
+import { REMOTE_ERROR_CODES, type WorkspaceRemoveParams, type WorkspaceRemoveResult } from '../contracts/remote-protocol.ts'
 import type { ExecutionLedgerStore } from '../application/ledger.ts'
 import { JsonRpcRemoteError } from './json-rpc-peer.ts'
 import { sameAttemptRef } from './ownership.ts'
+import { removeRemoteWorkspaceDirectory } from './management/workspaces.ts'
 
 export interface EndpointOwner {
   readonly controllerId: string
@@ -81,6 +82,31 @@ interface NodeGatewayOptions {
   readonly local: ExecutionGateway
   readonly ready: () => boolean
   readonly accept: (command: ExecutionCommand) => Awaited<ReturnType<ExecutionGateway['dispatch']>>
+}
+
+export function createEndpointWorkspaceRemover(options: {
+  readonly endpoint: string | (() => string | undefined)
+  readonly ownership: EndpointOwnership
+  readonly ready: () => boolean
+  readonly stateDir: string
+}) {
+  return async (params: WorkspaceRemoveParams): Promise<WorkspaceRemoveResult> => {
+    const controllerId = params?.controllerId?.trim() ?? ''
+    const profileId = params?.profileId?.trim() ?? ''
+    const ticketId = params?.ticketId?.trim() ?? ''
+    const directory = params?.directory?.trim() ?? ''
+    if (!controllerId || !profileId || !ticketId || !directory) {
+      return { removed: false, directory, reason: 'forbidden', message: 'Invalid workspace cleanup parameters' }
+    }
+    const route = typeof options.endpoint === 'string' ? options.endpoint : options.endpoint()
+    if (!options.ready() || !route || !options.ownership.matches(route, { controllerId, profileId })) {
+      return { removed: false, directory, reason: 'forbidden', message: 'The connection does not own this workspace' }
+    }
+    return removeRemoteWorkspaceDirectory(options.stateDir, directory, {
+      force: params.force,
+      owner: { controllerId, profileId, ticketId },
+    })
+  }
 }
 
 export function createEndpointGateway(options: NodeGatewayOptions): ExecutionGateway {

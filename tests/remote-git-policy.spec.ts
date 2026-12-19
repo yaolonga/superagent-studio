@@ -32,6 +32,10 @@ describe('remote NodeGitPolicy', () => {
     expect(variables.GIT_CONFIG_NOSYSTEM).toBeUndefined()
     expect(variables).not.toHaveProperty('GIT_ASKPASS')
     expect(variables).not.toHaveProperty('PATH')
+    expect(variables).not.toHaveProperty('GIT_LFS_SKIP_SMUDGE')
+    expect(remoteGitVariables(resolveNodeGitPolicy({ lfs: 'disabled' }), 'linux')).toMatchObject({
+      GIT_LFS_SKIP_SMUDGE: '1',
+    })
   })
 
   it('normalizes repository URLs and rejects credential bearing origins', () => {
@@ -49,13 +53,26 @@ describe('remote NodeGitPolicy', () => {
     expect(() => resolveNodeGitPolicy({ allowedRefPrefix: 'refs/heads/../' })).toThrow('REMOTE_GIT_POLICY_INVALID')
   })
 
-  it('rejects repository preparation before invoking Git when the node policy is unavailable', async () => {
+  it('rejects repository preparation before invoking Git when the node policy is unavailable or missing managed-scoped env', async () => {
     const stateDir = mkdtempSync(join(tmpdir(), 'dsh-git-policy-'))
     try {
       await expect(ensureRemoteWorkspace(stateDir, ref, '/control/ticket',
         { providerId: 'github', site: 'https://github.com', repository: 'acme/project' },
         'main', { gitPolicy: resolveNodeGitPolicy({ mode: 'unavailable' }) }))
         .rejects.toThrow('REMOTE_GIT_UNAVAILABLE')
+
+      await expect(ensureRemoteWorkspace(stateDir, ref, '/control/ticket',
+        { providerId: 'github', site: 'https://github.com', repository: 'acme/project' },
+        'main', { gitPolicy: resolveNodeGitPolicy({ mode: 'managed-scoped' }) }))
+        .rejects.toThrow('REMOTE_GIT_MANAGED_CREDENTIALS_UNAVAILABLE')
+
+      const managedEnv = remoteGitVariables(resolveNodeGitPolicy({ mode: 'managed-scoped' }), 'linux')
+      expect(managedEnv).toMatchObject({
+        GIT_CONFIG_NOSYSTEM: '1',
+        GIT_CONFIG_GLOBAL: '/dev/null',
+        GIT_ASKPASS: '',
+        GIT_TERMINAL_PROMPT: '0',
+      })
     } finally { rmSync(stateDir, { recursive: true, force: true }) }
   })
 })

@@ -1,0 +1,57 @@
+name: Release AgentHost
+
+on:
+  push:
+    tags:
+      - 'agent-host@v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - name: Verify tag matches package.json version
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#agent-host@v}"
+          PKG_VERSION="$(node -p "require('./packages/agent-host/package.json').version")"
+          if [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag version ($VERSION) does not match packages/agent-host/package.json ($PKG_VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @superagent-studio/contracts build
+      - run: pnpm --filter dsh-agent-host typecheck
+      - run: pnpm --filter dsh-agent-host build
+      - run: pnpm --filter dsh-agent-host test
+      - name: Pack tarball and SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          pnpm --filter dsh-agent-host pack --pack-destination "$PWD/release-assets"
+          (cd release-assets && sha256sum *.tgz > SHA256SUMS.txt)
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
+          pnpm --filter dsh-agent-host publish --access public --no-git-checks
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" release-assets/* --title "dsh-agent-host v${{ steps.meta.outputs.version }}" --generate-notes

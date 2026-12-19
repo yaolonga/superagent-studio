@@ -1,0 +1,47 @@
+name: Release SuperAgent Plugin
+
+on:
+  push:
+    tags:
+      - 'superagent@v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - name: Verify tag matches package.json version
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#superagent@v}"
+          PKG_VERSION="$(node -p "require('./packages/superagent/package.json').version")"
+          if [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag version ($VERSION) does not match packages/superagent/package.json ($PKG_VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @superagent-studio/contracts build
+      - run: pnpm --filter dsh-agent-host build
+      - run: pnpm --filter dsh-superagent typecheck
+      - run: pnpm --filter dsh-superagent build
+      - name: Pack tarball and SHA256SUMS
+        run: |
+          mkdir -p release-assets
+          pnpm --filter dsh-superagent pack --pack-destination "$PWD/release-assets"
+          (cd release-assets && sha256sum *.tgz > SHA256SUMS.txt)
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" release-assets/* --title "dsh-superagent v${{ steps.meta.outputs.version }}" --generate-notes

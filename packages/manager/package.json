@@ -19,7 +19,8 @@
   ],
   "repository": {
     "type": "git",
-    "url": "https://github.com/yaolonga/dsh-superagent-manager.git"
+    "url": "https://github.com/yaolonga/superagent-studio.git",
+    "directory": "packages/manager"
   },
   "engines": {
     "node": ">=20.11"
@@ -35,13 +36,12 @@
     "lint": "biome check src",
     "format": "biome format --write src",
     "test": "vitest run",
-    "prepack": "npm run build",
+    "prepack": "pnpm run build",
     "start": "node dist/server/cli.mjs",
     "init": "bash scripts/init.sh",
     "upgrade": "bash scripts/init.sh --upgrade"
   },
   "dependencies": {
-    "@superagent-studio/contracts": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "node-pty": "^1.1.0",
@@ -51,6 +51,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",
+    "@superagent-studio/contracts": "workspace:*",
     "@types/node": "^22.10.0",
     "@types/react": "^18.3.28",
     "@types/react-dom": "^18.3.7",

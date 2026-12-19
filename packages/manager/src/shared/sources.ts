@@ -6,6 +6,8 @@ export interface SourceDescriptor {
   id: SourceId
   label: string
   overlayId: string
+  /** Entry exported by the bundled dsh-superagent package, when this source ships with the core bundle. */
+  bundleEntry?: string
   healthDescription: string
   chatConflictKind: `${SourceId}-chat`
   chatConflictLabel: string
@@ -20,6 +22,7 @@ export const SOURCE_LIST: readonly SourceDescriptor[] = [
     id: 'feishu',
     label: '飞书',
     overlayId: 'dsh-superagent-feishu',
+    bundleEntry: 'feishu-watch',
     healthDescription: '飞书长连接事件',
     chatConflictKind: 'feishu-chat',
     chatConflictLabel: '飞书群',
@@ -32,6 +35,7 @@ export const SOURCE_LIST: readonly SourceDescriptor[] = [
     id: 'dingtalk',
     label: '钉钉',
     overlayId: 'dsh-superagent-dingtalk',
+    bundleEntry: 'dingtalk-watch',
     healthDescription: '钉钉 Stream 事件',
     chatConflictKind: 'dingtalk-chat',
     chatConflictLabel: '钉钉群',

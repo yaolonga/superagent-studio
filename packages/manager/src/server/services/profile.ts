@@ -86,6 +86,7 @@ import { ensureProfileServiceLoadsSkillsEnv } from './profile-env/runtime.js'
 import { syncProfileSkillsAndEnv } from './skills/bindings.js'
 import { listSkills } from './skills/catalog.js'
 import { ALL_SOURCE_STRATEGIES, getSourceStrategy } from './sources/registry.js'
+import { bundledSourceAvailable } from './sources/availability.js'
 import { assertSafeClonePath, getTemplate } from './templates.js'
 import { syncExecutorPrepareRuntime } from './workflow-apply.js'
 import { withProfileWorkflowMutation } from './release/service.js'
@@ -1049,9 +1050,19 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
     const sourceStrategy = getSourceStrategy(String(initialSource.id))
     if (sourceStrategy) {
       const downloaded = listDownloaded(RUNTIME)
-      const neededSpec = downloaded.find((item) => item.name === sourceStrategy.descriptor.overlayId)?.spec
+      // Catalog records can outlive a failed or manually removed install. Only
+      // treat a physically present plugin as an installable source overlay; a
+      // stale `present: false` record must fail before clone/new-project.
+      const neededSpec = downloaded.find(
+        (item) => item.name === sourceStrategy.descriptor.overlayId && item.present && item.spec,
+      )?.spec
       if (neededSpec && !plugins.some((spec) => specName(spec) === sourceStrategy.descriptor.overlayId)) {
         plugins.push(neededSpec)
+      }
+      if (!neededSpec && !bundledSourceAvailable(RUNTIME, sourceStrategy.descriptor)) {
+        throw new Error(
+          `${sourceStrategy.descriptor.label}来源不可用：未找到 ${sourceStrategy.descriptor.overlayId} 插件或当前 dsh-superagent bundle 的来源入口，请先更新或构建运行包`,
+        )
       }
     }
     validateSourcePayload(name, initialSource, true)
@@ -1083,7 +1094,9 @@ async function createProfileImpl(body: any, job?: InternalCreateJob) {
       throw new Error(`profile ${name} 的启动脚本已存在，已保留原文件`)
     reportStep(job, 'validate', '校验参数与作用域')
 
-    const available = new Set(listDownloaded(RUNTIME).map((item) => item.name))
+    const available = new Set(
+      listDownloaded(RUNTIME).filter((item) => item.present).map((item) => item.name),
+    )
     const missing = plugins.filter((spec) => !available.has(specName(spec)))
     if (missing.length)
       throw new Error(`这些插件还没下载，请先在「插件 → 已下载」里添加：${missing.join('、')}`)

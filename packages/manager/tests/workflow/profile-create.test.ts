@@ -8,7 +8,7 @@ const memory = vi.hoisted(() => ({
   adjacentSource: null as ProjectMeta | null,
   template: null as WorkflowTemplate | null,
   agentDefaults: [] as Array<AgentDefaultsForm & { name: string }>,
-  files: new Map<string, string>(), running: false,
+  files: new Map<string, string>(), downloaded: [] as any[], running: false,
   settings: {} as any, stream: vi.fn(), remove: vi.fn(), health: vi.fn(),
   applyTemplate: vi.fn(), syncSkills: vi.fn(), syncMcps: vi.fn(), syncPrepare: vi.fn(), run: vi.fn(),
 }))
@@ -43,7 +43,7 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
   },
 }))
 vi.mock('../../src/server/services/catalog.js', () => ({
-  listDownloaded: () => [], specName: (value: string) => value,
+  listDownloaded: () => memory.downloaded, specName: (value: string) => value,
   clearProfileModel: vi.fn(), downloadPlugins: vi.fn(), writeProfileModel: vi.fn(), writeProfileProviders: vi.fn(),
 }))
 vi.mock('../../src/server/services/identity.js', () => ({
@@ -121,6 +121,7 @@ beforeEach(() => {
   memory.template = null
   memory.agentDefaults = []
   memory.files.clear()
+  memory.downloaded = []
   memory.running = false
   memory.settings = {}
   memory.health.mockReset().mockResolvedValue({ state: 'ready' })
@@ -465,10 +466,26 @@ describe('消息来源和名单策略一起保存', () => {
   })
 
   it('创建时按新实例的策略版本写入，机器人身份保存在来源下', async () => {
+    memory.files.set('/isolated/bundles/dsh-superagent/package.json', JSON.stringify({
+      exports: { './feishu-watch': './lib/feishu-watch.js' },
+    }))
+    memory.files.set('/isolated/bundles/dsh-superagent/lib/feishu-watch.js', '')
     await createProfile({ ...demo, source: request('oc_New', true) })
     expect(writes[0]).toMatchObject({ block: 'policy', revision: 9, value: { sources: { feishu: { syncChat: 'oc_New' } } } })
     expect(memory.project.feishu?.identityRef).toBe('robot')
     expect(memory.project).not.toHaveProperty('identityRef')
+  })
+
+  it('来源入口缺失时在克隆前失败，不留下半成品 Profile', async () => {
+    await expect(createProfile({ ...demo, source: request('oc_New', true) })).rejects.toThrow('来源不可用')
+    expect(memory.stream).not.toHaveBeenCalled()
+    expect(memory.files.size).toBe(0)
+  })
+
+  it('不会把 catalog 中实际缺失的来源插件当成可用', async () => {
+    memory.downloaded = [{ name: 'dsh-superagent-feishu', spec: 'dsh-superagent-feishu@1.0.0', present: false }]
+    await expect(createProfile({ ...demo, source: request('oc_New', true) })).rejects.toThrow('来源不可用')
+    expect(memory.stream).not.toHaveBeenCalled()
   })
 
   it('按本次已保存的群列表写项目元数据，停机后仍可读取', async () => {

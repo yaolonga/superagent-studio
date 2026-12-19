@@ -25,6 +25,7 @@ const Thread = z.looseObject({
 })
 const capabilities: ForgeCapabilities = Object.freeze({ createPull: true, updatePull: true, commentPull: true, replyReview: true, resolveReviewThread: true })
 
+/** Implements authorized pull-request and review operations through GitHub. */
 export class GithubChangePort implements ForgeChangePort {
   constructor(private readonly commands: Commands) {}
   capabilities(): ForgeCapabilities { return capabilities }

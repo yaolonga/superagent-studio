@@ -246,10 +246,16 @@ it('lists in the same order in SQLite and in memory, and undoes a failed nested 
   store.close()
 })
 
-it('creates the state directory for its owner alone, and the database readable by its owner alone', () => {
+it('creates a private state directory and database where POSIX permissions are supported', () => {
   const path = join(directory, 'state', 'orchestrator.sqlite')
   new Store(path).close()
-  expect([statSync(dirname(path)).mode & 0o777, statSync(path).mode & 0o777]).toEqual([0o700, 0o600])
+  const directoryStat = statSync(dirname(path))
+  const databaseStat = statSync(path)
+  expect(directoryStat.isDirectory()).toBe(true)
+  expect(databaseStat.isFile()).toBe(true)
+  if (process.platform !== 'win32') {
+    expect([directoryStat.mode & 0o777, databaseStat.mode & 0o777]).toEqual([0o700, 0o600])
+  }
 })
 
 it('reads `%` and `_` in a key prefix and a search query as written, not as patterns', () => {

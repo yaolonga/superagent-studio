@@ -19,6 +19,7 @@ const Pull = z.looseObject({
 const Comment = z.looseObject({ id: z.number().int().positive(), body: z.string().optional(), user: User, html_url: z.string().optional() })
 const capabilities: ForgeCapabilities = Object.freeze({ createPull: true, updatePull: true, commentPull: true, replyReview: false, resolveReviewThread: false })
 
+/** Implements supported Gitea pull-request and issue-comment operations. */
 export class GiteaChangePort implements ForgeChangePort {
   constructor(private readonly commands: Commands) {
     if (!commands.deployment.gitea?.baseUrl || !commands.deployment.gitea.token) throw new ForgeChangeError('FORGE_CONFIGURATION_REQUIRED', 'Gitea control-plane configuration is incomplete')

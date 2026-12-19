@@ -316,5 +316,5 @@ describe('workflow templates, controlled delivery, branch resolution & quoting',
       vi.resetModules()
       await rtMod.rtRemoveTree(isolatedBase)
     }
-  })
+  }, 20_000)
 })

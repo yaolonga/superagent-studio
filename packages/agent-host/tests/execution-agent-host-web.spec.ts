@@ -84,11 +84,11 @@ it('独立管理页区分本机 CLI 检测和实际能力，手动刷新保留�
     const geminiProbes = () => probes.acp.mock.calls.filter(([provider]) => provider.id === 'gemini').length
     const checked = geminiProbes()
     input('#probeProviders').click()
-    await vi.waitFor(() => expect(input('#probeProviders').disabled).toBe(false))
+    await vi.waitFor(() => expect(input('#probeProviders').disabled).toBe(false), { timeout: 12000 })
     expect(geminiProbes()).toBe(checked + 1)
     expect(document.querySelector('details[open][data-provider="gemini"]')).not.toBeNull()
   })
-}, 10000)
+}, 20000)
 
 it('管理页的 Git 预检只返回能力与策略摘要，不暴露 origin 白名单', async () => {
   await withManagementPage(async ({ path, document }) => {

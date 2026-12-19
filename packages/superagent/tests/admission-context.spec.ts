@@ -1,28 +1,14 @@
 import { expect, it, vi } from 'vitest'
-import { admissionContext, threadWindow } from '../src/sources/admission-context.ts'
+import { admissionContext } from '../src/sources/admission-context.ts'
 import { Commands } from '../src/infra/commands.ts'
 import { feishuKind } from '../src/sources/feishu/index.ts'
-import type { ContextMessage } from '../src/sources/kind.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { testDeployment } from './fixtures/deployment.ts'
 import type { Trigger } from '@superagent-studio/core'
-const message = (index: number): ContextMessage => ({ id: `om_${index}`, from: 'ou_user', at: String(index), text: `Message ${index}` })
 /** The same message as a Feishu topic page lists it. */
 const listed = (index: number) => ({ message_id: `om_${index}`, chat_id: 'oc_chat', content: `Message ${index}`, msg_type: 'text',
   sender: { id: 'ou_user', sender_type: 'user' }, create_time: String(index) })
-it('returns the thread opening and trigger neighbors with exact internal and trailing gaps', () => {
-  const result = threadWindow(Array.from({ length: 40 }, (_, i) => message(i)), 'om_25')
-  expect(result.entries.map((item: { position: number }) => item.position)).toEqual([1, 2, 3, 4, 5, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31])
-  expect(result.entries[5]?.omitted_before).toBe(15)
-  expect(result.omitted_after).toBe(9)
-  expect(result.source_found).toBe(true)
-})
-it('deduplicates overlapping windows and reports an absent source without inventing neighbors', () => {
-  const messages = Array.from({ length: 12 }, (_, i) => message(i))
-  expect(threadWindow(messages, 'om_3').entries.map((item: { position: number }) => item.position)).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9])
-  expect(threadWindow(messages, 'om_absent')).toMatchObject({ source_found: false, loaded_messages: 12, omitted_after: 7 })
-})
 it('retains pagination limits and exact loaded counts rather than claiming complete history', async () => {
   const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
   const lark = vi.spyOn(commands, 'lark').mockResolvedValueOnce({ items: [{ message_id: 'om_9', chat_id: 'oc_chat', thread_id: 'omt_thread' }] })

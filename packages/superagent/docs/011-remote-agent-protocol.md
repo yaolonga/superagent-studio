@@ -2,7 +2,7 @@
 
 控制面 `dsh-superagent` 与远端执行宿主 AgentHost 使用执行协议 **v1**。两端也可以连接 Manager，通过 **Hub v2** 注册和配对。两套版本分别协商，Hub 建好通道后仍传输 `node.hello` 和 `gateway.*` 等 v1 业务消息。
 
-协议在语义上完全对齐 [src/execution/contracts/hosted.ts](../src/execution/contracts/hosted.ts) 中已定义的 `ExecutionGateway`、`ExecutionCommand`、`ExecutionEvent`、`RecoveryObservation` 与 `ControlRequest` 契约，目标是让 `HostedAgentDriver` 无需感知执行器位于本机还是远端节点。
+协议在语义上完全对齐 [src/execution/contracts/hosted.ts](../../contracts/src/hosted.ts) 中已定义的 `ExecutionGateway`、`ExecutionCommand`、`ExecutionEvent`、`RecoveryObservation` 与 `ControlRequest` 契约，目标是让 `HostedAgentDriver` 无需感知执行器位于本机还是远端节点。
 
 ---
 
@@ -134,7 +134,7 @@ Manager 为每条 `/controller` 连接分配独立 `channelId`，通过注册连
 }
 ```
 - `error.code` 使用 JSON-RPC 2.0 标准错误码或自定义服务段（`-32000` ~ `-32099`）。
-- `error.data` 完整承载 [hosted.ts](../src/execution/contracts/hosted.ts) 中的 `ExecutionError` 结构（`code`、`message`、`phase`、`retryable`、`providerCode?`），供上层直接映射业务错误语义。
+- `error.data` 完整承载 [hosted.ts](../../contracts/src/hosted.ts) 中的 `ExecutionError` 结构（`code`、`message`、`phase`、`retryable`、`providerCode?`），供上层直接映射业务错误语义。
 
 ### 3.3 通知 / 单向推送（Notification，不带 `id`）
 ```json

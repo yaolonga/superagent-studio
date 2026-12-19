@@ -41,6 +41,7 @@ async function serialized<T>(key: string, work: () => Promise<T>): Promise<T> {
   try { return await work() } finally { release(); if (locks.get(key) === tail) locks.delete(key) }
 }
 
+/** Coordinates authorized, ticket-scoped repository delivery and recovery. */
 export class RepoDeliveryService {
   constructor(private readonly host: DeliveryServiceHost) {}
 

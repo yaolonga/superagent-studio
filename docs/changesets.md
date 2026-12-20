@@ -61,7 +61,9 @@ pnpm changeset:version
 
 ## 检查与边界
 
-CI 运行 `pnpm changeset status --allow-no-changes`：没有待发布记录时允许通过，有记录时解析 release plan。这个检查不要求每个提交都提升公开包版本；贡献者仍需依据上面的包边界判断要不要添加 Changeset。
+CI 在所有构建中运行 `pnpm changeset:status`，解析已有记录并允许没有发布批次的提交。Pull request 还会比较 PR base 与变更分支：Manager、AgentHost、SuperAgent runtime 以及共享 contracts/core 的实现改动，必须有 Changeset 声明对应公开包。共享 contracts 要同时声明 Manager 和 AgentHost；core 与 SuperAgent runtime 随 Manager 发布。包清单的版本号单独变化不会触发要求，依赖或其它清单字段变化会触发。纯测试和仓库文档改动无需 Changeset。
+
+规则由 scripts/check-changesets.mjs 实现，并由 scripts/check-changesets.test.mjs 覆盖包归属、清单版本变化和 frontmatter 解析。CI 对 PR 使用 GitHub 事件中的 base commit 计算变更，避免把目标分支已有的文件算进当前 PR。
 
 配置位于根 `.changeset/config.json`。`baseBranch` 设为 `dev`，`privatePackages.version/tag` 关闭，`ignore` 防止私有包被加入发布计划。依赖升级的内部 workspace 范围按 Changesets 的 patch 规则维护；公开发布清单仍以两个公开包各自的 package.json 和发布 workflow 为准。
 

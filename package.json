@@ -18,6 +18,8 @@
     "superagent:test": "pnpm --filter dsh-superagent test",
     "changeset": "changeset",
     "changeset:status": "changeset status --allow-no-changes",
+    "changeset:check": "node scripts/check-changesets.mjs",
+    "changeset:check:test": "node --test scripts/check-changesets.test.mjs",
     "changeset:version": "changeset version"
   },
   "devDependencies": {

@@ -98,7 +98,7 @@ export function isVersionedRelease(previousManifest, currentManifest, changelog)
   }
   return typeof currentVersion === 'string'
     && currentVersion !== previousVersion
-    && changelog.split(/\r?\n/).some((line) => line.trim() === '## ' + currentVersion)
+    && changelog.split(/\r?\n/).some((line) => line.trim() === ['##', currentVersion].join(' '))
 }
 
 function gitText(args) {
@@ -142,7 +142,7 @@ export function checkChangesetCoverage(baseRef) {
     if (!changedPaths.includes(record.manifest) || !changedPaths.includes(record.changelog)) continue
     let previousManifest = null
     try {
-      previousManifest = gitText(['show', baseRef + ':' + record.manifest])
+      previousManifest = gitText(['show', [baseRef, record.manifest].join(':')])
     } catch {
       // A new public package has no manifest in the base revision.
     }

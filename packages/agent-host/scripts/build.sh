@@ -2,7 +2,7 @@
 set -euo pipefail
 
 fail() { printf 'AgentHost: %s\n' "$*" >&2; exit 1; }
-[[ $# == 3 ]] || fail 'usage: build-agent-host-wsl.sh <monorepo-root> <manager-root> normal|force|check'
+[[ $# == 3 ]] || fail 'usage: build.sh <monorepo-root> <runtime-root> normal|force|check'
 repo=$(realpath -e -- "$1")
 root=$(realpath -e -- "$2")
 mode=$3

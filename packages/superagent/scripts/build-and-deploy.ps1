@@ -68,7 +68,7 @@ if ($RestartProfile) { Invoke-LocalRuntime 'check-idle' }
 $mode = if ($CheckOnly) { 'check' } elseif ($ForceInstall) { 'force' } else { 'normal' }
 if ($AgentHostOnly) {
   Write-Host '[1/2] 在 WSL 独立目录只构建 AgentHost'
-  & wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/packages/agent-host/scripts/build-agent-host-wsl.sh" $repoWsl $wslRoot $mode
+  & wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/packages/agent-host/scripts/build.sh" $repoWsl $wslRoot $mode
 } else {
   Write-Host '[1/6] 在 WSL 独立目录构建插件，复用匹配的已安装依赖'
   & wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/packages/superagent/scripts/build-wsl.sh" $repoWsl $wslRoot $mode

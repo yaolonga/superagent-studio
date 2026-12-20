@@ -52,7 +52,7 @@ jobs:
           pnpm --filter ./packages/agent-host verify-pack "$PWD/$tarball" "${{ steps.meta.outputs.version }}"
           (cd release-assets && sha256sum "$(basename "$tarball")" > SHA256SUMS.txt)
           (cd release-assets && sha256sum --check SHA256SUMS.txt)
-          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+          echo "tarball=$PWD/$tarball" >> "$GITHUB_OUTPUT"
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

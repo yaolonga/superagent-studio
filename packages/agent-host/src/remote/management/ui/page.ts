@@ -506,7 +506,7 @@ dialog .footer{
     <span class="brand-logo" aria-hidden="true">
       <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M8 10l3 2.5L8 15"/><path d="M13 15h4"/></svg>
     </span>
-    <span class="brand-name">DSH AgentHost</span>
+    <span class="brand-name">AgentHost</span>
     <span class="brand-sub">Node</span>
   </div>
   <div class="brand-actions">

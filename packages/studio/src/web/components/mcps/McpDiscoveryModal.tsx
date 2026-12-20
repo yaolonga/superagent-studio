@@ -129,7 +129,7 @@ export function McpDiscoveryModal({
             <h3 style={{ margin: 0 }}>MCP 工具发现测试 · {mcp.name || mcp.id}</h3>
             <div className="muted mono" style={{ fontSize: 11.5, marginTop: 2 }}>
               {mcp.transport ?? 'stdio'} · mcp__{mcp.serverName}__*
-              {profileName ? ` · Profile: ${profileName}` : ''}
+              {profileName ? ` · 项目：${profileName}` : ''}
               {endpointDesc ? ` · ${endpointDesc}` : ''}
             </div>
           </div>

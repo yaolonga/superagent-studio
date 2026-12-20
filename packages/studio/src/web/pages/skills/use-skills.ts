@@ -305,7 +305,7 @@ export function useSkillsController({ onToast, onConfirm }: SkillsPageProps) {
           for (const p of toSave) next[p] = drafts[p] ?? ''
           return next
         })
-        onToast(`已保存 ${toSave.length} 个文件到 ${ideSkillId}（已绑定 Profile 自动生效）`)
+        onToast(`已保存 ${toSave.length} 个文件到 ${ideSkillId}（已绑定项目自动生效）`)
         await load()
       }
     } catch (err: any) {
@@ -440,7 +440,7 @@ export function useSkillsController({ onToast, onConfirm }: SkillsPageProps) {
 
   const handleDeleteSingle = async (skill: SkillSummary) => {
     const usedNote = skill.usedBy.length
-      ? `该技能正被 ${skill.usedBy.join('、')} 引用，删除后将从这些 Profile 自动解绑。`
+      ? `该技能正被 ${skill.usedBy.join('、')} 引用，删除后将从这些项目自动解绑。`
       : '删除后不可恢复。'
     const ok = await onConfirm({
       title: `删除技能「${skill.name}」`,

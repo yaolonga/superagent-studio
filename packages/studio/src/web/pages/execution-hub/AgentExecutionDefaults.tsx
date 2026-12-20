@@ -103,7 +103,7 @@ export function AgentExecutionDefaults({ agent, disabled, onToast }: {
   return (
     <section className="agent-execution-defaults">
       <h3>执行默认值</h3>
-      <p className="muted">用于新建实例的本机执行器。已有实例可在实例设置中手动同步。</p>
+      <p className="muted">用于新建项目的本机执行器。已有项目可在项目设置中手动同步。</p>
       {error && <p className="hint" role="alert">{error}</p>}
       {form && (
         <div className="form-2col">

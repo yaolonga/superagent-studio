@@ -116,7 +116,7 @@ export function useMcpsController({ onToast, onConfirm }: McpsPageProps) {
       const payload = buildPayloadFromForm(editing, false)
       const res = await client.saveMcp(payload)
       const syncMsg = res.syncedProfiles.length
-        ? `（已同步到 ${res.syncedProfiles.join('、')}，请按需重启对应 Profile）`
+        ? `（已同步到 ${res.syncedProfiles.join('、')}，请按需重启对应项目）`
         : ''
       onToast(`MCP 服务「${res.mcp.name}」已保存${syncMsg}`)
       setEditing(null)
@@ -142,7 +142,7 @@ export function useMcpsController({ onToast, onConfirm }: McpsPageProps) {
       const res = await client.deleteMcp(item.id)
       onToast(
         res.unlinkedProfiles.length
-          ? `已删除 ${res.deleted}（已从 ${res.unlinkedProfiles.join('、')} 解绑）`
+          ? `已删除 ${res.deleted}（已从 ${res.unlinkedProfiles.join('、')} 项目解绑）`
           : `已删除 ${res.deleted}`,
       )
       await load()
@@ -156,7 +156,7 @@ export function useMcpsController({ onToast, onConfirm }: McpsPageProps) {
     if (!ids.length) return
     const ok = await onConfirm({
       title: `批量删除 ${ids.length} 个 MCP 服务`,
-      message: `将删除选中的 ${ids.length} 个 MCP 定义并从引用它们的 Profile 中解绑。此操作不可恢复。`,
+      message: `将删除选中的 ${ids.length} 个 MCP 定义并从引用它们的项目中解绑。此操作不可恢复。`,
       confirmLabel: '批量删除',
       danger: true,
     })

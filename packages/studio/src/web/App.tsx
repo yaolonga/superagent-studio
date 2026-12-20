@@ -332,7 +332,7 @@ export function App() {
     if (busyProfiles.has(name)) return
     const typed = await askText({
       title: `删除 ${name}`,
-      message: '会把 profile 与项目目录归档到 _archive/removed-profiles/。请输入 profile 名确认。',
+      message: '会把项目配置与项目目录归档到 _archive/removed-profiles/。请输入项目 ID 确认。',
       placeholder: name,
       confirmLabel: '删除',
       danger: true,
@@ -563,7 +563,7 @@ export function App() {
                 />
               )
             ) : !activeProfile ? (
-              <div className="card">这个 profile 不存在了，刷新试试。</div>
+              <div className="card">这个项目不存在了，请刷新试试。</div>
             ) : route.page === 'panel' ? (
               activePanelHref ? (
                 <iframe

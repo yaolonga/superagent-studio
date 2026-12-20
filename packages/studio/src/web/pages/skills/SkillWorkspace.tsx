@@ -251,7 +251,7 @@ export function SkillWorkspace({ state }: { state: SkillsState }) {
                       <div className="banner info" style={{ marginBottom: 14 }}>
                         <span>
                           这里声明的环境变量会自动生成或更新技能目录下的 <code>skill.json</code>
-                          ；绑定该技能的每个 Profile 都可独立填写对应变量与秘钥（保存至各自的{' '}
+                          ；绑定该技能的每个项目都可独立填写对应变量与秘钥（保存至各自的{' '}
                           <code>skills.env</code>）。
                         </span>
                       </div>
@@ -277,7 +277,7 @@ export function SkillWorkspace({ state }: { state: SkillsState }) {
                           syncVisualToSkillJson({ rows: nextRows })
                         }}
                         showPlaceholder
-                        subtitle="支持文本、秘钥（脱敏隔离）、数字与布尔类型；点击「保存全部修改」立即写入 skill.json 并同步至已绑定 Profile。"
+                        subtitle="支持文本、秘钥（脱敏隔离）、数字与布尔类型；点击「保存全部修改」立即写入 skill.json 并同步至已绑定项目。"
                         emptyText="当前技能暂未定义环境变量，点击右上角「+ 新增变量」添加。"
                       />
                     </div>

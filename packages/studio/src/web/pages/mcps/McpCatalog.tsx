@@ -150,7 +150,7 @@ export function McpCatalog({ state }: { state: McpsState }) {
                       <span className="tag">{item.transport}</span>
                       {item.env.length > 0 ? <span className="tag">{item.env.length} 变量</span> : null}
                       {item.usedBy.length > 0 ? (
-                        <span className="tag ok">已绑定 {item.usedBy.length} 个 Profile</span>
+                        <span className="tag ok">已绑定 {item.usedBy.length} 个项目</span>
                       ) : (
                         <span className="tag">未绑定</span>
                       )}

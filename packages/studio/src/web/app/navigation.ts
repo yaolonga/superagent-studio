@@ -26,7 +26,7 @@ export const globalPageTitles: Record<string, string> = {
   'server-settings': '服务器配置',
   identity: '身份与渠道',
   faq: '帮助中心',
-  new: '新建实例',
+  new: '新建项目',
 }
 
 export function parseHash(): RouteState {

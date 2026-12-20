@@ -84,7 +84,7 @@ export function RepositoryMigrationPanel({
       sourceIds,
     }
     setBusy(true)
-    onSetBusy(profile.name, '创建独立仓库实例中…')
+    onSetBusy(profile.name, '创建独立项目中…')
     try {
       const started = await client.startCreateProfile({
         ...input(),
@@ -97,14 +97,14 @@ export function RepositoryMigrationPanel({
         try {
           const job = await client.readCreateJob(started.id)
           if (job.status === 'done') {
-            onToast(`新 Profile ${name} 已创建，旧实例继续保留`)
+            onToast(`新项目 ${name} 已创建，旧项目继续保留`)
             setBusy(false)
             onSetBusy(profile.name, null)
             await onReload()
             return
           }
           if (job.status === 'failed' || job.status === 'unknown') {
-            onToast(job.error || '迁移创建失败，旧实例仍保留', true)
+            onToast(job.error || '迁移创建失败，旧项目仍保留', true)
             setBusy(false)
             onSetBusy(profile.name, null)
             return
@@ -138,11 +138,11 @@ export function RepositoryMigrationPanel({
 
   return (
     <section className="card" aria-label="仓库迁移预览">
-      <h3>迁移到独立 Profile</h3>
-      <p className="muted">旧实例、clone、会话和工作区历史会保留。新实例使用独立端口和仓库 clone。</p>
+      <h3>迁移到独立项目</h3>
+      <p className="muted">旧项目的 clone、会话和工作区历史会保留。新项目使用独立端口和仓库 clone。</p>
       <div className="form-2col">
         <div className="field">
-          <label htmlFor="migration-profile-name">新 Profile 名</label>
+          <label htmlFor="migration-profile-name">新项目 ID</label>
           <input
             id="migration-profile-name"
             value={name}
@@ -197,7 +197,7 @@ export function RepositoryMigrationPanel({
           </div>
         ) : null}
         <div className="field span-2">
-          <label htmlFor="migration-profile-allow">新实例允许名单账号</label>
+          <label htmlFor="migration-profile-allow">新项目允许名单账号</label>
           <input
             id="migration-profile-allow"
             value={allow}
@@ -277,8 +277,8 @@ export function RepositoryMigrationPanel({
             {preview.source.provider} {preview.source.baseUrl} / {preview.source.repo} →{' '}
             {preview.target.title} {preview.target.baseUrl} / {preview.target.repo}
           </span>
-          {conflicts.name ? <span>Profile 名已存在</span> : null}
-          {conflicts.nameFormat ? <span>Profile 名格式无效</span> : null}
+          {conflicts.name ? <span>项目 ID 已存在</span> : null}
+          {conflicts.nameFormat ? <span>项目 ID 格式无效</span> : null}
           {conflicts.repository?.length ? <span>仓库已被 {conflicts.repository.join('、')} 使用</span> : null}
           {conflicts.portRange ? <span>端口须在 1024–65535 之间</span> : null}
           {conflicts.port?.length || conflicts.portListening ? <span>端口已占用</span> : null}
@@ -299,7 +299,7 @@ export function RepositoryMigrationPanel({
           预览迁移
         </button>
         <button type="button" className="primary" disabled={busy || blocked} onClick={create}>
-          {busy ? '创建中…' : '创建新实例'}
+          {busy ? '创建中…' : '创建新项目'}
         </button>
       </div>
     </section>

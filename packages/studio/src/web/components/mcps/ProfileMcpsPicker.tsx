@@ -71,7 +71,7 @@ export function ProfileMcpsPicker({
       {duplicateServerNames.length > 0 ? (
         <div className="banner warn" style={{ marginBottom: 10 }}>
           <span>
-            存在重复的 MCP <code>serverName</code>：<b>{duplicateServerNames.join('、')}</b>。同一 Profile
+            存在重复的 MCP <code>serverName</code>：<b>{duplicateServerNames.join('、')}</b>。同一项目
             下每个 MCP 的 <code>serverName</code> 必须唯一，请取消重复勾选项。
           </span>
         </div>
@@ -193,7 +193,7 @@ export function ProfileMcpsPicker({
 
       {selectedMcps.length > 0 ? (
         <div className="hint" style={{ marginTop: 10 }}>
-          MCP 服务和变量绑定仅应用于当前 Profile。
+          MCP 服务和变量绑定仅应用于当前项目。
         </div>
       ) : null}
 

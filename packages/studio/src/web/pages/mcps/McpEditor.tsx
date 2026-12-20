@@ -292,7 +292,7 @@ export function McpEditor({ state }: { state: McpsState }) {
                   onChange={(next) => setEditing({ ...editing, envFields: next })}
                   subtitle={
                     <>
-                      上方可通过 <code>{'{{VAR_KEY}}'}</code> 引用；秘钥字段会脱敏保存至对应 Profile 的{' '}
+                      上方可通过 <code>{'{{VAR_KEY}}'}</code> 引用；秘钥字段会脱敏保存至对应项目的{' '}
                       <code>skills.env</code>。
                     </>
                   }

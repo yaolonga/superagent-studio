@@ -147,8 +147,8 @@ export function useStudioUpdate({
       const yes = await callbacks.current.onConfirm({
         title: `更新Studio到 ${formatStudioVersion(tag)}`,
         message: canRestart
-          ? '升级前请先手动停止所有正在运行的 Profile，并暂停或关闭所有配置为自动恢复的 Profile。Studio 不会自动停止或更改 Profile。之后将下载正式包、校验并由启动器重启Studio；只有新版本启动验证通过后才会切换，失败时自动恢复旧版。'
-          : '升级前请先手动停止所有正在运行的 Profile，并暂停或关闭所有配置为自动恢复的 Profile。Studio 不会自动停止或更改 Profile。之后将下载并校验正式包；当前启动方式需按页面命令手动安装并重启Studio，新版本启动失败时恢复旧版。',
+          ? '升级前请先手动停止所有正在运行的项目，并暂停或关闭所有配置为自动恢复的项目。Studio 不会自动停止或更改项目。之后将下载正式包、校验并由启动器重启Studio；只有新版本启动验证通过后才会切换，失败时自动恢复旧版。'
+          : '升级前请先手动停止所有正在运行的项目，并暂停或关闭所有配置为自动恢复的项目。Studio 不会自动停止或更改项目。之后将下载并校验正式包；当前启动方式需按页面命令手动安装并重启Studio，新版本启动失败时恢复旧版。',
         confirmLabel: canRestart ? '更新并重启Studio' : '下载正式版本',
       })
       if (!yes || !alive.current) return

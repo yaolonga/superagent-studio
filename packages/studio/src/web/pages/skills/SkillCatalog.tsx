@@ -78,7 +78,7 @@ export function SkillCatalog({ state }: { state: SkillsState }) {
         </div>
 
         <p className="muted mgr-desc" style={{ margin: '0 0 14px', fontSize: 12.5 }}>
-          统一保存在 <code>~/.superagent-studio/skills/&lt;skill-id&gt;/</code>，各 Profile
+          统一保存在 <code>~/.superagent-studio/skills/&lt;skill-id&gt;/</code>，各项目
           通过软链共享技能实体、在 <code>skills.env</code> 中隔离环境变量。
         </p>
 

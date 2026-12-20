@@ -240,7 +240,7 @@ export function EnvPage({
       {
         done: dlCount > 0,
         title: '准备本地插件库',
-        detail: `已下载 ${dlCount} 个插件，新建 profile 时可直接勾选安装`,
+        detail: `已下载 ${dlCount} 个插件，新建项目 时可直接勾选安装`,
         action: (
           <a className="btn sm" href="#/g/plugins">
             管理插件
@@ -249,15 +249,15 @@ export function EnvPage({
       },
       {
         done: profCount > 0,
-        title: '创建并启动第一个 profile',
-        detail: profCount ? `已有 ${profCount} 个 profile` : '为每个代码仓库创建独立 profile',
+        title: '创建并启动第一个项目',
+        detail: profCount ? `已有 ${profCount} 个项目` : '为每个代码仓库创建独立项目',
         action: profCount ? (
           <a className="btn sm" href="#/g/overview">
             去总览
           </a>
         ) : (
           <a className="btn sm primary" href="#/g/new">
-            新建 profile
+            新建项目
           </a>
         ),
       },
@@ -292,11 +292,11 @@ export function EnvPage({
       ['config/', '全局配置：config.json、env.local（API 密钥）、models.patch.yml（共享模型）'],
       [
         'data/projects/<name>/',
-        '每个 profile 的独立数据：project.json、machine.patch.yml、repo/（基线仓库）、state/',
+        '每个项目 的独立数据：project.json、machine.patch.yml、repo/（基线仓库）、state/',
       ],
-      ['dsh-home/', '独立隔离的 DSH_HOME（profiles、插件依赖与运行状态）'],
+        ['dsh-home/', '独立隔离的 DSH_HOME（项目、插件依赖与运行状态）'],
       ['logs/', '管理台日志 manager.log'],
-      ['_archive/removed-profiles/', '已删除 profile 的自动归档目录'],
+        ['_archive/removed-profiles/', '已删除项目的自动归档目录'],
     ]
 
     return (

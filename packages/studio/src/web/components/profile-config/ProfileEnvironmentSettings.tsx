@@ -233,7 +233,7 @@ export function ProfileEnvironmentSettings({
     <div className="card">
       <h2>工作流模板、技能与环境变量</h2>
       <p className="muted" style={{ margin: '0 0 12px' }}>
-        挂载统一技能库中的技能到本 Profile，并分别保存技能、MCP
+        挂载统一技能库中的技能到本项目，并分别保存技能、MCP
         和共享变量。先保存共享变量，再保存引用它的配置。
       </p>
       <fieldset disabled={editBlocked} style={{ border: 0, padding: 0, margin: '0 0 14px', minWidth: 0 }}>

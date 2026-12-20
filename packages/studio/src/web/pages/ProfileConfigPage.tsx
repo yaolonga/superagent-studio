@@ -259,7 +259,7 @@ export function ProfileConfigPage({
     }
     if (repositoryChanged) {
       onToast(
-        '仓库平台、站点或仓库发生变化。请通过新建 Profile 建立独立实例，避免迁移旧工作区与会话历史。',
+        '仓库平台、站点或仓库发生变化。请通过新建项目建立独立运行环境，避免迁移旧工作区与会话历史。',
         true,
       )
       return
@@ -522,12 +522,12 @@ export function ProfileConfigPage({
         <h2>代码库来源</h2>
         {profile.repository?.repo && (
           <div className="hint" style={{ marginBottom: 10 }}>
-            更换平台、站点或仓库时，请新建 Profile。该实例的仓库身份保持为 {profile.repository.provider} ·{' '}
+            更换平台、站点或仓库时，请新建项目。该项目的仓库身份保持为 {profile.repository.provider} ·{' '}
             {profile.repository.baseUrl} · {profile.repository.repo}。
           </div>
         )}
         <p className="muted" style={{ margin: '0 0 14px' }}>
-          仓库没配置好时，这个 profile 不会工作——服务会停在 setup 阶段，工单不会产生。
+          仓库没配置好时，这个项目不会工作——服务会停在 setup 阶段，工单不会产生。
         </p>
         <div className="form-2col">
           <div className="field">
@@ -1103,7 +1103,7 @@ export function ProfileConfigPage({
           <span className="muted">
             {modelMode === 'inherit'
               ? `将使用公共默认 ${shared?.provider ?? '—'} / ${shared?.model ?? '—'}`
-              : '只覆盖这个 profile 的 machine.patch.yml'}
+              : '只覆盖这个项目的 machine.patch.yml'}
           </span>
         </div>
         {modelMode === 'custom' ? (
@@ -1147,7 +1147,7 @@ export function ProfileConfigPage({
             type="button"
             disabled={busyBtn === 'model-sync'}
             onClick={openSyncPicker}
-            title="选择要同步到当前 profile 的公共 provider，并重启使其生效"
+            title="选择要同步到当前项目的公共 provider，并重启使其生效"
           >
             {busyBtn === 'model-sync' ? '同步中…' : '同步公共 provider'}
           </button>
@@ -1217,7 +1217,7 @@ export function ProfileConfigPage({
             </div>
             <div className="modal-foot">
               <span className="muted" style={{ flex: 1 }}>
-                同步后会重启这个 profile
+                同步后会重启这个项目
               </span>
               <button type="button" onClick={() => setSyncPicker(null)}>
                 取消
@@ -1248,7 +1248,7 @@ export function ProfileConfigPage({
         )}
         <div className="row" style={{ marginTop: 12 }}>
           <button type="button" disabled={busyBtn === 'check'} onClick={runProfileCheck}>
-            {busyBtn === 'check' ? '检查中…' : '检查这个 profile'}
+            {busyBtn === 'check' ? '检查中…' : '检查这个项目'}
           </button>
           <a className="btn" href={`#/p/${profile.name}/panel`}>
             去面板里看

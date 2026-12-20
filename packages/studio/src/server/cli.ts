@@ -20,11 +20,20 @@ const HELP = `superagent-studio — SuperAgent Studio 本地 Web 应用
 
 用法:
   superagent-studio [start] [选项]
-  superagent-studio update [版本|latest] [更新选项] [实例选项]
+  superagent-studio project <命令> [项目名] [选项]
+  superagent-studio shutdown [--scope studio|all]
+  superagent-studio update [版本|latest] [更新选项] [启动选项]
   superagent-studio version
 
 命令:
   start                启动 SuperAgent Studio（默认命令）
+  project list         列出项目
+  project status       查看项目状态
+  project start <id>  启动项目
+  project stop <id>   停止项目
+  project delete <id> 删除并归档项目（需要 --yes）
+  shutdown             只停止 Studio
+  shutdown --scope all 停止所有项目后再停止 Studio
   update               下载并校验正式版本，下次启动时生效
   version              打印已安装 CLI 的版本，不启动运行环境
 
@@ -53,6 +62,9 @@ const HELP = `superagent-studio — SuperAgent Studio 本地 Web 应用
   superagent-studio update
   superagent-studio update --source npm
   superagent-studio update 0.4.0 --source npm
+  superagent-studio project list
+  superagent-studio project stop my-project
+  superagent-studio shutdown --scope all
 `
 
 let options: ReturnType<typeof parseStudioCliArguments>
@@ -117,7 +129,26 @@ process.env.PORT = String(port)
 process.env.SUPERAGENT_STUDIO_HOME = runtime
 const managerContext = readStudioContext({ runtimeRoot: runtime, port, host })
 
-if (options.command === 'update') {
+if (options.command === 'project' || options.command === 'shutdown') {
+  try {
+    if (options.command === 'project') {
+      const { runProjectCommand } = await import('./commands/projects.js')
+      process.exitCode = await runProjectCommand({
+        projectAction: options.projectAction!,
+        projectName: options.projectName,
+        all: options.all,
+        json: options.json,
+        yes: options.yes,
+      })
+    } else {
+      const { runShutdown } = await import('./commands/shutdown.js')
+      process.exitCode = await runShutdown(options.scope!, locateStudioPackage())
+    }
+  } catch (error: any) {
+    process.stderr.write(String(error.message) + '\n')
+    process.exitCode = 1
+  }
+} else if (options.command === 'update') {
   try {
     const { runStudioCliUpdate } = await import('./commands/update.js')
     const { getProxyConfig } = await import('./infra/exec.js')

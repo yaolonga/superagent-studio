@@ -89,7 +89,7 @@ const feishuStrategy: ProfileSourceStrategy = {
   chatIdLabel: '群（必选）',
   chatIdPlaceholder: 'oc_…',
   overlayHint: '会在 machine 覆盖层加上 dsh-superagent-feishu 行',
-  allGroupsHint: '接收所有群的 @（不选群时用这个）——同一条 @ 会同时进入所有开着的 profile。',
+  allGroupsHint: '接收所有群的 @（不选群时用这个）——同一条 @ 会同时进入所有开着的项目。',
   supportsChatPicker: true,
   fetchChats: (identityRef) => client.feishuChats(identityRef),
   chatEmptyHint: '读不到群列表，可手动填 oc_…',
@@ -138,7 +138,7 @@ const dingtalkStrategy: ProfileSourceStrategy = {
   overlayHint: '会在 machine 覆盖层加上 dsh-superagent-dingtalk 行（Stream 长连接模式）',
   credentialHint:
     '钉钉应用的 Client ID / Secret 在左侧「机器人身份」页全局配置一次即可。若下拉框暂无目标群，无需开启「所有群的 @」，点击「监听 @」并在群里 @机器人 发一条消息即可自动获取（不会触发工单）。',
-  allGroupsHint: '接收所有群的 @（不填群 ID 时用这个）——同一条 @ 会同时进入所有开着的 profile。',
+  allGroupsHint: '接收所有群的 @（不填群 ID 时用这个）——同一条 @ 会同时进入所有开着的项目。',
   supportsChatPicker: true,
   fetchChats: () => client.dingtalkChats(),
   discoverChat: (identityRef) => client.discoverDingtalkChat(identityRef),

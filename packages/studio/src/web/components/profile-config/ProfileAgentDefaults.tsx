@@ -40,7 +40,7 @@ export function ProfileAgentDefaults({ name, onToast }: { name: string; onToast:
         <span className="spacer" />
         <button type="button" className="sm" disabled={busy} onClick={() => void refresh()}>预览同步</button>
       </div>
-      <p className="muted">同步后，实例会采用新的默认值。插件中已自定义的字段继续优先生效。</p>
+      <p className="muted">同步后，项目会采用新的默认值。插件中已自定义的字段继续优先生效。</p>
       {error && <p className="hint" role="alert">{error}</p>}
       {preview && (
         <>
@@ -49,13 +49,13 @@ export function ProfileAgentDefaults({ name, onToast }: { name: string; onToast:
             <ul>
               {preview.changes.map(change => <li key={`${change.agentId}.${change.field}`}>
                 {change.agentName} · {change.label}　{showValue(change.before)} → {showValue(change.after)}
-                {change.overridden && <span className="muted">（保留实例自定义）</span>}
+                {change.overridden && <span className="muted">（保留项目自定义）</span>}
               </li>)}
             </ul>
           )}
           {preview.pending ? (
             <button type="button" className="sm primary" disabled={busy} onClick={() => void sync()}>
-              {busy ? '处理中…' : '同步到此实例'}
+              {busy ? '处理中…' : '同步到此项目'}
             </button>
           ) : !preview.unsupported.length && <p className="muted" role="status">默认值已同步。</p>}
         </>

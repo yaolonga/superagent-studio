@@ -137,7 +137,7 @@ export function PluginsPage({ catalog, onToast, onConfirm, onMarkPendingRestart,
   const removeDownloaded = async (name: string) => {
     const yes = await onConfirm({
       title: `移除 ${name}`,
-      message: '会从本地插件库（plugin-store）里删掉它，已装到 profile 里的不受影响。',
+      message: '会从本地插件库（plugin-store）里删掉它，已装到项目里的不受影响。',
       confirmLabel: '移除',
       danger: true,
     })
@@ -184,7 +184,7 @@ export function PluginsPage({ catalog, onToast, onConfirm, onMarkPendingRestart,
       })
       if (res.runningProfiles?.length) {
         onMarkPendingRestart(res.runningProfiles, `${name} 已更新至 ${res.to}`)
-        onToast(`已更新 ${name} → ${res.to}；请按需手动重启相关 profile`)
+        onToast(`已更新 ${name} → ${res.to}；请按需手动重启相关项目`)
       } else {
         onToast(`已更新 ${name} → ${res.to}`)
       }
@@ -393,7 +393,7 @@ export function PluginsPage({ catalog, onToast, onConfirm, onMarkPendingRestart,
                 已下载 <span className="count">{downloaded.length}</span>
               </h2>
               <p className="muted" style={{ margin: '0 0 10px' }}>
-                只有下载到本地的插件才会出现在「新建 profile」的可选列表里；存放在{' '}
+                只有下载到本地的插件才会出现在「新建项目」的可选列表里；存放在{' '}
                 <code>{catalog?.storePath ?? ''}</code>。
               </p>
               <table>
@@ -431,7 +431,7 @@ export function PluginsPage({ catalog, onToast, onConfirm, onMarkPendingRestart,
                           ) : item.present ? (
                             <span className="tag ok">已缓存</span>
                           ) : (
-                            <span className="tag warn">在 profile 内装</span>
+                            <span className="tag warn">在项目内装</span>
                           )}
                         </td>
                         <td>

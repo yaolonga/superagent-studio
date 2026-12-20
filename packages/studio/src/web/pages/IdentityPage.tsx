@@ -250,7 +250,7 @@ export function IdentityPage({
       if (res.ok) onMarkPendingRestart(feishuProfileNames, '飞书凭证已更新')
       onToast(
         res.ok
-          ? '飞书机器人已就绪；请重启已启用飞书的 profile 使新凭证生效'
+          ? '飞书机器人已就绪；请重启已启用飞书的项目使新凭证生效'
           : '已写入配置，但机器人未就绪（看下方输出）',
         !res.ok,
       )
@@ -291,7 +291,7 @@ export function IdentityPage({
         onMarkPendingRestart(res.synced, '钉钉应用凭证已更新')
       }
       const extra = res.unsynced?.length
-        ? `；未运行的 profile（${res.unsynced.join('、')}）请在启动后重新保存钉钉来源`
+        ? `；未运行的项目（${res.unsynced.join('、')}）请在启动后重新保存钉钉来源`
         : res.synced?.length
           ? `；已同步更新 ${res.synced.join('、')}，重启生效`
           : ''
@@ -461,7 +461,7 @@ export function IdentityPage({
           ) : null}
         </div>
         <p className="muted" style={{ margin: '0 0 12px' }}>
-          superagent 用对应身份读仓库、提 PR；可配置多个 GitHub 账号，在新建 profile 时按需选择。
+          superagent 用对应身份读仓库、提 PR；可配置多个 GitHub 账号，在新建项目时按需选择。
         </p>
 
         <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
@@ -586,7 +586,7 @@ export function IdentityPage({
                 try {
                   const result = await client.saveGiteaIdentity({ baseUrl: activeGitea.baseUrl, id: activeGitea.id, clear: true })
                   if (result.synced?.length) onMarkPendingRestart(result.synced, 'Gitea 凭据已删除')
-                  const pending = result.unsynced?.length ? `；离线实例待同步：${result.unsynced.join('、')}` : ''
+                  const pending = result.unsynced?.length ? `；离线项目待同步：${result.unsynced.join('、')}` : ''
                   onToast(`已删除 ${activeGitea.baseUrl} 的 Gitea 凭据${pending}`)
                   const fresh = await client.identity(true)
                   onIdentityUpdated(fresh)
@@ -686,7 +686,7 @@ export function IdentityPage({
                 })
                 setGiteaToken('')
                 if (result.synced?.length) onMarkPendingRestart(result.synced, 'Gitea 仓库凭据已更新')
-                const pending = result.unsynced?.length ? `；离线或未同步实例：${result.unsynced.join('、')}` : ''
+                const pending = result.unsynced?.length ? `；离线或未同步项目：${result.unsynced.join('、')}` : ''
                 onToast(`Gitea 身份已验证并保存${pending}`)
                 const fresh = await client.identity(true)
                 onIdentityUpdated(fresh)
@@ -734,7 +734,7 @@ export function IdentityPage({
           ) : null}
         </div>
         <p className="muted" style={{ margin: '0 0 12px' }}>
-          可配置多个飞书自建应用，在各 profile 的来源配置里按需选择；<b>已有应用</b> → 填 App ID + App Secret；<b>还没有应用</b> → 点下面的浏览器授权创建并保存凭证。
+          可配置多个飞书自建应用，在各项目的来源配置里按需选择；<b>已有应用</b> → 填 App ID + App Secret；<b>还没有应用</b> → 点下面的浏览器授权创建并保存凭证。
         </p>
 
         <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
@@ -994,7 +994,7 @@ export function IdentityPage({
                 <code>im.message.receive_v1</code>（接收消息 v2.0）。
                 <br />
                 <span>
-                  提示：若保存长连接时提示「未检测到应用连接」，先启动一次已开启飞书的 profile（让本机发起连接），再回飞书页面点击保存即可。
+                  提示：若保存长连接时提示「未检测到应用连接」，先启动一次已开启飞书的项目（让本机发起连接），再回飞书页面点击保存即可。
                 </span>
               </div>
             </li>
@@ -1051,7 +1051,7 @@ export function IdentityPage({
           ) : null}
         </div>
         <p className="muted" style={{ margin: '0 0 12px' }}>
-          可配置多个钉钉企业内部应用凭证（Stream 长连接模式）；每个 profile 在来源配置页可选择对应机器人并按群或私聊隔离。
+          可配置多个钉钉企业内部应用凭证（Stream 长连接模式）；每个项目在来源配置页可选择对应机器人并按群或私聊隔离。
         </p>
 
         <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
@@ -1187,7 +1187,7 @@ export function IdentityPage({
             <li>
               <b>第 4 步：发布应用并拉入目标群聊</b>
               <div className="muted" style={{ fontSize: 12.5 }}>
-                在左侧<b>「应用发布 → 版本管理与发布」</b>点击<b>「创建新版本」</b>并确认发布；随后在钉钉客户端目标群聊「群设置 → 机器人 → 添加机器人」中搜索添加该机器人，再到对应 Profile 的配置页开启钉钉来源即可。
+                在左侧<b>「应用发布 → 版本管理与发布」</b>点击<b>「创建新版本」</b>并确认发布；随后在钉钉客户端目标群聊「群设置 → 机器人 → 添加机器人」中搜索添加该机器人，再到对应项目的配置页开启钉钉来源即可。
               </div>
             </li>
           </ol>

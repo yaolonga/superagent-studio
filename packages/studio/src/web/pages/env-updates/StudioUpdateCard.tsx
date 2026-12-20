@@ -83,7 +83,7 @@ export function StudioUpdateCard({
         </button>
       </div>
       <p className="hint" role="note" style={{ margin: '8px 0' }}>
-        更新 Studio（含随包运行组件）前，请先手动停止所有正在运行的 Profile，并暂停或关闭所有配置为自动恢复的 Profile。Studio 不会自动停止或更改 Profile。
+        更新 Studio（含随包运行组件）前，请先手动停止所有正在运行的项目，并暂停或关闭所有配置为自动恢复的项目。Studio 不会自动停止或更改项目。
       </p>
       <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
         当前运行版本：<span className="mono">{formatStudioVersion(currentVersion)}</span>
@@ -145,7 +145,7 @@ export function StudioUpdateCard({
           {job.phase === 'done' && !versionMismatch ? (
             <>
               <p className="muted">
-                Studio 已确认新版本启动成功。若需要重新加载随包内容，请由您手动启动 Profile；Studio 不会自动操作 Profile。
+                Studio 已确认新版本启动成功。若需要重新加载随包内容，请由您手动启动项目；Studio 不会自动操作项目。
               </p>
               <div className="row" style={{ marginTop: 10 }}>
                 <span className="muted">已核实当前运行版本为 {formatStudioVersion(job.to)}。</span>

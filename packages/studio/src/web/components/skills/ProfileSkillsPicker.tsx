@@ -288,7 +288,7 @@ export function ProfileSkillsPicker({
 
       {selectedMeta.some((s) => s.env.length > 0) ? (
         <div className="hint" style={{ marginTop: 10 }}>
-          环境变量与秘钥仅写入对应 Profile 的受控文件 <code>skills.env</code>（权限 0600），不同 Profile
+          环境变量与秘钥仅写入对应项目的受控文件 <code>skills.env</code>（权限 0600），不同项目
           互不串用、绝不写入 Git 仓库。
         </div>
       ) : null}

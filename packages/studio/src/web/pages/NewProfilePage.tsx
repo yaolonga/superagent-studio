@@ -200,7 +200,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         skipConflictIds,
         ...(sourcePayload ? { source: sourcePayload } : {}),
       })
-      const jobName = name.trim() || 'profile'
+      const jobName = name.trim() || 'project'
       setJob({ id: started.id, name: jobName, status: 'running', steps: [], log: '' })
 
       const poll = async () => {
@@ -247,7 +247,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         </div>
         <p className="muted" style={{ margin: '0 0 12px' }}>
           {job.status === 'done'
-            ? 'profile 已创建，下一步配置来源。'
+            ? '项目已创建，下一步配置来源。'
             : job.status === 'failed'
               ? '创建失败，请查看下方错误信息。'
               : '这一步通常需要 1–4 分钟：装插件、拉基线、首次启动、登记主会话。可以留在这个页面等。'}
@@ -372,7 +372,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         </div>
         <div className="form-2col">
           <div className="field">
-            <label>profile 名（英文 ID）</label>
+            <label>项目 ID（英文）</label>
             <input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-project" />
           </div>
           <div className="field">
@@ -630,7 +630,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           <span className="muted">
             {modelMode === 'inherit'
               ? `将使用 ${shared?.provider ?? '—'} / ${shared?.model ?? '—'}`
-              : '只影响这个 profile，写在它自己的覆盖层里'}
+              : '只影响这个项目，写在它自己的覆盖层里'}
           </span>
         </div>
         {modelMode === 'custom' ? (
@@ -895,7 +895,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
 
         <div className="row" style={{ marginTop: 16 }}>
           <button type="button" className="primary" disabled={submitting} onClick={submit}>
-            {submitting ? '提交中…' : '创建 profile'}
+            {submitting ? '提交中…' : '创建项目'}
           </button>
           <span className="muted">约 1–3 分钟；期间不要重复提交</span>
         </div>

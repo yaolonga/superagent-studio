@@ -145,7 +145,7 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
   const handleDelete = async (tpl: WorkflowTemplate) => {
     const ok = await onConfirm({
       title: `删除模板「${tpl.name}」`,
-      message: '已使用该模板创建的 Profile 不会受影响，确认删除该模板吗？',
+      message: '已使用该模板创建的项目不会受影响，确认删除该模板吗？',
       confirmLabel: '确认删除',
       danger: true,
     })
@@ -165,7 +165,7 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
     if (!ids.length) return
     const ok = await onConfirm({
       title: `批量删除 ${ids.length} 个自定义模板`,
-      message: `确认删除以下模板吗：${ids.join('、')}？（已创建的 Profile 不受影响）`,
+      message: `确认删除以下模板吗：${ids.join('、')}？（已创建的项目不受影响）`,
       confirmLabel: '确认批量删除',
       danger: true,
     })
@@ -233,7 +233,7 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
 
         <p className="muted mgr-desc" style={{ margin: '0 0 14px', fontSize: 12.5 }}>
           将分支策略（Gitflow / GitHub Flow）、<code>prepare</code> 规则、<code>reviewGate</code> 默认值、
-          <code>delivery</code> 交付提示词与推荐技能打包；新建或编辑 Profile 时可一键装配。
+          <code>delivery</code> 交付提示词与推荐技能打包；新建或编辑项目时可一键装配。
         </p>
 
         <div className="scroll-pane">

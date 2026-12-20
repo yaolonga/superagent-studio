@@ -459,7 +459,7 @@ export function EnvLocalAgents({
         <span className="spacer" />
         <label>
           <input type="checkbox" checked={restartIdle} disabled={isBusy} onChange={(e) => setRestartIdle(e.target.checked)} />
-          变更后重启空闲实例
+          变更后重启空闲项目
         </label>
         <button type="button" className="sm" disabled={isBusy} onClick={() => void load(false)}>
           {loading ? '检测中…' : '重新检测'}
@@ -981,7 +981,7 @@ export function EnvLocalAgents({
                   <div className="agent-login-note">
                     <span className="muted">
                       {configChanged ? (
-                        `提示：当前实例仍在使用公共 Provider「${agent.modelConfig.providerDisplayName || agent.modelConfig.providerName}」。保存 CLI 模型来源会切换模型配置；CLI 登录状态独立管理。`
+                        `提示：当前项目仍在使用公共 Provider「${agent.modelConfig.providerDisplayName || agent.modelConfig.providerName}」。保存 CLI 模型来源会切换模型配置；CLI 登录状态独立管理。`
                       ) : (
                         <>
                           {authCapability?.managerTerminal

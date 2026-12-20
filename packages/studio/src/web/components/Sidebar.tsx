@@ -283,12 +283,12 @@ export function Sidebar({
       <button
         type="button"
         className="primary-action"
-        title="新建实例"
-        aria-label="新建实例"
+        title="新建项目"
+        aria-label="新建项目"
         onClick={() => navigate('#/g/new')}
       >
         <Icon name={collapsed ? 'newInstance' : 'plus'} size={collapsed ? 18 : 16} />
-        <span className="action-label">新建实例</span>
+        <span className="action-label">新建项目</span>
       </button>
 
       <nav ref={navRef} className="nav" aria-label="主导航">
@@ -327,11 +327,11 @@ export function Sidebar({
 
         {profiles.length ? (
           <div className="section">
-            <span>运行实例</span>
+            <span>项目</span>
             <span>{profiles.length}</span>
           </div>
         ) : (
-          <div className="profile-empty">暂无运行实例</div>
+          <div className="profile-empty">暂无项目</div>
         )}
 
         {profiles.map((profile) => {
@@ -404,15 +404,15 @@ export function Sidebar({
                   type="button"
                   disabled={Boolean(busyText)}
                   className="item danger"
-                  title={`${profileLabel(profile)} · 删除实例`}
-                  aria-label={`${profileLabel(profile)} · 删除实例`}
+                  title={`${profileLabel(profile)} · 删除项目`}
+                  aria-label={`${profileLabel(profile)} · 删除项目`}
                   onClick={() => {
                     onDismiss?.()
                     onRemoveProfile(profile.name)
                   }}
                 >
                   <Icon name="trash" size={14} />
-                  <span className="label">删除实例</span>
+                  <span className="label">删除项目</span>
                 </button>
               </div>
             </div>
@@ -507,7 +507,7 @@ export function Sidebar({
                 }}
               >
                 <Icon name="trash" size={16} />
-                <span>删除实例</span>
+                <span>删除项目</span>
               </button>
             </div>,
             document.body,

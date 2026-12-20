@@ -42,7 +42,7 @@ export function EnvDoctor({
   const pruneArchive = async () => {
     const yes = await onConfirm({
       title: '清理 7 天前归档',
-      message: '会永久删除 _archive/removed-profiles/ 中超过 7 天的已删除 profile 归档目录。',
+      message: '会永久删除 _archive/removed-profiles/ 中超过 7 天的已删除项目归档目录。',
       confirmLabel: '清理',
       danger: true,
     })
@@ -134,7 +134,7 @@ export function EnvDoctor({
         '磁盘与完整性',
         (c) => c.id.startsWith('disk-') || c.id === 'orphan-profiles' || c.id === 'scope-conflicts',
       ],
-      ['profile', (c) => c.id.startsWith('p:') || c.id === 'profiles'],
+      ['项目', (c) => c.id.startsWith('p:') || c.id === 'profiles'],
     ]
     const matched = new Set<string>()
     const grouped: [string, CheckItem[]][] = groups.map(([title, pick]) => {

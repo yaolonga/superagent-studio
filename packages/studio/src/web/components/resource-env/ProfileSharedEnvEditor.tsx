@@ -54,7 +54,7 @@ export function ProfileSharedEnvEditor({
     >
       <div className="row" style={{ marginBottom: 8, alignItems: 'center', gap: 8 }}>
         <div>
-          <div style={{ fontSize: 13, fontWeight: 600 }}>Profile 共享变量池（可被技能与 MCP 共用引用）</div>
+          <div style={{ fontSize: 13, fontWeight: 600 }}>项目共享变量池（可被技能与 MCP 共用引用）</div>
           <div className="muted" style={{ fontSize: 12 }}>
             在此集中填写一次，下方的技能或 MCP 变量可直接切换为「引用共享」；修改此处后所有引用处自动同步。
           </div>

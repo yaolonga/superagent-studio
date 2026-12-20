@@ -129,7 +129,7 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins }:
               <dd>{profile.alias}</dd>
             </>
           ) : null}
-          <dt>profile</dt>
+          <dt>项目 ID</dt>
           <dd>{profile.name}</dd>
           <dt>端口</dt>
           <dd>{profile.port ?? '—'}</dd>

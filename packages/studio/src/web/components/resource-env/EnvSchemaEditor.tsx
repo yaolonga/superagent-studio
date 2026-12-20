@@ -43,7 +43,7 @@ interface EnvSchemaEditorProps {
 export function EnvSchemaEditor({
   fields,
   onChange,
-  title = '变量定义（供 Profile 独立填写与隔离）',
+  title = '变量定义（供项目独立填写与隔离）',
   subtitle,
   emptyText = '尚未定义环境变量。',
   addLabel = '+ 新增变量',

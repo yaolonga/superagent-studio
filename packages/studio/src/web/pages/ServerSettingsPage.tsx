@@ -144,7 +144,7 @@ export function ServerSettingsPage({ onToast }: Props) {
 
         <div className="server-notes">
           <p className="server-note muted">
-            重启单个 Profile 或 agent-host 不会改变 SuperAgent Studio 的监听端口；如通过 npm 全局安装，也可直接运行{' '}
+            重启单个项目或 agent-host 不会改变 SuperAgent Studio 的监听端口；如通过 npm 全局安装，也可直接运行{' '}
             <code>superagent-studio start</code>。
           </p>
           {overrides.length > 0 && (

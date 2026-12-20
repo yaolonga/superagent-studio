@@ -30,8 +30,8 @@ export function SkillUploadConflict({ state }: { state: SkillsState }) {
               </p>
               {conflictModal.conflict.usedBy.length ? (
                 <div className="banner warn">
-                  已绑定 Profile：{conflictModal.conflict.usedBy.join('、')}
-                  （选择「覆盖更新」后会立即同步到这些 Profile）
+                  已绑定项目：{conflictModal.conflict.usedBy.join('、')}
+                  （选择「覆盖更新」后会立即同步到这些项目）
                 </div>
               ) : null}
               <div className="field">

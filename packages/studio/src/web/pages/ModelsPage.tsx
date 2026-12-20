@@ -89,7 +89,7 @@ export function ModelsPage({
       onMarkPendingRestart(pending, reason)
       onToast(`${baseMsg}；已标记 ${pending.join('、')} 待手动重启后生效`)
     } else {
-      onToast(`${baseMsg}（不会自动重启 profile，后续启动将加载最新配置）`)
+      onToast(`${baseMsg}（不会自动重启项目，后续启动将加载最新配置）`)
     }
   }
 
@@ -132,7 +132,7 @@ export function ModelsPage({
     const yes = await onConfirm({
       title: `删除 provider ${name}`,
       message:
-        '会从共享模型层 models.patch.yml 里移除它；运行中的相关 profile 不会自动重启，需稍后手动重启生效。',
+        '会从共享模型层 models.patch.yml 里移除它；运行中的相关项目不会自动重启，需稍后手动重启生效。',
       confirmLabel: '删除',
       danger: true,
     })
@@ -208,7 +208,7 @@ export function ModelsPage({
     try {
       const res = await client.syncModels()
       const note = restartNote(res)
-      onToast(note ? `已同步公共 provider${note}` : '没有可重启的空闲 profile')
+      onToast(note ? `已同步公共 provider${note}` : '没有可重启的空闲项目')
       await onReload()
     } catch (error: any) {
       onToast(error.message, true)
@@ -224,7 +224,7 @@ export function ModelsPage({
           <h2>公共 provider</h2>
           <span className="spacer" />
           <button type="button" className="sm" disabled={syncingProfiles} onClick={syncAllProfiles}>
-            {syncingProfiles ? '同步中…' : '同步到 profile'}
+            {syncingProfiles ? '同步中…' : '同步到项目'}
           </button>
           <button
             type="button"
@@ -424,7 +424,7 @@ export function ModelsPage({
             </div>
             <div className="modal-foot">
               <span className="muted" style={{ flex: 1 }}>
-                保存后需重启相关 profile 生效
+                保存后需重启相关项目生效
               </span>
               <button type="button" onClick={() => setDraft(null)}>
                 取消

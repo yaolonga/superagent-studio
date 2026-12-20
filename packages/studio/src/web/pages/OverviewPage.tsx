@@ -46,15 +46,15 @@ export function OverviewPage({
         >
           <h2>来源作用域冲突</h2>
           <p className="muted" style={{ margin: '0 0 10px' }}>
-            机器人身份是全局共用的，所以每个 profile 必须独占仓库 / 飞书群 / clone 目录。下面这些被多个
-            profile 同时占用：
+            机器人身份是全局共用的，所以每个项目必须独占仓库 / 飞书群 / clone 目录。下面这些被多个
+            项目同时占用：
           </p>
           <table>
             <thead>
               <tr>
                 <th>资源</th>
                 <th>值</th>
-                <th>占用的 profile</th>
+                <th>占用的项目</th>
               </tr>
             </thead>
             <tbody>
@@ -72,7 +72,7 @@ export function OverviewPage({
 
       <div className="tiles">
         <div className="tile">
-          <div className="k">profile</div>
+          <div className="k">项目</div>
           <div className="v">
             {ready} / {profiles.length}
           </div>
@@ -91,7 +91,7 @@ export function OverviewPage({
         <div className="tile">
           <div className="k">已下载插件</div>
           <div className="v">{catalog?.downloaded?.length ?? 0}</div>
-          <div className="d">可用于创建 profile</div>
+          <div className="d">可用于创建项目</div>
         </div>
       </div>
 
@@ -100,7 +100,7 @@ export function OverviewPage({
         <table>
           <thead>
             <tr>
-              <th>profile</th>
+              <th>项目</th>
               <th>端口</th>
               <th>仓库</th>
               <th>来源</th>
@@ -240,10 +240,10 @@ export function OverviewPage({
         {!profiles.length ? (
           <div className="empty">
             <p className="muted" style={{ margin: '0 0 10px' }}>
-              还没有 profile。每个 profile 是一套独立的部署：一个仓库、一个端口、一套工单。
+              还没有项目。每个项目是一套独立的运行环境：一个仓库、一个端口、一套工单。
             </p>
             <a className="btn primary" href="#/g/new">
-              创建第一个 profile
+              创建第一个项目
             </a>
           </div>
         ) : null}

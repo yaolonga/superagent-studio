@@ -270,11 +270,67 @@ a:hover {
   transform: rotate(90deg);
 }
 
-.profile-empty {
-  margin: 0 8px;
-  padding: 8px;
+.project-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 9px;
+  margin: 4px 10px 10px;
+  padding: 12px;
+  border: 1px solid color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.5%, var(--dsw-alias-bg-base));
+}
+.project-empty-icon {
+  width: 34px;
+  height: 34px;
+  display: grid;
+  place-items: center;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
+  color: var(--dsw-alias-label-secondary);
+}
+.project-empty-copy {
+  display: grid;
+  gap: 2px;
+}
+.project-empty-copy strong {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--dsw-alias-label-primary);
+}
+.project-empty-copy p {
+  margin: 0;
   color: var(--dsw-alias-label-tertiary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.project-empty-action {
+  width: 100%;
+  height: 30px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 1px;
+  padding: 0 8px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
   font-size: 12px;
+  cursor: pointer;
+  transition: background var(--ds-transition-duration-fast) var(--ds-ease-in-out),
+    color var(--ds-transition-duration-fast) var(--ds-ease-in-out), border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out);
+}
+.project-empty-action:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 5%, var(--dsw-alias-bg-base));
+  border-color: var(--dsw-alias-border-l3);
+  color: var(--dsw-alias-label-primary);
+}
+.project-empty-action svg {
+  flex: none;
 }
 
 .node-children {
@@ -431,11 +487,11 @@ a:hover {
   transition: opacity 120ms ease, color 0.14s ease, background 0.14s ease;
 }
 .side.collapsed .brand:hover .logo,
-.side.collapsed .brand:focus-within .logo {
+.side.collapsed .brand:has(.brand-collapse:focus-visible) .logo {
   opacity: 0;
 }
 .side.collapsed .brand:hover .brand-collapse,
-.side.collapsed .brand:focus-within .brand-collapse {
+.side.collapsed .brand:has(.brand-collapse:focus-visible) .brand-collapse {
   opacity: 1;
 }
 .side.collapsed .primary-action {
@@ -475,7 +531,8 @@ a:hover {
 .side.collapsed .section > * {
   display: none;
 }
-.side.collapsed .profile-empty {
+.side.collapsed .project-section,
+.side.collapsed .project-empty {
   display: none;
 }
 .side.collapsed .item {

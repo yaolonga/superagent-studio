@@ -331,7 +331,25 @@ export function Sidebar({
             <span>{profiles.length}</span>
           </div>
         ) : (
-          <div className="profile-empty">暂无项目</div>
+          <>
+            <div className="section project-section">
+              <span>项目</span>
+              <span>0</span>
+            </div>
+            <div className="project-empty">
+              <span className="project-empty-icon" aria-hidden="true">
+                <Icon name="folder" size={18} />
+              </span>
+              <div className="project-empty-copy">
+                <strong>还没有项目</strong>
+                <p>创建项目后，运行状态和常用入口会显示在这里。</p>
+              </div>
+              <button type="button" className="project-empty-action" onClick={() => navigate('#/g/new')}>
+                <Icon name="plus" size={14} />
+                <span>创建项目</span>
+              </button>
+            </div>
+          </>
         )}
 
         {profiles.map((profile) => {

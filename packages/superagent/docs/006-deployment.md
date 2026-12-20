@@ -3,7 +3,7 @@
 > [!IMPORTANT]
 > 本文是 `dsh-superagent` 的直接 DSH 兼容性和源码开发参考，不是正式 Studio 的安装、更新或发布流程。正式用户应安装 `superagent-studio` 并使用 `superagent-studio start`；该包已携带版本匹配的 SuperAgent 运行包和内置 AgentHost CLI 运行入口。不要为 SuperAgent 插件创建独立 Release、分支升级或回滚。若按本文验证直接 DSH 兼容性，仍须从 `superagent-studio` monorepo 根目录显式构建，且不要把结果当作独立产品发布。
 
-This guide is for direct DSH compatibility and source development only; it covers configuration, startup checks and troubleshooting, not the official Studio install or update flow. For the supported product flow, see the [Studio CLI guide](../../studio/docs/cli.md). It builds on [001 Domain model](001-domain.md) through [005 Panel](005-panel.md).
+This guide is for direct DSH compatibility and source development only; it covers configuration, startup checks and troubleshooting, not the official Studio install or update flow. For the supported product flow, see `packages/studio/docs/cli.md` from the monorepo root. It builds on [001 Domain model](001-domain.md) through [005 Panel](005-panel.md).
 
 ## What runs
 

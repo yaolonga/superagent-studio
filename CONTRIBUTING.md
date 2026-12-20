@@ -23,7 +23,9 @@
 
 ## 文档要求
 
-包 README 至少说明职责、入口、依赖、运行状态目录、构建/测试和发布边界。架构规则放在 docs/architecture/，术语放在 docs/terminology.md，版本和发布规则放在 docs/versioning.md 与 docs/publishing.md。
+包 README 至少说明职责、入口、依赖、运行状态目录、构建/测试和发布边界。架构规则放在 docs/architecture/，术语放在 docs/terminology.md，版本和发布规则放在 docs/versioning.md、docs/changesets.md 与 docs/publishing.md。
+
+会改变公开 Manager 或独立 AgentHost 产品的功能 PR 应按 `docs/changesets.md` 添加 Changeset。SuperAgent runtime 随 Manager 一起交付；私有 contracts/core 不独立发布。Changesets 只准备版本和 changelog，不能替代两个正式标签触发的产物验证与发布工作流。
 
 ## 验证要求
 

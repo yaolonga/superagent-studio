@@ -17,16 +17,11 @@ Manager 的 runtime manifest 绑定两个事实：
 
 两者不要求字符串相同，但禁止混装来自不同 Studio 版本的 runtime。
 
-## 版本管理方向
+## 版本管理
 
-当前仓库还没有 Changesets 或同类变更记录机制。建议采用 Changesets 管理公开包的版本和变更说明：
+仓库使用根级 Changesets 管理两个公开 npm 包的 semver 意图和 changelog：`@superagent-studio/manager` 与独立的 `@superagent-studio/agent-host`。private contracts/core 和随 Studio 打包的 `dsh-superagent` 不作为独立发布包。
 
-- 只为公开包生成发布版本。
-- 私有包的修改通过 workspace 构建和测试验证，不创建独立 npm 发布。
-- Manager 与 AgentHost 的变更记录分开，避免独立产品互相升级。
-- 影响内置 runtime 的 Manager 变更必须在变更说明中写明 runtime 版本关系。
-
-在 Changesets 正式落地前，发布 PR 必须手工写明包名、旧版本、新版本、兼容风险和回滚方式。
+Changesets 只准备版本和变更说明；发布仍要求分别使用 `manager@vX.Y.Z` 或 `agent-host@vX.Y.Z` 标签，并执行对应工作流的归档检查、SHA256 校验和单次打包。不要调用 `changeset publish` 绕开这些发布边界。完整操作见 [Changesets 版本工作流](changesets.md) 和 [发版指南](releasing.md)。
 
 ## 兼容性规则
 

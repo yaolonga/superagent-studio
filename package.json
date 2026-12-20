@@ -15,6 +15,12 @@
     "manager:build:start": "pnpm --filter dsh-superagent-manager build:start",
     "manager:stop": "pnpm --filter dsh-superagent-manager manager:stop",
     "superagent:build": "pnpm --filter dsh-superagent build",
-    "superagent:test": "pnpm --filter dsh-superagent test"
+    "superagent:test": "pnpm --filter dsh-superagent test",
+    "changeset": "changeset",
+    "changeset:status": "changeset status --allow-no-changes",
+    "changeset:version": "changeset version"
+  },
+  "devDependencies": {
+    "@changesets/cli": "3.2.0"
   }
 }

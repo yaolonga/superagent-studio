@@ -6,6 +6,7 @@
 - [产品术语与命名规则](terminology.md)
 - [工具链与支持矩阵](toolchain.md)
 - [版本与发布单元](versioning.md)
+- [Changesets 版本工作流](changesets.md)
 - [npm 发布与产物校验](publishing.md)
 - [发版指南](releasing.md)
 - [贡献指南](../CONTRIBUTING.md)

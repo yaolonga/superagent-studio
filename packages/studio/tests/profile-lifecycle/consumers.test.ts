@@ -32,7 +32,7 @@ vi.mock('../../src/server/infra/dsh-client.js', () => ({
   readProfilePackage: () => ({ dependencies: {}, bundles: [] }),
 }))
 vi.mock('../../src/server/infra/exec.js', () => ({
-  PATHS: { root: '/isolated', node: '/isolated/toolchain/node', bin: '/isolated/bin', dshHome: '/isolated/dsh-home' },
+  PATHS: { root: '/isolated', state: '/isolated/state', node: '/isolated/toolchain/node', bin: '/isolated/bin', dshHome: '/isolated/dsh-home' },
   PROJECTS: '/isolated/projects',
   PROFILES: '/isolated/profiles',
   LOGS: '/isolated/logs',
@@ -91,6 +91,11 @@ vi.mock('../../src/server/services/profile/lifecycle/runtime.js', () => ({
   profileLifecycleController: () => ({ execute: memory.execute }),
   rememberCreatedProfile: vi.fn(),
   recoverRuntimeProfiles: vi.fn(),
+}))
+vi.mock('../../src/server/services/profile/create-job-store.js', () => ({
+  loadPersistedCreateJobs: () => [],
+  persistCreateJob: vi.fn(),
+  sanitizeCreateJobText: (value: string) => value,
 }))
 
 import { listAffectedRunningProfiles, restartIdleProfiles } from '../../src/server/services/profile.js'

@@ -63,14 +63,25 @@ def ps(*options, check=False):
             yield int(parts[0]), parts[1], parts[2].split()
 
 
+def service_process(name, args, profile):
+    """Match a DSH service by its Node/DSH executable, entry point, and exact profile."""
+    if name not in ('node', 'dsh', 'MainThread') or not args or args[0] not in ('node', 'dsh'):
+        return False
+    # WSL may report Node's ucomm as MainThread. Keep that case restricted to the
+    # DSH entry point so an unrelated Node process cannot be signalled by profile text.
+    if not any(word.rsplit('/', 1)[-1] in ('dsh', 'dsh.js') for word in args[:5]):
+        return False
+    return serves(args, profile)
+
+
 def running(pid, profile):
     """Return whether `pid` is currently running the DSH service for `profile` (`ps -p` returns nothing once exited)."""
-    return any(found == pid and name in ('node', 'dsh') and serves(args, profile) for found, name, args in ps('-p', str(pid)))
+    return any(found == pid and service_process(name, args, profile) for found, name, args in ps('-p', str(pid)))
 
 
 def processes(profile):
     """Return PIDs of all running DSH service processes for `profile`, including instances started outside this script and the recorded `service.pid` while still running."""
-    found = [pid for pid, name, args in ps('-ax', check=True) if name in ('node', 'dsh') and serves(args, profile)]
+    found = [pid for pid, name, args in ps('-ax', check=True) if service_process(name, args, profile)]
     try:
         pid = int((control(profile) / 'service.pid').read_text())
     except (OSError, ValueError):
@@ -224,6 +235,15 @@ def main():
     if not re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.-]*', args.profile):
         parser.error('--profile must be a DSH profile name')
     os.umask(0o077)
+    if ROOT.parent.name == 'bundles' and args.action in ('start', 'restart'):
+        state_dir = ROOT.parent.parent / 'state'
+        guard = os.open(state_dir / '.dsh-superagent-bundle.lock', os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+        try:
+            fcntl.flock(guard, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            parser.error('Studio 正在更新，暂时无法启动 Profile')
+        if os.path.lexists(state_dir / '.dsh-superagent-bundle.transaction.json'):
+            parser.error('Studio 整包更新尚未完成，请稍后再启动 Profile')
     with (control(args.profile) / 'operation.lock').open('a') as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)

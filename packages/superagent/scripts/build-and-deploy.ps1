@@ -9,18 +9,26 @@ param(
   [switch]$SkipWindowsAgentHostRestart,
   [switch]$SkipServer63Deploy,
   [switch]$DeployServer63,
-  [string]$CredentialsFile = 'H:\projects\AI\public-chat\服务器运维\servers\.credentials.env'
+  [string]$CredentialsFile = $env:SUPERAGENT_CREDENTIALS_FILE,
+  [string]$AgentHostConfig
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
-$repo = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
+$repo = (& git -C $PSScriptRoot rev-parse --show-toplevel)
+if ($LASTEXITCODE -ne 0 -or !$repo) { throw '无法定位 superagent-studio monorepo 根目录' }
+$repo = $repo.Trim()
+if (-not (Test-Path -LiteralPath (Join-Path $repo 'pnpm-workspace.yaml') -PathType Leaf)) { throw '脚本必须位于 superagent-studio monorepo 中' }
+$superagentPackage = Join-Path $repo 'packages\superagent'
+$agentHostPackage = Join-Path $repo 'packages\agent-host'
+if ([string]::IsNullOrWhiteSpace($AgentHostConfig)) { $AgentHostConfig = Join-Path $repo 'agent-host.config.json' }
 $repoDrive = $repo.Substring(0, 1).ToLowerInvariant()
 $repoWsl = "/mnt/$repoDrive" + $repo.Substring(2).Replace('\', '/')
 $wslDistro = 'Ubuntu-22.04'
 $wslUser = 'yaolong'
-$wslRoot = "/home/$wslUser/.dsh-superagent-manager"
+$wslRoot = "/home/$wslUser/.superagent-studio"
 $manager = "\\wsl.localhost\$wslDistro" + $wslRoot.Replace('/', '\')
 $remoteRuntime = Join-Path $manager 'bundles\dsh-superagent'
+$agentHostBundle = Join-Path $remoteRuntime 'agent-host'
 $targetProfile = 'tle'
 $server63 = '10.1.30.63'
 $listenHost = '10.1.102.48'
@@ -56,19 +64,24 @@ if ($RestartProfile) { Invoke-LocalRuntime 'check-idle' }
 
 Write-Host '[1/6] 在 WSL 独立目录构建插件，复用匹配的已安装依赖'
 $mode = if ($CheckOnly) { 'check' } elseif ($ForceInstall) { 'force' } else { 'normal' }
-& wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/scripts/build-wsl.sh" $repoWsl $wslRoot $mode
+& wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/packages/superagent/scripts/build-wsl.sh" $repoWsl $wslRoot $mode
 if ($LASTEXITCODE -ne 0) { throw "WSL 构建失败，退出码 $LASTEXITCODE" }
 if ($CheckOnly) { return }
 
 Write-Host '[2/6] 将 WSL 构建产物同步回工作区'
-$localLib = Join-Path $repo 'lib'
+$localLib = Join-Path $superagentPackage 'lib'
 if (-not (Test-Path -LiteralPath $localLib)) { New-Item -ItemType Directory -Path $localLib | Out-Null }
 $destination = Get-Item -LiteralPath $localLib -Force
 if (-not $destination.PSIsContainer -or $destination.FullName -ne $localLib -or ($destination.Attributes -band [IO.FileAttributes]::ReparsePoint)) { throw '工作区 lib 不是预期的生成目录' }
 $sourceLib = Join-Path $remoteRuntime 'lib'
-foreach ($name in @('agent-host.js', 'index.js', 'client.js')) {
-  if (-not (Test-Path -LiteralPath (Join-Path $sourceLib $name) -PathType Leaf)) { throw "WSL 构建缺少 $name" }
+foreach ($name in @('index.js', 'client.js', 'github-watch.js', 'feishu-watch.js', 'dingtalk-watch.js')) {
+  if (-not (Test-Path -LiteralPath (Join-Path $sourceLib $name) -PathType Leaf)) { throw "WSL 构建缺少 SuperAgent 产物 $name" }
 }
+$agentHostLib = Join-Path $agentHostBundle 'lib'
+foreach ($name in @('cli.js', 'agent-host.js')) {
+  if (-not (Test-Path -LiteralPath (Join-Path $agentHostLib $name) -PathType Leaf)) { throw "WSL 构建缺少 AgentHost 产物 $name" }
+}
+if (-not (Test-Path -LiteralPath (Join-Path $agentHostBundle 'package.json') -PathType Leaf)) { throw 'WSL 构建缺少 AgentHost package.json' }
 & robocopy.exe $sourceLib $localLib /MIR /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -ge 8) { throw "从 WSL 同步构建产物失败，robocopy 退出码 $LASTEXITCODE" }
 
@@ -84,8 +97,14 @@ if (-not $SkipProxy) {
 } else { Write-Host '[4/6] 跳过代理检查' }
 
 if (-not $SkipWindowsAgentHostRestart) {
-  Write-Host '[5/6] 重启 Windows AgentHost（保留现有连接配置）'
-  & $node '--disable-warning=ExperimentalWarning' (Join-Path $repo 'lib/agent-host.js') restart --config (Join-Path $repo 'agent-host.config.json') --detach
+  Write-Host '[5/6] 构建并重启 Windows AgentHost（保留现有连接配置）'
+  & pnpm --dir $repo --filter @superagent-studio/contracts build
+  if ($LASTEXITCODE -ne 0) { throw "Contracts 构建失败，退出码 $LASTEXITCODE" }
+  & pnpm --dir $repo --filter agent-host build
+  if ($LASTEXITCODE -ne 0) { throw "Windows AgentHost 构建失败，退出码 $LASTEXITCODE" }
+  if (-not (Test-Path -LiteralPath $AgentHostConfig -PathType Leaf)) { throw "找不到 AgentHost 配置文件：$AgentHostConfig（可使用 -AgentHostConfig 指定）" }
+  $AgentHostConfig = (Resolve-Path -LiteralPath $AgentHostConfig).Path
+  & $node '--disable-warning=ExperimentalWarning' (Join-Path $agentHostPackage 'lib/cli.js') restart --config $AgentHostConfig --detach
   if ($LASTEXITCODE -ne 0) { throw "Windows AgentHost 重启失败，退出码 $LASTEXITCODE" }
   Invoke-LocalRuntime 'check-hub'
 } else { Write-Host '[5/6] 跳过 Windows AgentHost 重启' }
@@ -122,7 +141,7 @@ transport.auth_password(vals['HOST_10_1_30_63_USER'], vals['HOST_10_1_30_63_PASS
 if not transport.is_authenticated():
     raise SystemExit('63 服务器 SSH 身份验证失败')
 sftp = paramiko.SFTPClient.from_transport(transport)
-root = '/opt/dsh-agent-host'
+root = '/opt/agent-host'
 config_path = root + '/agent-host.config.json'
 try:
     with sftp.open(config_path, 'r') as source: previous = json.loads(source.read().decode('utf-8'))
@@ -146,7 +165,7 @@ if not token:
 config['servers'] = [{**(endpoint or {}), 'url': url, 'token': token}]
 if config.get('serversEnabled') is False: config['serversEnabled'] = True
 sftp.get_channel().settimeout(45)
-unit = 'dsh-agent-host.service'
+unit = 'agent-host.service'
 panel = urllib.request.build_opener(urllib.request.ProxyHandler({}))
 request = urllib.request.Request('http://127.0.0.1:' + str(int(panel_port)) + '/orchestrator/api/execution/remote-nodes',
                                 headers={'x-orchestrator-request': '1'})
@@ -256,7 +275,7 @@ finally:
     transport.close()
 '@
   $OutputEncoding = [Text.UTF8Encoding]::new($false)
-  $py | & python.exe -X utf8 - $repo $CredentialsFile $server63 $proxyUrl $identity.port
+  $py | & python.exe -X utf8 - $agentHostBundle $CredentialsFile $server63 $proxyUrl $identity.port
   if ($LASTEXITCODE -ne 0) { throw "63 服务器部署失败，退出码 $LASTEXITCODE" }
   Invoke-ProfileProxy 'Wait'
 } else { Write-Host '[6/6] 跳过 63 服务器部署' }

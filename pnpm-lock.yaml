@@ -85,7 +85,7 @@ importers:
         specifier: 4.1.8
         version: 4.1.8(@types/node@22.20.0)(jsdom@29.1.1)(vite@6.4.6(@types/node@22.20.0)(yaml@2.9.1))
 
-  packages/manager:
+  packages/studio:
     dependencies:
       '@xterm/addon-fit':
         specifier: ^0.11.0
@@ -142,15 +142,15 @@ importers:
 
   packages/superagent:
     dependencies:
+      '@superagent-studio/agent-host':
+        specifier: workspace:*
+        version: link:../agent-host
       '@superagent-studio/contracts':
         specifier: workspace:*
         version: link:../contracts
       '@superagent-studio/core':
         specifier: workspace:*
         version: link:../core
-      dsh-agent-host:
-        specifier: workspace:*
-        version: link:../agent-host
       proper-lockfile:
         specifier: 4.1.2
         version: 4.1.2

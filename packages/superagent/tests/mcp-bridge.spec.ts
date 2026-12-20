@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { startMcpBridge } from 'dsh-agent-host/mcp-bridge'
+import { startMcpBridge } from '@superagent-studio/agent-host/mcp-bridge'
 import type { AttemptRef, ControlResponse } from '@superagent-studio/contracts/hosted'
 
 describe('hosted MCP HTTP bridge cancellation', () => {

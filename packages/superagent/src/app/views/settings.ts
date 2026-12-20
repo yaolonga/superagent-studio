@@ -2,7 +2,7 @@
 import { SETUP_FIELDS } from '../../deployment.ts'
 import { KV } from '../../kv.ts'
 import { policyVersion, type RoleModel } from '../../policy.ts'
-import type { ProviderRegistrationView } from 'dsh-agent-host/providers/shared/registration'
+import type { ProviderRegistrationView } from '@superagent-studio/agent-host/providers/shared/registration'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import { redactSourceConfig, sourceSecretStatus } from '../../sources/secrets.ts'
 import { declaredVariables, executionRoot } from '../execution-environment.ts'

@@ -23,7 +23,7 @@ afterEach(() => {
 })
 
 function fixture(mode: 'remote' | 'local' = 'remote', interrupted = false) {
-  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-stop-resolution-')))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'superagent-stop-resolution-')))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const config = join(dir, 'node.json')
   const remote = mode === 'remote'

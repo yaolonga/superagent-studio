@@ -2,8 +2,8 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { discoverAcpRuntime, probeAcpBinary } from 'dsh-agent-host/providers/acp/discovery'
-import { probeAcpSessionMetadata } from 'dsh-agent-host/providers/acp/session-discovery'
+import { discoverAcpRuntime, probeAcpBinary } from '@superagent-studio/agent-host/providers/acp/discovery'
+import { probeAcpSessionMetadata } from '@superagent-studio/agent-host/providers/acp/session-discovery'
 import {
   DOUBAO_EFFORT_LEVELS,
   DOUBAO_PERMISSION_MODES,
@@ -11,11 +11,11 @@ import {
   doubaoProvider,
   doubaoSessionMetadata,
   prepareDoubao,
-} from 'dsh-agent-host/providers/doubao/provider'
-import { createBuiltinLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
-import { cliIcons, cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
-import { withDefaultHomeEnv } from 'dsh-agent-host/providers/shared/discovery'
-import { modelTestProviders } from 'dsh-agent-host/remote/management/model-test'
+} from '@superagent-studio/agent-host/providers/doubao/provider'
+import { createBuiltinLocalProviderCatalog } from '@superagent-studio/agent-host/providers/registry'
+import { cliIcons, cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
+import { withDefaultHomeEnv } from '@superagent-studio/agent-host/providers/shared/discovery'
+import { modelTestProviders } from '@superagent-studio/agent-host/remote/management/model-test'
 import { SettingsSchema } from '../src/policy.ts'
 
 describe('Doubao CLI provider', () => {

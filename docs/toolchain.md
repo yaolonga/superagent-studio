@@ -6,20 +6,20 @@
 
 | 工具 | 规则 |
 | --- | --- |
-| pnpm | 根目录 packageManager 固定为 pnpm@10.33.2；CI 必须使用同一精确版本 |
+| pnpm | 根目录 packageStudio 固定为 pnpm@10.33.2；CI 必须使用同一精确版本 |
 | Node.js | 所有包统一声明 `^22.19.0` 或 `>=24.0.0`；推荐 Node 22 或 24 LTS，不支持 Node 20/23 |
 | TypeScript | 允许包级版本不同，但公共类型检查必须在 CI 运行 |
 | Vitest | 允许包级版本不同，但测试命令和 Node 版本必须记录在包 README |
 
 ## Node 基线与兼容性
 
-根项目、contracts、core、AgentHost、SuperAgent 和 Manager 使用同一 Node engines。AgentHost 使用 `node:sqlite`；统一基线同时避免 Studio 的宿主声明与随包执行组件不一致。这是产品支持范围的收窄，不代表已证明 Manager 的每条代码路径都需要 Node 22。
+根项目、contracts、core、AgentHost、SuperAgent 和 Studio 使用同一 Node engines。AgentHost 使用 `node:sqlite`；统一基线同时避免 Studio 的宿主声明与随包执行组件不一致。这是产品支持范围的收窄，不代表已证明 Studio 的每条代码路径都需要 Node 22。
 
 CI 的 AgentHost pack smoke 覆盖 Windows/Linux、Node 22.19.0 与 Node 24；工作区完整检查使用 Node 22。配置了矩阵不代表本机已经执行所有组合，实际结果以每次 CI 和验证报告为准。engines 允许的后续 Node 版本尚不等于已逐一认证。
 
 已有安装使用 Node 20 时，升级软件前应先升级宿主 Node；Profile 内受管理的 Node 与宿主 Node 分开检查。本次治理不会修改用户运行根、自动升级 Node 或重启 Profile。回退软件时保留原软件包及与其兼容的状态快照，不自动降级运行时。
 
-Manager 当前使用 TypeScript 5.7/Vitest 2，其他包存在 TypeScript 6/Vitest 4；本轮保留这些包级选择，通过跨包 typecheck 和消费者验证约束公共类型。
+Studio 当前使用 TypeScript 5.7/Vitest 2，其他包存在 TypeScript 6/Vitest 4；本轮保留这些包级选择，通过跨包 typecheck 和消费者验证约束公共类型。
 
 ## 最小验证矩阵
 

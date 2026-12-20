@@ -10,7 +10,7 @@ import {
 
 test('maps published implementation changes to their public packages', () => {
   const packages = packagesForChangedPaths([
-    'packages/manager/src/server/index.ts',
+    'packages/studio/src/server/index.ts',
     'packages/agent-host/src/host.ts',
     'packages/superagent/prompts/worker.md',
     'packages/contracts/src/remote-protocol.ts',
@@ -19,14 +19,14 @@ test('maps published implementation changes to their public packages', () => {
 
   assert.deepEqual([...packages].sort(), [
     '@superagent-studio/agent-host',
-    '@superagent-studio/manager',
+    'superagent-studio',
   ])
 })
 
 test('ignores tests and repository documentation', () => {
   const packages = packagesForChangedPaths([
-    'packages/manager/tests/bootstrap-node.test.ts',
-    'packages/manager/docs/cli.md',
+    'packages/studio/tests/bootstrap-node.test.ts',
+    'packages/studio/docs/cli.md',
     'docs/publishing.md',
   ])
 
@@ -36,8 +36,8 @@ test('ignores tests and repository documentation', () => {
 test('does not require a Changeset for a version-only manifest change', () => {
   assert.equal(
     manifestChangedBeyondVersion(
-      '{"name":"@superagent-studio/manager","version":"0.3.0"}',
-      '{"name":"@superagent-studio/manager","version":"0.4.0"}',
+      '{"name":"superagent-studio","version":"0.3.0"}',
+      '{"name":"superagent-studio","version":"0.4.0"}',
     ),
     false,
   )
@@ -46,8 +46,8 @@ test('does not require a Changeset for a version-only manifest change', () => {
 test('requires a Changeset for a manifest dependency change', () => {
   assert.equal(
     manifestChangedBeyondVersion(
-      '{"name":"@superagent-studio/manager","version":"0.3.0","dependencies":{"ws":"8.23.2"}}',
-      '{"name":"@superagent-studio/manager","version":"0.3.0","dependencies":{"ws":"8.24.0"}}',
+      '{"name":"superagent-studio","version":"0.3.0","dependencies":{"ws":"8.23.2"}}',
+      '{"name":"superagent-studio","version":"0.3.0","dependencies":{"ws":"8.24.0"}}',
     ),
     true,
   )
@@ -57,7 +57,7 @@ test('reads quoted package entries from Changeset frontmatter', () => {
   const quote = String.fromCharCode(34)
   const content = [
     '---',
-    quote + '@superagent-studio/manager' + quote + ': minor',
+    quote + 'superagent-studio' + quote + ': minor',
     quote + '@superagent-studio/agent-host' + quote + ': patch',
     '---',
     'Release notes.',
@@ -65,15 +65,15 @@ test('reads quoted package entries from Changeset frontmatter', () => {
 
   assert.deepEqual([...packagesDeclaredByChangeset(content)].sort(), [
     '@superagent-studio/agent-host',
-    '@superagent-studio/manager',
+    'superagent-studio',
   ])
 })
 
 test('reports each public package missing from the changed Changesets', () => {
   assert.deepEqual(
     missingChangesetPackages(
-      new Set(['@superagent-studio/manager', '@superagent-studio/agent-host']),
-      new Set(['@superagent-studio/manager']),
+      new Set(['superagent-studio', '@superagent-studio/agent-host']),
+      new Set(['superagent-studio']),
     ),
     ['@superagent-studio/agent-host'],
   )

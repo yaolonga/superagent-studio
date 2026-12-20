@@ -13,7 +13,7 @@
 | 项目 | 基线 |
 | --- | --- |
 | 审查日期 | 2026-12-10（Asia/Shanghai） |
-| 审查仓库 | `H:\projects\AI\dsh-superagent-prototype-verify` |
+| 审查仓库 | `packages/superagent` |
 | 审查分支 | `feat/execution-driver-phase1` |
 | 审查 HEAD | `d8421cfbd3cfe7efad5b57d4326ddb255cb83231` |
 | 本轮变更范围 | `b97a983..d8421cf`，40 个文件，约 +6447/-1469 行 |

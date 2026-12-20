@@ -26,18 +26,18 @@ async function checkHub() {
   for (let attempt = 0; attempt < 20; attempt++) {
     const { nodes } = await manager('/api/execution-hub')
     if (nodes.some(node => node.nodeId === config.nodeId && node.nodeConnected)) {
-      console.log('已确认本机 AgentHost 连接到 Manager Hub')
+      console.log('已确认本机 AgentHost 连接到 SuperAgent Studio Hub')
       return
     }
     await delay(500)
   }
-  throw new Error('Manager Hub 尚未检测到本机 AgentHost，请检查节点配置')
+  throw new Error('SuperAgent Studio Hub 尚未检测到本机 AgentHost，请检查节点配置')
 }
 
 async function controlProfile() {
   const entry = read('state/profile-lifecycle.json').profiles[profile]
   const panelPort = entry?.identity?.port
-  if (!panelPort || entry.identity.profile !== profile) throw new Error(`Manager 中找不到 ${profile} 的运行记录`)
+  if (!panelPort || entry.identity.profile !== profile) throw new Error(`SuperAgent Studio 中找不到 ${profile} 的运行记录`)
   const panel = (path, method, body) => call(panelPort, `/orchestrator/api/${path}`, { 'x-orchestrator-request': '1' }, method, body)
   const running = await ownsProfilePort(distro, user, profile, panelPort)
   if (!running && (entry.desired !== 'stopped' || action === 'enable-listener')) throw new Error(`未能确认 ${profile} 的面板监听进程`)
@@ -50,7 +50,7 @@ async function controlProfile() {
     const result = await manager(`/api/profile/${profile}/service`, 'POST', { action: running ? 'restart' : 'start' })
     if (!result.ok || !await ownsProfilePort(distro, user, profile, panelPort) ||
         !['ready', 'paused'].includes((await panel('state')).health?.runtime?.state)) {
-      throw new Error(`${profile} 启动未确认，请在 Manager 检查运行状态`)
+      throw new Error(`${profile} 启动未确认，请在 SuperAgent Studio 检查运行状态`)
     }
     console.log(`${profile} 已${running ? '重启' : '启动'}并通过运行状态检查`)
     return

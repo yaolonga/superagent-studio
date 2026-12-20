@@ -2,7 +2,7 @@
 
 ## 工作入口
 
-唯一的开发、构建、测试和发布入口是仓库根目录 H:\projects\AI\superagent-studio。references/ 只读，不能在那里修改实现。
+唯一的开发、构建、测试和发布入口是仓库根目录 仓库根目录。references/ 只读，不能在那里修改实现。
 
 仓库使用根锁文件和 pnpm@10.33.2。PowerShell 5.1 命令不要使用 && 或 ||，需要使用分步命令和 $LASTEXITCODE 判断。
 
@@ -25,7 +25,7 @@
 
 包 README 至少说明职责、入口、依赖、运行状态目录、构建/测试和发布边界。架构规则放在 docs/architecture/，术语放在 docs/terminology.md，版本和发布规则放在 docs/versioning.md、docs/changesets.md 与 docs/publishing.md。
 
-会改变公开 Manager 或独立 AgentHost 产品的功能 PR 应按 `docs/changesets.md` 添加 Changeset。SuperAgent runtime 随 Manager 一起交付；私有 contracts/core 不独立发布。Changesets 只准备版本和 changelog，不能替代两个正式标签触发的产物验证与发布工作流。
+会改变公开 Studio 或独立 AgentHost 产品的功能 PR 应按 `docs/changesets.md` 添加 Changeset。SuperAgent runtime 随 Studio 一起交付；私有 contracts/core 不独立发布。Changesets 只准备版本和 changelog，不能替代两个正式标签触发的产物验证与发布工作流。
 
 ## 验证要求
 

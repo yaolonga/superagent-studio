@@ -30,7 +30,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 
 /** Win32 Job Object runner ensuring child and detached descendants terminate with parent or job handle close. */
-class DshWinJobRunner {
+class SuperAgentWinJobRunner {
   [StructLayout(LayoutKind.Sequential)]
   struct STARTUPINFO {
     public int cb; public IntPtr lpReserved; public IntPtr lpDesktop; public IntPtr lpTitle;
@@ -91,9 +91,9 @@ class DshWinJobRunner {
   static extern bool CloseHandle(IntPtr hObject);
 
   static int Main() {
-    string cmdLine = Environment.GetEnvironmentVariable("DSH_WIN_JOB_CMDLINE");
+    string cmdLine = Environment.GetEnvironmentVariable("SUPERAGENT_AGENT_HOST_WIN_JOB_CMDLINE");
     if (string.IsNullOrEmpty(cmdLine)) return 199;
-    Environment.SetEnvironmentVariable("DSH_WIN_JOB_CMDLINE", null);
+    Environment.SetEnvironmentVariable("SUPERAGENT_AGENT_HOST_WIN_JOB_CMDLINE", null);
     IntPtr job = CreateJobObjectW(IntPtr.Zero, null);
     if (job == IntPtr.Zero) return 198;
     var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
@@ -142,10 +142,10 @@ class DshWinJobRunner {
 let cachedWinJobExe: string | null | undefined
 function getWinJobSupervisorExe(): string | null {
   if (process.platform !== 'win32') return null
-  if (process.env.DSH_DISABLE_WIN_JOB === '1') return null
+  if (process.env.SUPERAGENT_AGENT_HOST_DISABLE_WIN_JOB === '1') return null
   if (cachedWinJobExe !== undefined) return cachedWinJobExe
-  const cacheDir = join(tmpdir(), 'dsh-superagent-win-job')
-  const targetExe = join(cacheDir, 'dsh-win-job-v1.exe')
+  const cacheDir = join(tmpdir(), 'superagent-studio-win-job')
+  const targetExe = join(cacheDir, 'superagent-win-job-v1.exe')
   if (existsSync(targetExe)) {
     cachedWinJobExe = targetExe
     return targetExe
@@ -276,7 +276,7 @@ export function spawnProcessTree(options: SpawnTreeOptions): ManagedProcess {
   const spawnEnv = winJobExe
     ? {
         ...cleanEnv,
-        DSH_WIN_JOB_CMDLINE: resolved.windowsVerbatimArguments
+        SUPERAGENT_AGENT_HOST_WIN_JOB_CMDLINE: resolved.windowsVerbatimArguments
           ? `${quoteWinCrtArg(resolved.command)} /d /s /c ${resolved.args[3]}`
           : [resolved.command, ...resolved.args].map(quoteWinCrtArg).join(' '),
       }

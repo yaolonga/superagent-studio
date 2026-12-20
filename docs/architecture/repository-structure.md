@@ -18,9 +18,9 @@
 | @superagent-studio/core | Ticket、Assignment、Engine、交互、记忆和领域错误等宿主无关能力 | private | @superagent-studio/contracts |
 | @superagent-studio/agent-host | 独立 AgentHost 产品：执行节点、CLI、Web 管理台、Provider 和远程连接 | 公开 npm 包 | @superagent-studio/contracts |
 | dsh-superagent | SuperAgent 编排、执行路由和当前 DSH 兼容运行时 | private，随 Studio 交付 | contracts、core、agent-host 及 DSH 运行时 |
-| @superagent-studio/manager | Studio 控制面、Profile、Execution Hub、CLI、打包和更新 | 公开 npm 包 | 编译时使用并内联 contracts，随包携带匹配 runtime |
+| superagent-studio | Studio 控制面、Profile、Execution Hub、CLI、打包和更新 | 公开 npm 包 | 编译时使用并内联 contracts，随包携带匹配 runtime |
 
-AgentHost 目前同时被作为独立产品和 SuperAgent 的运行时库使用。它不依赖 Manager 或 SuperAgent，但 dsh-superagent 会引用它的运行时模块。这是当前有意保留的边界，不能在文档中写成“AgentHost 与 SuperAgent 完全无关”。如果以后运行时库和独立产品的职责继续膨胀，再评估拆出私有 agent-runtime 包。
+AgentHost 目前同时被作为独立产品和 SuperAgent 的运行时库使用。它不依赖 Studio 或 SuperAgent，但 dsh-superagent 会引用它的运行时模块。这是当前有意保留的边界，不能在文档中写成“AgentHost 与 SuperAgent 完全无关”。如果以后运行时库和独立产品的职责继续膨胀，再评估拆出私有 agent-runtime 包。
 
 ## 依赖方向
 
@@ -31,17 +31,17 @@ flowchart LR
   Core --> SuperAgent["dsh-superagent"]
   AgentHost --> SuperAgent
   Contracts --> SuperAgent
-  Contracts --> Manager["@superagent-studio/manager"]
-  Manager -. "打包匹配 runtime" .-> SuperAgent
-  Manager -. "携带 AgentHost CLI 入口" .-> AgentHost
+  Contracts --> Studio["superagent-studio"]
+  Studio -. "打包匹配 runtime" .-> SuperAgent
+  Studio -. "携带 AgentHost CLI 入口" .-> AgentHost
 ~~~
 
 现行源码不得引入以下反向依赖：
 
-- contracts 不得依赖 core、Manager、AgentHost、SuperAgent 或 DSH SDK。
-- core 不得依赖 Manager、AgentHost、SuperAgent 或 DSH SDK。
-- AgentHost 不得依赖 Manager 或 SuperAgent。
-- Manager 不得把 DSH Session、DSH CLI 或 AgentHost 内部实现当成领域对象。
+- contracts 不得依赖 core、Studio、AgentHost、SuperAgent 或 DSH SDK。
+- core 不得依赖 Studio、AgentHost、SuperAgent 或 DSH SDK。
+- AgentHost 不得依赖 Studio 或 SuperAgent。
+- Studio 不得把 DSH Session、DSH CLI 或 AgentHost 内部实现当成领域对象。
 - 任何包不得从 references/ 导入代码。
 
 ## Runtime Backend 边界
@@ -57,15 +57,15 @@ Runtime interface and execution contracts
         └── external runtime (future)
 ~~~
 
-dsh-superagent 包名、bundle 路径、DSH 环境变量和 Cordis patch ID 是当前兼容边界，不代表未来产品的永久名称。新的通用接口、Manager UI 和用户文档不能把 DSH 写成唯一运行方式。
+dsh-superagent 包名、bundle 路径、DSH 环境变量和 Cordis patch ID 是当前兼容边界，不代表未来产品的永久名称。新的通用接口、Studio UI 和用户文档不能把 DSH 写成唯一运行方式。
 
 ## 运行状态与发布状态
 
-- Manager 是 Studio 的控制面和正式发布入口。
-- dsh-superagent 不单独发布、升级或回滚；它作为匹配版本的 runtime 随 Manager 交付。
+- Studio 是 Studio 的控制面和正式发布入口。
+- dsh-superagent 不单独发布、升级或回滚；它作为匹配版本的 runtime 随 Studio 交付。
 - AgentHost 仍保留独立 npm 包、CLI、版本和发布流程。
 - contracts、core 和 dsh-superagent 保持内部包身份，除非另有版本策略决策。
-- 更新 Manager 时，外层 Studio 和携带的 runtime 必须作为一个事务准备、校验和回滚。
+- 更新 Studio 时，外层 Studio 和携带的 runtime 必须作为一个事务准备、校验和回滚。
 
 ## 新模块的准入规则
 
@@ -77,4 +77,4 @@ dsh-superagent 包名、bundle 路径、DSH 环境变量和 Cordis patch ID 是�
 4. 它的配置和状态由哪个包拥有？
 5. 它是否把 DSH、某个 CLI 或某个平台暴露成通用概念？
 
-如果只是为了复用少量类型，应优先扩展 contracts，不要直接引用 Manager 或 AgentHost 的内部文件。
+如果只是为了复用少量类型，应优先扩展 contracts，不要直接引用 Studio 或 AgentHost 的内部文件。

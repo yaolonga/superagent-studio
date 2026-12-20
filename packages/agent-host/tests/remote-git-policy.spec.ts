@@ -54,7 +54,7 @@ describe('remote NodeGitPolicy', () => {
   })
 
   it('rejects repository preparation before invoking Git when the node policy is unavailable or missing managed-scoped env', async () => {
-    const stateDir = mkdtempSync(join(tmpdir(), 'dsh-git-policy-'))
+    const stateDir = mkdtempSync(join(tmpdir(), 'superagent-git-policy-'))
     try {
       await expect(ensureRemoteWorkspace(stateDir, ref, '/control/ticket',
         { providerId: 'github', site: 'https://github.com', repository: 'acme/project' },

@@ -220,7 +220,7 @@ describe('AgentHost 本机管理配置', () => {
     ]).servers).toEqual(config.servers)
   })
 
-  it('AgentHost 同时监听 SuperAgent、连接两个 SuperAgent，并连接 Manager Hub', async () => {
+  it('AgentHost 同时监听 SuperAgent、连接两个 SuperAgent，并连接 Studio Hub', async () => {
     const missing = { state: 'missing', source: 'none', authentication: 'unknown', checkedAt: new Date().toISOString() } as const
     const acpProbe = vi.spyOn(acp, 'discoverAcpRuntime').mockImplementation(async ({ id }) => id === 'gemini'
       ? installedProviderRuntime('/node/gemini', '0.73') : missing)

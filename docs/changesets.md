@@ -6,14 +6,14 @@ Changesets 记录公开包的 semver 意图和用户可读变更摘要。它负�
 
 | 包 | Changesets 行为 | 正式发布入口 |
 | --- | --- | --- |
-| `@superagent-studio/manager` | 记录 Studio 版本和 changelog | `manager@vX.Y.Z` |
+| `superagent-studio` | 记录 Studio 版本和 changelog | `superagent-studio@vX.Y.Z` |
 | `@superagent-studio/agent-host` | 记录 AgentHost 独立版本和 changelog | `agent-host@vX.Y.Z` |
-| `dsh-superagent` | 忽略；代码随 Manager 归档交付 | 不单独发布 |
+| `dsh-superagent` | 忽略；代码随 Studio 归档交付 | 不单独发布 |
 | `@superagent-studio/contracts`、`@superagent-studio/core` | 忽略；构建时内联或随消费者打包 | 不单独发布 |
 
-`manager` 与 `agent-host` 不属于固定版本组。单个 Changeset 只提升它列出的产品；若当前积累的 Changeset 同时涉及两个产品，`pnpm changeset version` 会一起准备两份版本，但之后仍可以按两个产品各自的 tag 和发布工作流独立发布。不要用 Changesets 的通用 publish 命令代替既有 pack-once 流程。
+`superagent-studio` 与 `@superagent-studio/agent-host` 不属于固定版本组。单个 Changeset 只提升它列出的产品；若当前积累的 Changeset 同时涉及两个产品，`pnpm changeset version` 会一起准备两份版本，但之后仍可以按两个产品各自的 tag 和发布工作流独立发布。不要用 Changesets 的通用 publish 命令代替既有 pack-once 流程。
 
-修改 contracts/core 时，要按最终打包影响为 Manager 和/或 AgentHost 添加 Changeset。修改 `packages/superagent` 中的产品行为或内置 runtime 时，只为 `@superagent-studio/manager` 添加 Changeset，因为 runtime 只随 Studio 交付。纯内部重构、测试和不影响公开产品的仓库文档无需虚构 patch。
+修改 contracts/core 时，要按最终打包影响为 Studio 和/或 AgentHost 添加 Changeset。修改 `packages/superagent` 中的产品行为或内置 runtime 时，只为 `superagent-studio` 添加 Changeset，因为 runtime 只随 Studio 交付。纯内部重构、测试和不影响公开产品的仓库文档无需虚构 patch。
 
 ## 为 PR 记录变更
 
@@ -35,7 +35,7 @@ pnpm changeset
 
 ~~~md
 ---
-"@superagent-studio/manager": minor
+"superagent-studio": minor
 ---
 
 新增工作区执行器健康状态展示。
@@ -55,13 +55,13 @@ pnpm changeset:status
 pnpm changeset:version
 ~~~
 
-该命令只改版本和 changelog，不打 tag、不上传包，也不发布 Release。逐项审阅 `packages/manager/package.json`、`packages/agent-host/package.json` 和对应 `CHANGELOG.md`，确认 semver、说明与运行包边界正确，再本地提交版本准备结果。不要用 `changeset publish` 或自动 publish action。
+该命令只改版本和 changelog，不打 tag、不上传包，也不发布 Release。逐项审阅 `packages/studio/package.json`、`packages/agent-host/package.json` 和对应 `CHANGELOG.md`，确认 semver、说明与运行包边界正确，再本地提交版本准备结果。不要用 `changeset publish` 或自动 publish action。
 
-如果一个准备批次同时提升了 Manager 和 AgentHost，分别按包中写入的版本建立正式标签；一个产品的 tag 不会代替另一个产品的发布。tag 必须在包含相应版本 commit 的历史中指向该 commit，现有 release workflow 会再次核对 tag 与 package.json。标签创建/推送和实际发布由维护者单独决定，本工作流不会自动执行。
+如果一个准备批次同时提升了 Studio 和 AgentHost，分别按包中写入的版本建立正式标签；一个产品的 tag 不会代替另一个产品的发布。tag 必须在包含相应版本 commit 的历史中指向该 commit，现有 release workflow 会再次核对 tag 与 package.json。标签创建/推送和实际发布由维护者单独决定，本工作流不会自动执行。
 
 ## 检查与边界
 
-CI 在所有构建中运行 `pnpm changeset:status`，解析已有记录并允许没有发布批次的提交。Pull request 还会比较 PR base 与变更分支：Manager、AgentHost、SuperAgent runtime 以及共享 contracts/core 的实现改动，必须有 Changeset 声明对应公开包。共享 contracts 要同时声明 Manager 和 AgentHost；core 与 SuperAgent runtime 随 Manager 发布。包清单的版本号单独变化不会触发要求，依赖或其它清单字段变化会触发。纯测试和仓库文档改动无需 Changeset。
+CI 在所有构建中运行 `pnpm changeset:status`，解析已有记录并允许没有发布批次的提交。Pull request 还会比较 PR base 与变更分支：Studio、AgentHost、SuperAgent runtime 以及共享 contracts/core 的实现改动，必须有 Changeset 声明对应公开包。共享 contracts 要同时声明 Studio 和 AgentHost；core 与 SuperAgent runtime 随 Studio 发布。包清单的版本号单独变化不会触发要求，依赖或其它清单字段变化会触发。纯测试和仓库文档改动无需 Changeset。
 
 规则由 scripts/check-changesets.mjs 实现，并由 scripts/check-changesets.test.mjs 覆盖包归属、清单版本变化和 frontmatter 解析。CI 对 PR 使用 GitHub 事件中的 base commit 计算变更，避免把目标分支已有的文件算进当前 PR。
 

@@ -23,7 +23,7 @@ afterEach(() => {
 })
 
 function fixture() {
-  const directory = mkdtempSync(join(tmpdir(), 'dsh-routes-'))
+  const directory = mkdtempSync(join(tmpdir(), 'superagent-routes-'))
   cleanups.push(() => rmSync(directory, { recursive: true, force: true }))
   const path = join(directory, 'node.json')
   const config = writeAgentHostConfig({ nodeId: 'node-a', stateDir: directory, servers: [{ url: server }],

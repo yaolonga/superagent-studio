@@ -44,10 +44,10 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
       runtime.setLifecycleHandler(onRemoteAction)
       runtime.setSelfUpdateHandler?.(input => applySelfUpdate(input))
       execution = 'running'
-      console.log(`[dsh-agent-host] node=${runtime.nodeId} incarnation=${runtime.nodeIncarnation}${daemon ? ' (daemon)' : ''}`)
+      console.log(`[agent-host] node=${runtime.nodeId} incarnation=${runtime.nodeIncarnation}${daemon ? ' (daemon)' : ''}`)
       if (runtime.listening) {
         const { host, port } = runtime.listening
-        console.log(`[dsh-agent-host] listening=ws://${host.includes(':') ? `[${host}]` : host}:${port}/ws/nodes`)
+        console.log(`[agent-host] listening=ws://${host.includes(':') ? `[${host}]` : host}:${port}/ws/nodes`)
       }
     })()
     try { await changing }
@@ -159,7 +159,7 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
   })
   const stop = async () => { await stopExecution(); await closeWeb() }
   const exitFailure = (error: unknown) => {
-    console.error(`[dsh-agent-host] 停止或重启失败：${message(error)}`)
+    console.error(`[agent-host] 停止或重启失败：${message(error)}`)
     process.exit(1)
   }
 
@@ -195,7 +195,7 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
         void startExecution(true, true)
           .catch(error => {
             lastError = message(error)
-            console.error(`[dsh-agent-host] 远程重启失败：${lastError}`)
+            console.error(`[agent-host] 远程重启失败：${lastError}`)
           })
           .finally(() => { remoteAction = undefined })
         return
@@ -205,14 +205,14 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
     return remoteAction
   }
 
-  console.log(`[dsh-agent-host] 管理界面：${agentHostUiUrl(ui)}`)
+  console.log(`[agent-host] 管理界面：${agentHostUiUrl(ui)}`)
   const shutdown = () => { void finishStop().catch(exitFailure) }
   process.once('SIGINT', shutdown)
   process.once('SIGTERM', shutdown)
   try { await startExecution(false) }
   catch (error) {
     lastError = message(error)
-    console.error(`[dsh-agent-host] ${lastError}`)
+    console.error(`[agent-host] ${lastError}`)
   }
   registration.ready(stop, () => process.exit(0), () => ({ ui, execution }))
 }

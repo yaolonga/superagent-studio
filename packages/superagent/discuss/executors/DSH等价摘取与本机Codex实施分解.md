@@ -35,31 +35,31 @@
 
 | 现有职责/证据 | 迁移后的归属 | 等价约束 |
 | --- | --- | --- |
-| [ports.ts:62](H:/projects/AI/dsh-superagent-prototype-verify/src/core/ports.ts:62) 领域 Executor | core，保持原接口 | 领域不依赖 DSH/Agent SDK/网络 |
-| [runtime.ts:144](H:/projects/AI/dsh-superagent-prototype-verify/src/app/runtime.ts:144) 直接构造 DshExecutor | 装配 ExecutionService 和 EmbeddedDshDriver | 不启动第二份 Effects/slots |
-| [dsh.ts:153](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:153) prepare | 通用任务/工作区规划，ExecutionDriver 委托 | name/directory/assignment/origin 输出保持 |
-| [dsh.ts:159](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:159) start/deliver | EmbeddedDshDriver 内保持现有持久 Effects | launch 用 assignment key，delivery 用 Ticket key |
-| [dsh.ts:328](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:328) launch | builtin-dsh 运行模块 | Workspace lock、旧 inbox 清理、first/later assignment 内容一致 |
-| [delivery.ts:40](H:/projects/AI/dsh-superagent-prototype-verify/src/app/delivery.ts:40)、[delivery.ts:84](H:/projects/AI/dsh-superagent-prototype-verify/src/app/delivery.ts:84) 历史/inbox 去重与 flush | builtin-dsh 消息投递 | 保留 flush 屏障；accepted 回调本身先于 flush，不能冒称已经持久消费 |
-| [dsh.ts:409](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:409) user/message | builtin-dsh 原生事件映射 | 真实历史入账后 inputsRead，不提前 |
-| [dsh.ts:255](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:255)、[dsh.ts:289](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:289) stop/shutdown | EmbeddedDshDriver 生命周期 | 原事务后取消、keepInbox、有界后台停止顺序一致 |
-| [dsh.ts:438](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:438) resume | EmbeddedDshDriver 自己的恢复策略 | cancel/stop 旧工作、assignmentInterrupted，保留 settled 判定 |
-| [dsh.ts:471](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:471) transient retry | EmbeddedDshDriver 内部 | 保留次数、退避、槽位等待和 retry note，不与通用 retry 叠加 |
-| [dsh.ts:507](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:507)、[dsh.ts:521](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/dsh.ts:521) handoff/idle | builtin-dsh 背景执行 | 人工移交和 30 分钟后台规则保持；idle 不等于资源停止 |
-| [slots.ts:13](H:/projects/AI/dsh-superagent-prototype-verify/src/executor/slots.ts:13) 容量 | 保留现实现，跨 ExecutionDriver 接入时共用容量视图 | maxWorkers＋全局一个人类唤醒预留，不能按 provider 各加一个 |
-| [sessions.ts:135](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:135) ensure | builtin-dsh 会话管理 | preset、模型、workspace、现有权限原样 |
-| [sessions.ts:119](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:119) preset 修复 | builtin-dsh UI 兼容 | 用户从 DSH UI 打开旧 Worker 时仍恢复正确 preset |
-| [sessions.ts:322](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:322) workOnly | builtin-dsh Worker guard | 保留 Profile 动态 MCP 工具，不退化为固定列表 |
-| [sessions.ts:341](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:341) limitSubagent | builtin-dsh 子/孙 Agent 限制 | 归属同 Ticket，保留受控技能工具，不额外赋予 report/控制工具 |
-| [sessions.ts:361](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:361)、[sessions.ts:378](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:378) skills/prompt | builtin-dsh 提示与技能绑定 | 每模型请求取当前 revision，保留 fingerprint/resourceBase |
-| [sessions.ts:168](H:/projects/AI/dsh-superagent-prototype-verify/src/app/sessions.ts:168) relay/notify | 控制面 ControlNotifications | EmbeddedDshDriver 不拥有/销毁主 Orchestrator 会话 |
-| [resources.ts:122](H:/projects/AI/dsh-superagent-prototype-verify/src/app/resources.ts:122)、[resources.ts:322](H:/projects/AI/dsh-superagent-prototype-verify/src/app/resources.ts:322) transcript/身份 | ExecutionReadPort | 分页、缓存、提示版本读取范围保持，不能退化为任意 Ticket 可读 |
-| [records.ts:133](H:/projects/AI/dsh-superagent-prototype-verify/src/app/views/records.ts:133)、[tickets.ts:87](H:/projects/AI/dsh-superagent-prototype-verify/src/app/views/tickets.ts:87)、[http.ts:41](H:/projects/AI/dsh-superagent-prototype-verify/src/app/http.ts:41) 视图 | 通用读模型和 activeCount | DSH 链接、展示字段和原页面语义一致 |
-| [executor.ts:89](H:/projects/AI/dsh-superagent-prototype-verify/src/app/tools/executor.ts:89) 报告/交互 | 控制面 ToolService，DSH 工具包装调用 | human_action/options/actions 完整集合和 null/省略语义保持 |
-| [executor.ts:105](H:/projects/AI/dsh-superagent-prototype-verify/src/app/tools/executor.ts:105)、[executor.ts:112](H:/projects/AI/dsh-superagent-prototype-verify/src/app/tools/executor.ts:112) PR await 守卫 | 同一个工具业务 handler | 保留取消检查与 Assignment 事务重验，不因抽取丢保护 |
-| [answers.ts:13](H:/projects/AI/dsh-superagent-prototype-verify/src/core/interaction/answers.ts:13) 人类回答 | 领域/渠道层保留 | attention/Assignment/policy/channel 校验继续，回答不重新经过 Eval/fanout |
-| [skill-env.ts:226](H:/projects/AI/dsh-superagent-prototype-verify/src/app/tools/skill-env.ts:226)、[skill-env.ts:272](H:/projects/AI/dsh-superagent-prototype-verify/src/app/tools/skill-env.ts:272) 技能命令 | 节点宿主受控能力，DSH 原样委托 | 单次凭据注入、取消/超时、脱敏和不 spill 秘密保持 |
-| [runtime.ts:265](H:/projects/AI/dsh-superagent-prototype-verify/src/app/runtime.ts:265) Worker 枚举关闭 | ExecutionDriver.shutdown 与主会话关闭分工 | 不重复 cancel/flush，不漏 Worker/subagent，也不删控制面 DSH persistence |
+| [ports.ts:62](src/core/ports.ts:62) 领域 Executor | core，保持原接口 | 领域不依赖 DSH/Agent SDK/网络 |
+| [runtime.ts:144](../../src/app/runtime.ts#L144) 直接构造 DshExecutor | 装配 ExecutionService 和 EmbeddedDshDriver | 不启动第二份 Effects/slots |
+| [dsh.ts:153](../../src/executor/dsh.ts#L153) prepare | 通用任务/工作区规划，ExecutionDriver 委托 | name/directory/assignment/origin 输出保持 |
+| [dsh.ts:159](../../src/executor/dsh.ts#L159) start/deliver | EmbeddedDshDriver 内保持现有持久 Effects | launch 用 assignment key，delivery 用 Ticket key |
+| [dsh.ts:328](../../src/executor/dsh.ts#L328) launch | builtin-dsh 运行模块 | Workspace lock、旧 inbox 清理、first/later assignment 内容一致 |
+| [delivery.ts:40](../../src/app/delivery.ts#L40)、[delivery.ts:84](../../src/app/delivery.ts#L84) 历史/inbox 去重与 flush | builtin-dsh 消息投递 | 保留 flush 屏障；accepted 回调本身先于 flush，不能冒称已经持久消费 |
+| [dsh.ts:409](../../src/executor/dsh.ts#L409) user/message | builtin-dsh 原生事件映射 | 真实历史入账后 inputsRead，不提前 |
+| [dsh.ts:255](../../src/executor/dsh.ts#L255)、[dsh.ts:289](../../src/executor/dsh.ts#L289) stop/shutdown | EmbeddedDshDriver 生命周期 | 原事务后取消、keepInbox、有界后台停止顺序一致 |
+| [dsh.ts:438](../../src/executor/dsh.ts#L438) resume | EmbeddedDshDriver 自己的恢复策略 | cancel/stop 旧工作、assignmentInterrupted，保留 settled 判定 |
+| [dsh.ts:471](../../src/executor/dsh.ts#L471) transient retry | EmbeddedDshDriver 内部 | 保留次数、退避、槽位等待和 retry note，不与通用 retry 叠加 |
+| [dsh.ts:507](../../src/executor/dsh.ts#L507)、[dsh.ts:521](../../src/executor/dsh.ts#L521) handoff/idle | builtin-dsh 背景执行 | 人工移交和 30 分钟后台规则保持；idle 不等于资源停止 |
+| [slots.ts:13](src/executor/slots.ts:13) 容量 | 保留现实现，跨 ExecutionDriver 接入时共用容量视图 | maxWorkers＋全局一个人类唤醒预留，不能按 provider 各加一个 |
+| [sessions.ts:135](../../src/app/sessions.ts#L135) ensure | builtin-dsh 会话管理 | preset、模型、workspace、现有权限原样 |
+| [sessions.ts:119](../../src/app/sessions.ts#L119) preset 修复 | builtin-dsh UI 兼容 | 用户从 DSH UI 打开旧 Worker 时仍恢复正确 preset |
+| [sessions.ts:322](../../src/app/sessions.ts#L322) workOnly | builtin-dsh Worker guard | 保留 Profile 动态 MCP 工具，不退化为固定列表 |
+| [sessions.ts:341](../../src/app/sessions.ts#L341) limitSubagent | builtin-dsh 子/孙 Agent 限制 | 归属同 Ticket，保留受控技能工具，不额外赋予 report/控制工具 |
+| [sessions.ts:361](../../src/app/sessions.ts#L361)、[sessions.ts:378](../../src/app/sessions.ts#L378) skills/prompt | builtin-dsh 提示与技能绑定 | 每模型请求取当前 revision，保留 fingerprint/resourceBase |
+| [sessions.ts:168](../../src/app/sessions.ts#L168) relay/notify | 控制面 ControlNotifications | EmbeddedDshDriver 不拥有/销毁主 Orchestrator 会话 |
+| [resources.ts:122](../../src/app/resources.ts#L122)、[resources.ts:322](../../src/app/resources.ts#L322) transcript/身份 | ExecutionReadPort | 分页、缓存、提示版本读取范围保持，不能退化为任意 Ticket 可读 |
+| [records.ts:133](../../src/app/views/records.ts#L133)、[tickets.ts:87](../../src/app/views/tickets.ts#L87)、[http.ts:41](../../src/app/http.ts#L41) 视图 | 通用读模型和 activeCount | DSH 链接、展示字段和原页面语义一致 |
+| [executor.ts:89](../../src/app/tools/executor.ts#L89) 报告/交互 | 控制面 ToolService，DSH 工具包装调用 | human_action/options/actions 完整集合和 null/省略语义保持 |
+| [executor.ts:105](../../src/app/tools/executor.ts#L105)、[executor.ts:112](../../src/app/tools/executor.ts#L112) PR await 守卫 | 同一个工具业务 handler | 保留取消检查与 Assignment 事务重验，不因抽取丢保护 |
+| [answers.ts:13](src/core/interaction/answers.ts:13) 人类回答 | 领域/渠道层保留 | attention/Assignment/policy/channel 校验继续，回答不重新经过 Eval/fanout |
+| [skill-env.ts:226](../../src/app/tools/skill-env.ts#L226)、[skill-env.ts:272](../../src/app/tools/skill-env.ts#L272) 技能命令 | 节点宿主受控能力，DSH 原样委托 | 单次凭据注入、取消/超时、脱敏和不 spill 秘密保持 |
+| [runtime.ts:265](../../src/app/runtime.ts#L265) Worker 枚举关闭 | ExecutionDriver.shutdown 与主会话关闭分工 | 不重复 cancel/flush，不漏 Worker/subagent，也不删控制面 DSH persistence |
 
 ### 2.3 功能等价验收
 

@@ -4,6 +4,9 @@ lib/
 .vite/
 coverage/
 .artifacts/
+.superagent-studio/
+.dsh-superagent-manager/
+.dsh-super-agent-manager/
 .dsh-agent-host/
 /agent-host.config.json
 /agent-host.config.json.pid

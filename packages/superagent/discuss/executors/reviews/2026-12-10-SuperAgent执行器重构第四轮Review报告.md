@@ -15,7 +15,7 @@
 
 | 项目 | 结果 |
 | --- | --- |
-| 仓库 | `H:\projects\AI\dsh-superagent-prototype-verify` |
+| 仓库 | `packages/superagent` |
 | 分支 / HEAD | `feat/execution-driver-phase1` / `7af479f` |
 | 相对上一轮基线 | 本轮检查了 `9aa3ac7..7af479f` 的后续修复与拆分，以及其当前依赖的执行器代码 |
 | 类型检查 | `pnpm typecheck` 通过 |

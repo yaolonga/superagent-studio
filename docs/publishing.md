@@ -49,9 +49,11 @@ CI 对 Windows/Linux、Node 22.19.0/24 运行同一检查。独立发布仍由 `
 
 Studio 的 .tgz 必须同时包含：
 
-- Manager Web 和 CLI
+- Studio Web 和 CLI
 - 与清单匹配的 dsh-superagent runtime
 - 内置 AgentHost CLI 入口
 - 运行包 manifest 和校验信息
+
+Studio 发布工作流对唯一 .tgz 执行结构和 runtime manifest 检查后，还会在系统临时目录建立独立 npm 消费者，禁用安装脚本并安装这份归档。它从安装路径运行 superagent-studio --help 和 --version，核对 CLI 版本及内置 runtime manifest，然后清理临时消费者。之后的 SHA256、npm 发布和 GitHub Release 都继续使用最初 pack 的同一个 .tgz；不会重新 pack，也不会启动 Studio 服务。
 
 更新失败时，Studio 和内置 runtime 必须整体回滚。发布流程不能只替换运行包目录，也不能在源码工作树中覆盖正在运行的 bundle。

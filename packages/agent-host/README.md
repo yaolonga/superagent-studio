@@ -1,16 +1,16 @@
-# dsh-agent-host
+# agent-host
 
 Standalone remote execution node runtime, local CLI discovery/installer, Model Provider configurator, and Web management console for SuperAgent Studio.
 
 ## Usage
 
 ```bash
-npm install -g dsh-agent-host
-dsh-agent-host start
+npm install -g @superagent-studio/agent-host
+agent-host start
 ```
 ## 产品边界
 
-AgentHost 是独立的执行节点产品，负责本机 Agent CLI、Provider 适配、工作区、进程生命周期、远程连接和 Web 管理台。它可以单独运行，也可以作为 SuperAgent Studio 的远程节点使用；AgentHost 不依赖 Manager 才能启动。
+AgentHost 是独立的执行节点产品，负责本机 Agent CLI、Provider 适配、工作区、进程生命周期、远程连接和 Web 管理台。它可以单独运行，也可以作为 SuperAgent Studio 的远程节点使用；AgentHost 不依赖 Studio 才能启动。
 
 AgentHost 使用 @superagent-studio/contracts 与 Studio、Execution Hub、SuperAgent 交换协议数据。它不把 DSH 作为执行节点的通用前提，现有 DSH_SUPERAGENT_* 和 DSH_WORKER_MCP_* 名称属于兼容环境变量，不能当作用户界面品牌。
 
@@ -28,7 +28,7 @@ start 启动节点服务和管理界面，地址会打印在命令输出中。�
 
 默认状态目录为用户运行根下的 agent-host 目录，例如 ~/.superagent-studio/agent-host。其中包含节点配置、连接凭据引用、工作区登记、Provider 状态和审计所需的运行记录。凭据应使用配置引用或宿主凭据存储，不要提交到仓库或复制到日志。
 
-需要修改状态目录、监听地址、连接 Token 或 Hub 配置时，应通过 AgentHost 管理界面或 CLI 配置入口完成。Manager 可以通过已建立的连接下发受授权的 Agent 配置，但不复制一套 AgentHost 本地状态目录。
+需要修改状态目录、监听地址、连接 Token 或 Hub 配置时，应通过 AgentHost 管理界面或 CLI 配置入口完成。Studio 可以通过已建立的连接下发受授权的 Agent 配置，但不复制一套 AgentHost 本地状态目录。
 
 ## 连接模式
 

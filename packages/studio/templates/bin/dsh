@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+set -euo pipefail
+BASE="@ROOT@"
+export PATH="$BASE/toolchain/node/bin:$BASE/toolchain/dsh/bin:$BASE/bin:$PATH"
+export DSH_HOME="@DSH_HOME@"
+if [ -f "$BASE/config/env.local" ]; then set -a; . "$BASE/config/env.local"; set +a; fi
+if [ -f "$BASE/config/agents.env" ]; then set -a; . "$BASE/config/agents.env"; set +a; fi
+# Pick the machine overlay that belongs to the requested profile.
+PROFILE=superagent
+expect=0
+for arg in "$@"; do
+  case "$arg" in
+    --profile) expect=1 ;;
+    --profile=*) PROFILE="${arg#--profile=}" ;;
+    *) if [ "$expect" = "1" ]; then PROFILE="$arg"; expect=0; fi ;;
+  esac
+done
+if [ -f "$BASE/data/projects/$PROFILE/skills.env" ]; then set -a; . "$BASE/data/projects/$PROFILE/skills.env"; set +a; fi
+PATCH="$BASE/data/projects/$PROFILE/machine.patch.yml"
+[ -f "$PATCH" ] || PATCH="$BASE/config/machine-$PROFILE.patch.yml"
+# Keep a shared lock across exec, including direct launches outside Studio.
+exec python3 -c '
+import fcntl, os, sys
+base = sys.argv[1]
+fd = os.open(base + "/state/.dsh-superagent-bundle.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit("Studio 正在切换运行包，暂时无法启动 Profile")
+if os.path.lexists(base + "/state/.dsh-superagent-bundle.transaction.json"):
+    sys.exit("Studio 整包更新尚未完成，请稍后再启动 Profile")
+os.set_inheritable(fd, True)
+os.execv(sys.argv[2], sys.argv[2:])
+' "$BASE" "$BASE/toolchain/dsh/bin/dsh" --patch "$BASE/config/models.patch.yml" --patch "$PATCH" "$@"

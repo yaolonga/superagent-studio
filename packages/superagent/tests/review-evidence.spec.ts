@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from 'vitest'
 import { MemoryRepositories, UserError, type ExecutionRepository, type Ticket } from '@superagent-studio/core'
 import { needsReviewEvidence, readReviewEvidence, verifyReviewEvidence } from '../src/app/review-evidence.ts'
-import type { ArtifactStore } from 'dsh-agent-host/remote/artifacts/store'
+import type { ArtifactStore } from '@superagent-studio/agent-host/remote/artifacts/store'
 import { Commands } from '../src/infra/commands.ts'
 import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
 import { testDeployment } from './fixtures/deployment.ts'

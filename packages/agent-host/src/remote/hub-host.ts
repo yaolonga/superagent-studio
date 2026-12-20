@@ -204,7 +204,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
     } catch (error) {
       if (stopped || (transport && transport !== registration)) return
       const detail = sanitizeReason(error instanceof Error ? error.message : String(error))
-      console.error('[dsh-agent-host] Hub 注册失败，将重试。请检查地址、执行器 Token 和 Manager 版本。')
+      console.error('[agent-host] Hub 注册失败，将重试。请检查地址、执行器 Token 和 Studio 版本。')
       if (transport) {
         disconnect(detail)
         transport.close(4002, 'Registration failed')
@@ -255,7 +255,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       bridge.confirmBinding(ack.controlPlaneIncarnation)
     } catch {
       channel?.close(4002, 'Channel setup failed')
-      if (registration === parent) console.error('[dsh-agent-host] Hub 执行通道握手失败。')
+      if (registration === parent) console.error('[agent-host] Hub 执行通道握手失败。')
     }
   }
 

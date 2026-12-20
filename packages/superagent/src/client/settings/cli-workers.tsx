@@ -1,8 +1,8 @@
 /** The same selector is used for local CLI discovery and a connected AgentHost's inventory. */
 import { useRef, type ReactNode } from 'react'
 import type { AgentOptionEditor } from '@superagent-studio/contracts/agent-defaults'
-import type { LocalProviderStatus } from 'dsh-agent-host/providers/shared/registration'
-import { cliIcons, cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
+import type { LocalProviderStatus } from '@superagent-studio/agent-host/providers/shared/registration'
+import { cliIcons, cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
 import { usePoll } from '../api.ts'
 import { Button, Icon, Tag } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'

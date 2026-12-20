@@ -4,16 +4,16 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const packageNames = {
-  manager: '@superagent-studio/manager',
+  studio: 'superagent-studio',
   agentHost: '@superagent-studio/agent-host',
 }
 
 const packageManifestTargets = new Map([
-  ['packages/manager/package.json', [packageNames.manager]],
+  ['packages/studio/package.json', [packageNames.studio]],
   ['packages/agent-host/package.json', [packageNames.agentHost]],
-  ['packages/superagent/package.json', [packageNames.manager]],
-  ['packages/contracts/package.json', [packageNames.manager, packageNames.agentHost]],
-  ['packages/core/package.json', [packageNames.manager]],
+  ['packages/superagent/package.json', [packageNames.studio]],
+  ['packages/contracts/package.json', [packageNames.studio, packageNames.agentHost]],
+  ['packages/core/package.json', [packageNames.studio]],
 ])
 
 function stableValue(value) {
@@ -47,20 +47,20 @@ export function packagesForChangedPaths(paths) {
   for (const path of paths) {
     if (packageManifestTargets.has(path)) continue
 
-    if (/^packages\/manager\/(?:src|scripts|templates|assets)\//.test(path)) {
-      add(packageNames.manager)
-    } else if (/^packages\/manager\/(?:tsup|vite)\.config\./.test(path)) {
-      add(packageNames.manager)
+    if (/^packages\/studio\/(?:src|scripts|templates|assets)\//.test(path)) {
+      add(packageNames.studio)
+    } else if (/^packages\/studio\/(?:tsup|vite)\.config\./.test(path)) {
+      add(packageNames.studio)
     } else if (/^packages\/agent-host\/src\//.test(path)) {
       add(packageNames.agentHost)
     } else if (/^packages\/superagent\/(?:src|prompts|skills|locale)\//.test(path)) {
-      add(packageNames.manager)
+      add(packageNames.studio)
     } else if (path === 'packages/superagent/cordis.patch.yml' || path === 'packages/superagent/scripts/dsh-superagent') {
-      add(packageNames.manager)
+      add(packageNames.studio)
     } else if (/^packages\/contracts\/src\//.test(path)) {
-      add(packageNames.manager, packageNames.agentHost)
+      add(packageNames.studio, packageNames.agentHost)
     } else if (/^packages\/core\/src\//.test(path)) {
-      add(packageNames.manager)
+      add(packageNames.studio)
     }
   }
 
@@ -72,7 +72,7 @@ export function packagesDeclaredByChangeset(content) {
   const normalized = frontmatter
     .replaceAll(String.fromCharCode(34), '')
     .replaceAll(String.fromCharCode(39), '')
-  const packageLine = /^\s*(@superagent-studio\/(?:manager|agent-host))\s*:\s*(?:patch|minor|major)\s*$/gm
+  const packageLine = /^\s*(superagent-studio|@superagent-studio\/agent-host)\s*:\s*(?:patch|minor|major)\s*$/gm
   const declared = new Set()
   for (const match of normalized.matchAll(packageLine)) declared.add(match[1])
   return declared

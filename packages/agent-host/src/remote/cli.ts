@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Standalone `dsh-agent-host` execution daemon:
+ * Standalone `agent-host` execution daemon:
  * listens for SuperAgent and/or connects to one or more SuperAgent endpoints and a Hub,
  * registers local native and ACP providers, maintains a local SQLite ledger,
  * and bridges `AgentHost` with automatic exponential-backoff reconnection.
@@ -523,7 +523,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
             if (handle.bridge === bridge) handle.bridge = undefined
             if (handle.transport === transport) handle.transport = undefined
             bridge.close(4002, ack.error.message)
-            console.error(`[dsh-agent-host] Handshake rejected for node ${config.nodeId}: ${ack.error.code}: ${ack.error.message}`)
+            console.error(`[agent-host] Handshake rejected for node ${config.nodeId}: ${ack.error.code}: ${ack.error.message}`)
             const errorDetail = sanitizeConnectionError(`${ack.error.code}: ${ack.error.message}`, currentEndpoint.token)
             if (ack.error.retryable) {
               setStatus({ state: 'reconnecting', error: errorDetail })
@@ -538,7 +538,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
             if (handle.bridge === bridge) handle.bridge = undefined
             if (handle.transport === transport) handle.transport = undefined
             bridge.close(4003, 'Control-plane owner mismatch')
-            console.error('[dsh-agent-host] 主动连接的控制器不匹配，请使用 routes 核对已有绑定')
+            console.error('[agent-host] 主动连接的控制器不匹配，请使用 routes 核对已有绑定')
             setStatus({ state: 'error', error: '控制器归属不匹配，请核对路由绑定' })
             return
           }
@@ -926,5 +926,5 @@ async function main(argv: string[]): Promise<void> {
 
 // Package managers may launch this file through a symlink; ESM resolves its real path.
 if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  main(process.argv.slice(2)).catch(error => { console.error(`[dsh-agent-host] ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1 })
+  main(process.argv.slice(2)).catch(error => { console.error(`[agent-host] ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1 })
 }

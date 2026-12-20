@@ -7,9 +7,9 @@ import { dispatchRemoteStart, RemoteStartDispatchError } from '../src/execution/
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
 import { resumeHostedTickets } from '../src/execution/application/hosted/recovery.ts'
-import { RemoteExecutionGateway } from 'dsh-agent-host/remote/gateway'
-import { createLoopbackTransportPair, JsonRpcPeer } from 'dsh-agent-host/remote/json-rpc-peer'
-import { CODEX_CAPABILITIES } from 'dsh-agent-host/providers/codex/adapter'
+import { RemoteExecutionGateway } from '@superagent-studio/agent-host/remote/gateway'
+import { createLoopbackTransportPair, JsonRpcPeer } from '@superagent-studio/agent-host/remote/json-rpc-peer'
+import { CODEX_CAPABILITIES } from '@superagent-studio/agent-host/providers/codex/adapter'
 import type { AttemptRef, ExecutionCommand, StartSpec } from '@superagent-studio/contracts/hosted'
 import type { Ticket } from '@superagent-studio/core'
 

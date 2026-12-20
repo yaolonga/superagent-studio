@@ -11,7 +11,7 @@ import type {
   ExecutionReadPort,
   LegacyExecutionResourcePort,
 } from '@superagent-studio/contracts'
-import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import type { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 import { routeTarget, selectTicketExecutionRoute } from './route-policy.ts'
 import type { RouteInventory } from './route-inventory.ts'
 

@@ -71,6 +71,16 @@ it('refuses to stop when two processes serve the profile, before it writes the s
   expect(await run('stop')).toMatchObject({ code: 1, stderr: expect.stringContaining('Multiple dsh-superagent processes found') })
   expect(existsSync(join(control('superagent'), 'manually-stopped'))).toBe(false)
 })
+it('recognizes WSL Node MainThread processes only for the DSH entry point and exact profile', async () => {
+  const pid = sleeper()
+  processes(`${pid} MainThread node /home/yaolong/.superagent-studio/toolchain/dsh/bin/dsh --profile superagent --no-open`)
+  expect(await status('superagent')).toMatchObject({ pids: [pid], manually_stopped: false })
+  expect(await status('another-profile')).toMatchObject({ pids: [], manually_stopped: false })
+
+  processes(`${pid} MainThread python3 worker.py --profile superagent`)
+  expect(await status('superagent')).toMatchObject({ pids: [], manually_stopped: false })
+})
+
 it('keeps a stop per profile', async () => {
   expect(await run('stop', '--profile', 'one')).toMatchObject({ code: 0, stdout: expect.stringContaining('Automatic recovery is paused') })
   expect(await status('one')).toMatchObject({ manually_stopped: true })

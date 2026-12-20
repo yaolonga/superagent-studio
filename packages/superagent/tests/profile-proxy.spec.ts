@@ -1,7 +1,7 @@
 import { createServer, request, type IncomingMessage, type Server } from 'node:http'
 import type { AddressInfo } from 'node:net'
 import { expect, it, onTestFinished } from 'vitest'
-import { connectWebSocketTransport, RemoteWsServer } from 'dsh-agent-host/remote/ws-transport'
+import { connectWebSocketTransport, RemoteWsServer } from '@superagent-studio/agent-host/remote/ws-transport'
 
 const { createProfileProxy } = await import('../scripts/' + 'profile-proxy.mjs')
 const host = '127.0.0.1'

@@ -15,7 +15,7 @@
 
 - [contracts](../packages/contracts/README.md)
 - [core](../packages/core/README.md)
-- [Manager](../packages/manager/README.md)
+- [Studio](../packages/studio/README.md)
 - [SuperAgent runtime](../packages/superagent/README.md)
 - [AgentHost](../packages/agent-host/README.md)
 

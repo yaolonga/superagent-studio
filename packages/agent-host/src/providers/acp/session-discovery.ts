@@ -18,7 +18,7 @@ export async function probeAcpSessionMetadata(provider: AcpCliProvider, binary: 
   const strategy = provider.sessionMetadata
   if (!strategy) return {}
   options.signal?.throwIfAborted()
-  const directory = mkdtempSync(join(tmpdir(), 'dsh-acp-discovery-'))
+  const directory = mkdtempSync(join(tmpdir(), 'superagent-acp-discovery-'))
   let worker: ReturnType<typeof spawnProcessTree> | undefined
   let rpc: AcpTransport | undefined
   let timer: ReturnType<typeof setTimeout> | undefined
@@ -37,7 +37,7 @@ export async function probeAcpSessionMetadata(provider: AcpCliProvider, binary: 
     options.signal?.addEventListener('abort', abort, { once: true })
     if (options.signal?.aborted) abort()
     const initialized = await rpc.request('initialize', { protocolVersion: 1, clientCapabilities: {},
-      clientInfo: { name: 'dsh-superagent-discovery', version: '1.0.0' } })
+      clientInfo: { name: 'superagent-studio-discovery', version: '1.0.0' } })
     if (!isRecord(initialized) || initialized.protocolVersion !== 1 || !isRecord(initialized.agentCapabilities)) return {}
     options.signal?.throwIfAborted()
     try {

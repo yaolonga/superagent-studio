@@ -100,7 +100,7 @@ h1,h2,h3,p{margin:0}
 .topbar-right{display:flex;align-items:center;gap:8px}
 .workspace{padding:22px 28px 44px;flex:1;min-width:0;min-height:0;overflow-y:auto;overscroll-behavior:contain}
 
-/* Manager-style headings, bars, buttons */
+/* Studio-style headings, bars, buttons */
 .section-head{display:flex;align-items:flex-start;justify-content:space-between;gap:14px;flex-wrap:wrap;margin-bottom:16px}
 .section-head-left{display:flex;flex-direction:column;gap:4px;min-width:0}
 .section-title-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
@@ -250,7 +250,7 @@ input:focus,select:focus,textarea:focus{outline:none;border-color:var(--accent);
   font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12.5px
 }
 
-/* Row cards (Manager executor rows) */
+/* Row cards (Studio executor rows) */
 #providers,#unavailableItems{display:flex;flex-direction:column;gap:8px}
 .provider{
   border:1px solid var(--border);border-radius:10px;background:var(--surface);
@@ -535,7 +535,7 @@ dialog .footer{
     </div>
   </div>
   <div class="sidebar-foot">
-    <div id="sidebarPath" class="sidebar-path mono" title="State 文件夹">~/.dsh-agent-host</div>
+    <div id="sidebarPath" class="sidebar-path mono" title="State 文件夹">~/.superagent-studio/agent-host</div>
     <div class="theme-bar" role="group" aria-label="界面主题">
       <button type="button" class="theme-btn" data-theme-choice="light">浅色</button>
       <button type="button" class="theme-btn" data-theme-choice="dark">深色</button>
@@ -579,7 +579,7 @@ dialog .footer{
 
       <div class="node-meta-card">
         <div class="grid" style="margin-top:0">
-          <label class="field">State 文件夹<input id="stateDir" placeholder="~/.dsh-agent-host"></label>
+          <label class="field">State 文件夹<input id="stateDir" placeholder="~/.superagent-studio/agent-host"></label>
           <label class="field">节点 ID<input id="nodeId" placeholder="留空自动生成并保存"></label>
         </div>
       </div>
@@ -589,7 +589,7 @@ dialog .footer{
           <button type="button" class="seg-btn" data-conn-tab="all" aria-selected="true">全部配置</button>
           <button type="button" class="seg-btn" data-conn-tab="listen" aria-selected="false">服务端监听</button>
           <button type="button" class="seg-btn" data-conn-tab="servers" aria-selected="false">客户端直连</button>
-          <button type="button" class="seg-btn" data-conn-tab="hub" aria-selected="false">Manager Hub</button>
+          <button type="button" class="seg-btn" data-conn-tab="hub" aria-selected="false">Studio Hub</button>
           <button type="button" class="seg-btn" data-conn-tab="git" aria-selected="false">Git 策略</button>
         </div>
         <span class="muted">三种连接方式可独立热生效；修改节点 ID、State 目录或 Git 策略需重启执行器</span>
@@ -635,15 +635,15 @@ dialog .footer{
       <section class="mode" data-mode-tab="hub">
         <div class="mode-head">
           <div class="mode-head-main">
-            <h3>连接 Manager Hub</h3>
+            <h3>连接 Studio Hub</h3>
             <span id="hubStatus" class="status" hidden></span>
           </div>
           <div class="mode-head-actions">
             <button type="button" class="sm mode-ctrl" data-channel-btn="hub" hidden></button>
-            <label class="switch" aria-label="连接 Manager Hub"><input type="checkbox" role="switch" id="hubEnabled" aria-controls="hubFields"></label>
+            <label class="switch" aria-label="连接 Studio Hub"><input type="checkbox" role="switch" id="hubEnabled" aria-controls="hubFields"></label>
           </div>
         </div>
-        <p class="muted">使用 Manager 为远程执行器生成的连接配置。更换 Hub 后请重新填写 Token。</p>
+        <p class="muted">使用 SuperAgent Studio 为远程执行器生成的连接配置。更换 Hub 后请重新填写 Token。</p>
         <p class="mode-status-detail muted" id="hubStatusDetail" hidden></p>
         <div id="hubFields" hidden><div class="grid">
           <label class="field">Hub 地址<input id="hubUrl" placeholder="wss://manager:3090/ws/execution-hub/node" spellcheck="false"></label>
@@ -652,8 +652,8 @@ dialog .footer{
           <label class="field" style="margin-top:12px">Hub 的智能体配置权限<select id="hubAgentConfigAccess">
             <option value="">关闭</option><option value="read">只读</option><option value="manage">允许读写</option>
           </select></label>
-          <p class="muted">允许读写后，可在 Manager 中修改此节点的智能体执行默认值。保存配置可热生效。</p>
-          <label class="switch" style="margin-top:12px">允许 Manager 发起模型测试<input type="checkbox" role="switch" id="hubModelTestEnabled"></label>
+          <p class="muted">允许读写后，可在 SuperAgent Studio 中修改此节点的智能体执行默认值。保存配置可热生效。</p>
+          <label class="switch" style="margin-top:12px">允许 SuperAgent Studio 发起模型测试<input type="checkbox" role="switch" id="hubModelTestEnabled"></label>
         </div>
       </section>
       <section class="mode" data-mode-tab="git">

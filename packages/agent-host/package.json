@@ -1,5 +1,5 @@
 {
-  "name": "dsh-agent-host",
+  "name": "@superagent-studio/agent-host",
   "version": "0.2.0",
   "license": "MIT",
   "description": "Standalone remote AgentHost runtime, local CLI management UI, and execution provider adapters for SuperAgent Studio.",
@@ -7,7 +7,7 @@
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "bin": {
-    "dsh-agent-host": "./lib/cli.js"
+    "agent-host": "./lib/cli.js"
   },
   "exports": {
     ".": {
@@ -66,7 +66,7 @@
     "directory": "packages/agent-host"
   },
   "keywords": [
-    "dsh",
+    "superagent-studio",
     "superagent",
     "agent-host",
     "remote-executor",

@@ -11,7 +11,7 @@
 | 项目 | 基线 |
 | --- | --- |
 | 审查日期 | 2026-12-09，Asia/Shanghai |
-| 唯一主要仓库 | `H:\projects\AI\dsh-superagent-prototype-verify` |
+| 唯一主要仓库 | `packages/superagent` |
 | 当前分支 | `feat/execution-driver-phase1` |
 | 首轮审查 HEAD | `44d58d8` |
 | 报告复核 HEAD | `b97a9834286c897202c791f8a5ba1aa7c3baf602` |
@@ -59,7 +59,7 @@
 
 **状态：已确认控制流缺口；真实遗留进程需场景复现。**
 
-证据：[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:282)，重点为 286—308 行；`cancelWorkers` 同文件 359 行起。
+证据：[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L282)，重点为 286—308 行；`cancelWorkers` 同文件 359 行起。
 
 `stop` 在 afterCommit 回调中先中止 watcher、删除 runningTickets、释放槽位，然后忽略 cancel 派发异常。这里要区分两件事：领域的停止决定已经入库，但将决定落实到外部进程的取消命令，并没有通过可重放 effect 保证最终执行。`cancelWorkers` 会等待 dispatch 返回，但同样先释放运行统计，且没有以 ownedWork 确认为释放条件。
 
@@ -75,7 +75,7 @@
 
 **状态：已确认。**
 
-证据：[host.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/agent-host/host.ts:315) 315—318 行；[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:337) 337—345 行。
+证据：[host.ts](src/execution/agent-host/host.ts:315) 315—318 行；[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L337) 337—345 行。
 
 新 AgentHost 没有旧 session 句柄时，持久状态为 starting/running/idle 的记录会被推断为 native-resumable 或 needs-context-rebuild，同时 ownedWork 被设为 unknown。驱动随后调用 assignmentInterrupted/start，却没有先确认旧执行者停止。
 
@@ -89,7 +89,7 @@
 
 **状态：已确认，与既定设计直接冲突。**
 
-证据：[adapter.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/providers/codex/adapter.ts:306) 在 turn.started 时生成整轮 turn-observed；[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:773) 773—785 行将其映射为 inputsRead。既定设计第 138、189 行明确要求不升级低等级消费证据。
+证据：[adapter.ts](src/execution/providers/codex/adapter.ts:306) 在 turn.started 时生成整轮 turn-observed；[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L773) 773—785 行将其映射为 inputsRead。既定设计第 138、189 行明确要求不升级低等级消费证据。
 
 **触发场景：** CLI 已发出 turn.started，随后发生认证、网络、模型或上下文构建失败。宿主仍可能把本轮所有输入标为 read。
 
@@ -103,7 +103,7 @@
 
 **状态：已确认；比“随机 callId”更直接的幂等缺陷。**
 
-证据：[ledger.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/ledger.ts:383) 383—397 行；[tool-service.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/agent-host/tool-service.ts:112) 112—116、164 行。
+证据：[ledger.ts](src/execution/application/ledger.ts:383) 383—397 行；[tool-service.ts](../../../src/execution/agent-host/tool-service.ts#L112) 112—116、164 行。
 
 同 callId 第一次进入 pending 后，第二次 beginControlCall 也返回空对象；invoke 仅对 settled/revoked 返回，因此两个并发请求都可以进入 selected.execute。结果提交阶段的冲突检测不能撤销已经重复执行的外部副作用。
 
@@ -117,11 +117,11 @@
 
 **状态：已确认；已考虑 b97a983。**
 
-证据：[adapter.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/providers/codex/adapter.ts:361) 361—369 行。
+证据：[adapter.ts](src/execution/providers/codex/adapter.ts:361) 361—369 行。
 
 进程退出回调调用 `await proc.terminate(500)` 后丢弃其返回值，随后无条件设置 ownedWork=confirmed-stopped、state=idle。ManagedProcess.terminate 的契约允许返回 unknown，因此适配器会将无法确认的清理结果上报为已停止。
 
-Windows 还存在独立证据缺口：[process-tree.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/agent-host/process-tree.ts:105) 的 closed 路径在 Windows 直接确认停止；活动路径中父进程退出也可提前返回，未必执行 taskkill /T。父进程退出不代表独立子进程退出。POSIX 进程组清理已有改善，但自行脱离进程组的程序也不在其保证范围内。
+Windows 还存在独立证据缺口：[process-tree.ts](src/execution/agent-host/process-tree.ts:105) 的 closed 路径在 Windows 直接确认停止；活动路径中父进程退出也可提前返回，未必执行 taskkill /T。父进程退出不代表独立子进程退出。POSIX 进程组清理已有改善，但自行脱离进程组的程序也不在其保证范围内。
 
 **建议：** 忠实保留 terminate 的 ownedWork 结果；unknown 时禁止续轮或重用工作区。Windows 应选定可证明的进程树所有权机制，例如受支持的 Job Object 封装，或明确受限实现和降级行为；提示词禁止后台服务只能辅助，不能代替宿主约束。
 
@@ -131,7 +131,7 @@ Windows 还存在独立证据缺口：[process-tree.ts](H:/projects/AI/dsh-super
 
 **状态：已确认。**
 
-证据：[host.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/agent-host/host.ts:201) 的 ADAPTER_UNAVAILABLE，以及 238—242 行 START_FAILED；[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:811) 811—842 行。
+证据：[host.ts](src/execution/agent-host/host.ts:201) 的 ADAPTER_UNAVAILABLE，以及 238—242 行 START_FAILED；[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L811) 811—842 行。
 
 AgentHost 的启动错误通过 attempt.terminal携带 exit.kind=failure 和 error。watcher 对该事件仅设置 finished=true，没有提取错误；failedMsg 只来自 turn.ended。因此适配器缺失、open 失败等没有 turn.ended 的场景会落为 waiting，丢失应呈现的失败原因。
 
@@ -145,7 +145,7 @@ AgentHost 的启动错误通过 attempt.terminal携带 exit.kind=failure 和 err
 
 **状态：已确认的架构缺口。**
 
-证据：[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:416) 416—427 行固定 local-codex/self/codex；21 行直接导入 CODEX_CAPABILITIES；585—595 行固定需求、协商结果和十分钟预算。[runtime.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/app/runtime.ts:210) 210—233 行也固定解析 Codex。
+证据：[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L416) 416—427 行固定 local-codex/self/codex；21 行直接导入 CODEX_CAPABILITIES；585—595 行固定需求、协商结果和十分钟预算。[runtime.ts](../../../src/app/runtime.ts#L210) 210—233 行也固定解析 Codex。
 
 requirements 中 allowInternalSubagents=false，而静态能力 subagents=uncontrolled，没有看到启动前的兼容性拒绝或隔离落实。声明了需求，并不等于该需求已受到执行环境保障。
 
@@ -157,7 +157,7 @@ requirements 中 allowInternalSubagents=false，而静态能力 subagents=uncont
 
 **状态：已确认崩溃窗口；生产触发频率待故障注入验证。**
 
-证据：[host.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/agent-host/host.ts:181) 181—194 行；[ledger.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/ledger.ts:274) 274—319 行。
+证据：[host.ts](src/execution/agent-host/host.ts:181) 181—194 行；[ledger.ts](src/execution/application/ledger.ts:274) 274—319 行。
 
 命令回执先入库，再执行 handleStart/Submit/Cancel；重复命令直接返回旧回执。若接纳后、handler 前崩溃，重传不会执行尚未开始的命令。执行中的 submit 抛错后，原 commandId 再传也可能只返回成功接纳回执。
 
@@ -169,7 +169,7 @@ requirements 中 allowInternalSubagents=false，而静态能力 subagents=uncont
 
 **状态：已确认过滤不足，污染新状态的具体竞态待测试。**
 
-证据：[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:799) 799—845 行。watcher 在 await readEvents 后没有再检查 signal、当前 Attempt/fence 和 runningAssignment ID；终止事件也没有限定当前 turnId。report 接口仅收 ticketId，不能自动知道事件来自旧 Assignment。
+证据：[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L799) 799—845 行。watcher 在 await readEvents 后没有再检查 signal、当前 Attempt/fence 和 runningAssignment ID；终止事件也没有限定当前 turnId。report 接口仅收 ticketId，不能自动知道事件来自旧 Assignment。
 
 **风险：** watcher 已被 abort 但正在等待的 readEvents 随后返回，仍可继续修改运行统计或报告；从头回放包含多轮的 Attempt 时，历史 turn.ended 也可能被当成本轮结束。
 
@@ -181,7 +181,7 @@ requirements 中 allowInternalSubagents=false，而静态能力 subagents=uncont
 
 **状态：已确认记录方式存在不一致窗口。**
 
-证据：[runtime.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/app/runtime.ts:210) 读取当前 codex 配置，却把 spec.target.configRevision 直接写为 runtime.configRevision；[hosted-driver.ts](H:/projects/AI/dsh-superagent-prototype-verify/src/execution/application/hosted-driver.ts:518) 启动时又从当前 settings 生成 target。
+证据：[runtime.ts](../../../src/app/runtime.ts#L210) 读取当前 codex 配置，却把 spec.target.configRevision 直接写为 runtime.configRevision；[hosted-driver.ts](../../../src/execution/application/hosted-driver.ts#L518) 启动时又从当前 settings 生成 target。
 
 **影响：** 命令或 Run 声称使用修订 A，实际 options 可能已来自 B。当前都是 Codex 时也会影响 sandbox、model、reasoningEffort 的审计；未来多个 runtime/节点时会放大为静默目标变化。
 

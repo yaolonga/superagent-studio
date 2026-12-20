@@ -2,7 +2,7 @@
 import { createHash } from 'node:crypto'
 import { latestAssignment, reportFreshness, uncoveredInputs, UserError, type ExecutionRepository, type RequirementCheck, type Ticket } from '@superagent-studio/core'
 import { executionMatchesDeployment, executionRepository } from '../execution/application/repository-origin.ts'
-import type { ArtifactStore } from 'dsh-agent-host/remote/artifacts/store'
+import type { ArtifactStore } from '@superagent-studio/agent-host/remote/artifacts/store'
 import type { Commands } from '../infra/commands.ts'
 import { ciCounts } from '../sources/repo/common.ts'
 import { repoThreadNumber } from '../sources/repo/github/trigger.ts'

@@ -1,6 +1,6 @@
 /** Workspaces tab: browse execution workspaces categorized by driver, inspect worker sessions, and view conversational transcripts. */
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
+import { cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
 import { usePoll, type TranscriptEntry, type WorkspaceItem, type WorkspaceSessionItem } from './api.ts'
 import { Button, Icon, Pill, StateDot, Tag } from './controls.tsx'
 import { usePanel } from './provider.tsx'

@@ -1,7 +1,7 @@
 /** Durable control-plane outbox for remote start commands whose RPC result may be lost. */
 import { randomUUID } from 'node:crypto'
 import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
-import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import type { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 import { matchesCommandReceipt, sameAttemptRef } from '@superagent-studio/contracts/hosted'
 import type { Store } from '../../../app/store.ts'
 import type { EngineForExecutor } from '@superagent-studio/core'

@@ -1,0 +1,185 @@
+#!/usr/bin/env node
+/**
+ * Unified host entry (Option B):
+ *   The HTTP control-plane server and React web UI ALWAYS run directly on the host
+ *   machine (Windows, macOS, or Linux). On Windows, DSH runtime commands and files
+ *   are transparently bridged to WSL via `RuntimeAdapter`. Even if WSL is not yet
+ *   installed, the full React UI boots on the Windows host so users can follow the
+ *   guided setup directly in their browser.
+ */
+import { spawn } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+import { localServerUrl } from '../shared/server-address.js'
+import { parseStudioCliArguments } from './cli-args.js'
+import { locateStudioPackage, readStudioContext } from './services/updates/studio/context.js'
+
+const HELP = `superagent-studio — SuperAgent Studio 本地 Web 应用
+
+用法:
+  superagent-studio [start] [选项]
+  superagent-studio update [版本|latest] [更新选项] [实例选项]
+  superagent-studio version
+
+命令:
+  start                启动 SuperAgent Studio（默认命令）
+  update               下载并校验正式版本，下次启动时生效
+  version              打印已安装 CLI 的版本，不启动运行环境
+
+更新选项:
+      --source <源>    release（默认，GitHub Release）或 npm
+      --version <版本> 指定正式版本，省略则读取 latest
+      --tag <标签>     Studio Release 的精确标签（例如 superagent-studio@v0.3.1）
+      --repo <仓库>    Release 来源（默认 yaolonga/superagent-studio）
+      --registry <url> npm registry（默认 https://registry.npmjs.org）
+
+选项:
+  -p, --port <n>       监听端口（默认 3090，也可用 PORT）
+      --host <addr>    监听地址（默认 127.0.0.1，也可用 HOST；局域网访问可设 0.0.0.0）
+  -r, --root <dir>     Studio 运行根目录（默认 $SUPERAGENT_STUDIO_HOME 或 ~/.superagent-studio）
+      --wsl-distro <d> Windows 下指定 WSL 发行版（默认自动检测）
+      --open           启动后自动打开系统浏览器
+      --print-token    只打印当前 token 和 URL，不启动
+  -v, --version        打印已安装 CLI 的版本
+  -h, --help           显示这份帮助
+
+监听地址和端口分别按命令行、环境变量、服务器配置、默认值的顺序读取。
+网页保存后请停止整个 Studio，再用同一运行根启动，去掉需要取消的覆盖项。
+
+示例:
+  superagent-studio start --open
+  superagent-studio update
+  superagent-studio update --source npm
+  superagent-studio update 0.4.0 --source npm
+`
+
+let options: ReturnType<typeof parseStudioCliArguments>
+try {
+  options = parseStudioCliArguments(process.argv.slice(2))
+} catch (error: any) {
+  process.stderr.write(`${error.message}\n使用 --help 查看可用命令。\n`)
+  process.exit(2)
+}
+if (options.command === 'help') {
+  process.stdout.write(HELP)
+  process.exit(0)
+}
+if (options.command === 'version') {
+  const pkg = JSON.parse(readFileSync(join(locateStudioPackage(), 'package.json'), 'utf8'))
+  process.stdout.write(`${pkg.version}\n`)
+  process.exit(0)
+}
+
+const wslDistroArg = options.wslDistro
+const configuredWslDistro = process.env.SUPERAGENT_MANAGER_WSL_DISTRO
+const explicitWslDistro = Boolean(wslDistroArg || configuredWslDistro?.trim())
+if (explicitWslDistro) process.env.SUPERAGENT_MANAGER_WSL_DISTRO_EXPLICIT = '1'
+if (wslDistroArg) process.env.SUPERAGENT_MANAGER_WSL_DISTRO = wslDistroArg
+// RuntimeAdapter 在加载时选择发行版；必须先应用 CLI 参数再加载。
+const { layout, resolveRuntimeRoot } = await import('./infra/config.js')
+const { IS_WIN_HOST, RUNTIME_HOME, WSL_INFO, rtExists, rtReadText, rtWriteText } = await import(
+  './infra/runtime.js'
+)
+const { readServerSettings, resolveServerSettings } = await import('./services/server-settings.js')
+if (IS_WIN_HOST && WSL_INFO.available) {
+  if (WSL_INFO.distro) process.env.SUPERAGENT_MANAGER_WSL_DISTRO = WSL_INFO.distro
+  if (WSL_INFO.user) process.env.SUPERAGENT_MANAGER_WSL_USER = WSL_INFO.user
+}
+
+function openBrowser(url: string) {
+  try {
+    if (process.platform === 'win32')
+      spawn('cmd', ['/c', 'start', '', url], { detached: true, stdio: 'ignore' }).unref()
+    else if (process.platform === 'darwin') spawn('open', [url], { detached: true, stdio: 'ignore' }).unref()
+    else spawn('xdg-open', [url], { detached: true, stdio: 'ignore' }).unref()
+  } catch {
+    /* ignore */
+  }
+}
+
+const runtime = resolveRuntimeRoot(RUNTIME_HOME, options.root ?? process.env.SUPERAGENT_STUDIO_HOME)
+const paths = layout(runtime)
+const savedServer = readServerSettings(paths.configDir)
+if (savedServer.warning) process.stderr.write(`${savedServer.warning}\n`)
+let listener: ReturnType<typeof resolveServerSettings>
+try {
+  listener = resolveServerSettings(options, { HOST: process.env.HOST, PORT: process.env.PORT }, savedServer.saved)
+} catch (error) {
+  process.stderr.write(`${(error as Error).message}\n`)
+  process.exit(2)
+}
+const { host, port, overrides } = listener
+process.env.SUPERAGENT_MANAGER_LISTEN_OVERRIDES = overrides.join(',')
+process.env.HOST = host
+process.env.PORT = String(port)
+process.env.SUPERAGENT_STUDIO_HOME = runtime
+const managerContext = readStudioContext({ runtimeRoot: runtime, port, host })
+
+if (options.command === 'update') {
+  try {
+    const { runStudioCliUpdate } = await import('./commands/update.js')
+    const { getProxyConfig } = await import('./infra/exec.js')
+    await runStudioCliUpdate(options, managerContext, getProxyConfig().effective ?? undefined)
+  } catch (error: any) {
+    process.stderr.write(`${error.message}\n`)
+    process.exitCode = 1
+  }
+} else {
+  if (IS_WIN_HOST) {
+    if (WSL_INFO.available) {
+      process.stdout.write(`Windows 宿主机模式：已桥接 WSL（${WSL_INFO.distro}），运行根 ${runtime}\n`)
+    } else {
+      process.stdout.write('Windows 宿主机模式：尚未检测到 WSL2，管理台将以引导模式启动\n')
+    }
+  }
+
+  // Resolve or persist the auth token (in runtime root if available, otherwise host fallback).
+  let token = process.env.PM_TOKEN || ''
+  if (!token) {
+    if (!IS_WIN_HOST || WSL_INFO.available) {
+      try {
+        if (rtExists(paths.tokenFile)) token = rtReadText(paths.tokenFile).trim()
+      } catch {
+        token = ''
+      }
+      if (!token) {
+        token = randomBytes(18).toString('base64url')
+        try {
+          rtWriteText(paths.tokenFile, `${token}\n`, 0o600)
+        } catch {
+          /* runtime root not initialised yet; keep ephemeral token */
+        }
+      }
+    } else {
+      const hostFallbackDir = join(homedir(), '.superagent-studio')
+      const hostTokenFile = join(hostFallbackDir, 'token')
+      try {
+        if (existsSync(hostTokenFile)) token = readFileSync(hostTokenFile, 'utf8').trim()
+      } catch {
+        token = ''
+      }
+      if (!token) {
+        token = randomBytes(18).toString('base64url')
+        try {
+          mkdirSync(hostFallbackDir, { recursive: true })
+          writeFileSync(hostTokenFile, `${token}\n`)
+        } catch {
+          /* ignore */
+        }
+      }
+    }
+  }
+
+  const url = `${localServerUrl(listener)}/?token=${encodeURIComponent(token)}`
+  if (options.printToken) {
+    process.stdout.write(`${url}\n`)
+    process.exit(0)
+  }
+
+  process.env.PM_TOKEN = token
+  if (options.open) openBrowser(url)
+  const { runManagerSupervisor } = await import('./services/updates/studio/supervisor.js')
+  process.exitCode = await runManagerSupervisor(managerContext)
+}

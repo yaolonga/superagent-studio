@@ -17,7 +17,7 @@ import {
   type OwnershipRejectionCode,
   type RemoteExecutionAction,
   type RemoteOwnershipDecision,
-} from 'dsh-agent-host/remote/ownership'
+} from '@superagent-studio/agent-host/remote/ownership'
 
 /** Keep the machine-readable reason separate from the diagnostic text shown in logs. */
 export class ExecutionReadDenied extends Error {

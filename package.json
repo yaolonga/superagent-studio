@@ -1,26 +1,29 @@
 {
-  "name": "superagent-studio",
+  "name": "superagent-studio-workspace",
   "private": true,
+  "packageManager": "pnpm@10.33.2",
   "type": "module",
-  "description": "SuperAgent Studio — Unified Monorepo for Manager, AgentHost, and SuperAgent runtime & host adapters",
+  "description": "SuperAgent Studio — Unified Monorepo for the Studio control console, AgentHost, and SuperAgent runtime & host adapters",
   "engines": {
     "node": "^22.19.0 || >=24.0.0"
   },
   "scripts": {
     "typecheck": "pnpm -r --stream typecheck",
-    "build": "pnpm -r --stream build",
+    "build": "pnpm -r --stream build && pnpm --filter superagent-studio run bundle",
     "test": "pnpm -r --workspace-concurrency=1 --stream test",
-    "manager:build": "pnpm --filter dsh-superagent-manager build",
-    "manager:start": "pnpm --filter dsh-superagent-manager start",
-    "manager:build:start": "pnpm --filter dsh-superagent-manager build:start",
-    "manager:stop": "pnpm --filter dsh-superagent-manager manager:stop",
-    "superagent:build": "pnpm --filter dsh-superagent build",
-    "superagent:test": "pnpm --filter dsh-superagent test",
     "changeset": "changeset",
     "changeset:status": "changeset status --allow-no-changes",
     "changeset:check": "node scripts/check-changesets.mjs",
     "changeset:check:test": "node --test scripts/check-changesets.test.mjs",
-    "changeset:version": "changeset version"
+    "changeset:version": "changeset version",
+    "studio:build": "pnpm --filter superagent-studio run build:studio",
+    "studio:start": "pnpm --filter superagent-studio start",
+    "studio:build:start": "pnpm --filter superagent-studio build:start",
+    "studio:stop": "pnpm --filter superagent-studio studio:stop",
+    "agent-host:build": "pnpm --filter @superagent-studio/contracts build && pnpm --filter @superagent-studio/agent-host build",
+    "hub:test": "pnpm --filter superagent-studio exec vitest run tests/execution-hub-integration.test.ts",
+    "superagent:build": "pnpm --filter dsh-superagent build",
+    "superagent:test": "pnpm --filter dsh-superagent test"
   },
   "devDependencies": {
     "@changesets/cli": "3.2.0"

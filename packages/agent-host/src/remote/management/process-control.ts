@@ -22,7 +22,8 @@ function endpoint(input?: string) {
   const resolved = resolveConfigPath(input)
   const configPath = existsSync(resolved) ? realpathSync.native(resolved) : resolved
   const identity = process.platform === 'win32' ? configPath.toLowerCase() : configPath
-  const name = `dsh-agent-host-${createHash('sha256').update(identity).digest('hex').slice(0, 32)}`
+  const prefix = 'agent-host'
+  const name = `${prefix}-${createHash('sha256').update(identity).digest('hex').slice(0, 32)}`
   // Named pipes and abstract sockets are exclusive and disappear on process exit, even after a crash.
   const address = process.platform === 'win32' ? `\\\\.\\pipe\\${name}`
     : process.platform === 'linux' ? `\0${name}` : join(tmpdir(), name)
@@ -139,15 +140,15 @@ export async function registerAgentHostProcess(input?: string) {
   }
 }
 
-async function request(input: string | undefined, action: Action): Promise<AgentHostProcessStatus> {
-  const { file, address, configPath } = endpoint(input)
+async function requestAt(configPath: string, action: Action): Promise<AgentHostProcessStatus> {
+  const { file, address } = endpoint(configPath)
   const owner = readOwner(file)
   const offline = { state: 'stopped' as const, running: false, pid: null, configPath }
   if (!owner) return offline
   const socket = createConnection(address)
   try {
     const response = message(socket, action === 'stop' ? 30_000 : 2000)
-    // Older Agent Host processes ignore the extra flag and reply with the original state string.
+    // While starting, the current process may reply with its state before details are ready.
     socket.write(`${JSON.stringify({ action, ...owner, includeDetails: action === 'status' })}\n`)
     const reply = await response
     const { state, ui, execution }: { state: string } & Partial<StatusDetails> = reply.startsWith('{')
@@ -163,6 +164,10 @@ async function request(input: string | undefined, action: Action): Promise<Agent
     if (code === 'ENOENT' || code === 'ECONNREFUSED') return offline
     throw error
   } finally { socket.destroy() }
+}
+
+async function request(input: string | undefined, action: Action): Promise<AgentHostProcessStatus> {
+  return requestAt(resolveConfigPath(input), action)
 }
 
 export const agentHostStatus = (configPath?: string) => request(configPath, 'status')

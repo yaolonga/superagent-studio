@@ -11,7 +11,7 @@ import { NodeAgentConfigStore } from '../src/remote/management/agent-config-stor
 import { NodeAgentConfigService } from '../src/remote/management/agent-config.ts'
 
 let directory: string
-beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'dsh-gemini-discovery-test-')) })
+beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'superagent-gemini-discovery-test-')) })
 afterEach(() => { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }) })
 
 it('normalizes node model metadata and restricts approval choices to advertised session modes', () => {

@@ -4,7 +4,7 @@ import { authorizeRuntimeExecutionGateway } from '../src/app/remote-execution-au
 import { workspacesView } from '../src/app/views/workspaces.ts'
 import type { Ticket } from '@superagent-studio/core'
 import { projectRemoteEvents } from '../src/execution/application/hosted/observations.ts'
-import { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 import type { AttemptObservation, AttemptRef, ExecutionGateway, ExecutionTarget, StartSpec } from '@superagent-studio/contracts/hosted'
 import { cliCapabilities } from './fixtures/provider-probe.ts'
 

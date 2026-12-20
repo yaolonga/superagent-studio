@@ -40,3 +40,23 @@ Read the numbered documents in order; each builds only on the ones before it.
 ## License
 
 [MIT](LICENSE)
+## 当前定位与 runtime 边界
+
+dsh-superagent 是 SuperAgent Studio 当前使用的编排和 DSH 兼容 runtime。它保留 dsh-superagent 包身份和 DSH Profile 兼容字段，但作为私有 bundle 随 @superagent-studio/manager 交付，不再作为独立 SuperAgent 插件发布、升级或回滚。
+
+Studio 用户的正式入口是 Manager：
+
+~~~bash
+npm install -g @superagent-studio/manager
+superagent-studio start
+~~~
+
+本 README 中的直接 DSH setup 只用于兼容开发、源码调试和故障排查。AgentHost、contracts 和 core 的通用接口不能依赖 DSH；未来可以由 Studio 原生 runtime 或其他 runtime 替换当前 DSH 适配层。Ticket、Assignment、ExecutionEvent、远程节点协议和 AgentHost 能力契约应保持与具体 runtime 无关。
+
+当前包的依赖方向是：dsh-superagent 使用 @superagent-studio/core、@superagent-studio/contracts 和 @superagent-studio/agent-host，但不拥有 Manager 的控制面状态。Profile、更新、正式 bundle 安装和版本回滚由 Manager 负责。
+
+相关边界说明见：
+
+- [仓库结构与包边界](../../docs/architecture/repository-structure.md)
+- [产品术语与命名规则](../../docs/terminology.md)
+- [版本与发布单元](../../docs/versioning.md)

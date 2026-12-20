@@ -8,3 +8,50 @@ Standalone remote execution node runtime, local CLI discovery/installer, Model P
 npm install -g dsh-agent-host
 dsh-agent-host start
 ```
+## 产品边界
+
+AgentHost 是独立的执行节点产品，负责本机 Agent CLI、Provider 适配、工作区、进程生命周期、远程连接和 Web 管理台。它可以单独运行，也可以作为 SuperAgent Studio 的远程节点使用；AgentHost 不依赖 Manager 才能启动。
+
+AgentHost 使用 @superagent-studio/contracts 与 Studio、Execution Hub、SuperAgent 交换协议数据。它不把 DSH 作为执行节点的通用前提，现有 DSH_SUPERAGENT_* 和 DSH_WORKER_MCP_* 名称属于兼容环境变量，不能当作用户界面品牌。
+
+## 生命周期与管理界面
+
+~~~bash
+agent-host start
+agent-host restart
+agent-host stop
+~~~
+
+start 启动节点服务和管理界面，地址会打印在命令输出中。管理界面可以查看节点状态、工作区、Provider、连接配置和运行日志。停止节点前应确认没有仍需执行的任务；AgentHost 不会替用户清理 SuperAgent 的 Ticket 或 Profile 状态。
+
+## 状态与配置
+
+默认状态目录为用户运行根下的 agent-host 目录，例如 ~/.superagent-studio/agent-host。其中包含节点配置、连接凭据引用、工作区登记、Provider 状态和审计所需的运行记录。凭据应使用配置引用或宿主凭据存储，不要提交到仓库或复制到日志。
+
+需要修改状态目录、监听地址、连接 Token 或 Hub 配置时，应通过 AgentHost 管理界面或 CLI 配置入口完成。Manager 可以通过已建立的连接下发受授权的 Agent 配置，但不复制一套 AgentHost 本地状态目录。
+
+## 连接模式
+
+AgentHost 支持三类连接方式：
+
+1. 作为服务端，接受 SuperAgent 的直接连接。
+2. 作为客户端，主动连接一个 SuperAgent 服务端。
+3. 作为 Hub 客户端，主动连接 Studio Execution Hub，由 Hub 复用该节点。
+
+连接配置应为每条通道保存独立的身份、地址和能力信息。在线状态只表示连接存在，不能单独证明某个 Provider、工作区或模型已经可执行；任务开始前仍要执行能力和权限校验。
+
+## Provider 与工作区
+
+Provider 适配器负责探测、认证、模型配置、启动参数、输出解析和取消行为。AgentHost 只向 SuperAgent 发布适配器声明的能力，不假设所有 CLI 都支持实时输入、原生恢复、图片、子 Agent 或相同的审批方式。
+
+每次执行都绑定一个隔离工作区和 attempt 标识。节点重启、连接重连或进程崩溃后，旧 attempt 的事件不能污染新的 Ticket 运行；恢复策略由控制面依据授权和执行协议决定。
+
+## 开发与独立发布
+
+~~~bash
+pnpm --filter @superagent-studio/agent-host typecheck
+pnpm --filter @superagent-studio/agent-host build
+pnpm --filter @superagent-studio/agent-host test
+~~~
+
+@superagent-studio/agent-host 保持独立版本、CLI 和 npm 发布边界。Studio 携带的 AgentHost CLI 入口是一个随 Studio 交付的运行入口，不会取消 AgentHost 的独立产品身份。发布前必须对同一个 .tgz 执行解包入口检查和 CLI smoke test，详见根目录的 [npm 发布与产物校验](../../docs/publishing.md)。

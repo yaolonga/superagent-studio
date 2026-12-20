@@ -71,7 +71,7 @@ agent-host start -d --config ./agent-host.config.json
 
 ## 现行升级边界
 
-Hub v2 兼容升级时，先由用户停止所有正在运行或有自动恢复意图的 Profile；更新器不得代为停止或改写恢复意图。正式 Studio 更新以 `superagent-studio` 整包为单位，包内的 `dsh-superagent` 运行包和内置 AgentHost 入口随 Studio 一起切换。仅在新版 Studio 与匹配运行包都完成就绪检查后提交，启动失败时两者一起回滚；不再单独更新 Profile 插件、切换插件分支或回滚插件。
+Hub v2 兼容升级时，先由用户停止所有正在运行或有自动恢复意图的 Profile；更新器不得代为停止或改写恢复意图。正式 Studio 更新以 `superagent-studio` 整包为单位，包内的 `dsh-superagent` 运行包随 Studio 一起切换；AgentHost CLI 由 Studio 的 npm 运行时依赖提供。仅在新版 Studio 与匹配运行包都完成就绪检查后提交，启动失败时两者一起回滚；不再单独更新 Profile 插件、切换插件分支或回滚插件。
 
 执行机上的独立 `@superagent-studio/agent-host` 仍按自己的产品流程升级。保留原 `stateDir`、节点身份和 Hub 连接配置，按现有 AgentHost 管理页或 CLI 完成独立节点切换。旧版共享 `agent-host.pid` 的进程不能由新版配置级控制通道接管；需要先在原启动终端停止旧进程，再启动新版并核对监听、节点注册、各 Profile 的 `connected-here` 状态和 Provider 探测结果。
 

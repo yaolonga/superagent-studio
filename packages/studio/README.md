@@ -18,7 +18,7 @@
   <strong>简体中文</strong> | <a href="./README.en.md">English</a>
 </p>
 
-**SuperAgent Studio** 是 `superagent-studio` monorepo 中的跨平台本地 Web 控制台与执行器 Hub，用于管理 DSH Profile、SuperAgent 运行时和执行器。正式 Studio 包统一携带与自身版本匹配的 SuperAgent 运行包及内置 AgentHost CLI 运行入口；`dsh-superagent` 与 DSH Profile 兼容状态继续保留。独立 `@superagent-studio/agent-host` 产品及其发布流程保持独立、不变。
+**SuperAgent Studio** 是 `superagent-studio` monorepo 中的跨平台本地 Web 控制台与执行器 Hub，用于管理 DSH Profile、SuperAgent 运行时和执行器。正式 Studio 包统一携带与自身版本匹配的 SuperAgent 运行包；本机 Agent 模型测试通过 Studio 对 `@superagent-studio/agent-host` 的 npm 运行时依赖调用公开 CLI。`dsh-superagent` 与 DSH Profile 兼容状态继续保留，AgentHost 产品及其发布流程保持独立。
 
 ### 为什么需要这个项目？
 
@@ -51,7 +51,7 @@
   - 支持携带密钥拉取远端 `/models` 模型列表；**一次配置即在多 profile 间共享同步**，同时也支持为单个 profile 单独覆盖指定模型。
 - **环境体检与 Studio 版本更新**
   - 20+ 项并行健康检查：覆盖工具链、DSH 版本墙、机器人身份、模型密钥、磁盘与归档清理、工作区与会话目录一致性。
-  - 检测与更新 SuperAgent Studio 正式包；每个包携带版本匹配的 SuperAgent 运行包及内置 AgentHost CLI 运行入口，通过启动器就绪检查后整体切换或整体回滚。
+  - 检测与更新 SuperAgent Studio 正式包；每个包携带版本匹配的 SuperAgent 运行包，并声明 AgentHost npm 运行时依赖，通过启动器就绪检查后整体切换或整体回滚。
 - **跨平台宿主机架构**
   - HTTP 控制面与 React 界面直接运行在 **Windows**、**Linux** 或 **macOS** 宿主机。
   - Windows 下通过 `RuntimeAdapter` 自动桥接 **WSL2**，采用参数数组安全调用 `wsl.exe`，并通过 `\\wsl.localhost\...`（含 WSL 软链接兼容处理）透明访问运行根配置。
@@ -86,7 +86,7 @@
 ![机器人身份配置](./assets/screenshots/identity.png)
 
 ### Studio 与内置运行时版本更新
-SuperAgent 运行包及内置 AgentHost CLI 运行入口随 Studio 正式包一起构建、发布与更新，不提供单独插件 Release、分支更新或回滚流程。切换前须由用户停止所有运行中的 Profile 并清除自动恢复意图；启动器确认新 Studio 和匹配的运行包均已就绪后才提交，启动失败则一并恢复旧版本。
+SuperAgent 运行包随 Studio 正式包一起构建、发布与更新，不提供单独插件 Release、分支更新或回滚流程。Studio 通过 AgentHost npm 运行时依赖调用其公开 CLI。切换前须由用户停止所有运行中的 Profile 并清除自动恢复意图；启动器确认新 Studio 和匹配的运行包均已就绪后才提交，启动失败则一并恢复旧版本。
 
 ![版本检测与更新](./assets/screenshots/updates.png)
 
@@ -150,7 +150,7 @@ npm install -g superagent-studio
 superagent-studio start --open
 ```
 
-正式包包含预构建 Studio、匹配的 SuperAgent 运行包和内置 AgentHost CLI 运行入口，不需要克隆独立仓库，也不需要客户端 Git 或 pnpm。
+正式包包含预构建 Studio 和匹配的 SuperAgent 运行包，并通过 npm 安装 AgentHost 运行时依赖；不需要克隆独立仓库，也不需要客户端 Git 或 pnpm。
 
 源码开发才需要克隆 monorepo，并使用根目录固定的 `pnpm@10.33.2` 显式构建：
 
@@ -186,7 +186,7 @@ pnpm studio:stop
 
 - 自动创建 `~/.superagent-studio` 运行目录骨架
 - 自动安装内置 Node、`DSH CLI`、`GitHub CLI`（若系统已有则自动复用）与可选的飞书 CLI
-- 校验并安装当前 Studio 随附的匹配 SuperAgent 运行包（含内置 AgentHost CLI 运行入口），生成命令垫片并预置插件库；不克隆或构建独立插件仓库
+- 校验并安装当前 Studio 随附的匹配 SuperAgent 运行包，生成命令垫片并预置插件库；不克隆或构建独立插件仓库
 - 全程实时展示安装日志，操作幂等可重复执行
 
 > 若 Linux / WSL 精简镜像缺少基础命令 `python3` / `curl` / `xz`，初始化日志会给出提示，可在终端运行 `sudo apt-get update && sudo apt-get install -y python3 curl xz-utils` 后重试。项目 clone、工作区与版本控制操作另需 Git，但安装或更新 Studio 软件本身不依赖 Git。
@@ -228,7 +228,7 @@ CLI 已提供 npm 的命令入口。npm 包正式发布后，可通过 `npm inst
 
 ## 版本检测与更新
 
-Studio 使用唯一正式包 `superagent-studio`（CLI：`superagent-studio`）。同一个 `superagent-studio@vX.Y.Z` GitHub Release 与 npm 版本对应同一 `.tgz`；包内包含与 Studio 版本匹配的 SuperAgent 运行包和内置 AgentHost CLI 运行入口。保留 `dsh-superagent` 身份和 DSH 兼容状态。独立 `@superagent-studio/agent-host` 产品及其现有发布流程不变。
+Studio 使用唯一正式包 `superagent-studio`（CLI：`superagent-studio`）。同一个 `superagent-studio@vX.Y.Z` GitHub Release 与 npm 版本对应同一 `.tgz`；包内包含与 Studio 版本匹配的 SuperAgent 运行包，并声明 AgentHost npm 运行时依赖。保留 `dsh-superagent` 身份和 DSH 兼容状态。独立 `@superagent-studio/agent-host` 产品及其现有发布流程不变。
 
 正式标签始终使用完整的 `superagent-studio@vX.Y.Z`。传给 GitHub Release 下载任务 `job.to` 的目标值只能是纯版本号 `X.Y.Z`。安装或更新正式包不要求用户获取独立 SuperAgent 仓库，也不依赖用户机器上的 Git 或 pnpm。
 

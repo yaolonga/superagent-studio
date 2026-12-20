@@ -6,8 +6,8 @@
 
 - Studio 的 HTTP 控制面、网页服务和执行器 Hub 在宿主机运行，支持 Windows、Linux 和 macOS。
 - Linux / macOS 直接调用本机运行环境；Windows 通过 `RuntimeAdapter` 桥接所选 WSL2 发行版中的 DSH、Profile 与运行文件。
-- 正式包为 `superagent-studio`，统一 CLI 为 `superagent-studio`。包内包含构建好的 Studio、匹配的 `dsh-superagent` 运行包及内置 AgentHost CLI 运行入口。
-- 内置 AgentHost 入口不等于独立 AgentHost 产品。`@superagent-studio/agent-host` 仍独立安装、管理和发布，不并入 Studio 的独立产品升级流程。
+- 正式包为 `superagent-studio`，统一 CLI 为 `superagent-studio`。包内包含构建好的 Studio 和匹配的 `dsh-superagent` 运行包；本机 Agent 模型测试通过 `@superagent-studio/agent-host` npm 运行时依赖调用其公开 CLI。
+- `@superagent-studio/agent-host` 保留独立产品、CLI、版本和发布边界，不复制进 `dsh-superagent` runtime。
 
 ## 2. 源码与运行根分离
 
@@ -23,7 +23,6 @@
 ├── toolchain/       内置 Node、DSH、gh、可选飞书 CLI
 ├── bundles/
 │   └── dsh-superagent/  与当前 Studio 匹配的预构建运行包
-│       └── agent-host/  内置 AgentHost 运行入口
 ├── state/           登录令牌、目录登记、Profile 意图与运行包事务记录
 ├── bin/             生成的命令垫片
 └── _archive/        归档数据
@@ -35,7 +34,7 @@ Studio 不读取、迁移、重命名、删除或回退到旧 `.dsh-*` 运行目
 
 ## 3. 正式包分发与初始化
 
-Studio 的 `prepack` 从 monorepo 构建完整交付物。外层 `.tgz` 包含服务端、网页、初始化脚本和 `runtime/` 下的运行包归档与清单；内层归档提供 SuperAgent 及内置 AgentHost 入口所需的运行文件。
+Studio 的 `prepack` 从 monorepo 构建完整交付物。外层 `.tgz` 包含服务端、网页、初始化脚本和 `runtime/` 下的运行包归档与清单；内层归档只提供 SuperAgent 运行所需文件。AgentHost 模型测试 CLI 由外层包的 `@superagent-studio/agent-host` 运行时依赖提供。
 
 清单的 `studioVersion` 绑定外层 Studio 版本，`pluginVersion` 绑定内层 `dsh-superagent` 版本。匹配不是要求两者版本字符串相等，而是禁止混用其他 Studio 版本的运行包。安装时验证归档摘要、大小、路径、必要入口和版本绑定，再把匹配运行包安装到运行根。
 

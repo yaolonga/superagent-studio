@@ -8,13 +8,13 @@ root=$(realpath -e -- "$2")
 mode=$3
 case "$mode" in normal|force|check) ;; *) fail "Unknown build mode: $mode" ;; esac
 [[ -f $repo/pnpm-workspace.yaml && -f $repo/pnpm-lock.yaml && -d $repo/packages/agent-host/src && -d $repo/packages/contracts/src ]] || fail 'Expected the superagent-studio monorepo root'
-bundle="$root/bundles/dsh-superagent"
+runtime="$root/agent-host-runtime"
 toolchain="$root/toolchain/node"
 export PATH="$toolchain/bin:/usr/local/bin:/usr/bin:/bin"
 pnpm_node="$toolchain/bin/node"
 corepack="$toolchain/lib/node_modules/corepack/dist/corepack.js"
 [[ -x $pnpm_node && -f $corepack ]] || fail 'Manager Node/Corepack toolchain is missing'
-[[ $mode == check || ( -d $bundle && -w $bundle && ! -L $bundle ) ]] || fail 'Bundle is missing or not writable'
+[[ $mode == check || ( -d $root && -w $root ) ]] || fail 'Runtime root is missing or not writable'
 
 cache="$HOME/.cache/superagent-studio/$(printf '%s' "$root" | sha256sum | cut -c1-16)"
 mkdir -p -- "$cache"
@@ -45,7 +45,7 @@ if [[ $mode == check ]]; then
   exit 0
 fi
 
-[[ $(stat -c %d "$cache") == "$(stat -c %d "$bundle")" ]] || fail 'Build cache and bundle must share a Linux filesystem'
+[[ $(stat -c %d "$cache") == "$(stat -c %d "$root")" ]] || fail 'Build cache and runtime root must share a Linux filesystem'
 stage_root=$(mktemp -d "$cache/agent-host-deploy.XXXXXXXX")
 stage="$stage_root/agent-host"
 mkdir -p -- "$stage/lib"
@@ -60,8 +60,8 @@ for path in root.rglob('*'):
         raise SystemExit(f'Build output contains a symbolic link: {path}')
 PY
 
-target="$bundle/agent-host"
-if [[ -L $target ]]; then fail 'AgentHost bundle target must not be a symbolic link'; fi
+target="$runtime"
+if [[ -L $target ]]; then fail 'AgentHost runtime target must not be a symbolic link'; fi
 if [[ -e $target ]]; then
   python3 - "$stage" "$target" "$cache" <<'PY'
 import ctypes, os, pathlib, sys, time
@@ -74,9 +74,9 @@ if libc.renameat2(AT_FDCWD, os.fsencode(source), AT_FDCWD, os.fsencode(target), 
 previous = cache / f'previous-agent-host.{time.strftime("%Y%m%d-%H%M%S")}'
 if os.path.lexists(previous): previous = cache / f'previous-agent-host.{time.time_ns()}'
 os.rename(source, previous)
-print(f'Previous AgentHost bundle retained at {previous}')
+print(f'Previous AgentHost runtime retained at {previous}')
 PY
 else
   mv -- "$stage" "$target"
 fi
-echo 'Published only the AgentHost bundle from the monorepo snapshot'
+echo 'Installed the standalone AgentHost runtime outside the SuperAgent bundle'

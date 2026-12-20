@@ -344,9 +344,9 @@ RPC 超时只说明调用端未按时收到响应。断连、心跳超时、`acc
 
 Hub 通道按连接转发 JSON-RPC 和二进制消息，未配对时没有业务离线队列。单消息上限为 4 MiB。转发时目标缓冲区与新消息合计超过 4 MiB，Hub 会关闭来源连接。文件按第 6.3 节的检查点恢复。命令由执行账本核对，Hub 不保存重放记录。
 
-升级到 Hub v2 时，正式 Studio 只通过 `superagent-studio` 整包更新；包内匹配的 `dsh-superagent` 运行包和内置 AgentHost CLI 入口一起校验、切换和回滚。更新前用户必须停止所有正在运行或有自动恢复意图的 Profile；更新器不能自动停止或改写恢复意图。新版 Studio 与运行包都 ready 后才提交，启动失败时整体恢复，不存在独立插件升级、分支切换或插件回滚流程。
+升级到 Hub v2 时，正式 Studio 只通过 `superagent-studio` 整包更新；包内匹配的 `dsh-superagent` 运行包随 Studio 一起校验、切换和回滚，Studio 通过 npm 运行时依赖调用 AgentHost 公开 CLI。更新前用户必须停止所有正在运行或有自动恢复意图的 Profile；更新器不能自动停止或改写恢复意图。新版 Studio 与运行包都 ready 后才提交，启动失败时整体恢复，不存在独立插件升级、分支切换或插件回滚流程。
 
-独立 `@superagent-studio/agent-host` 仍由自己的产品流程发布和升级。变更 Hub 地址、客户端 UUID 或直连路由时，保留状态目录并按本节的绑定迁移步骤操作；这不等于更换 Studio 内置 AgentHost 入口。源码/DSH 兼容性开发才从 monorepo 根目录显式运行 `pnpm build` 或 `pnpm studio:build`，不能把 `packages/superagent` 当独立发布仓库。
+独立 `@superagent-studio/agent-host` 仍由自己的产品流程发布和升级。变更 Hub 地址、客户端 UUID 或直连路由时，保留状态目录并按本节的绑定迁移步骤操作；Studio 使用该包公开的 CLI 子路径，不会把 AgentHost CLI 复制到 SuperAgent runtime。源码/DSH 兼容性开发才从 monorepo 根目录显式运行 `pnpm build` 或 `pnpm studio:build`，不能把 `packages/superagent` 当独立发布仓库。
 
 在 `superagent-studio` monorepo 根目录运行以下测试，验证直连、Hub 握手、归属迁移和启动超时处理。Windows 上创建临时 Git 镜像可能超过默认 5 秒。
 

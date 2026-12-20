@@ -6,10 +6,12 @@ Studio 与配套 SuperAgent 运行包是同一个发布、安装和更新单元�
 
 | 发布单元 | 正式标签 | 发布渠道与内容 |
 |---|---|---|
-| Studio：`superagent-studio`，CLI `superagent-studio` | `superagent-studio@vX.Y.Z` | npm + GitHub Release；同一 `.tgz` 内含 Studio、匹配的 `dsh-superagent` 运行包及内置 AgentHost CLI 运行入口 |
+| Studio：`superagent-studio`，CLI `superagent-studio` | `superagent-studio@vX.Y.Z` | npm + GitHub Release；同一 `.tgz` 内含 Studio 与匹配的 `dsh-superagent` 运行包，AgentHost 通过 npm 运行时依赖提供 |
 | 独立 AgentHost：`@superagent-studio/agent-host`，CLI `agent-host` | `agent-host@vX.Y.Z` | 沿用现有独立工作流与发布范围，npm + GitHub Release |
 
-不再创建独立 SuperAgent 插件 Release；原独立插件发布工作流已移除。`dsh-superagent` 包身份与 DSH Profile 兼容状态保留，但不提供独立插件发布、分支升级或回滚流程。内置 AgentHost 运行入口随 Studio 交付，不改变独立 AgentHost 产品的版本与发布范围。
+不再创建独立 SuperAgent 插件 Release；原独立插件发布工作流已移除。`dsh-superagent` 包身份与 DSH Profile 兼容状态保留，但不提供独立插件发布、分支升级或回滚流程。Studio 通过固定的包依赖使用 AgentHost CLI；独立 AgentHost 产品的版本与发布范围保持不变。
+Studio 打包时会把 workspace 依赖解析为 AgentHost 的具体 npm 版本。如果本次变更提升了 AgentHost 版本，必须先发布并验证该 AgentHost 版本，再发布依赖它的 Studio 包；AgentHost 未变更且当前依赖版本已在 npm 上可用时，可以沿用现有发布顺序。
+首次发布依赖该包的 Studio 版本前，如果锁定的 AgentHost 版本尚未出现在 npm，必须先用现有 agent-host 标签发布流程发布这个精确版本。Studio 的 pack smoke 会在隔离 npm 消费者中安装正式依赖，因此会在 AgentHost 缺失时失败。
 
 标签版本必须与对应发布包的 `package.json` 版本完全一致。Studio 的真实 GitHub Release 标签始终保留为 `superagent-studio@vX.Y.Z`，下载任务 `job.to` 只能接收纯版本 `X.Y.Z`，不能把标签当作版本目标。
 
@@ -29,8 +31,8 @@ Studio 与配套 SuperAgent 运行包是同一个发布、安装和更新单元�
 1. 验证标签与 `superagent-studio` 版本一致，在根目录使用固定 pnpm 执行 `pnpm install --frozen-lockfile`。
 2. 执行随包运行包隔离测试：`python3 packages/studio/tests/bundled-runtime.test.py`。
 3. **仅打包一次**：`pnpm --filter superagent-studio pack --pack-destination <产物目录>`，由 `prepack` 构建 Studio 与内置运行包。
-4. 要求产物目录恰好一个 `.tgz`。在隔离目录解包，验证包名、版本、`superagent-studio` CLI、服务端入口、网页及引用资产、自更新协议、初始化脚本、模板和运行包清单；拒绝 Git、workspace 或本地路径形式的运行依赖。
-5. 对解包后的 `package` 目录执行以下命令，校验运行包归档摘要、大小、必要入口（含内置 AgentHost）、路径及版本绑定：
+4. 要求产物目录恰好一个 `.tgz`。在隔离目录解包，验证包名、版本、`superagent-studio` CLI、服务端入口、网页及引用资产、自更新协议、初始化脚本、模板和运行包清单；确认 AgentHost 依赖已解析为具体 npm 版本，拒绝 Git、workspace 或本地路径形式的运行依赖。
+5. 对解包后的 `package` 目录执行以下命令，校验运行包归档摘要、大小、必要的 SuperAgent 入口、路径及版本绑定：
 
    ```sh
    python3 packages/studio/scripts/install-bundled-superagent.py --package <解包后的-package-目录> --verify

@@ -150,7 +150,8 @@ export function EnvUpdates({ updates, onUpdatesLoaded, onToast, onConfirm }: Pro
       <div className="card">
         <h2>随包运行组件与 DSH 状态</h2>
         <p className="muted" style={{ marginTop: 0 }}>
-          SuperAgent 与内置 AgentHost 入口随 Studio 正式包交付。升级时由 Studio 启动器确认新版本启动验证就绪后再切换；不提供独立升级、版本选择或回退。
+          SuperAgent 运行包随 Studio 正式包交付；AgentHost 通过 Studio 的 npm 运行时依赖提供。升级时由 Studio
+          启动器确认新版本启动验证就绪后再切换；不提供独立升级、版本选择或回退。
         </p>
         <dl className="kv">
           <div style={{ display: 'contents' }}>

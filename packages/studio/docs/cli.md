@@ -1,6 +1,6 @@
 # CLI 与 npm 分发
 
-管理台使用 `superagent-studio` 作为统一 CLI 入口。正式 Studio 包同时携带 Studio 和版本匹配的 SuperAgent 运行包（含内置 AgentHost CLI 运行入口）。网页与 CLI 更新共用启动器；确认新版 Studio 和运行包都已就绪后才提交，启动失败会一起回滚。
+管理台使用 `superagent-studio` 作为统一 CLI 入口。正式 Studio 包同时携带 Studio 和版本匹配的 SuperAgent 运行包，并通过 npm 运行时依赖调用 AgentHost 公开 CLI。网页与 CLI 更新共用启动器；确认新版 Studio 和运行包都已就绪后才提交，启动失败会一起回滚。
 
 ## 安装与启动
 
@@ -104,7 +104,7 @@ CLI `update` 校验并准备匹配的新版，但不会直接切换全局 CLI，
 
 ## Studio 与内置运行包
 
-SuperAgent 不作为独立插件更新。每个正式 `superagent-studio` 包同时携带 Studio、匹配版本的 `dsh-superagent` 运行包及内置 AgentHost CLI 运行入口。更新时只接受 Studio 与运行包版本匹配的完整安装包；不读取独立仓库或分支，也不单独安装、构建、升级或回滚插件。独立 `@superagent-studio/agent-host` 产品仍保留原有独立发布范围。
+SuperAgent 不作为独立插件更新。每个正式 `superagent-studio` 包同时携带 Studio 与匹配版本的 `dsh-superagent` 运行包；本机 Agent 模型测试从 Studio 的 `@superagent-studio/agent-host` npm 依赖调用公开 CLI，AgentHost 不复制进插件运行目录。更新时只接受 Studio 与运行包版本匹配的完整安装包；不读取独立仓库或分支，也不单独安装、构建、升级或回滚插件。独立 AgentHost 产品仍保留原有独立发布范围。
 
 ## 打包与发布
 

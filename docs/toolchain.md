@@ -13,7 +13,7 @@
 
 ## Node 基线与兼容性
 
-根项目、contracts、core、AgentHost、SuperAgent 和 Studio 使用同一 Node engines。AgentHost 使用 `node:sqlite`；统一基线同时避免 Studio 的宿主声明与随包执行组件不一致。这是产品支持范围的收窄，不代表已证明 Studio 的每条代码路径都需要 Node 22。
+根项目、contracts、core、AgentHost、SuperAgent 和 Studio 使用同一 Node engines。AgentHost 使用 `node:sqlite`；统一基线也让 Studio 宿主与它的 AgentHost npm 运行时依赖使用相同 Node 支持范围。这是产品支持范围的收窄，不代表已证明 Studio 的每条代码路径都需要 Node 22。
 
 CI 的 AgentHost pack smoke 覆盖 Windows/Linux、Node 22.19.0 与 Node 24；工作区完整检查使用 Node 22。配置了矩阵不代表本机已经执行所有组合，实际结果以每次 CI 和验证报告为准。engines 允许的后续 Node 版本尚不等于已逐一认证。
 

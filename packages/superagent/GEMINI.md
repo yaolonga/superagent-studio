@@ -6,7 +6,7 @@ All SuperAgent development, builds, tests, and releases run from the `superagent
 
 ## Build and deploy
 
-This source pipeline is for local DSH compatibility work, source-mode development, and explicitly authorized runtime synchronization. It is **not** the official Studio release or update path, and it must not create an independent SuperAgent plugin Release, branch upgrade, or rollback. The official Studio package is built by `packages/studio` `prepack`, and its single `.tgz` carries the matching SuperAgent runtime plus the built-in AgentHost CLI entry point.
+This source pipeline is for local DSH compatibility work, source-mode development, and explicitly authorized runtime synchronization. It is **not** the official Studio release or update path, and it must not create an independent SuperAgent plugin Release, branch upgrade, or rollback. The official Studio package is built by `packages/studio` `prepack`; its `.tgz` carries the matching SuperAgent runtime, while Studio uses AgentHost through a direct npm runtime dependency.
 
 Start the Windows SuperAgent Studio first with `pnpm studio:build:start` from the monorepo root only when a live local Studio is explicitly needed. The isolated WSL source pipeline is:
 
@@ -18,7 +18,7 @@ Start the Windows SuperAgent Studio first with `pnpm studio:build:start` from th
 The source pipeline can produce two runtime components for local compatibility checks:
 
 - Bundled SuperAgent runtime: `packages/superagent/lib`, synchronized to `~/.superagent-studio/bundles/dsh-superagent` and mirrored back to the workspace package for source mode.
-- Standalone AgentHost: `packages/agent-host/lib/cli.js`, synchronized under the bundle's `agent-host/` directory. The `agent-host.js` copy is only a compatibility alias for existing Server 63 checks; it is not a SuperAgent output.
+- AgentHost modules imported by SuperAgent are bundled into `packages/superagent/lib` at build time. The AgentHost CLI is not synchronized into the DSH bundle; Studio resolves the package's public `./cli` export directly for local model tests.
 
 This source split does not change the official release unit: npm and GitHub Release consume the same Studio `.tgz`.
 

@@ -29,11 +29,11 @@ flowchart LR
   Contracts["@superagent-studio/contracts"] --> Core["@superagent-studio/core"]
   Contracts --> AgentHost["@superagent-studio/agent-host"]
   Core --> SuperAgent["dsh-superagent"]
-  AgentHost --> SuperAgent
+  AgentHost -. "源码依赖，构建时内联" .-> SuperAgent
   Contracts --> SuperAgent
   Contracts --> Studio["superagent-studio"]
   Studio -. "打包匹配 runtime" .-> SuperAgent
-  Studio -. "携带 AgentHost CLI 入口" .-> AgentHost
+  Studio -->|"npm 运行时依赖：模型测试 CLI"| AgentHost
 ~~~
 
 现行源码不得引入以下反向依赖：

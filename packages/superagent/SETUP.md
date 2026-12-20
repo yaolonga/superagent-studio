@@ -1,7 +1,7 @@
 # SETUP
 
 > [!NOTE]
-> This setup is for direct DSH compatibility and source-mode development of `dsh-superagent`. It is not the official Studio installation or update path. For the supported product, install `superagent-studio` and run `superagent-studio start`; the matching runtime and built-in AgentHost CLI entry point are already bundled. Do not create an independent plugin Release, branch upgrade, or plugin rollback.
+> This setup is for direct DSH compatibility and source-mode development of `dsh-superagent`. It is not the official Studio installation or update path. For the supported product, install `superagent-studio` and run `superagent-studio start`; the matching SuperAgent runtime is bundled and AgentHost is installed through Studio's npm runtime dependency. Do not create an independent plugin Release, branch upgrade, or plugin rollback.
 
 
 ## How to run the setup

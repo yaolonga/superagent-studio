@@ -46,7 +46,7 @@ if [[ $mode == force ]]; then install_flags+=(--force); fi
 
 "${pnpm[@]}" --filter @superagent-studio/contracts build
 "${pnpm[@]}" --filter @superagent-studio/core build
-"${pnpm[@]}" --filter agent-host build
+"${pnpm[@]}" --filter @superagent-studio/agent-host build
 "${pnpm[@]}" --filter dsh-superagent build
 
 for entry in \
@@ -57,7 +57,6 @@ for entry in \
   packages/superagent/lib/dingtalk-watch.js; do
   [[ -s $entry ]] || fail "Missing SuperAgent build output: $entry"
 done
-[[ -s packages/agent-host/lib/cli.js ]] || fail 'Missing AgentHost build output: packages/agent-host/lib/cli.js'
 if [[ $mode == check ]]; then
   echo 'WSL monorepo build verified without publishing'
   exit 0
@@ -84,15 +83,7 @@ for entry in \
   package.json; do
   [[ -s $stage/$entry ]] || fail "Standalone SuperAgent package is incomplete: $entry"
 done
-mkdir -p -- "$stage/agent-host/lib"
-cp -- "$work/packages/agent-host/lib/cli.js" "$stage/agent-host/lib/cli.js"
-cp -- "$work/packages/agent-host/lib/cli.js" "$stage/agent-host/lib/agent-host.js"
-cp -- "$work/packages/agent-host/package.json" "$stage/agent-host/package.json"
-for entry in agent-host/lib/cli.js agent-host/lib/agent-host.js agent-host/package.json; do
-  [[ -s $stage/$entry ]] || fail "Standalone AgentHost bundle is incomplete: $entry"
-done
-
-python3 - "$stage/lib" "$stage/agent-host" <<'PY'
+python3 - "$stage/lib" <<'PY'
 import pathlib, sys
 
 for name in sys.argv[1:]:
@@ -125,4 +116,4 @@ if os.path.lexists(source):
     print(f'Previous bundle retained at {previous}')
 PY
 
-echo 'Published the SuperAgent and AgentHost bundles from the monorepo snapshot'
+echo 'Published the SuperAgent bundle from the monorepo snapshot'

@@ -1,13 +1,19 @@
+import { createRequire } from 'node:module'
 import { posix } from 'node:path'
 import type { AgentModelTestProvider, AgentModelTestRequest } from '../../../shared/agent-model-test.js'
 import type { LocalAgentProbeOutcome } from '../../../shared/types.js'
 import { PATHS, RUNTIME_BASE_ENV, proxyEnv, run } from '../../infra/exec.js'
-import { RUNTIME_HOME, rtSpawn } from '../../infra/runtime.js'
-import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, readModelTestResult } from '../agent-model-test-protocol.js'
+import { RUNTIME_HOME, rtSpawn, toRuntimePath } from '../../infra/runtime.js'
+import {
+  AgentModelTestHttpError,
+  MODEL_TEST_WAIT_MS,
+  readModelTestCapability,
+  readModelTestResult,
+} from '../agent-model-test-protocol.js'
 import type { AgentRuntimeRegistry } from './registry.js'
 
 const node = posix.join(PATHS.node, 'bin', 'node')
-const entry = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'agent-host', 'lib', 'agent-host.js')
+const entry = toRuntimePath(createRequire(import.meta.url).resolve('@superagent-studio/agent-host/cli'))
 let cached: { until: number; providers: Promise<AgentModelTestProvider[]> } | undefined
 let testing = false
 

@@ -77,9 +77,6 @@ function managerArchive(version: string, executionMarker: string): Buffer {
     'lib/feishu-watch.js': 'export const feishu = true;\n',
     'lib/dingtalk-watch.js': 'export const dingtalk = true;\n',
     'scripts/dsh-superagent': '#!/usr/bin/env python3\nprint("ok")\n',
-    'agent-host/package.json': JSON.stringify({ name: '@superagent-studio/agent-host', version: '1.2.3' }),
-    'agent-host/lib/cli.js': 'export const cli = true;\n',
-    'agent-host/lib/agent-host.js': 'export const agentHost = true;\n',
   })
   files['package/runtime/dsh-superagent.tar.gz'] = runtimeArchive
   files['package/runtime/dsh-superagent.manifest.json'] = JSON.stringify({

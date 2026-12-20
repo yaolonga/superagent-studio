@@ -8,7 +8,6 @@ import { execFileSync, spawnSync } from 'node:child_process'
 const manager = resolve(dirname(fileURLToPath(import.meta.url)), '..')
 const repo = resolve(manager, '../..')
 const plugin = join(repo, 'packages/superagent')
-const host = join(repo, 'packages/agent-host')
 const output = join(manager, 'runtime')
 const lock = join(manager, '.superagent-deploy.lock')
 const readPackage = dir => JSON.parse(readFileSync(join(dir, 'package.json'), 'utf8'))
@@ -63,12 +62,6 @@ function prepare(work) {
     copyTree(join(plugin, item), join(stage, item))
   }
   chmodSync(join(stage, 'scripts/dsh-superagent'), 0o755)
-  copyTree(join(host, 'lib'), join(stage, 'agent-host/lib'))
-  copyFileSync(join(host, 'lib/cli.js'), join(stage, 'agent-host/lib/agent-host.js'))
-  const agentHost = readPackage(host)
-  writeJson(join(stage, 'agent-host/package.json'), { name: agentHost.name, version: agentHost.version, type: 'module', bin: agentHost.bin })
-  // Native node-pty is optional in the bundled AgentHost: its POSIX backend uses
-  // Python PTY on Linux/WSL/macOS. Never copy a Windows build into a Linux bundle.
   const deps = materializeDependencies(stage, [
     'proper-lockfile', 'zod', '@deepseek-ai/cordis', '@deepseek-ai/dsh-llm', '@deepseek-ai/dsh-scope', '@deepseek-ai/schemastery',
   ])

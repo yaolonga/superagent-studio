@@ -1,5 +1,5 @@
-import { createHash } from 'node:crypto'
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync } from 'node:fs'
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 import { promisify } from 'node:util'
@@ -81,8 +81,6 @@ function verifyRuntimeBundle(root: string, studioVersion: string): void {
     'package.json', 'cordis.patch.yml', 'lib/index.js',
     'lib/client.js', 'lib/github-watch.js', 'lib/feishu-watch.js',
     'lib/dingtalk-watch.js', 'scripts/dsh-superagent',
-    'agent-host/package.json', 'agent-host/lib/cli.js',
-    'agent-host/lib/agent-host.js',
   ]
   for (const name of required) {
     if (!byPath.get(name)?.data.length) throw new Error(`SuperAgent 随包缺少或为空：${name}`)

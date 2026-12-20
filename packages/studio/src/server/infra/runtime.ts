@@ -138,6 +138,14 @@ export function isRunningInWslLinux(): boolean {
   }
 }
 
+/** Converts a host package path to the POSIX path used by the managed runtime. */
+export function toRuntimePath(hostPath: string): string {
+  if (!IS_WIN_HOST) return hostPath
+  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(hostPath)
+  if (drive) return `/mnt/${drive[1]!.toLowerCase()}/${drive[2]!.replace(/\\/g, '/')}`
+  return hostPath.replace(/\\/g, '/')
+}
+
 /** True when DSH runs inside WSL (either Windows host bridging to WSL, or running directly inside WSL). */
 export const USES_WSL = IS_WIN_HOST || isRunningInWslLinux()
 

@@ -28,8 +28,7 @@ LOCK = '.dsh-superagent-bundle.lock'
 MANIFEST_FIELDS = {'schema', 'studioVersion', 'pluginName', 'pluginVersion', 'commit',
                    'archiveSha256', 'archiveBytes', 'createdAt'}
 REQUIRED = {'package.json', 'cordis.patch.yml', 'lib/index.js', 'lib/client.js', 'lib/github-watch.js',
-            'lib/feishu-watch.js', 'lib/dingtalk-watch.js', 'scripts/dsh-superagent',
-            'agent-host/package.json', 'agent-host/lib/cli.js', 'agent-host/lib/agent-host.js'}
+            'lib/feishu-watch.js', 'lib/dingtalk-watch.js', 'scripts/dsh-superagent'}
 
 
 def require(condition, message):

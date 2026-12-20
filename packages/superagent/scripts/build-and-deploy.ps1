@@ -30,7 +30,7 @@ $wslUser = 'yaolong'
 $wslRoot = "/home/$wslUser/.superagent-studio"
 $manager = "\\wsl.localhost\$wslDistro" + $wslRoot.Replace('/', '\')
 $remoteRuntime = Join-Path $manager 'bundles\dsh-superagent'
-$agentHostBundle = Join-Path $remoteRuntime 'agent-host'
+$agentHostRuntime = Join-Path $manager 'agent-host-runtime'
 $targetProfile = $TargetProfile
 $server63 = '10.1.30.63'
 $listenHost = '10.1.102.48'
@@ -72,17 +72,21 @@ if ($AgentHostOnly) {
 } else {
   Write-Host '[1/6] 在 WSL 独立目录构建插件，复用匹配的已安装依赖'
   & wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/packages/superagent/scripts/build-wsl.sh" $repoWsl $wslRoot $mode
+  if ($LASTEXITCODE -eq 0 -and $DeployServer63) {
+    Write-Host '[1/6] 为 63 独立构建 AgentHost 运行包'
+    & wsl.exe -d $wslDistro --user $wslUser --exec /bin/bash "$repoWsl/packages/agent-host/scripts/build.sh" $repoWsl $wslRoot $mode
+  }
 }
 if ($LASTEXITCODE -ne 0) { throw "WSL 构建失败，退出码 $LASTEXITCODE" }
 if ($CheckOnly) { return }
 
 if ($AgentHostOnly) {
   Write-Host '[2/2] 检查 AgentHost-only 构建产物'
-  $agentHostLib = Join-Path $agentHostBundle 'lib'
+  $agentHostLib = Join-Path $agentHostRuntime 'lib'
   foreach ($name in @('cli.js', 'agent-host.js')) {
     if (-not (Test-Path -LiteralPath (Join-Path $agentHostLib $name) -PathType Leaf)) { throw "WSL 构建缺少 AgentHost 产物 $name" }
   }
-  if (-not (Test-Path -LiteralPath (Join-Path $agentHostBundle 'package.json') -PathType Leaf)) { throw 'WSL 构建缺少 AgentHost package.json' }
+  if (-not (Test-Path -LiteralPath (Join-Path $agentHostRuntime 'package.json') -PathType Leaf)) { throw 'WSL 构建缺少 AgentHost package.json' }
 } else {
 Write-Host '[2/6] 将 WSL 构建产物同步回工作区'
 $localLib = Join-Path $superagentPackage 'lib'
@@ -93,11 +97,6 @@ $sourceLib = Join-Path $remoteRuntime 'lib'
 foreach ($name in @('index.js', 'client.js', 'github-watch.js', 'feishu-watch.js', 'dingtalk-watch.js')) {
   if (-not (Test-Path -LiteralPath (Join-Path $sourceLib $name) -PathType Leaf)) { throw "WSL 构建缺少 SuperAgent 产物 $name" }
 }
-$agentHostLib = Join-Path $agentHostBundle 'lib'
-foreach ($name in @('cli.js', 'agent-host.js')) {
-  if (-not (Test-Path -LiteralPath (Join-Path $agentHostLib $name) -PathType Leaf)) { throw "WSL 构建缺少 AgentHost 产物 $name" }
-}
-if (-not (Test-Path -LiteralPath (Join-Path $agentHostBundle 'package.json') -PathType Leaf)) { throw 'WSL 构建缺少 AgentHost package.json' }
 & robocopy.exe $sourceLib $localLib /MIR /XJ /R:2 /W:1 /NFL /NDL /NJH /NJS /NP
 if ($LASTEXITCODE -ge 8) { throw "从 WSL 同步构建产物失败，robocopy 退出码 $LASTEXITCODE" }
 }
@@ -292,7 +291,7 @@ finally:
     transport.close()
 '@
   $OutputEncoding = [Text.UTF8Encoding]::new($false)
-  $py | & python.exe -X utf8 - $agentHostBundle $CredentialsFile $server63 $proxyUrl $identity.port
+  $py | & python.exe -X utf8 - $agentHostRuntime $CredentialsFile $server63 $proxyUrl $identity.port
   if ($LASTEXITCODE -ne 0) { throw "63 服务器部署失败，退出码 $LASTEXITCODE" }
   Invoke-ProfileProxy 'Wait'
 } else { Write-Host '[6/6] 跳过 63 服务器部署' }

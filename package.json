@@ -24,7 +24,7 @@
     "agent-host:build:start": "node scripts/agent-host-local.mjs build-start",
     "agent-host:start": "node scripts/agent-host-local.mjs start",
     "hub:test": "pnpm --filter superagent-studio exec vitest run tests/execution-hub-integration.test.ts",
-    "superagent:build": "pnpm --filter dsh-superagent build",
+    "superagent:build": "pnpm --filter dsh-superagent... run build",
     "superagent:build:sync": "node scripts/superagent-build-sync.mjs",
     "superagent:sync": "node scripts/superagent-build-sync.mjs",
     "superagent:test": "pnpm --filter dsh-superagent test"

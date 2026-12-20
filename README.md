@@ -20,7 +20,7 @@
 
 **SuperAgent Studio** 是面向本机和自托管环境的可视化项目控制台与执行器 Hub。它把 DSH Profile、SuperAgent 工作流、模型与机器人身份、执行器和运行环境集中到一个 Web 管理界面，帮助你在同一台机器上隔离管理多个项目，并将任务路由到本机或远程执行器。
 
-Studio 的唯一源码、开发和正式发布入口是本仓库 monorepo。正式 npm 包为 `superagent-studio`，命令为 `superagent-studio`。Studio 正式包携带与自身匹配的 `dsh-superagent` 运行包及内置 AgentHost CLI 运行入口；SuperAgent 不再单独发布或更新。独立 `@superagent-studio/agent-host` 产品仍保留自己的版本与发布流程。
+Studio 的唯一源码、开发和正式发布入口是本仓库 monorepo。正式 npm 包为 `superagent-studio`，命令为 `superagent-studio`。Studio 正式包携带与自身匹配的 `dsh-superagent` 运行包，并通过 npm 依赖调用 AgentHost 的公开 CLI；SuperAgent 不再单独发布或更新。独立 `@superagent-studio/agent-host` 产品仍保留自己的版本与发布流程。
 
 > **适用范围：** Studio 是单用户运维控制台，不是多租户 SaaS。Studio 控制台与 Execution Hub 共用监听地址和端口，默认只监听本机 `127.0.0.1:3090`。Profile 的运行语义由 DSH 和 `dsh-superagent` 提供；外部 CLI 和远端节点执行由 AgentHost 支持。
 

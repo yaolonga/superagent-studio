@@ -1,7 +1,7 @@
 # 006 Deployment
 
 > [!IMPORTANT]
-> 本文是 `dsh-superagent` 的直接 DSH 兼容性和源码开发参考，不是正式 Studio 的安装、更新或发布流程。正式用户应安装 `superagent-studio` 并使用 `superagent-studio start`；该包已携带版本匹配的 SuperAgent 运行包和内置 AgentHost CLI 运行入口。不要为 SuperAgent 插件创建独立 Release、分支升级或回滚。若按本文验证直接 DSH 兼容性，仍须从 `superagent-studio` monorepo 根目录显式构建，且不要把结果当作独立产品发布。
+> 本文是 `dsh-superagent` 的直接 DSH 兼容性和源码开发参考，不是正式 Studio 的安装、更新或发布流程。正式用户应安装 `superagent-studio` 并使用 `superagent-studio start`；Studio 携带版本匹配的 SuperAgent 运行包，并通过 npm 依赖调用 AgentHost 公开 CLI。不要为 SuperAgent 插件创建独立 Release、分支升级或回滚。若按本文验证直接 DSH 兼容性，仍须从 `superagent-studio` monorepo 根目录显式构建，且不要把结果当作独立产品发布。
 
 This guide is for direct DSH compatibility and source development only; it covers configuration, startup checks and troubleshooting, not the official Studio install or update flow. For the supported product flow, see `packages/studio/docs/cli.md` from the monorepo root. It builds on [001 Domain model](001-domain.md) through [005 Panel](005-panel.md).
 
@@ -82,7 +82,7 @@ npm install -g superagent-studio
 superagent-studio start --open
 ```
 
-The package already contains the built Studio, the matching `dsh-superagent` runtime, and the built-in AgentHost CLI entry point. It does not fetch a separate SuperAgent repository and does not require client-side Git or pnpm. Formal updates use `superagent-studio update`; before an update, the user must stop every running Profile and clear automatic-recovery intent. The updater never stops Profiles automatically; CLI `update` prepares the version and the next `superagent-studio start` performs the whole-package switch.
+The package contains the built Studio and matching `dsh-superagent` runtime. Studio accesses the AgentHost CLI through its npm runtime dependency. It does not fetch a separate SuperAgent repository and does not require client-side Git or pnpm. Formal updates use `superagent-studio update`; before an update, the user must stop every running Profile and clear automatic-recovery intent. The updater never stops Profiles automatically; CLI `update` prepares the version and the next `superagent-studio start` performs the whole-package switch.
 
 ### Direct DSH compatibility / source mode
 
@@ -252,7 +252,7 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 
 ### Official Studio package
 
-Use `superagent-studio update` from the same installed CLI. Before preparing an update, the user must stop every running Profile and clear any automatic-recovery intent. The updater refuses to continue when the condition is not met and never stops or edits Profiles automatically. Web and CLI flows switch Studio, the matching runtime, and the built-in AgentHost entry together only after readiness checks; startup failure rolls all of them back together.
+Use `superagent-studio update` from the same installed CLI. Before preparing an update, the user must stop every running Profile and clear any automatic-recovery intent. The updater refuses to continue when the condition is not met and never stops or edits Profiles automatically. Web and CLI flows switch Studio and the matching runtime together only after readiness checks; Studio calls the AgentHost CLI through its npm runtime dependency. Startup failure rolls the managed Studio and runtime back together.
 
 ### Direct DSH compatibility / source mode
 

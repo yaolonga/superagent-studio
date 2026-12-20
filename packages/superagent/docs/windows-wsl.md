@@ -1,7 +1,7 @@
 # Windows 与 WSL 本地开发
 
 > [!IMPORTANT]
-> 本文的 `build-and-deploy.ps1` 是源码开发、DSH 兼容性验证和明确授权的本地运行同步工具，不是正式 Studio 发布或用户更新器。正式 `superagent-studio` 包由 `prepack` 构建并携带匹配的 `dsh-superagent` 与内置 AgentHost 运行入口；不再为 SuperAgent 插件创建独立 Release、分支升级或回滚。
+> 本文的 `build-and-deploy.ps1` 是源码开发、DSH 兼容性验证和明确授权的本地运行同步工具，不是正式 Studio 发布或用户更新器。正式 `superagent-studio` 包由 `prepack` 构建并携带匹配的 `dsh-superagent` 运行包；AgentHost CLI 通过 Studio 的 npm 运行时依赖调用，不复制进插件运行目录。SuperAgent 不再创建独立 Release、分支升级或回滚。
 
 开发、构建和测试统一从 `superagent-studio` monorepo 根目录执行；不再依赖同级的旧源码 checkout。
 

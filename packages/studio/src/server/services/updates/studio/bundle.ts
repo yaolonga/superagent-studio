@@ -1,8 +1,16 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, lstatSync, readFileSync } from 'node:fs'
-import { isDeepStrictEqual } from 'node:util'
 import { join, posix } from 'node:path'
-import { IS_WIN_HOST, WSL_INFO, rtExecSync, rtExists, rtIsSymlink, rtReadText } from '../../../infra/runtime.js'
+import { isDeepStrictEqual } from 'node:util'
+import {
+  IS_WIN_HOST,
+  WSL_INFO,
+  rtExecSync,
+  rtExists,
+  rtIsSymlink,
+  rtReadText,
+  toRuntimePath,
+} from '../../../infra/runtime.js'
 
 export type BundleOperation = 'ensure' | 'prepare' | 'activate' | 'commit' | 'rollback' | 'check' | 'idle' | 'verify'
 export interface BundleContext {
@@ -19,13 +27,6 @@ export interface BundleJournal {
 }
 
 const JOURNAL = '.dsh-superagent-bundle.transaction.json'
-
-function toRuntimePath(hostPath: string): string {
-  if (!IS_WIN_HOST) return hostPath
-  const drive = /^([A-Za-z]):[\\/](.*)$/.exec(hostPath)
-  if (drive) return `/mnt/${drive[1]!.toLowerCase()}/${drive[2]!.replace(/\\/g, '/')}`
-  return hostPath.replace(/\\/g, '/')
-}
 
 export function hasBundledRuntime(packageRoot: string): boolean {
   const archive = join(packageRoot, 'runtime', 'dsh-superagent.tar.gz')

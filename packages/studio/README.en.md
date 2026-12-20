@@ -18,7 +18,7 @@
   <a href="./README.md">简体中文</a> | <strong>English</strong>
 </p>
 
-**SuperAgent Studio** is the cross-platform local web console and executor Hub in the `superagent-studio` monorepo. It manages DSH profiles, SuperAgent runtime status, and executor configuration. The official Studio package bundles a SuperAgent runtime and built-in AgentHost CLI entry point matching the Studio version; the `dsh-superagent` identity and DSH profile compatibility remain. The standalone `@superagent-studio/agent-host` product and its existing release flow remain independent and unchanged.
+**SuperAgent Studio** is the cross-platform local web console and executor Hub in the `superagent-studio` monorepo. It manages DSH profiles, SuperAgent runtime status, and executor configuration. The official Studio package bundles the matching SuperAgent runtime and uses the public AgentHost CLI through an npm runtime dependency for local agent model tests. The `dsh-superagent` identity and DSH profile compatibility remain; AgentHost keeps its independent product and release flow.
 
 ### Why This Project?
 
@@ -51,7 +51,7 @@ When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each
   - Fetch remote model lists directly from provider `/models` endpoints; **configure once and sync across profiles**, while still allowing per-profile model overrides.
 - **Environment Diagnostics & Studio Updates**
   - Parallel 20+ item health checks covering toolchains, DSH version walls, bot credentials, API keys, disk usage, archive pruning, and workspace/session consistency.
-  - Studio updates carry the matching SuperAgent runtime and built-in AgentHost CLI entry point. The launcher switches or rolls back Studio and runtime together after readiness checks.
+  - Studio updates carry the matching SuperAgent runtime and declare AgentHost as an npm runtime dependency. The launcher switches or rolls back Studio and runtime together after readiness checks.
 - **Cross-Platform Host Architecture**
   - Runs the HTTP control plane and React UI natively on **Windows**, **Linux**, or **macOS**.
   - On Windows, `RuntimeAdapter` transparently bridges Linux DSH commands and files into **WSL2** via safe argument arrays (`wsl.exe`) and `\\wsl.localhost\...` with symlink support.
@@ -86,7 +86,7 @@ Configure global GitHub (Device Flow / PAT) and Feishu/Lark bot identities throu
 ![Bot Identity Setup](./assets/screenshots/identity.png)
 
 ### Studio & Bundled Runtime Updates
-The SuperAgent runtime and built-in AgentHost CLI entry point ship, release, and update with the Studio package. There is no separate plugin Release, branch update, or rollback flow. Before switching, users must stop every running Profile and clear automatic-recovery intent. The launcher commits only when the new Studio and matching runtime are ready; startup failure restores both together.
+The SuperAgent runtime ships, releases, and updates with the Studio package. Studio calls AgentHost's public CLI through its npm runtime dependency. There is no separate plugin Release, branch update, or rollback flow. Before switching, users must stop every running Profile and clear automatic-recovery intent. The launcher commits only when the new Studio and matching runtime are ready; startup failure restores both together.
 
 ![Updates & Releases](./assets/screenshots/updates.png)
 
@@ -150,7 +150,7 @@ npm install -g superagent-studio
 superagent-studio start --open
 ```
 
-The official package already contains Studio, its matching SuperAgent runtime, and the built-in AgentHost CLI entry point. Installation and updates do not require a separate repository, Git, or pnpm.
+The official package contains Studio and its matching SuperAgent runtime, with AgentHost installed as an npm runtime dependency. Installation and updates do not require a separate repository, Git, or pnpm.
 
 For source development only, clone the monorepo and build explicitly using the root-pinned `pnpm@10.33.2`:
 
@@ -170,7 +170,7 @@ Open the URL in your browser, go to **Environment -> Setup Guide**, and click **
 
 - Automatically creates the `~/.superagent-studio` runtime layout
 - Installs isolated Node, `DSH CLI`, `GitHub CLI` (reusing system `gh` if present), and optional Feishu CLI
-- Verifies and installs the matching runtime bundled with Studio, including the built-in AgentHost CLI entry point, generates shims, and seeds the plugin library; it does not clone or build a separate plugin repository
+- Verifies and installs the matching runtime bundled with Studio, generates shims, and seeds the plugin library; it does not clone or build a separate plugin repository
 - Streams live logs in the browser and is fully idempotent
 
 > If a minimal Linux/WSL image lacks `python3` / `curl` / `xz`, run `sudo apt-get update && sudo apt-get install -y python3 curl xz-utils` once and retry. Project cloning, workspaces, and version control additionally require Git; Studio software installation and updates do not.
@@ -205,7 +205,7 @@ Options:
 
 ## Updates
 
-`superagent-studio` (CLI: `superagent-studio`) is the single Studio release and update unit. The `superagent-studio@vX.Y.Z` GitHub Release and npm package use the same `.tgz`, which includes a version-matched SuperAgent runtime and the built-in AgentHost CLI entry point. The `dsh-superagent` identity and DSH compatibility remain. The independent `@superagent-studio/agent-host` product and its existing release flow are unchanged.
+`superagent-studio` (CLI: `superagent-studio`) is the single Studio release and update unit. The `superagent-studio@vX.Y.Z` GitHub Release and npm package use the same `.tgz`, which includes a version-matched SuperAgent runtime and declares AgentHost as an npm runtime dependency. The `dsh-superagent` identity and DSH compatibility remain. The independent `@superagent-studio/agent-host` product and its existing release flow are unchanged.
 
 Keep the real GitHub tag as `superagent-studio@vX.Y.Z`; the download task's `job.to` value is the plain version `X.Y.Z`. Formal package installation and updates do not require a separate SuperAgent repository, Git, or pnpm on the client.
 

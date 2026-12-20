@@ -1,4 +1,5 @@
 import { spawnSync } from 'node:child_process'
+import { createRequire } from 'node:module'
 import {
   mkdtempSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
   writeFileSync,
 } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { isAbsolute, join, relative, resolve, sep } from 'node:path'
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path'
 
 function fail(message, details = '') {
   throw new Error(details ? message + '\n' + details : message)
@@ -33,9 +34,9 @@ function run(command, args, options) {
 }
 
 function main() {
-  const [tarballArgument, expectedVersion] = process.argv.slice(2)
+  const [tarballArgument, expectedVersion, agentHostTarballArgument] = process.argv.slice(2)
   if (!tarballArgument || !expectedVersion) {
-    fail('Usage: node tests/verify-pack.mjs <superagent-studio.tgz> <expected-version>')
+    fail('Usage: node tests/verify-pack.mjs <superagent-studio.tgz> <expected-version> [agent-host.tgz]')
   }
 
   const tarball = resolve(tarballArgument)
@@ -67,8 +68,9 @@ function main() {
       '--no-audit',
       '--no-fund',
       '--no-package-lock',
-      tarball,
     ]
+    if (agentHostTarballArgument) npmArgs.push(resolve(agentHostTarballArgument))
+    npmArgs.push(tarball)
     const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm'
     run(npmCommand, npmArgs, { cwd: consumer, env, shell: process.platform === 'win32' })
 
@@ -91,6 +93,24 @@ function main() {
     const cliFromPackage = relative(installedRoot, cliPath)
     if (isAbsolute(cliFromPackage) || cliFromPackage === '..' || cliFromPackage.startsWith('..' + sep)) {
       fail('Declared CLI entry resolves outside the installed package.')
+    }
+
+    const agentHostCli = createRequire(join(installedRoot, 'package.json'))
+      .resolve('@superagent-studio/agent-host/cli')
+    const agentHostRoot = realpathSync(dirname(dirname(agentHostCli)))
+    const agentHostRelative = relative(consumerRoot, agentHostRoot)
+    if (isAbsolute(agentHostRelative) || agentHostRelative === '..' || agentHostRelative.startsWith(`..${sep}`)) {
+      fail('Installed AgentHost CLI resolved outside the isolated consumer directory.')
+    }
+    const capabilities = run(process.execPath, [agentHostCli, 'model-test', '--capabilities'], { cwd: consumer, env })
+    let agentHostReply
+    try {
+      agentHostReply = JSON.parse(capabilities.stdout)
+    } catch {
+      fail('Installed AgentHost CLI returned invalid model-test capabilities.', capabilities.stdout)
+    }
+    if (agentHostReply.version !== 1 || !Array.isArray(agentHostReply.providers) || agentHostReply.providers.length === 0) {
+      fail('Installed AgentHost CLI returned an invalid model-test capability list.')
     }
 
     const manifestPath = join(installedRoot, 'runtime', 'dsh-superagent.manifest.json')

@@ -87,6 +87,9 @@ importers:
 
   packages/studio:
     dependencies:
+      '@superagent-studio/agent-host':
+        specifier: workspace:*
+        version: link:../agent-host
       '@xterm/addon-fit':
         specifier: ^0.11.0
         version: 0.11.0
@@ -142,9 +145,6 @@ importers:
 
   packages/superagent:
     dependencies:
-      '@superagent-studio/agent-host':
-        specifier: workspace:*
-        version: link:../agent-host
       '@superagent-studio/contracts':
         specifier: workspace:*
         version: link:../contracts
@@ -233,6 +233,9 @@ importers:
       '@deepseek-ai/schemastery':
         specifier: 3.18.5-alpha.1
         version: 3.18.5-alpha.1
+      '@superagent-studio/agent-host':
+        specifier: workspace:*
+        version: link:../agent-host
       '@types/jsdom':
         specifier: 28.0.3
         version: 28.0.3

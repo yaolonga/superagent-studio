@@ -21,7 +21,6 @@ PLUGIN = 'dsh-superagent'
 REQUIRED = {
     'package.json', 'cordis.patch.yml', 'lib/index.js', 'lib/client.js', 'lib/github-watch.js',
     'lib/feishu-watch.js', 'lib/dingtalk-watch.js', 'scripts/dsh-superagent',
-    'agent-host/package.json', 'agent-host/lib/cli.js', 'agent-host/lib/agent-host.js',
 }
 JOURNAL = '.dsh-superagent-bundle.transaction.json'
 LOCK = '.dsh-superagent-bundle.lock'
@@ -65,9 +64,6 @@ def base_files(plugin_version='9.8.7', marker=b'payload-A'):
         'lib/feishu-watch.js': (b'export const feishu = true\n', False),
         'lib/dingtalk-watch.js': (b'export const dingtalk = true\n', False),
         'scripts/dsh-superagent': (b'#!/usr/bin/env python3\nprint("ok")\n', True),
-        'agent-host/package.json': (json.dumps({'name': '@superagent-studio/agent-host', 'version': '1.2.3'}).encode(), False),
-        'agent-host/lib/cli.js': (b'export const cli = true\n', False),
-        'agent-host/lib/agent-host.js': (b'export const agentHost = true\n', False),
     }
     assert set(files) == REQUIRED
     return files
@@ -153,7 +149,7 @@ class BundledRuntimeTests(unittest.TestCase):
     def test_verify_initial_install_check_and_idempotence(self):
         self.run_installer('--verify', '--package', self.package1)
         self.install()
-        self.assertTrue((self.bundle / 'agent-host/lib/agent-host.js').is_file())
+        self.assertFalse((self.bundle / 'agent-host').exists())
         self.assertTrue(os.access(self.bundle / 'scripts/dsh-superagent', os.X_OK))
         self.assertFalse(self.journal.exists())
         self.run_installer('--root', self.root, '--package', self.package1, '--check')
@@ -249,11 +245,6 @@ class BundledRuntimeTests(unittest.TestCase):
             with self.subTest(missing=missing):
                 pkg = write_package(self.base / f'missing-{missing.replace("/", "-")}', omit={missing})
                 self.run_installer('--verify', '--package', pkg, ok=False)
-        files = base_files()
-        files['agent-host/lib/agent-host.js'] = (b'', False)
-        pkg = write_package(self.base / 'empty-required', files)
-        self.run_installer('--verify', '--package', pkg, ok=False)
-
     def test_rejects_illegal_archive_paths_and_entry_types(self):
         invalid_names = ('../escape', '/absolute', r'folder\escape', '.artifacts/user.json',
                          '.studio-bundle.json', 'CON.txt', 'bad.', 'bad ')

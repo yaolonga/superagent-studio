@@ -52,9 +52,6 @@ function fixture(overrides: Record<string, string> = {}) {
     'lib/feishu-watch.js': 'export {};',
     'lib/dingtalk-watch.js': 'export {};',
     'scripts/dsh-superagent': '#!/bin/sh\nexit 0\n',
-    'agent-host/package.json': JSON.stringify({ name: 'dsh-agent-host', version: '1.2.3' }),
-    'agent-host/lib/cli.js': 'export {};',
-    'agent-host/lib/agent-host.js': 'export {};',
   })
   const files: Record<string, string | Buffer> = {
     'package/package.json': JSON.stringify({

@@ -5,6 +5,8 @@
  */
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+// Keep inferred consumer declarations nameable through this public API subpath.
+export type { ExecutionAttempt, StartSpec } from '@superagent-studio/contracts/hosted'
 import { attemptReference, sameAttemptRef } from '@superagent-studio/contracts/hosted'
 import type {
   AttemptObservation,

@@ -6,7 +6,7 @@
  * and bridges `AgentHost` with automatic exponential-backoff reconnection.
  */
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
 import { arch, homedir, hostname, platform } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -924,6 +924,7 @@ async function main(argv: string[]): Promise<void> {
     (configPath, daemon, ui) => runManagedAgentHost(configPath, daemon, ui, entry, startRemoteAgentHost), parseLegacyAgentHostArgs)
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+// Package managers may launch this file through a symlink; ESM resolves its real path.
+if (process.argv[1] && existsSync(process.argv[1]) && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   main(process.argv.slice(2)).catch(error => { console.error(`[dsh-agent-host] ${error instanceof Error ? error.message : String(error)}`); process.exitCode = 1 })
 }

@@ -48,10 +48,23 @@ Provider 适配器负责探测、认证、模型配置、启动参数、输出�
 
 ## 开发与独立发布
 
+Node.js 要求为 `^22.19.0 || >=24.0.0`，推荐 Node 22 或 24 LTS；开发使用仓库固定的 pnpm@10.33.2。以下命令从 monorepo 根目录执行。
+
 ~~~bash
 pnpm --filter @superagent-studio/agent-host typecheck
-pnpm --filter @superagent-studio/agent-host build
+pnpm agent-host:build
 pnpm --filter @superagent-studio/agent-host test
 ~~~
 
 @superagent-studio/agent-host 保持独立版本、CLI 和 npm 发布边界。Studio 携带的 AgentHost CLI 入口是一个随 Studio 交付的运行入口，不会取消 AgentHost 的独立产品身份。发布前必须对同一个 .tgz 执行解包入口检查和 CLI smoke test，详见根目录的 [npm 发布与产物校验](../../docs/publishing.md)。
+
+## JavaScript API
+
+包同时提供 ESM API 和类型声明，保留根入口及 `ledger`、`host`、`providers/*`、`remote/*` 等现有导出路径。导入模块不会自动启动 AgentHost；启动服务必须显式调用对应 API。
+
+~~~ts
+import { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
+import { cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
+~~~
+
+`dist` 中的代码和声明在构建时内置私有 contracts；外部消费者无需安装该 workspace 包。`lib/cli.js` 保持单文件 CLI 入口。发布验证会在工作区外安装实际归档并检查所有公开导出和声明，避免本地 workspace 链接掩盖漏依赖。

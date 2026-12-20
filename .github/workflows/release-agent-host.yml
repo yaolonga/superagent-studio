@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 10.33.2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -34,24 +34,39 @@ jobs:
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @superagent-studio/contracts build
-      - run: pnpm --filter dsh-agent-host typecheck
-      - run: pnpm --filter dsh-agent-host build
-      - run: pnpm --filter dsh-agent-host test
-      - name: Pack tarball and SHA256SUMS
+      - run: pnpm --filter ./packages/agent-host typecheck
+      - run: pnpm --filter ./packages/agent-host build
+      - run: pnpm --filter ./packages/agent-host test
+      - name: Pack, verify tarball, and write SHA256SUMS
+        id: pack
         run: |
+          set -euo pipefail
           mkdir -p release-assets
-          pnpm --filter dsh-agent-host pack --pack-destination "$PWD/release-assets"
-          (cd release-assets && sha256sum *.tgz > SHA256SUMS.txt)
+          pnpm --filter ./packages/agent-host pack --pack-destination "$PWD/release-assets"
+          package_count="$(find release-assets -maxdepth 1 -type f -name '*.tgz' | wc -l)"
+          if [ "$package_count" -ne 1 ]; then
+            echo "Expected exactly one AgentHost package tarball, found $package_count"
+            exit 1
+          fi
+          tarball="$(find release-assets -maxdepth 1 -type f -name '*.tgz' -print -quit)"
+          pnpm --filter ./packages/agent-host verify-pack "$PWD/$tarball" "${{ steps.meta.outputs.version }}"
+          (cd release-assets && sha256sum "$(basename "$tarball")" > SHA256SUMS.txt)
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TARBALL: ${{ steps.pack.outputs.tarball }}
         run: |
           if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
             echo "NPM_TOKEN secret is not configured; skipping npm publish."
             exit 0
           fi
-          pnpm --filter dsh-agent-host publish --access public --no-git-checks
+          pnpm publish "$TARBALL" --access public --no-git-checks --ignore-scripts
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" release-assets/* --title "dsh-agent-host v${{ steps.meta.outputs.version }}" --generate-notes
+          TARBALL: ${{ steps.pack.outputs.tarball }}
+          VERSION: ${{ steps.meta.outputs.version }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" "$TARBALL" release-assets/SHA256SUMS.txt --title "agent-host v$VERSION" --generate-notes

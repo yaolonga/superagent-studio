@@ -57,6 +57,7 @@
   },
   "files": [
     "lib",
+    "dist",
     "README.md"
   ],
   "repository": {
@@ -73,7 +74,8 @@
   ],
   "scripts": {
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.build.json && tsdown",
+    "build": "tsc --noEmit -p tsconfig.build.json && tsdown",
+    "verify-pack": "node scripts/verify-pack.mjs",
     "test": "vitest run"
   },
   "engines": {

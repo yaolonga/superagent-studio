@@ -17,3 +17,9 @@ Unified Monorepo combining the Manager control console, standalone AgentHost run
 - `packages/manager` — Local Web management console & Execution Hub (`dsh-superagent-manager`, React 18.3.1)
 - `packages/superagent` — SuperAgent orchestration & DSH host bundle adapter (`dsh-superagent`)
 - `references/` — Baseline snapshots imported with full Git history from `dsh-superagent-manager` and `dsh-superagent`
+
+## 环境要求
+
+| 项目 | 要求 |
+|---|---|
+| Node.js | `^22.19.0` 或 `>=24.0.0`；与所有包的 `engines` 一致，推荐 Node 22/24 LTS |

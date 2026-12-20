@@ -8,7 +8,7 @@
 
 <p align="center">
   <a href="./LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT" /></a>
-  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-%3E%3D20.11-339933?logo=node.js&logoColor=white" alt="Node.js >= 20.11" /></a>
+  <a href="https://nodejs.org/"><img src="https://img.shields.io/badge/Node.js-22.19%2B%20%2F%2024%2B-339933?logo=node.js&logoColor=white" alt="Node.js ^22.19.0 or >=24.0.0" /></a>
   <a href="https://www.typescriptlang.org/"><img src="https://img.shields.io/badge/TypeScript-5.7-3178C6?logo=typescript&logoColor=white" alt="TypeScript 5.7" /></a>
   <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" alt="React 19" /></a>
   <a href="#架构概览"><img src="https://img.shields.io/badge/Platform-Windows%20(WSL2)%20%7C%20Linux%20%7C%20macOS-informational" alt="Platform" /></a>
@@ -120,7 +120,7 @@
 ## 环境要求
 
 ### 宿主机（运行 Web 管理台）
-- **Node.js** `>= 20.11`
+- **Node.js** `^22.19.0 || >=24.0.0`
 - **仅 Windows**：需已安装 **WSL2** 及 Linux 发行版（如 `Ubuntu-22.04`）
 
 ### Linux / WSL2 运行环境

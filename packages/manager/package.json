@@ -23,7 +23,7 @@
     "directory": "packages/manager"
   },
   "engines": {
-    "node": ">=20.11"
+    "node": "^22.19.0 || >=24.0.0"
   },
   "scripts": {
     "dev": "vite",

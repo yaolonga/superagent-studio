@@ -8,7 +8,7 @@
 - 使用根目录固定的 pnpm@10.33.2。
 - 公开包的 name、version、license、repository、engines、files、exports 和 bin 已检查。
 - private: true 的包不进入 npm 发布流程。
-- 当前运行中的 Profile 和具有自动恢复意图的 Profile 已由用户在维护窗口中停止。
+- 本地构建、pack 和发布验证不需要停止 Profile。将新版本安装到运行环境时，另按更新流程检查停止条件与快照，不能把发布验证当作部署授权。
 
 ## Pack 一次，复用同一产物
 
@@ -17,16 +17,33 @@
 1. 构建包。
 2. 运行 pnpm pack 生成唯一 .tgz。
 3. 在临时目录解包，检查 package.json、main、types、exports、bin 和 files 中的每个入口。
-4. 执行最小 import 或 CLI --help smoke test。
+4. 在工作区外安装该 `.tgz`，执行公开入口 import、CLI --help 和 TypeScript 消费端检查。
 5. 对同一个 .tgz 执行 npm publish，并把同一个文件作为 GitHub Release 附件。
 
 不能先生成 Release 附件，再重新 pack 一个不同的文件发布到 npm。
 
 ## AgentHost 特别检查
 
-AgentHost 当前的 package metadata 将入口指向 dist/*，而 files 只列出 lib 和 README.md。在没有通过 pack 解包验证之前，该包不能被视为发布就绪。
+AgentHost 保留公开 JS API 和独立 CLI。发布内容包含 `dist`、`lib` 和 README：
 
-如果保留公开 JS API，dist 必须进入发布清单；如果只支持 CLI，则应删除误导性的根 exports，并在 README 中明确 CLI-only 约束。
+- `dist`：根入口及既有 `providers/*`、`remote/*` 等子路径，代码和 `.d.ts` 均内置私有 contracts，不要求用户安装 workspace 包。
+- `lib/cli.js`：Studio 打包和独立 CLI 使用的单文件入口；保留现有路径。
+- xterm 静态资源在两种产物中内置，不依赖消费者安装开发依赖。
+- API 仍使用已声明的生产依赖；`node-pty` 保持可选。pack smoke 跳过原生安装脚本和可选依赖，验证缺少 PTY 时仍能导入和查看帮助，不替代真实终端功能测试。
+
+从仓库根目录执行以下 PowerShell 命令，每步成功后再执行下一步（版本号和文件名以当前清单及 pack 输出为准）：
+
+~~~powershell
+pnpm agent-host:build
+pnpm --filter @superagent-studio/agent-host typecheck
+pnpm --filter @superagent-studio/agent-host test
+pnpm --filter @superagent-studio/agent-host pack --pack-destination "$PWD/.artifacts/agent-host-pack"
+pnpm --filter @superagent-studio/agent-host verify-pack "$PWD/.artifacts/agent-host-pack/superagent-studio-agent-host-0.2.0.tgz" 0.2.0
+~~~
+
+`verify-pack` 使用固定 pnpm，在系统临时目录解包和安装公开依赖；需要访问 npm registry。它检查包版本、所有导出路径及通配子路径配对、私有包引用、实际导入、CLI 帮助和严格类型消费；用户 HOME 与运行状态目录被隔离，完成后清理临时消费者，不启动节点或调用 Agent。
+
+CI 对 Windows/Linux、Node 22.19.0/24 运行同一检查。独立发布仍由 `agent-host@vX.Y.Z` 触发，校验版本后只 pack 一次，并校验 SHA256SUMS；npm 和 GitHub Release 使用该同一归档。`NPM_TOKEN` 未配置时跳过 npm 发布。不要把本地 smoke 通过描述为已经发布。
 
 ## Studio 发布检查
 

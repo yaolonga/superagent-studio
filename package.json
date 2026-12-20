@@ -23,6 +23,8 @@
     "agent-host:build": "pnpm --filter @superagent-studio/contracts build && pnpm --filter @superagent-studio/agent-host build",
     "hub:test": "pnpm --filter superagent-studio exec vitest run tests/execution-hub-integration.test.ts",
     "superagent:build": "pnpm --filter dsh-superagent build",
+    "superagent:build:sync": "node scripts/superagent-build-sync.mjs",
+    "superagent:sync": "node scripts/superagent-build-sync.mjs",
     "superagent:test": "pnpm --filter dsh-superagent test"
   },
   "devDependencies": {

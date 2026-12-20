@@ -15,18 +15,19 @@
 | 停止由该入口托管的 Studio | `pnpm studio:stop` |
 | 构建 Windows AgentHost（先构建 Contracts） | `pnpm agent-host:build` |
 | 运行 Studio 与 AgentHost Hub 联调测试 | `pnpm hub:test` |
-| 仅在 WSL 验证 SuperAgent/AgentHost 构建 | `.\packages\superagent\scripts\build-and-deploy.ps1 -CheckOnly` |
+| 构建并同步 SuperAgent 运行包 | `pnpm superagent:build:sync` 或 `pnpm superagent:sync` |
+| 仅构建 SuperAgent，不同步运行包 | `pnpm superagent:build` |
 | 源码模式构建、同步开发运行包并重启 Windows AgentHost | `.\packages\superagent\scripts\build-and-deploy.ps1` |
 | 同上，并重启货车标签 Profile `tle` | `.\packages\superagent\scripts\build-and-deploy.ps1 -RestartProfile` |
 | 同上，并更新 63 的 AgentHost | `.\packages\superagent\scripts\build-and-deploy.ps1 -RestartProfile -DeployServer63` |
 
 ## 构建与运行
 
-1. 先启动 Studio。根级 `package.json` 提供统一入口；工作区源码分别位于 `packages/studio`、`packages/agent-host` 和 `packages/superagent`。
-2. `build-and-deploy.ps1 -CheckOnly` 在 WSL 中基于 monorepo 根目录和根 `pnpm-lock.yaml` 创建隔离源码快照，依次构建 Contracts、Core、AgentHost 与 SuperAgent，不发布、不重启。WSL 需要已有 `rsync`、`flock`、Python 3 和 Studio 的 Node/Corepack 工具链。
-3. 正常源码构建会把 `dsh-superagent` 运行包和独立 AgentHost CLI 发布到 `~/.superagent-studio/bundles/dsh-superagent`，并把 SuperAgent 的 `lib` 镜像到 `packages/superagent/lib`。这只更新开发运行包；正式自更新不会改写源码模式的运行包。WSL 构建缓存位于 `~/.cache/superagent-studio/`；`-ForceInstall` 会强制使用根锁文件重新安装构建依赖。
-4. 默认保留运行中的 Profile。需要更新正式 Studio 或同步开发运行包时，必须先由用户停止所有正在运行或有自动恢复意图的 Profile；脚本和更新器不得代为停止或清除恢复意图。
-5. 若要重启 Windows AgentHost，脚本会在 Windows 上构建 `packages/agent-host`，再运行 `packages/agent-host/lib/cli.js`。默认配置位置为 monorepo 根目录的 `agent-host.config.json`（该文件已被 Git 忽略）；也可用 `-AgentHostConfig <路径>` 指向其他本地配置。配置缺失时脚本会停止，不会生成空配置。不要把 Token 提交到仓库。只构建而不重启时可加 `-SkipWindowsAgentHostRestart`。
+1. 在 monorepo 根目录运行 `pnpm superagent:build:sync` 或 `pnpm superagent:sync`。它在当前系统构建 SuperAgent JavaScript，再把 `packages/superagent/lib` 安全替换到 Studio 共享运行包。Windows 上仅同步阶段经 WSL 访问 Linux 运行根；构建本身在 Windows 完成。
+2. 同步会拒绝存在运行中或启用自动恢复的 Profile，并通过运行根共享锁避免和 Studio 更新同时操作。命令不会停止或重启任何服务；成功后由用户手动重启要验证的 Profile。
+3. 默认目标为 `~/.superagent-studio`；可通过 `SUPERAGENT_STUDIO_HOME` 或 `--root <运行根>` 指定。Windows 默认使用 Studio 选定的 WSL 发行版；可用 `--distro <发行版>` 指定，也遵循 `SUPERAGENT_MANAGER_WSL_DISTRO`。
+4. `build-and-deploy.ps1` 保留给 Windows AgentHost 重启、代理管理和 63 部署等完整运维场景，不再作为日常 SuperAgent 插件 build/sync 的入口。
+
 
 ## 63 直连
 

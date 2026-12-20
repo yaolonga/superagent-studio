@@ -16,6 +16,7 @@ import tempfile
 import unittest
 
 SCRIPT = Path(__file__).resolve().parents[1] / 'scripts' / 'install-bundled-superagent.py'
+SYNC_SCRIPT = Path(__file__).resolve().parents[3] / 'scripts' / 'sync-superagent-lib.py'
 PLUGIN = 'dsh-superagent'
 REQUIRED = {
     'package.json', 'cordis.patch.yml', 'lib/index.js', 'lib/client.js', 'lib/github-watch.js',
@@ -160,6 +161,35 @@ class BundledRuntimeTests(unittest.TestCase):
         self.command('--commit', tx='no-such-transaction')
         self.command('--rollback', tx='no-such-transaction')
         self.assertTrue((self.bundle / 'lib/index.js').is_file())
+
+    def test_sync_replaces_only_superagent_lib_and_rejects_running_profiles(self):
+        self.install()
+        artifacts = self.bundle / '.artifacts'
+        artifacts.mkdir()
+        (artifacts / 'user-data').write_text('keep', encoding='utf-8')
+        source = self.base / 'built-lib'
+        source.mkdir()
+        for name in ('index.js', 'client.js', 'github-watch.js', 'feishu-watch.js', 'dingtalk-watch.js', 'new-chunk.js'):
+            (source / name).write_text('built-' + name, encoding='utf-8')
+
+        result = subprocess.run(
+            [sys.executable, '-B', str(SYNC_SCRIPT), '--root', str(self.root), '--source', str(source)],
+            cwd=self.base, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        self.assertEqual(result.returncode, 0, f'同步失败：{result.stderr}\n{result.stdout}')
+        self.assertEqual((self.bundle / 'lib/index.js').read_text(encoding='utf-8'), 'built-index.js')
+        self.assertTrue((self.bundle / 'lib/new-chunk.js').is_file())
+        self.assertEqual((artifacts / 'user-data').read_text(encoding='utf-8'), 'keep')
+
+        (self.root / 'state/profile-lifecycle.json').write_text(
+            json.dumps({'profiles': {'active': {'desired': 'running'}}}), encoding='utf-8')
+        (source / 'index.js').write_text('should-not-sync', encoding='utf-8')
+        result = subprocess.run(
+            [sys.executable, '-B', str(SYNC_SCRIPT), '--root', str(self.root), '--source', str(source)],
+            cwd=self.base, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=30,
+        )
+        self.assertNotEqual(result.returncode, 0, '同步不应覆盖正在运行的 Profile')
+        self.assertEqual((self.bundle / 'lib/index.js').read_text(encoding='utf-8'), 'built-index.js')
 
     def test_build_manifest_shape_and_nullable_commit(self):
         self.run_installer('--verify', '--package', self.package1)

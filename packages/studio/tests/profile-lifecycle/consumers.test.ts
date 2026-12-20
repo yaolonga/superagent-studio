@@ -49,6 +49,7 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
   IS_WIN_HOST: false,
   USES_WSL: false,
   WSL_INFO: {},
+  toRuntimePath: (path: string) => path,
   rtExists: () => false,
   rtReadText: () => '',
   rtStat: () => ({ mtimeMs: 0 }),

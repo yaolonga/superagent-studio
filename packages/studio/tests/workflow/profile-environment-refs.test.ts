@@ -59,6 +59,7 @@ vi.mock('../../src/server/infra/exec.js', () => ({
   isPortListening: () => false,
 }))
 vi.mock('../../src/server/infra/runtime.js', () => ({
+  toRuntimePath: (path: string) => path,
   rtExists: (path: string) => disk.files.has(path) || disk.dirs.has(path) || disk.links.has(path),
   rtListDir: disk.entries,
   rtReadText: (path: string) => disk.files.get(path) || '',

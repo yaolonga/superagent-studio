@@ -72,6 +72,7 @@ const runtime = vi.hoisted(() => {
 vi.mock('../../../src/server/infra/runtime.js', () => ({
   IS_WIN_HOST: false,
   WSL_INFO: { available: false, distro: null, distros: [], user: null, defaultUser: null, home: '/' },
+  toRuntimePath: (path: string) => path,
   rtIsSymlink: runtime.rtIsSymlink,
   rtExists: runtime.rtExists,
   rtReadText: runtime.rtReadText,

@@ -361,7 +361,7 @@ it('本机能力探测只读，测试使用受管 CLI 路径和执行默认值',
     const installed = { id: 'codex', available: true } as LocalAgentProbeOutcome
     expect(await withLocalModelTestCapability(installed)).toEqual({ ...installed, agentModelTest: { modelOverride: true } })
     expect(installed).not.toHaveProperty('agentModelTest')
-    expect(probe).toHaveBeenCalledWith(expect.any(String), [expect.stringMatching(/\/agent-host\.js$/), 'model-test', '--capabilities'],
+    expect(probe).toHaveBeenCalledWith(expect.any(String), [expect.stringMatching(/\/bundles\/dsh-superagent\/agent-host\/lib\/agent-host\.js$/), 'model-test', '--capabilities'],
       expect.any(Number), {}, undefined, expect.any(Number))
     expect(spawn).not.toHaveBeenCalled()
     await expect(testLocalAgentModel(registry, 'gemini', {}, new AbortController().signal))
@@ -377,7 +377,7 @@ it('本机能力探测只读，测试使用受管 CLI 路径和执行默认值',
     await expect(testLocalAgentModel(registry, 'codex', { model: 'test-model', sample: 'reply' }, new AbortController().signal)).resolves.toEqual(passed)
     expect(modelTestRuntime).toHaveBeenCalledOnce()
     expect(modelTestRuntime).toHaveBeenCalledWith('codex')
-    expect(spawn).toHaveBeenCalledWith(expect.any(String), [expect.stringMatching(/\/agent-host\.js$/), 'model-test'], {
+    expect(spawn).toHaveBeenCalledWith(expect.any(String), [expect.stringMatching(/\/bundles\/dsh-superagent\/agent-host\/lib\/agent-host\.js$/), 'model-test'], {
       env: { ...exec.RUNTIME_BASE_ENV, HOME: runtime.RUNTIME_HOME },
     })
     expect(invocation).toEqual({

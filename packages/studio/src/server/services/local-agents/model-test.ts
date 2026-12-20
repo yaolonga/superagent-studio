@@ -7,7 +7,7 @@ import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, r
 import type { AgentRuntimeRegistry } from './registry.js'
 
 const node = posix.join(PATHS.node, 'bin', 'node')
-const entry = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'lib', 'agent-host.js')
+const entry = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'agent-host', 'lib', 'agent-host.js')
 let cached: { until: number; providers: Promise<AgentModelTestProvider[]> } | undefined
 let testing = false
 

@@ -58,6 +58,8 @@ pnpm --filter @superagent-studio/agent-host test
 
 @superagent-studio/agent-host 保持独立版本、CLI 和 npm 发布边界。Studio 携带的 AgentHost CLI 入口是一个随 Studio 交付的运行入口，不会取消 AgentHost 的独立产品身份。发布前必须对同一个 .tgz 执行解包入口检查和 CLI smoke test，详见根目录的 [npm 发布与产物校验](../../docs/publishing.md)。
 
+在 monorepo 根目录可运行 `pnpm agent-host:build:start`，为当前系统构建 Contracts 与 AgentHost 并重启本机后台 AgentHost；源码已构建时可运行 `pnpm agent-host:start` 启动后台实例。两个命令都可追加 `-- --config <文件>` 指定配置，默认读取当前用户运行根下的 AgentHost 配置，不会启动 Studio 或 Profile。
+
 ## JavaScript API
 
 包同时提供 ESM API 和类型声明，保留根入口及 `ledger`、`host`、`providers/*`、`remote/*` 等现有导出路径。导入模块不会自动启动 AgentHost；启动服务必须显式调用对应 API。

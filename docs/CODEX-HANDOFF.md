@@ -69,6 +69,12 @@ pnpm studio:build:start
 # 构建独立 AgentHost（会先构建 contracts）
 pnpm agent-host:build
 
+# 为当前系统构建并重启本机后台 AgentHost
+pnpm agent-host:build:start
+
+# 启动已构建的本机 AgentHost
+pnpm agent-host:start
+
 # Studio 与 AgentHost Hub 联调测试
 pnpm hub:test
 

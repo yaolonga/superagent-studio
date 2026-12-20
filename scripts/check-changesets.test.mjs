@@ -3,6 +3,7 @@ import test from 'node:test'
 
 import {
   manifestChangedBeyondVersion,
+  isVersionedRelease,
   missingChangesetPackages,
   packagesDeclaredByChangeset,
   packagesForChangedPaths,
@@ -43,6 +44,22 @@ test('does not require a Changeset for a version-only manifest change', () => {
   )
 })
 
+test('accepts a versioned release when the package changelog records the new version', () => {
+  assert.equal(
+    isVersionedRelease(
+      '{"version":"0.3.0"}',
+      '{"version":"0.3.1"}',
+      '# superagent-studio\n\n## 0.3.1\n\n### Patch Changes\n',
+    ),
+    true,
+  )
+})
+
+test('does not treat a version or changelog change alone as a completed release', () => {
+  assert.equal(isVersionedRelease('{"version":"0.3.1"}', '{"version":"0.3.1"}', '## 0.3.1'), false)
+  assert.equal(isVersionedRelease('{"version":"0.3.0"}', '{"version":"0.3.1"}', '## 0.3.0'), false)
+})
+
 test('requires a Changeset for a manifest dependency change', () => {
   assert.equal(
     manifestChangedBeyondVersion(
@@ -73,6 +90,17 @@ test('reports each public package missing from the changed Changesets', () => {
   assert.deepEqual(
     missingChangesetPackages(
       new Set(['superagent-studio', '@superagent-studio/agent-host']),
+      new Set(['superagent-studio']),
+    ),
+    ['@superagent-studio/agent-host'],
+  )
+})
+
+test('accepts a generated package release record in place of its consumed Changeset', () => {
+  assert.deepEqual(
+    missingChangesetPackages(
+      new Set(['superagent-studio', '@superagent-studio/agent-host']),
+      new Set(),
       new Set(['superagent-studio']),
     ),
     ['@superagent-studio/agent-host'],

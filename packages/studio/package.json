@@ -1,6 +1,6 @@
 {
   "name": "superagent-studio",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "studioUpdateProtocol": 2,
   "description": "SuperAgent Studio 本地控制台，提供 Profile、插件、模型 Provider 与执行器 Hub 管理",
   "type": "module",

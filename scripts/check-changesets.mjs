@@ -16,6 +16,11 @@ const packageManifestTargets = new Map([
   ['packages/core/package.json', [packageNames.studio]],
 ])
 
+const releaseRecords = [
+  { name: packageNames.studio, manifest: 'packages/studio/package.json', changelog: 'packages/studio/CHANGELOG.md' },
+  { name: packageNames.agentHost, manifest: 'packages/agent-host/package.json', changelog: 'packages/agent-host/CHANGELOG.md' },
+]
+
 function stableValue(value) {
   if (Array.isArray(value)) return value.map(stableValue)
   if (value && typeof value === 'object') {
@@ -78,8 +83,22 @@ export function packagesDeclaredByChangeset(content) {
   return declared
 }
 
-export function missingChangesetPackages(required, declared) {
-  return [...required].filter((name) => !declared.has(name)).sort()
+export function missingChangesetPackages(required, declared, released = new Set()) {
+  return [...required].filter((name) => !declared.has(name) && !released.has(name)).sort()
+}
+
+export function isVersionedRelease(previousManifest, currentManifest, changelog) {
+  let previousVersion = null
+  let currentVersion
+  try {
+    previousVersion = previousManifest ? JSON.parse(previousManifest).version ?? null : null
+    currentVersion = JSON.parse(currentManifest).version
+  } catch {
+    return false
+  }
+  return typeof currentVersion === 'string'
+    && currentVersion !== previousVersion
+    && changelog.split(/\r?\n/).some((line) => line.trim() === '## ' + currentVersion)
 }
 
 function gitText(args) {
@@ -118,6 +137,20 @@ export function checkChangesetCoverage(baseRef) {
   const required = packagesForChangedPaths(changedPaths)
   for (const name of packageManifestChanges(baseRef, changedPaths)) required.add(name)
 
+  const released = new Set()
+  for (const record of releaseRecords) {
+    if (!changedPaths.includes(record.manifest) || !changedPaths.includes(record.changelog)) continue
+    let previousManifest = null
+    try {
+      previousManifest = gitText(['show', baseRef + ':' + record.manifest])
+    } catch {
+      // A new public package has no manifest in the base revision.
+    }
+    if (isVersionedRelease(previousManifest, readFileSync(record.manifest, 'utf8'), readFileSync(record.changelog, 'utf8'))) {
+      released.add(record.name)
+    }
+  }
+
   if (required.size === 0) return { changed: [], missing: [] }
 
   const changesetPaths = changedPaths.filter(
@@ -132,7 +165,7 @@ export function checkChangesetCoverage(baseRef) {
     }
   }
 
-  const missing = missingChangesetPackages(required, declared)
+  const missing = missingChangesetPackages(required, declared, released)
   return { changed: [...required].sort(), missing }
 }
 

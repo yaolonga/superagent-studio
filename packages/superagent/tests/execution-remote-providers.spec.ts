@@ -68,7 +68,9 @@ it('管理 API 在节点停止时也能探测并区分未安装、探测故障�
       expect.objectContaining({ id: gemini.id, version: gemini.version, connection: 'acp', capabilities: ACP_CAPABILITIES }),
       expect.objectContaining({ id: 'trae', available: false }),
     ]))
-    expect(JSON.stringify(body)).not.toMatch(/local-only|node-default|private runtime failure/)
+    const codexStatus = body.providers.find((provider: { id: string }) => provider.id === 'codex')
+    expect(codexStatus).toMatchObject({ defaultModel: 'node-default', modelCount: 1, models: ['node-default'] })
+    expect(JSON.stringify(body)).not.toMatch(/local-only|private runtime failure/)
     expect(discovery.mock.calls.filter(([provider]) => provider.id === 'gemini')).toEqual([[expect.objectContaining({ id: 'gemini' }), { stateDir }]])
   } finally { await new Promise<void>(resolve => web.close(() => resolve())) }
 })

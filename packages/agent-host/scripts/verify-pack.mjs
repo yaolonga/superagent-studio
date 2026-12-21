@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
+import { basename, dirname, join, resolve, sep } from 'node:path'
 
 const [tarball, expectedVersion] = process.argv.slice(2)
 assert(tarball && expectedVersion, 'Usage: pnpm --filter @superagent-studio/agent-host verify-pack <tarball> <expected-version>')
@@ -14,15 +14,19 @@ const work = mkdtempSync(join(tmpdir(), 'agent-host-pack-'))
 
 try {
   const archive = resolve(tarball)
+  // GNU tar treats a Windows drive-letter path (D:/...) as a remote host.
+  // Run it from the archive directory with a relative filename instead.
+  const archiveFile = basename(archive)
+  const tarOptions = { cwd: dirname(archive), encoding: 'utf8' }
   // Check our build artifact before extracting, including wildcard exports below.
-  const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split(/\r?\n/)
+  const entries = execFileSync('tar', ['-tzf', archiveFile], tarOptions).trim().split(/\r?\n/)
   for (const entry of entries) {
     assert(entry.startsWith('package/') && !entry.includes('\\'), 'Invalid archive path: ' + entry)
     assert(!entry.split('/').some(part => ['..', '.', 'node_modules'].includes(part)), 'Invalid archive path: ' + entry)
   }
-  const listing = execFileSync('tar', ['-tvzf', archive], { encoding: 'utf8' }).trim().split(/\r?\n/)
+  const listing = execFileSync('tar', ['-tvzf', archiveFile], tarOptions).trim().split(/\r?\n/)
   assert(listing.every(line => /^[-d]/.test(line)), 'Tarball must contain only regular files and directories')
-  execFileSync('tar', ['-xzf', archive, '-C', work])
+  execFileSync('tar', ['-xzf', archiveFile, '-C', work], { cwd: dirname(archive) })
   const root = join(work, 'package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   assert.equal(pkg.name, source.name, 'Tarball identity must match the package manifest')

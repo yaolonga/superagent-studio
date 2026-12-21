@@ -122,7 +122,7 @@ it('shares the same supported model testing and login capabilities across instal
   const tests = modelTestProviders(catalog)
   expect(tests.map(item => item.providerId)).toEqual(catalog.list().map(item => item.id))
   const editable = tests.filter(item => item.modelOverride).map(item => item.providerId).sort()
-  expect(editable).toEqual(['claude-code', 'codebuddy', 'codex', 'copilot', 'cursor', 'gemini', 'kimi', 'opencode', 'qwen'])
+  expect(editable).toEqual(['claude-code', 'codebuddy', 'codex', 'copilot', 'cursor', 'doubao', 'gemini', 'kimi', 'opencode', 'qwen'])
   expect(catalog.list().filter(item => item.authenticationTerminal).map(item => item.id).sort()).toEqual(editable.filter(id => id !== 'cursor'))
   for (const id of editable) expect(catalog.get(id)?.configuration?.remoteDefaults?.some(field => field.key === 'model')).toBe(true)
 })

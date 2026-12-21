@@ -11,7 +11,7 @@ const head = 'a'.repeat(40), base = 'b'.repeat(40), pushed = 'c'.repeat(40)
 const patch = 'diff --git a/file.ts b/file.ts\n--- a/file.ts\n+++ b/file.ts\n@@ -1 +1 @@\n-old\n+new\n'
 const repository = 'acme/widgets'
 const origin = { provider: 'github', repository } as const
-const pr = (sha = head, name = 'fix-regression') => ({ number: 42, state: 'open', head: { ref: `agent/${name}`, sha, repo: { full_name: repository } },
+const pr = (sha = head, name = 'fix-regression') => ({ number: 42, state: 'open', head: { ref: `ticket/${name}-test`, sha, repo: { full_name: repository } },
   base: { sha: base, repo: { full_name: repository } }, html_url: 'https://github.com/acme/widgets/pull/42', user: { login: 'agent-bot', type: 'User' } })
 
 function github(name?: string) {
@@ -45,7 +45,7 @@ function setup(repo: ExecutionRepository = origin) {
     mandate: { strength: 'explicit', policyVersion: 'v1', basis: { via: 'addressed', addressed: 'mention' }, actor: trigger.actor, scope: 'Fix login' },
     origin: { triggerId: trigger.id, triggerIds: [trigger.id] }, acceptanceCriteria: ['Login works'],
     executionRoute: { targetId: 'remote', kind: 'hosted-agent', nodeId: 'node-a', policyVersion: 'v1', selectedBy: 'rule' },
-    execution: { name: 'fix-regression', directory: '/worker-private/checkout', assignment: 'Fix login', repositoryOrigin: repo },
+    execution: { name: 'fix-regression', headBranch: 'ticket/fix-regression-test', directory: '/worker-private/checkout', assignment: 'Fix login', repositoryOrigin: repo },
     follows: [{ thread: `github:${repoThreadId(42, repo)}`, own: true }], inputs: [], undelivered: [],
     assignments: [{ id: 'a', state: 'running', createdAt: at, report: { state: 'ready', version: 'v1', summary: 'Checks passed', at,
       assignmentId: 'a', commitSha: head, pullNumber: 42, pullHead: head, coveredInputIds: ['i1'] } }],
@@ -230,7 +230,8 @@ it('requires a verified head on report, restricts evidence to the main session, 
   try {
     const { ticket, sessionId } = await h.acceptedTicket(feishu('1', '@bot 修一下回归'))
     const { store, masterId } = h.runtime
-    store.tickets.save({ ...ticket, executionRoute: { targetId: 'remote', kind: 'hosted-agent', nodeId: 'node-a', policyVersion: 'v1', selectedBy: 'rule' } })
+    store.tickets.save({ ...ticket, executionRoute: { targetId: 'remote', kind: 'hosted-agent', nodeId: 'node-a', policyVersion: 'v1', selectedBy: 'rule' },
+      execution: { ...ticket.execution!, headBranch: 'ticket/' + ticket.execution!.name + '-test' } })
     const { data, run } = github(ticket.execution!.name)
     const coverage = [{ key: 'login', requirement: 'Login works', status: 'done', evidence: 'Regression test passed' }]
     const submit = (commit?: string) => h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'Fixed', pr_number: 42,

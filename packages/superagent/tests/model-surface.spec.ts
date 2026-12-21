@@ -34,10 +34,11 @@ type Section = (context: { signal?: AbortSignal }) => string
 interface Skill { name: string; description: string; content: string }
 
 /**
- * Maximum combined character count of system prompt and tool definitions per role (~5% above baseline).
- * Lower this limit when shrinking model-facing text; raise it only intentionally and explain why in the commit message.
+ * Maximum combined character count of system prompt and tool definitions per role. Raise a ceiling only for a documented
+ * surface change, so extra model context remains visible in review.
  */
-const BUDGET: Record<Role, number> = { orchestrator: 69_500, worker: 51_000 }
+// The control-plane PR and review tools add validated schemas to the worker surface.
+const BUDGET: Record<Role, number> = { orchestrator: 69_500, worker: 54_000 }
 const PROMPTS = 'prompts/, skills/', TOOLS = 'src/app/tools/', SESSIONS = 'src/app/sessions.ts'
 const NOTICES = 'src/app/notices.ts', LINKS = 'src/app/links.ts', ASSESSMENT = 'src/app/assessment.ts'
 const EXECUTOR = 'src/executor/dsh.ts', ERRORS = 'src/core/errors.ts'
@@ -349,8 +350,9 @@ function failures(): Map<string, string> {
 
 it('collects both roles\' tools, prompts, skills and inputs', () => {
   expect([...toolsOf('worker').keys()].sort()).toEqual(['decision_add', 'devlog_add', 'devlog_amend', 'devlog_recall', 'orchestrator_ack',
-    'orchestrator_read', 'orchestrator_report', 'orchestrator_thread_follow',
-    'orchestrator_thread_unrelated', 'orchestrator_trigger_handback', 'run_skill_command', 'skill_env'])
+    'orchestrator_read', 'orchestrator_report', 'orchestrator_thread_follow', 'orchestrator_thread_unrelated', 'orchestrator_trigger_handback',
+    'repo_pr_comment', 'repo_pr_create_or_adopt', 'repo_pr_inspect', 'repo_pr_update', 'repo_review_reply', 'repo_review_thread_resolve',
+    'run_skill_command', 'skill_env'])
   expect([...toolsOf('orchestrator').keys()]).toEqual(expect.arrayContaining(['orchestrator_route', 'orchestrator_eval_decide', 'orchestrator_reply']))
   // The one routing tool takes the place of four.
   for (const name of ['orchestrator_ticket_accept', 'orchestrator_ticket_attach', 'orchestrator_ticket_stop', 'orchestrator_trigger_ignore']) {

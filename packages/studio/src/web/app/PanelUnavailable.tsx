@@ -40,22 +40,18 @@ export function PanelUnavailable({ profile, busy, onStart, onRefresh, onViewLogs
 
   return (
     <section className="panel-unavailable" aria-labelledby="panel-unavailable-title">
-      <div className="panel-unavailable-glow" aria-hidden="true" />
       <div className="panel-unavailable-card">
         <div className={recovering ? 'panel-status-mark recovering' : 'panel-status-mark'} aria-hidden="true">
-          <span className="panel-status-orbit" />
           <span className="panel-status-icon">
             <Icon name="panel" size={25} />
           </span>
-          <span className="panel-status-dot" />
         </div>
 
-        <div className="panel-status-eyebrow">PROJECT RUNTIME</div>
+        <div className="panel-status-eyebrow">项目服务</div>
         <h2 id="panel-unavailable-title">{title}</h2>
         <p className="panel-status-description">{description}</p>
 
         <div className="panel-status-endpoint">
-          <span className="panel-endpoint-indicator" aria-hidden="true" />
           <span className="panel-endpoint-label">面板地址</span>
           <code>{address}</code>
         </div>
@@ -83,11 +79,6 @@ export function PanelUnavailable({ profile, busy, onStart, onRefresh, onViewLogs
             {profile.health.detail ? <code>{profile.health.detail}</code> : <span>暂无额外诊断信息</span>}
           </div>
         </details>
-      </div>
-      <div className="panel-unavailable-footnote">
-        <span className="panel-footnote-line" />
-        <span>服务状态会随项目运行情况更新</span>
-        <span className="panel-footnote-line" />
       </div>
     </section>
   )

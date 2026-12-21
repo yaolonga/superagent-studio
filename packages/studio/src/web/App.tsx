@@ -7,10 +7,12 @@ import type {
   ScopeConflict,
   UpdatesResponse,
 } from '@shared/types'
+import { isProfileUp } from '@shared/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
 import { MenuButton, NavigationDrawer, useNavigationDrawer } from './app/NavigationDrawer'
 import { PanelControls } from './app/PanelControls'
+import { PanelUnavailable } from './app/PanelUnavailable'
 import { type RouteState, globalPageTitles, isExecutionPage, parseHash } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
 import { Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
@@ -19,7 +21,6 @@ import { EnvPage } from './pages/EnvPage'
 import { ExecutionHubPage } from './pages/ExecutionHubPage'
 import { FaqPage } from './pages/FaqPage'
 import { IdentityPage } from './pages/IdentityPage'
-import { McpsPage } from './pages/mcps/McpsPage'
 import { ModelsPage } from './pages/ModelsPage'
 import { NewProfilePage } from './pages/NewProfilePage'
 import { OverviewPage } from './pages/OverviewPage'
@@ -28,8 +29,9 @@ import { ProfileConfigPage } from './pages/ProfileConfigPage'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
 import { ServerSettingsPage } from './pages/ServerSettingsPage'
-import { SkillsPage } from './pages/skills/SkillsPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { McpsPage } from './pages/mcps/McpsPage'
+import { SkillsPage } from './pages/skills/SkillsPage'
 
 export function App() {
   const drawer = useNavigationDrawer()
@@ -436,7 +438,9 @@ export function App() {
               onToggleProxy={handleTogglePanelProxy}
               onRestart={() => handleServiceAction(activeProfile.name, 'restart')}
             />
-          ) : <span className="spacer" />}
+          ) : (
+            <span className="spacer" />
+          )}
           <button type="button" title="重新读取状态" onClick={() => load()}>
             刷新
           </button>
@@ -519,7 +523,10 @@ export function App() {
                   onMarkPendingRestart={markPendingRestart}
                   onReloadOverview={() => void load(true)}
                   onRefreshDoctor={() => {
-                    client.doctor().then(setDoctor).catch(() => {})
+                    client
+                      .doctor()
+                      .then(setDoctor)
+                      .catch(() => {})
                   }}
                 />
               ) : route.page === 'server-settings' ? (
@@ -565,7 +572,17 @@ export function App() {
             ) : !activeProfile ? (
               <div className="card">这个项目不存在了，请刷新试试。</div>
             ) : route.page === 'panel' ? (
-              activePanelHref ? (
+              !isProfileUp(activeProfile.health?.state) || activeProfile.health?.state === 'starting' ? (
+                <PanelUnavailable
+                  profile={activeProfile}
+                  busy={activeBusy}
+                  onStart={() => void handleServiceAction(activeProfile.name, 'start')}
+                  onRefresh={() => void load(true)}
+                  onViewLogs={() =>
+                    navigate(['#/p/', encodeURIComponent(activeProfile.name), '/logs'].join(''))
+                  }
+                />
+              ) : activePanelHref ? (
                 <iframe
                   key={`${activeProfile.name}:${panelProxyEnabled ? 'proxy' : 'direct'}:${activePanelHref}`}
                   className="frame"

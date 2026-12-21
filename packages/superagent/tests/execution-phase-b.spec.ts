@@ -1533,8 +1533,8 @@ process.exit(0)
     expect(alive).toBe(false)
 
     if (process.platform === 'win32') {
-      const prevDisable = process.env.DSH_DISABLE_WIN_JOB
-      process.env.DSH_DISABLE_WIN_JOB = '1'
+      const prevDisable = process.env.SUPERAGENT_AGENT_HOST_DISABLE_WIN_JOB
+      process.env.SUPERAGENT_AGENT_HOST_DISABLE_WIN_JOB = '1'
       try {
         const adapter = new CodexAdapter({ stateDir: dir, toolsForTicket: () => [], environmentForTicket: () => ({}) })
         await expect(adapter.open({} as AgentOpenSpec, {} as AgentHostServices, new AbortController().signal)).rejects.toMatchObject({
@@ -1549,8 +1549,8 @@ process.exit(0)
         await conservativeProc.exited
         expect(await conservativeProc.terminate(100)).toBe('unknown')
       } finally {
-        if (prevDisable === undefined) delete process.env.DSH_DISABLE_WIN_JOB
-        else process.env.DSH_DISABLE_WIN_JOB = prevDisable
+        if (prevDisable === undefined) delete process.env.SUPERAGENT_AGENT_HOST_DISABLE_WIN_JOB
+        else process.env.SUPERAGENT_AGENT_HOST_DISABLE_WIN_JOB = prevDisable
       }
     }
 

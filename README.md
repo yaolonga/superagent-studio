@@ -230,7 +230,7 @@ pnpm hub:test
 pnpm agent-host:build
 ```
 
-完整工作区构建为 `pnpm build`，全量测试为 `pnpm test`；这两项范围较大，应按改动选择，而不是每次都无差别运行。Windows/WSL 隔离构建可使用 `packages/superagent/scripts/build-and-deploy.ps1 -CheckOnly`。该脚本的普通运行可能同步运行包或重启本地服务，部署 server 63 需显式使用部署选项并获得用户授权。
+完整工作区构建为 `pnpm build`，全量测试为 `pnpm test`；这两项范围较大，应按改动选择，而不是每次都无差别运行。Windows/WSL 下的源码构建和运行包同步方式见 [Windows 与 WSL 本地开发](packages/superagent/docs/windows-wsl.md)。私有节点部署参数不属于仓库共享配置。
 
 修改 Studio 页面时可单独启动 Vite 开发服务：
 
@@ -247,7 +247,7 @@ pnpm --filter @superagent-studio/studio dev
 - **端口转发：** Studio 的 Windows/WSL TCP 转发默认关闭。它是透明转发，不提供额外鉴权或来源过滤；只有确认网络边界和防火墙策略后，才可显式启用并绑定具体网卡 IP。
 - **Profile 生命周期：** 更新和数据库迁移不得擅自停止用户 Profile、清除恢复意图或覆盖运行状态。变更前说明影响并遵循备份、兼容和回滚约束。
 - **远程连接：** Profile listener 配置使用现有 Orchestrator 管理路径。Hub 的在线清单是发现信息，不应单独作为远端具备可执行连接的证明。
-- **源码与发布：** 任何 `git push`、打标签、发布、server 63 部署或生产服务重启都必须经维护者/用户明确确认；不要把本地构建成功描述成远端部署完成。
+- **源码与发布：** 任何 `git push`、打标签、发布、远端部署或生产服务重启都必须经维护者/用户明确确认；不要把本地构建成功描述成远端部署完成。
 
 ## 文档导航
 
@@ -259,7 +259,7 @@ pnpm --filter @superagent-studio/studio dev
 | Profile 生命周期与恢复 | [Profile 恢复](packages/studio/docs/profile-recovery.md) |
 | Studio 发布流程 | [Studio 发布流程](packages/studio/docs/release-workflow.md) |
 | Studio 与独立 AgentHost 发布边界 | [发版指南](docs/releasing.md) |
-| Windows、WSL 与 server 63 运维 | [Windows 与 WSL 本地开发](packages/superagent/docs/windows-wsl.md) |
+| Windows 与 WSL 本地开发 | [Windows 与 WSL 本地开发](packages/superagent/docs/windows-wsl.md) |
 | SuperAgent 运行包 | [SuperAgent README](packages/superagent/README.md) |
 | 独立 AgentHost 产品 | [AgentHost README](packages/agent-host/README.md) |
 

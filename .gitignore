@@ -19,3 +19,4 @@ HANDOVER.md
 __pycache__/
 *.pyc
 .spec-workflow/
+packages/superagent/scripts/build-and-deploy.ps1

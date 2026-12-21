@@ -34,16 +34,7 @@ pnpm --version
 node --version
 ```
 
-当前工作区已经包含多包源码、测试、工作流和文档的未提交改动；这份交接文档不代表这些改动都属于同一个功能，也不代表它们已经全部验证。接手者应先按用户当前目标阅读 `git diff`，只修改任务范围内的文件。
-
-上一项端口转发工作已在工作区加入：
-
-- `packages/studio/src/server/services/port-forwarder.ts`
-- `packages/studio/tests/port-forwarder.test.ts`
-- `packages/studio/src/server/index.ts` 的启动/停止集成
-- `packages/studio/docs/cli.md` 的使用说明
-
-该转发器默认关闭，只有显式开关且绑定具体的非 loopback 网卡地址时才启用；它是透明 TCP 转发，不提供额外鉴权或来源过滤。此前专项测试、Studio typecheck 和新增文件的 Biome 检查已通过，但这些改动仍是未提交工作树的一部分，接手时应重新查看差异和按当前基线复核，不能把它当作已发布版本。
+工作树状态、当前分支和验证结果会随每次任务变化，不在这份长期交接文档中记录。始终以接手时的 `git status` 和实际源码为准。
 
 ## 4. 常用命令
 
@@ -92,7 +83,7 @@ pnpm --filter dsh-superagent typecheck
 - [Execution Hub](../packages/studio/docs/execution-hub.md)：Hub、节点和执行路由相关说明。
 - [Profile 恢复](../packages/studio/docs/profile-recovery.md)：Profile 生命周期、恢复意图及相关守护边界。
 - [Studio 发布流程](../packages/studio/docs/release-workflow.md)：Studio 包的项目内发布流程和检查点。
-- [Windows 与 WSL 本地开发](../packages/superagent/docs/windows-wsl.md)：源码构建、开发运行包、代理和 server 63 的显式部署边界。
+- [Windows 与 WSL 本地开发](../packages/superagent/docs/windows-wsl.md)：源码构建、运行包同步与平台验证。
 - [发版指南](./releasing.md)：Studio 与独立 AgentHost 的正式发布单元、标签、打包、校验和回滚约束。
 - [SuperAgent README](../packages/superagent/README.md)：运行包、DSH 兼容和源码包说明。
 - [AgentHost README](../packages/agent-host/README.md)：独立 AgentHost 产品与 CLI 说明。
@@ -109,12 +100,12 @@ pnpm --filter dsh-superagent typecheck
 - 如果更新涉及数据库或其它持久化状态迁移，回滚时必须同时恢复与旧运行时代码兼容的更新前快照；不能让旧代码打开更新后新 schema 的状态。
 - 源码模式使用根目录 `pnpm build` 或 `pnpm studio:build`；正式自更新不得替换开发工作树里的运行包。
 
-### 远端连接、转发和 server 63
+### 远端连接、转发和部署
 
 - Profile 的 remote listener、连接开关和凭据继续由现有 Orchestrator 配置管理；不要在通用 Studio UI 复制出第二套 Profile 配置。
 - Studio 内置端口转发默认关闭，必须显式启用并绑定具体私网网卡 IP；不要把透明转发器默认绑定到 `0.0.0.0`，也不要把它描述成鉴权层。
-- `packages/superagent/scripts/build-and-deploy.ps1` 的 `-CheckOnly` 只做隔离构建验证；普通执行可能重启本地 AgentHost，`-RestartProfile` 可能重启 Profile，`-DeployServer63` 才会触发 server 63 部署。部署前必须拿到用户明确确认。
-- 文档或聊天中不要把“源码已集中、正式包已统一”写成“所有运行中的机器已经迁移”。远端 63、Windows AgentHost、Studio 服务和旧安装的实际状态必须通过当次检查确认。
+- 个人部署脚本、目标地址、WSL 用户名和凭据文件路径应保存在本机忽略文件中，不进入共享文档或 Git 跟踪。远端部署前必须拿到用户明确确认。
+- 文档或聊天中不要把“源码已集中、正式包已统一”写成“所有运行中的机器已经迁移”。远端节点、Windows AgentHost、Studio 服务和旧安装的实际状态必须通过当次检查确认。
 
 ## 7. 正式发布边界
 
@@ -124,7 +115,7 @@ Studio 正式发布使用 `superagent-studio@vX.Y.Z` 标签，标签版本必须
 
 - `git push`、创建或推送标签；
 - `npm publish`、创建 GitHub Release 或上传发布资产；
-- `-DeployServer63`、SSH 远端更新、systemd 重启；
+- SSH 远端更新、systemd 重启；
 - 生产/用户机器的 Profile 停止、重启或数据迁移。
 
 ## 8. 交接完成标准

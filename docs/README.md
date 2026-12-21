@@ -1,5 +1,7 @@
 # 文档导航
 
+仓库范围、包路径和常用命令见根目录 [AGENTS.md](../AGENTS.md)。本页维护现行规范和包文档入口。
+
 ## 仓库治理
 
 - [仓库结构与包边界](architecture/repository-structure.md)

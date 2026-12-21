@@ -2,18 +2,13 @@
 
 ## Canonical monorepo entry point
 
-All SuperAgent development, builds, tests, and releases run from the `superagent-studio` monorepo root. Do not treat `packages/superagent` as an independent checkout or install. From `仓库根目录`, use the package scripts or the script path below.
+All SuperAgent development, builds, and tests run from the `superagent-studio` monorepo root. Do not treat `packages/superagent` as an independent checkout or install. Use the root package scripts.
 
 ## Build and deploy
 
 This source pipeline is for local DSH compatibility work, source-mode development, and explicitly authorized runtime synchronization. It is **not** the official Studio release or update path, and it must not create an independent SuperAgent plugin Release, branch upgrade, or rollback. The official Studio package is built by `packages/studio` `prepack`; its `.tgz` carries the matching SuperAgent runtime, while Studio uses AgentHost through a direct npm runtime dependency.
 
-Start the Windows SuperAgent Studio first with `pnpm studio:build:start` from the monorepo root only when a live local Studio is explicitly needed. The isolated WSL source pipeline is:
-
-
-```powershell
-.\packages\superagent\scripts\build-and-deploy.ps1
-```
+Start the Windows SuperAgent Studio first with `pnpm studio:build:start` from the monorepo root only when a live local Studio is explicitly needed. The isolated WSL source build and runtime sync entry points are the root scripts `pnpm superagent:build:sync` and `pnpm superagent:sync`.
 
 The source pipeline can produce two runtime components for local compatibility checks:
 
@@ -24,18 +19,7 @@ This source split does not change the official release unit: npm and GitHub Rele
 
 The source pipeline uses the monorepo root `pnpm-lock.yaml` and workspace snapshot. It must not depend on a sibling `superagent-studio` or `dsh-superagent-prototype-verify` checkout. Formal package installation and update do not require a client-side SuperAgent checkout, Git, or pnpm.
 
-Run optional actions explicitly:
-
-```powershell
-.\packages\superagent\scripts\build-and-deploy.ps1 -CheckOnly
-.\packages\superagent\scripts\build-and-deploy.ps1 -RestartProfile
-.\packages\superagent\scripts\build-and-deploy.ps1 -ProxyAction Status
-.\packages\superagent\scripts\build-and-deploy.ps1 -DeployServer63
-```
-
-`-CheckOnly` only verifies the WSL monorepo build and does not publish, restart a Profile, restart Windows AgentHost, or deploy Server 63. Profile restart, Windows AgentHost restart, and Server 63 deployment are separate opt-in actions. The ignored root `agent-host.config.json` must be supplied or created locally before restarting Windows AgentHost; never commit credentials or tokens.
-
-The server deployment reads SSH credentials from the existing operations credentials file. Do not put credentials or tokens in source control.
+Private deployment automation and environment-specific target settings do not belong in shared source or documentation. Keep local scripts and AgentHost credentials ignored; do not push, deploy, or restart user services automatically.
 
 ## Remote connections and routing
 

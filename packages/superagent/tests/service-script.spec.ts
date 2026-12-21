@@ -73,7 +73,7 @@ it('refuses to stop when two processes serve the profile, before it writes the s
 })
 it('recognizes WSL Node MainThread processes only for the DSH entry point and exact profile', async () => {
   const pid = sleeper()
-  processes(`${pid} MainThread node /home/yaolong/.superagent-studio/toolchain/dsh/bin/dsh --profile superagent --no-open`)
+  processes(`${pid} MainThread node /home/agent/.superagent-studio/toolchain/dsh/bin/dsh --profile superagent --no-open`)
   expect(await status('superagent')).toMatchObject({ pids: [pid], manually_stopped: false })
   expect(await status('another-profile')).toMatchObject({ pids: [], manually_stopped: false })
 

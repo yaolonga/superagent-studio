@@ -47,8 +47,8 @@ describe('skill-env.json manifest & path resolution', () => {
       '    skillEnvFile: /wrong/skill-env.json',
       '- id: "dsh-superagent"',
       '  config:',
-      "    stateDir: '/data/tle/state'",
-      '    skillEnvFile: "/data/tle/custom-skill-env.json" # UI override',
+      "    stateDir: '/data/profile-test/state'",
+      '    skillEnvFile: "/data/profile-test/custom-skill-env.json" # UI override',
       '  disabled: false',
       '- id: trailing-plugin',
       '  config:',
@@ -56,8 +56,8 @@ describe('skill-env.json manifest & path resolution', () => {
     ].join('\n')
 
     expect(readDshSuperagentYamlConfig(yaml)).toEqual({
-      stateDir: '/data/tle/state',
-      skillEnvFile: '/data/tle/custom-skill-env.json',
+      stateDir: '/data/profile-test/state',
+      skillEnvFile: '/data/profile-test/custom-skill-env.json',
     })
 
     const cleared = ['- id: dsh-superagent', '  config:', '    skillEnvFile: ""'].join('\n')
@@ -181,7 +181,7 @@ describe('skill-env.json manifest & path resolution', () => {
     const { resolveProfileSkillEnvPaths } = await import('../src/server/infra/dsh-client.js')
     const { writeProfileRuntimeEnv } = await import('../src/server/services/profile-env/runtime.js')
 
-    const profile = 'tle'
+    const profile = 'profile-test'
     const projectDir = posix.join(root, 'data', 'projects', profile)
     const stateDir = posix.join(projectDir, 'state')
     const cordisPatchPath = posix.join(root, 'dsh-home', 'profiles', profile, 'cordis.patch.yml')

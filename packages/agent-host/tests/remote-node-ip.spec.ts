@@ -18,8 +18,8 @@ describe('remote node IP detection', () => {
       lo: [iface('127.0.0.1', 'IPv4', true), iface('::1', 'IPv6', true)],
       docker0: [iface('172.17.0.1')],
       'vEthernet (WSL)': [iface('172.28.112.1')],
-      eth0: [iface('fe80::1', 'IPv6'), iface('10.1.30.63')],
-    })).toBe('10.1.30.63')
+      eth0: [iface('fe80::1', 'IPv6'), iface('10.20.30.40')],
+    })).toBe('10.20.30.40')
 
     expect(detectNodeIp({
       'vEthernet (Default Switch)': [iface('172.24.16.1')],
@@ -28,7 +28,7 @@ describe('remote node IP detection', () => {
   })
 
   it('validates IP addresses received across remote protocol boundaries', () => {
-    expect(validNodeIp('10.1.30.63')).toBe('10.1.30.63')
+    expect(validNodeIp('10.20.30.40')).toBe('10.20.30.40')
     expect(validNodeIp('2001:db8::1')).toBe('2001:db8::1')
     expect(validNodeIp('localhost.localdomain')).toBeUndefined()
     expect(validNodeIp('')).toBeUndefined()

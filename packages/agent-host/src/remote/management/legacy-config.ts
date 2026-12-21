@@ -7,7 +7,7 @@ import { expandAgentHostPath, readAgentHostConfig } from './config.ts'
 export function parseLegacyAgentHostArgs(argv: string[]): RemoteAgentHostConfig {
   const servers: RemoteServerEndpoint[] = []
   let nodeId = hostname()
-  let stateDir = join(homedir(), '.dsh-agent-host')
+  let stateDir = join(homedir(), '.superagent-studio/agent-host')
   let pendingToken: string | undefined
   let listenHost = ''
   let listenPort = 0
@@ -41,7 +41,7 @@ export function parseLegacyAgentHostArgs(argv: string[]): RemoteAgentHostConfig 
   }
   const listen = wantsListen ? { host: listenHost || '127.0.0.1', port: listenPort, token: listenToken } : undefined
   if (!servers.length && !listen) {
-    throw new Error('Usage: dsh-agent-host [--server <ws://.../ws/nodes> [--token <token>]]... [--listen-host <host> --listen-port <port> --listen-token <token>] [--node-id <id>] [--state-dir <dir>] | --config <file.json>')
+    throw new Error('Usage: agent-host [--server <ws://.../ws/nodes> [--token <token>]]... [--listen-host <host> --listen-port <port> --listen-token <token>] [--node-id <id>] [--state-dir <dir>] | --config <file.json>')
   }
   return { nodeId, stateDir: expandAgentHostPath(stateDir), servers, ...(listen ? { listen } : {}) }
 }

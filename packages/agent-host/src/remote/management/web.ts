@@ -222,13 +222,13 @@ export function startAgentHostWeb(configPathInput: string | undefined, ui: Agent
             return
           }
           if (channel === 'hub') {
-            if (action !== 'start' && action !== 'stop') throw new Error('无效的 Manager Hub 通道操作')
-            if (!current.hub) throw new Error('请先填写 Manager Hub 配置并保存')
+            if (action !== 'start' && action !== 'stop') throw new Error('无效的 Studio Hub 通道操作')
+            if (!current.hub) throw new Error('请先填写 Studio Hub 配置并保存')
             const updated = writeAgentHostConfig({ ...current, hub: { ...current.hub, enabled: action === 'start' } }, configPath)
             const applied = lifecycle.applyConnections ? await lifecycle.applyConnections() : undefined
             json(200, {
               ok: true, config: updated, applied: applied?.applied ?? false,
-              message: action === 'start' ? 'Manager Hub 连接已开启' : 'Manager Hub 连接已断开',
+              message: action === 'start' ? 'Studio Hub 连接已开启' : 'Studio Hub 连接已断开',
             })
             return
           }

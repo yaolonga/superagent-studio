@@ -8,7 +8,7 @@ import { codeBuddySessionMetadata, readCodeBuddyLocalFallback } from '../src/pro
 import { codeBuddyProvider } from '../src/providers/codebuddy/provider.ts'
 
 let directory: string
-beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'dsh-codebuddy-discovery-test-')) })
+beforeEach(() => { directory = mkdtempSync(join(tmpdir(), 'superagent-codebuddy-discovery-test-')) })
 afterEach(() => { rmSync(directory, { recursive: true, force: true, maxRetries: 3, retryDelay: 50 }) })
 
 it('reads models and defaultModel from DSH_SUPERAGENT_CODEBUDDY_HOME without leaking credentials', () => {

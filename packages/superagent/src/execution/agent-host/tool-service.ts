@@ -13,7 +13,7 @@ import { requestToolApproval } from './approval.ts'
 import { skillEnvPendingDir, skillEnvTools } from '../../app/tools/skill-env.ts'
 import type { Tool } from '../../app/tools/tool.ts'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
-import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import type { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 import type {
   AttemptRef,
   ControlRequest,

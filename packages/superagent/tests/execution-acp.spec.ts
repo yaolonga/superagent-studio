@@ -4,15 +4,15 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Store } from '../src/app/store.ts'
-import { DefaultAgentRegistry } from 'dsh-agent-host/agent-registry'
-import { AgentHost } from 'dsh-agent-host/host'
-import { startMcpBridge } from 'dsh-agent-host/mcp-bridge'
+import { DefaultAgentRegistry } from '@superagent-studio/agent-host/agent-registry'
+import { AgentHost } from '@superagent-studio/agent-host/host'
+import { startMcpBridge } from '@superagent-studio/agent-host/mcp-bridge'
 import type {
   AgentHostServices, AgentOpenSpec, AgentRuntime, AgentSession, AttemptRef, ExecutionEventPayload, ExecutionTurn,
   JsonValue, StartSpec, WorkerControlCall,
 } from '@superagent-studio/contracts/hosted'
-import { AcpAdapter, ACP_CAPABILITIES } from 'dsh-agent-host/providers/acp/adapter'
-import { ACP_CLI_PROVIDERS } from 'dsh-agent-host/providers/acp/catalog'
+import { AcpAdapter, ACP_CAPABILITIES } from '@superagent-studio/agent-host/providers/acp/adapter'
+import { ACP_CLI_PROVIDERS } from '@superagent-studio/agent-host/providers/acp/catalog'
 
 let dir: string
 let session: AgentSession | undefined

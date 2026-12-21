@@ -3,7 +3,7 @@ import type { Store } from '../../../app/store.ts'
 import { KV } from '../../../kv.ts'
 import { matchesCommandReceipt, sameAttemptRef, type AttemptRef, type ExecutionCommand, type ExecutionError, type ExecutionGateway } from '@superagent-studio/contracts/hosted'
 import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
-import { structuredExecutionError } from 'dsh-agent-host/transient-error'
+import { structuredExecutionError } from '@superagent-studio/agent-host/transient-error'
 
 export type SubmitCommand = Extract<ExecutionCommand, { kind: 'submit' }>
 

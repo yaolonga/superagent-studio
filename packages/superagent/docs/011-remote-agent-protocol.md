@@ -1,6 +1,6 @@
 # 011 · 远程执行器 WebSocket 通信协议
 
-控制面 `dsh-superagent` 与远端执行宿主 AgentHost 使用执行协议 **v1**。两端也可以连接 Manager，通过 **Hub v2** 注册和配对。两套版本分别协商，Hub 建好通道后仍传输 `node.hello` 和 `gateway.*` 等 v1 业务消息。
+控制面 `dsh-superagent` 与远端执行宿主 AgentHost 使用执行协议 **v1**。两端也可以连接 SuperAgent Studio，通过 **Hub v2** 注册和配对。两套版本分别协商，Hub 建好通道后仍传输 `node.hello` 和 `gateway.*` 等 v1 业务消息。
 
 协议在语义上完全对齐 [src/execution/contracts/hosted.ts](../../contracts/src/hosted.ts) 中已定义的 `ExecutionGateway`、`ExecutionCommand`、`ExecutionEvent`、`RecoveryObservation` 与 `ControlRequest` 契约，目标是让 `HostedAgentDriver` 无需感知执行器位于本机还是远端节点。
 
@@ -33,7 +33,7 @@
 | --- | --- | --- | --- |
 | SuperAgent 监听 | `serverEnabled: true`，设置 `host`、`port`、`tokens` 或 `nodeCredentials` | `serversEnabled: true`，`servers[]` 中设置 `url`、`token` | AgentHost → 多个 SuperAgent `/ws/nodes` |
 | AgentHost 监听 | `clientEnabled: true`，`clients[]` 中分别设置 `url`、`token`、`enabled` | `listen.enabled: true`，`listen` 中设置 `host`、`port`、`token` | SuperAgent → 多个 AgentHost `/ws/nodes` |
-| Manager Hub | `hub.enabled: true`，设置 `hub.endpointUrl` 和 SuperAgent 令牌 | `hub.enabled: true`，`hub.endpointUrl` 和执行器令牌 | 两端分别主动连接 Manager |
+| SuperAgent Studio Hub | `hub.enabled: true`，设置 `hub.endpointUrl` 和 SuperAgent 令牌 | `hub.enabled: true`，`hub.endpointUrl` 和执行器令牌 | 两端分别主动连接 SuperAgent Studio |
 
 三种接入开关可并存，业务握手始终由 AgentHost 发起。使用新配置时显式给出 `serverEnabled` 和 `clientEnabled`。如果两个字段均省略，插件按旧的 `enabled`、`mode` 和 `hub.enabled` 决定一种接入方式，旧配置启用 Hub 还需要 `enabled: true`。同一节点已有可用直连时，插件跳过该节点的 Hub 附着。多 Profile 共享一个 AgentHost 建议通过 Hub 实现。直连的每个配置端点只绑定一个归属。
 
@@ -45,20 +45,20 @@
 
 **同名处理。** `node.hello` 通过后，等待确认的连接暂时占用该节点 ID，未确认就断开会释放占用。主动直连首次确认后，插件将节点 ID 和规范化地址的摘要保存在 Profile 的 KV 中。绑定期间，其他地址不能接管该 ID，原地址也不能改报另一个 ID。断线、更换 Token 或 Profile 重启都保留绑定。Hub 目录将同名节点标为 `direct`，跳过自动附着。停用或移除该地址会释放插件端绑定。AgentHost 侧的执行归属仍按下文的迁移流程处理。
 
-Manager 的「服务器」保存监听地址和端口后，使用页面的「复制启动命令」重启整个 Manager。地址和端口分别按命令行 `--host` / `--port`、环境变量 `HOST` / `PORT`、`config/server.json`、默认 `127.0.0.1:3090` 的顺序生效。端口范围 `1024–65535`。`0.0.0.0` 和 `::` 用于监听，客户端从 Manager 提供的网卡地址中选可达的 IP。`0.0.0.0` 只列 IPv4。跨主机时注意本机和 WSL 的回环地址可能指向不同环境。
+SuperAgent Studio 的「服务器」保存监听地址和端口后，使用页面的「复制启动命令」重启整个 SuperAgent Studio。地址和端口分别按命令行 `--host` / `--port`、环境变量 `HOST` / `PORT`、`config/server.json`、默认 `127.0.0.1:3090` 的顺序生效。端口范围 `1024–65535`。`0.0.0.0` 和 `::` 用于监听，客户端从 SuperAgent Studio 提供的网卡地址中选可达的 IP。`0.0.0.0` 只列 IPv4。跨主机时注意本机和 WSL 的回环地址可能指向不同环境。
 
 ### 2.2 凭据与地址
 
-直连服务端和 Manager 接受 Upgrade 的 `Authorization: Bearer <token>` 或 `bearer.<token>` 子协议。内置 WebSocket 客户端发送 `dsh-agent-v1` 和可选的 `bearer.<token>`。凭据不匹配时拒绝升级，返回 HTTP 401。SuperAgent 在回环地址外监听需要配置 Token。若存在 `nodeCredentials`，仅接受其中的凭据，`node.hello` 的 `nodeId` 也必须匹配该凭据绑定的节点。
+直连服务端和 SuperAgent Studio 接受 Upgrade 的 `Authorization: Bearer <token>` 或 `bearer.<token>` 子协议。内置 WebSocket 客户端发送 `dsh-agent-v1` 和可选的 `bearer.<token>`。凭据不匹配时拒绝升级，返回 HTTP 401。SuperAgent 在回环地址外监听需要配置 Token。若存在 `nodeCredentials`，仅接受其中的凭据，`node.hello` 的 `nodeId` 也必须匹配该凭据绑定的节点。
 
-Hub 分别发放 `executor` 和 `superagent` 两种角色的 Token，独立于 Manager 面板登录。Token 需全局唯一，长度 16–512 个字符，字符须符合 WebSocket 子协议要求。建议随机生成，避免空格、`/` 和 `=`。HTTP 发现请求使用 SuperAgent 角色的 Bearer Token。使用 `ws://` 或 `wss://` 地址，TLS 反向代理应转发根路径 `/ws/execution-hub/` 和 `/api/execution-hub/`，并保留 Upgrade 和子协议头。
+Hub 分别发放 `executor` 和 `superagent` 两种角色的 Token，独立于 SuperAgent Studio 面板登录。Token 需全局唯一，长度 16–512 个字符，字符须符合 WebSocket 子协议要求。建议随机生成，避免空格、`/` 和 `=`。HTTP 发现请求使用 SuperAgent 角色的 Bearer Token。使用 `ws://` 或 `wss://` 地址，TLS 反向代理应转发根路径 `/ws/execution-hub/` 和 `/api/execution-hub/`，并保留 Upgrade 和子协议头。
 
 ### 2.3 Hub v2 注册和通道建立
 
 ```mermaid
 sequenceDiagram
     participant C as SuperAgent
-    participant H as Manager Hub
+    participant H as SuperAgent Studio Hub
     participant A as AgentHost
     A->>H: /node · hub.register(version=2, nodeId, nodeIncarnation, providers)
     H-->>A: version=2
@@ -74,9 +74,9 @@ sequenceDiagram
 
 图中三个 WebSocket 路径均以 `/ws/execution-hub` 开头。注册连接 `/node` 负责发现、保活和 `node.lifecycle`。同一凭据重新注册同一节点时旧注册和所属业务通道会断开。其他凭据无法抢占在线同名节点。插件默认每 5 秒发现一次，只有 `relayVersion: 2` 的在线节点才尝试附着。
 
-Manager 为每条 `/controller` 连接分配独立 `channelId`，通过注册连接下发 `hub.attach`。其中 `clientId` 来自已认证的 SuperAgent 客户端。AgentHost 使用同一执行器凭据另建 `/channel`，与该控制面配对。节点离线时升级请求返回 404，通道不匹配或重复配对时返回 409。每个 Profile 可使用同一 SuperAgent 客户端建立独立通道。关闭一个通道不影响其他 Profile。
+SuperAgent Studio 为每条 `/controller` 连接分配独立 `channelId`，通过注册连接下发 `hub.attach`。其中 `clientId` 来自已认证的 SuperAgent 客户端。AgentHost 使用同一执行器凭据另建 `/channel`，与该控制面配对。节点离线时升级请求返回 404，通道不匹配或重复配对时返回 409。每个 Profile 可使用同一 SuperAgent 客户端建立独立通道。关闭一个通道不影响其他 Profile。
 
-`nodeConnected` 只表示执行器已向 Manager 注册。`controllerConnected` 可由其他 Profile 的连接产生。插件先保留候选节点，收到 `hub.bound` 并核对 `nodeId`、`nodeIncarnation` 和 `controlPlaneIncarnation` 后，才将节点加入可派发的 Registry 并显示 `connected-here`。还需检查具体 Provider 探测结果和工单路由。
+`nodeConnected` 只表示执行器已向 SuperAgent Studio 注册。`controllerConnected` 可由其他 Profile 的连接产生。插件先保留候选节点，收到 `hub.bound` 并核对 `nodeId`、`nodeIncarnation` 和 `controlPlaneIncarnation` 后，才将节点加入可派发的 Registry 并显示 `connected-here`。还需检查具体 Provider 探测结果和工单路由。
 
 ### 2.4 归属、换址和迁移
 
@@ -228,14 +228,14 @@ RPC 超时只说明调用端未按时收到响应。断连、心跳超时、`acc
 
 | 连接 | 默认机制 | 失败处理 |
 | --- | --- | --- |
-| Hub WebSocket | Manager 每 20 秒发 Ping | 下一轮仍未收到 Pong 时终止连接 |
+| Hub WebSocket | SuperAgent Studio 每 20 秒发 Ping | 下一轮仍未收到 Pong 时终止连接 |
 | Hub 注册 | AgentHost 等待 `hub.register` 回复 10 秒。注册后每 15 秒发 `hub.ping`，等待 10 秒 | 关闭注册和该节点的所有数据通道，按 1、2、5、10、30 秒退避重新注册 |
-| Hub 附着 | 插件等待握手 25 秒，Manager 最多保留待配对通道 30 秒 | 关闭对应通道，插件在后续发现周期按退避时间重试，其他通道继续使用 |
+| Hub 附着 | 插件等待握手 25 秒，SuperAgent Studio 最多保留待配对通道 30 秒 | 关闭对应通道，插件在后续发现周期按退避时间重试，其他通道继续使用 |
 | 执行业务连接 | AgentHost 按 `heartbeatIntervalMs` 默认每 15 秒发送 `heartbeat`。控制面默认按 45 秒阈值周期扫描 | 清理失联连接并标记 `offline`。直连由主动拨号端重连，Hub 通道由插件重新发现并附着 |
 
 业务握手 `node.hello` 和后续 `heartbeat` 可携带 `runningCount`。它统计该 AgentHost 进程为所有控制面执行中的轮次，不计等待下一轮输入的空闲会话。直连和 Hub 数据通道都只传汇总数，不附带其他控制面的工单或会话标识。控制面仅采信当前连接提供的非负安全整数。旧版节点未提供、值无效或连接断开时，节点总负载为未知。负载快照用于新工单路由参考，不能用来判断工作区是否可回收。
 
-`node.lifecycle` 通过 Hub 注册连接发给在线节点。Manager 等待接受回执 10 秒。`start` 只能确认在线节点在运行。`restart` 需核实新进程标识和各 Profile 的通道重新上线。`stop` 后需在执行机本地启动。生命周期指令影响整个节点上的所有 Profile。
+`node.lifecycle` 通过 Hub 注册连接发给在线节点。SuperAgent Studio 等待接受回执 10 秒。`start` 只能确认在线节点在运行。`restart` 需核实新进程标识和各 Profile 的通道重新上线。`stop` 后需在执行机本地启动。生命周期指令影响整个节点上的所有 Profile。
 
 ---
 
@@ -344,14 +344,17 @@ RPC 超时只说明调用端未按时收到响应。断连、心跳超时、`acc
 
 Hub 通道按连接转发 JSON-RPC 和二进制消息，未配对时没有业务离线队列。单消息上限为 4 MiB。转发时目标缓冲区与新消息合计超过 4 MiB，Hub 会关闭来源连接。文件按第 6.3 节的检查点恢复。命令由执行账本核对，Hub 不保存重放记录。
 
-升级到 Hub v2 时，同步更新 Manager、每个运行中的 Profile 实际加载的插件和执行机上的 AgentHost。先让旧任务结算，在原启动终端停止旧版进程。旧版共享 `agent-host.pid` 的进程无法由新版配置级控制通道识别。保留原 `stateDir` 和节点身份。重启三端后确认 Manager 当前监听、节点注册、每个 Profile 的 `connected-here` 状态和 Provider 探测结果。旧版仅支持单通道的中继需要一起升级。
+升级到 Hub v2 时，正式 Studio 只通过 `superagent-studio` 整包更新；包内匹配的 `dsh-superagent` 运行包随 Studio 一起校验、切换和回滚，Studio 通过 npm 运行时依赖调用 AgentHost 公开 CLI。更新前用户必须停止所有正在运行或有自动恢复意图的 Profile；更新器不能自动停止或改写恢复意图。新版 Studio 与运行包都 ready 后才提交，启动失败时整体恢复，不存在独立插件升级、分支切换或插件回滚流程。
 
-在原型仓库运行以下测试，验证直连、Hub 握手、归属迁移和启动超时处理。Windows 上创建临时 Git 镜像可能超过默认 5 秒。
+独立 `@superagent-studio/agent-host` 仍由自己的产品流程发布和升级。变更 Hub 地址、客户端 UUID 或直连路由时，保留状态目录并按本节的绑定迁移步骤操作；Studio 使用该包公开的 CLI 子路径，不会把 AgentHost CLI 复制到 SuperAgent runtime。源码/DSH 兼容性开发才从 monorepo 根目录显式运行 `pnpm build` 或 `pnpm studio:build`，不能把 `packages/superagent` 当独立发布仓库。
 
-```sh
-pnpm exec vitest run tests/execution-remote-protocol.spec.ts tests/execution-hub-client.spec.ts tests/execution-agent-host-routes.spec.ts tests/execution-remote-start.spec.ts --testTimeout=30000
+在 `superagent-studio` monorepo 根目录运行以下测试，验证直连、Hub 握手、归属迁移和启动超时处理。Windows 上创建临时 Git 镜像可能超过默认 5 秒。
+
+```powershell
+pnpm --filter dsh-superagent exec vitest run tests/execution-remote-protocol.spec.ts tests/execution-remote-start.spec.ts --testTimeout=30000
+pnpm --filter agent-host exec vitest run tests/execution-hub-client.spec.ts tests/execution-agent-host-routes.spec.ts --testTimeout=30000
 ```
 
-在 Manager 仓库运行 `npm test -- tests/execution-hub-integration.test.ts`。测试默认从同级 `dsh-superagent-prototype-verify` 读取插件源码，其他目录可设置 `DSH_SUPERAGENT_SOURCE` 指向原型根目录。使用支持 `node:sqlite` 的 Node，例如 22.20。源码或 SQLite 不可用时该用例会跳过。设置 `DSH_HUB_TEST_IDLE=1` 可额外观察 32 秒空闲注册连接。
+在 monorepo 根目录运行 `pnpm hub:test`，执行 SuperAgent Studio 与本仓库 AgentHost 源码的联调。需要外部 AgentHost checkout 时，可设置 `DSH_AGENT_HOST_SOURCE` 指向 `packages/agent-host` 根目录。使用支持 `node:sqlite` 的 Node，例如 22.20。缺少 SQLite 支持时用例会跳过；默认源码缺失会使测试失败。设置 `DSH_HUB_TEST_IDLE=1` 可额外观察 32 秒空闲注册连接。
 
 跨仓联调使用真实回环 WebSocket 和内存账本。两个 Profile 共用一个客户端和节点，验证各自取消回执、反向工具调用、单通道断开与重连、节点进程代次变化、客户端冲突和撤销。测试使用模拟命令处理与生命周期回执，无需调用实际智能体。跨机器部署时另行核对真实网卡地址和代理转发。

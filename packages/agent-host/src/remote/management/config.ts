@@ -8,7 +8,10 @@ import { remoteClientUrlKey } from '@superagent-studio/contracts/connection-conf
 import { nodeAgentPolicies } from './agent-config-protocol.ts'
 import { resolveNodeGitPolicy } from '@superagent-studio/contracts/git-policy'
 
-export function defaultAgentHostConfigPath(): string { return join(homedir(), '.dsh-agent-host', 'agent-host.config.json') }
+export function defaultAgentHostConfigPath(homeDir = homedir()): string {
+  return join(homeDir, '.superagent-studio', 'agent-host', 'agent-host.config.json')
+}
+
 export function resolveConfigPath(path?: string): string { return resolve(path || defaultAgentHostConfigPath()) }
 
 export interface AgentHostUiAddress { host: string; port: number }
@@ -49,7 +52,7 @@ function resolveAgentHostUi(setting: unknown, overrides: Partial<AgentHostUiAddr
 
 export function readAgentHostUi(configPath: string, overrides: Partial<AgentHostUiAddress> = {},
   fallback?: AgentHostUiAddress): AgentHostUiAddress {
-  return resolveAgentHostUi(readConfigFile(configPath).ui, overrides, fallback)
+  return resolveAgentHostUi(readConfigFile(resolveConfigPath(configPath)).ui, overrides, fallback)
 }
 
 export function expandAgentHostPath(value: string): string {

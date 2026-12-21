@@ -25,7 +25,7 @@ export const geminiProvider = {
   prepare: prepareGemini,
   prepareModelTest: prepareGeminiModelTest,
   sessionMetadata: {
-    extraArgs: ['--extensions', 'none', '--allowed-mcp-server-names', 'dsh-standalone-test-no-servers'],
+    extraArgs: ['--extensions', 'none', '--allowed-mcp-server-names', 'superagent-standalone-test-no-servers'],
     env: { GEMINI_SANDBOX: 'false', NO_BROWSER: 'true' },
     timeoutMs: 45_000,
     fallback: { configuration: fallbackConfiguration },
@@ -50,7 +50,7 @@ function prepareGeminiModelTest(args: readonly string[], model: string | undefin
   const launch = prepareGemini(args, { model, approvalMode: 'plan' })
   return {
     ...launch,
-    args: [...launch.args, '--extensions', 'none', '--allowed-mcp-server-names', 'dsh-standalone-test-no-servers'],
+    args: [...launch.args, '--extensions', 'none', '--allowed-mcp-server-names', 'superagent-standalone-test-no-servers'],
   }
 }
 

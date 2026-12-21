@@ -4,7 +4,7 @@ import { defineConfig } from 'tsdown'
 
 const pkg = JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { version: string }
 
-// Inline xterm.js static assets into the standalone CLI bundle so single-file deploys need no node_modules,
+// Inline xterm.js static assets into CLI and API bundles so consumers need no devDependencies,
 // while letting unbundled Node/Vitest execution resolve them via standard createRequire + readFileSync.
 const inlineXterm = {
   name: 'inline-xterm',
@@ -22,7 +22,26 @@ const inlineXterm = {
   },
 }
 
-export default defineConfig({
+const contracts = /^@superagent-studio\/contracts(?:\/|$)/
+
+export default defineConfig([{
+  // Preserve every existing public subpath, with shared chunks for both code and types.
+  entry: ['src/**/*.ts', '!src/**/*.d.ts'],
+  outDir: 'dist',
+  format: 'esm',
+  fixedExtension: false,
+  platform: 'node',
+  target: 'es2024',
+  dts: true,
+  clean: true,
+  define: { __AGENT_HOST_VERSION__: JSON.stringify(pkg.version) },
+  plugins: [inlineXterm],
+  deps: {
+    neverBundle: ['node-pty', 'proper-lockfile', 'zod'],
+    alwaysBundle: [contracts],
+    dts: { alwaysBundle: [contracts] },
+  },
+}, {
   entry: { cli: 'src/remote/cli.ts' },
   outDir: 'lib',
   format: 'esm',
@@ -37,6 +56,6 @@ export default defineConfig({
   plugins: [inlineXterm],
   deps: {
     neverBundle: ['node-pty'],
-    alwaysBundle: ['@superagent-studio/contracts', 'zod'],
+    alwaysBundle: [contracts, 'zod'],
   },
-})
+}])

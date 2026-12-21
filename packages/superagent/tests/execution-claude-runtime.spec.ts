@@ -2,21 +2,21 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync 
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
-import { ClaudeStreamJsonDecoder } from 'dsh-agent-host/providers/claude/stream-json'
-import { CodexAdapter } from 'dsh-agent-host/providers/codex/adapter'
-import { CLAUDE_CAPABILITIES, ClaudeAdapter, buildClaudeExecArgs, normalizeAnthropicBaseUrl } from 'dsh-agent-host/providers/claude/adapter'
+import { ClaudeStreamJsonDecoder } from '@superagent-studio/agent-host/providers/claude/stream-json'
+import { CodexAdapter } from '@superagent-studio/agent-host/providers/codex/adapter'
+import { CLAUDE_CAPABILITIES, ClaudeAdapter, buildClaudeExecArgs, normalizeAnthropicBaseUrl } from '@superagent-studio/agent-host/providers/claude/adapter'
 import {
   claudeHomeOverride,
   detectClaudeAuth,
   discoverClaudeCatalog,
   discoverClaudeRuntime,
   resolveClaudeCandidates,
-} from 'dsh-agent-host/providers/claude/discovery'
+} from '@superagent-studio/agent-host/providers/claude/discovery'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
 import { WorkerSlots } from '../src/execution/application/slots.ts'
-import { AgentHost, LocalExecutionGateway } from 'dsh-agent-host/host'
-import { DefaultAgentRegistry } from 'dsh-agent-host/agent-registry'
+import { AgentHost, LocalExecutionGateway } from '@superagent-studio/agent-host/host'
+import { DefaultAgentRegistry } from '@superagent-studio/agent-host/agent-registry'
 import { ControlToolService } from '../src/execution/agent-host/tool-service.ts'
 import { Engine } from '@superagent-studio/core/engine'
 import { Effects } from '../src/app/effects.ts'

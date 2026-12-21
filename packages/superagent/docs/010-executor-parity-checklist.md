@@ -54,7 +54,7 @@
 
 ## 5. 新增外部 / 远程执行器接入速查
 
-1. **实现 `AgentAdapter` 并声明 `ExecutionCapabilities`**（参考 `src/execution/providers/codex/adapter.ts`）：
+1. **实现 `AgentAdapter` 并声明 `ExecutionCapabilities`**（参考 `../../agent-host/src/providers/codex/adapter.ts`）：
    - 实现 `describe()`（含 `capabilities`）、`probe()`、`open()`、`inspectRecovery?()`；
    - 通过 `negotiateCapabilities` 校验声明能力，不伪造未受约束的能力；非交互模式下禁用阻塞审批并严禁向 CLI 传递空 `stdin`。
 2. **复用托管应用层基础设施**：

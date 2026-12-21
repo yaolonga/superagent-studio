@@ -12,7 +12,7 @@ Claude 的图片输入还会静默截断到五张，并把整个 turn 标成已�
 
 | 项目 | 结果 |
 | --- | --- |
-| 仓库 | `H:\projects\AI\dsh-superagent-prototype-verify` |
+| 仓库 | `packages/superagent` |
 | 分支 | `feat/execution-driver-phase1` |
 | HEAD | `9aa3ac78c81b97dc6d074b6d307eec601ac9f0a7` |
 | 本轮变更 | `d8421cf..9aa3ac7`，29 个文件，约 +977/-405 行 |

@@ -273,7 +273,7 @@ export interface RemoteWsServerOptions {
 
 /**
  * Standalone `node:http` + RFC 6455 WebSocket server endpoint (`/ws/nodes`) accepting remote
- * `dsh-agent-host` connections, validating Bearer tokens, and binding them to `RemoteNodeRegistry`.
+ * `agent-host` connections, validating Bearer tokens, and binding them to `RemoteNodeRegistry`.
  */
 export class RemoteWsServer {
   private readonly server: Server

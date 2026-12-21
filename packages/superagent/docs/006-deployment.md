@@ -1,10 +1,13 @@
 # 006 Deployment
 
-Use this guide to install, configure and operate dsh-superagent. It covers accounts, startup checks, upgrades and troubleshooting, building on [001 Domain model](001-domain.md) through [005 Panel](005-panel.md).
+> [!IMPORTANT]
+> 本文是 `dsh-superagent` 的直接 DSH 兼容性和源码开发参考，不是正式 Studio 的安装、更新或发布流程。正式用户应安装 `superagent-studio` 并使用 `superagent-studio start`；Studio 携带版本匹配的 SuperAgent 运行包，并通过 npm 依赖调用 AgentHost 公开 CLI。不要为 SuperAgent 插件创建独立 Release、分支升级或回滚。若按本文验证直接 DSH 兼容性，仍须从 `superagent-studio` monorepo 根目录显式构建，且不要把结果当作独立产品发布。
+
+This guide is for direct DSH compatibility and source development only; it covers configuration, startup checks and troubleshooting, not the official Studio install or update flow. For the supported product flow, see `packages/studio/docs/cli.md` from the monorepo root. It builds on [001 Domain model](001-domain.md) through [005 Panel](005-panel.md).
 
 ## What runs
 
-- **A dedicated DeepSeek Harness profile**, called `superagent` in this guide. Create it from the Web profile template. It loads the bundle and serves its panel on `127.0.0.1`. Keep it separate from the profile you work in: the plugin changes process-wide `PATH` and git settings, and its process needs independent restarts and upgrades.
+- **A dedicated DeepSeek Harness profile**, called `superagent` in this guide. Create it from the Web profile template. It loads the bundle and serves its panel on `127.0.0.1`. Keep it separate from the profile you work in: in direct DSH compatibility mode, the bundle changes process-wide `PATH` and git settings, so restart this profile independently when those settings change.
 - **An agent GitHub account.** The agent comments, pushes branches and opens pull requests as this account, through a GitHub CLI signed in only as that account.
 - **Optional:** a Feishu bot for chat requests.
 
@@ -70,21 +73,32 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 
 ## Install
 
-Run this block once, on a machine that has no `superagent` profile yet:
+### Official Studio package
+
+For the supported product installation, use the unified Studio package on the host machine:
+
+```sh
+npm install -g @superagent-studio/studio
+superagent-studio start --open
+```
+
+The package contains the built Studio and matching `dsh-superagent` runtime. Studio accesses the AgentHost CLI through its npm runtime dependency. It does not fetch a separate SuperAgent repository and does not require client-side Git or pnpm. Formal updates use `superagent-studio update`; before an update, the user must stop every running Profile and clear automatic-recovery intent. The updater never stops Profiles automatically; CLI `update` prepares the version and the next `superagent-studio start` performs the whole-package switch.
+
+### Direct DSH compatibility / source mode
+
+The commands below are retained only for testing DSH compatibility or developing the source package. From the monorepo root, use the explicit workspace build entry point (`pnpm build` or `pnpm studio:build`) before linking a local bundle. This is not an independent plugin release or update channel:
 
 ```sh
 npm install -g @deepseek-ai/dsh@0.2.1-rc.3
-git clone <this repository> dsh-superagent && cd dsh-superagent
-pnpm install && pnpm build
+git clone https://github.com/yaolonga/superagent-studio.git
+cd superagent-studio
+pnpm install --frozen-lockfile
+pnpm build
 dsh superagent --from-default-profile web --dump-config > /dev/null
-dsh plugin --profile superagent add "link:$PWD"
+dsh plugin --profile superagent add "link:$PWD/packages/superagent"
 ```
 
-The pinned version above is public; other versions must satisfy `engines.dsh` in `package.json`.
-
-The fourth command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The fifth installs this bundle. Set `DSH_HOME` to relocate the default `~/.dsh` directory.
-
-Run the profile-creation command only for a new installation. If the profile already exists, that command replaces it and deletes its `cordis.patch.yml`, including machine configuration. Do not use it for upgrades.
+The pinned version above is public; other versions must satisfy `engines.dsh` in `packages/superagent/package.json`. The `dsh superagent` command creates `~/.dsh/profiles/superagent` from the DeepSeek Harness Web template. The final link is a source-mode compatibility operation, not a formal Studio installation. Do not use it to publish, branch, upgrade, or roll back a standalone plugin.
 
 ## Machine configuration
 
@@ -95,13 +109,13 @@ Copy [examples/profile.cordis.patch.yml](../examples/profile.cordis.patch.yml) t
 | `stateDir` | yes | Absolute path: the database, the lock, the command shims in `worker-bin`, the agent's git configuration and, by default, the Ticket directories in `work`. Back it up before upgrades |
 | `promptMaxChars`, `admissionContextMaxPages`, `admissionContextTimeoutMs` | no | The largest saved prompt configuration, and how many Thread pages one assessment reads within what time |
 
-After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Manager. Changes apply without restart. `stateDir` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
+After the first start, edit machine limits in **Settings → Deployment** or the DeepSeek Harness Plugin Studio. Changes apply without restart. `stateDir` cannot be changed there. Invalid values or unknown configuration keys prevent startup; the log identifies the key.
 
 ## Start and stop
 
 ```sh
-scripts/dsh-superagent start
-scripts/dsh-superagent status
+packages/superagent/scripts/dsh-superagent start
+packages/superagent/scripts/dsh-superagent status
 ```
 
 `start` runs `dsh --profile superagent` in tmux session `dsh-superagent`, or `dsh-<profile>` for another profile. It waits up to one minute for the runtime to become ready or report a setup requirement. On a first run it prints the missing setup information. It refuses duplicate instances, including ones started outside this script.
@@ -132,12 +146,12 @@ Open the URL printed in the log, then choose **Superagent** in the sidebar.
 
 ### Hourly check
 
-If Manager already supervises this profile, skip the hourly restart schedule. Use one automatic restart owner per profile. Manager checks both the process and the plugin's last successful pass. The plugin checks tickets and delivery separately. See `docs/integrations/watchdog.md` for troubleshooting.
+If SuperAgent Studio already supervises this profile, skip the hourly restart schedule. Use one automatic restart owner per profile. SuperAgent Studio checks both the process and the plugin's last successful pass. The plugin checks tickets and delivery separately. See `docs/integrations/watchdog.md` for troubleshooting.
 
 Create the hourly check in the DeepSeek Harness profile you normally use, not in `superagent`. It must keep running when the agent service is down. Ask an agent in that profile to create an hourly schedule using this prompt, with the checkout path filled in:
 
 ```text
-Check dsh-superagent: run `scripts/dsh-superagent --profile superagent status` in <checkout>. Exit 0: do nothing and say nothing. Exit 2: do not restart; tell me each part under `errors` with its detail, unless you already told me about the same ones. Exit 3: do not restart; tell me what `setup` says setup needs, unless you already told me. If it reports manually_stopped: true, leave it stopped. Otherwise (exit 1) run `scripts/dsh-superagent --profile superagent --respect-stop restart`, which exits the same way: 0 means it recovered, so say nothing; 2 and 3 are reported as above; if it exits 1 or fails otherwise, read the newest .artifacts/dsh-superagent-superagent-*.log and the Troubleshooting section of docs/006-deployment.md, fix what you can, and tell me what was wrong and what you did.
+Check dsh-superagent: run `packages/superagent/scripts/dsh-superagent --profile superagent status` in <checkout>. Exit 0: do nothing and say nothing. Exit 2: do not restart; tell me each part under `errors` with its detail, unless you already told me about the same ones. Exit 3: do not restart; tell me what `setup` says setup needs, unless you already told me. If it reports manually_stopped: true, leave it stopped. Otherwise (exit 1) run `packages/superagent/scripts/dsh-superagent --profile superagent --respect-stop restart`, which exits the same way: 0 means it recovered, so say nothing; 2 and 3 are reported as above; if it exits 1 or fails otherwise, read the newest .artifacts/dsh-superagent-superagent-*.log and the Troubleshooting section of `packages/superagent/docs/006-deployment.md`, fix what you can, and tell me what was wrong and what you did.
 ```
 
 `--respect-stop` preserves an intentional stop. Only `stop` writes the marker; `start` clears it. `restart` writes no marker, so the check can recover a restart whose shutdown timed out.
@@ -236,14 +250,15 @@ From an allowed GitHub account, open an Issue or post a comment containing `@<ag
 
 ## Upgrade
 
-1. Wait until no Executor is in the middle of a turn.
-2. Back up `<stateDir>/orchestrator.sqlite`.
-3. Run `git pull && pnpm install && pnpm build`.
-4. Run `scripts/dsh-superagent restart` and inspect its status.
+### Official Studio package
 
-A restart ends running Assignments and starts replacements with recovery notes. Team text and overridden prompt parts are retained; parts without overrides follow the new defaults. Review parts marked **Default updated** after upgrading.
+Use `superagent-studio update` from the same installed CLI. Before preparing an update, the user must stop every running Profile and clear any automatic-recovery intent. The updater refuses to continue when the condition is not met and never stops or edits Profiles automatically. Web and CLI flows switch Studio and the matching runtime together only after readiness checks; Studio calls the AgentHost CLI through its npm runtime dependency. Startup failure rolls the managed Studio and runtime back together.
 
-A database migrated by a newer version cannot be opened by an older one. Rollback therefore requires the pre-upgrade backup. After upgrading DeepSeek Harness itself, restart the running instance so the panel loads matching artifacts.
+### Direct DSH compatibility / source mode
+
+There is no independent `dsh-superagent` plugin upgrade, branch switch, or plugin rollback procedure. For source development, update the monorepo worktree deliberately, run `pnpm build` or `pnpm studio:build` from the root, and then apply the new source bundle only after the user has stopped the affected Profile and cleared recovery intent. Keep the prior runtime and state backup so a source-mode failure can be restored as a whole; do not replace only the plugin code under a running Profile.
+
+A database migrated by a newer version cannot be opened by an older one. Rollback therefore requires the pre-update backup. The formal Studio updater handles the matching package and runtime transaction; this direct DSH compatibility path does not create a separate release artifact.
 
 ### Agent presets
 

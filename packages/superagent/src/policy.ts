@@ -11,7 +11,7 @@ import { sameName } from './infra/text.ts'
 import { WORKER_COMMANDS } from './infra/environment.ts'
 import { remoteClientUrlKey } from '@superagent-studio/contracts/connection-config'
 import { CiTrialPolicySchema } from './app/ci-trial/policy.ts'
-import { agentConfigurations } from 'dsh-agent-host/providers/configurations'
+import { agentConfigurations } from '@superagent-studio/agent-host/providers/configurations'
 
 export const RuleIdSchema = z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/)
 export const RuleMatchSchema = z.object({ rule_id: RuleIdSchema, reason: z.string().trim().min(1).max(500) }).strict()

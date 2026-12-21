@@ -26,7 +26,7 @@ afterEach(() => {
 })
 
 function fixture() {
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-test-agent-model-'))
+  const dir = mkdtempSync(join(tmpdir(), 'superagent-test-agent-model-'))
   directories.push(dir)
   const binary = join(dir, process.platform === 'win32' ? 'codex.cmd' : 'codex')
   const script = join(dir, 'codex-fixture.mjs')

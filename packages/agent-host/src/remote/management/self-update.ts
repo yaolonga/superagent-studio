@@ -6,7 +6,7 @@ import { extractSemver, isNewerVersion } from './cli-installer.ts'
 
 declare const __AGENT_HOST_VERSION__: string | undefined
 
-export const AGENT_HOST_PACKAGE = 'dsh-agent-host'
+export const AGENT_HOST_PACKAGE = '@superagent-studio/agent-host'
 export const SELF_UPDATE_PROTOCOL_VERSION = 1
 
 const STABLE_SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/

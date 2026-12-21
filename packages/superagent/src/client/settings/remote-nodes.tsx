@@ -1,10 +1,10 @@
 /** Connection settings and live provider inventory for direct and Hub-connected AgentHost nodes. */
 import { useState, type ReactNode } from 'react'
 import type { ApiResponse } from '../../app/api.ts'
-import type { HubNodeInventoryItem } from 'dsh-agent-host/remote/hub-client'
+import type { HubNodeInventoryItem } from '@superagent-studio/agent-host/remote/hub-client'
 import type { AgentOptionChanges, AgentOptionValues } from '@superagent-studio/contracts/agent-defaults'
-import type { ProviderRegistrationView } from 'dsh-agent-host/providers/shared/registration'
-import { cliTitle } from 'dsh-agent-host/providers/shared/cli-presentation'
+import type { ProviderRegistrationView } from '@superagent-studio/agent-host/providers/shared/registration'
+import { cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
 import { usePoll } from '../api.ts'
 import { Button, DisclosureRow, Icon, InfoTip, Input, Switch, Tag } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'

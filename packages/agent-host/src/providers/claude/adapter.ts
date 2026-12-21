@@ -201,7 +201,7 @@ export class ClaudeAdapter implements AgentAdapter {
 
     const defaultClaudeHome = this.host.claudeHome
     const effectiveClaudeHome = openSpec.runtime.credentialRef || defaultClaudeHome || resolveClaudeHome()
-    const mcpTempDir = mkdtempSync(join(tmpdir(), 'dsh-claude-mcp-'))
+    const mcpTempDir = mkdtempSync(join(tmpdir(), 'superagent-claude-mcp-'))
     const mcpConfigPath = join(mcpTempDir, 'mcp.json')
     const cleanupBridgeAndTemp = async () => {
       try {

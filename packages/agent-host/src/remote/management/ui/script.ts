@@ -557,7 +557,7 @@ function renderOverviewConnections() {
   const container = $('overviewConnections')
   if (!container) return
   const nodeId = $('nodeId')?.value.trim() || '自动生成'
-  const stateDir = $('stateDir')?.value.trim() || '~/.dsh-agent-host'
+  const stateDir = $('stateDir')?.value.trim() || '~/.superagent-studio/agent-host'
   if ($('overviewNodeId')) $('overviewNodeId').textContent = nodeId
   if ($('overviewStateDir')) $('overviewStateDir').textContent = stateDir
   if ($('sidebarPath')) $('sidebarPath').textContent = stateDir
@@ -599,12 +599,12 @@ function renderOverviewConnections() {
       detail: $('serversEnabled').checked ? serverDetail : '未开启主动外连',
     },
     {
-      tab: 'hub', title: 'Manager Hub',
+      tab: 'hub', title: 'Studio Hub',
       badge: hubBadge,
       live: channelLiveAction('hub', conn),
       detail: $('hubEnabled').checked
         ? ($('hubUrl').value.trim() || '已开启，请填写 Hub 地址')
-        : '未接入 Manager Hub',
+        : '未接入 Studio Hub',
     },
   ]
   container.replaceChildren(...items.map(item => {
@@ -1200,7 +1200,7 @@ $('selfUpdateBtn')?.addEventListener('click', async () => {
   if (!selfUpdateTarget || selfUpdateBusy || closed) return
   const target = selfUpdateTarget
   const current = $('selfVersion')?.textContent || ''
-  if (!confirm('确认将 dsh-agent-host ' + current + ' 更新到 v' + target + '？\n运行中有任务时会拒绝强杀；更新成功后会自动重启服务。')) return
+  if (!confirm('确认将 agent-host ' + current + ' 更新到 v' + target + '？\n运行中有任务时会拒绝强杀；更新成功后会自动重启服务。')) return
   selfUpdateBusy = true
   const btn = $('selfUpdateBtn')
   btn.disabled = true

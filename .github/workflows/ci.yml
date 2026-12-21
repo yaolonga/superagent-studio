@@ -2,23 +2,62 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, dev]
   pull_request:
-    branches: [main]
+    branches: [main, dev]
 
 jobs:
   verify:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: pnpm/action-setup@v4
         with:
-          version: 10
+          version: 10.33.2
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm typecheck
+      - run: pnpm changeset:status
+      - run: pnpm changeset:check:test
+      - name: Require Changesets for public package changes
+        if: github.event_name == 'pull_request'
+        run: pnpm changeset:check
       - run: pnpm build
+      # Workspace consumers resolve generated declarations from upstream packages.
+      - run: pnpm typecheck
       - run: pnpm test
+
+  agent-host-pack:
+    name: AgentHost pack (${{ matrix.os }}, Node ${{ matrix.node }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ['22.19.0', '24']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm agent-host:build
+      - run: pnpm --filter ./packages/agent-host typecheck
+      - name: Verify isolated package consumer
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p .artifacts/agent-host-pack
+          pnpm --filter ./packages/agent-host pack --pack-destination "$PWD/.artifacts/agent-host-pack"
+          tarballs=("$PWD"/.artifacts/agent-host-pack/*.tgz)
+          test "${#tarballs[@]}" -eq 1
+          version="$(node -p "require('./packages/agent-host/package.json').version")"
+          pnpm --filter ./packages/agent-host verify-pack "${tarballs[0]}" "$version"

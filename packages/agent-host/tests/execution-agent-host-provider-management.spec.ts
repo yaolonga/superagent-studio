@@ -36,7 +36,7 @@ afterEach(() => {
 
 describe('AgentHost global npm CLI installer', () => {
   it('installs to default global npm prefix without --prefix, discovers via resolveCliCandidates, and uninstalls globally', async () => {
-    const root = tempDir('dsh-ah-install-global-')
+    const root = tempDir('superagent-ah-install-global-')
     const stateDir = join(root, 'state')
     const globalPrefix = join(root, 'global-npm')
     const platform = process.platform
@@ -106,7 +106,7 @@ describe('AgentHost global npm CLI installer', () => {
   })
 
   it('falls back to ~/.npm-global when default global npm install fails with EACCES', async () => {
-    const root = tempDir('dsh-ah-install-fallback-')
+    const root = tempDir('superagent-ah-install-fallback-')
     const stateDir = join(root, 'state')
     const userPrefix = join(root, '.npm-global')
     const platform = process.platform
@@ -152,7 +152,7 @@ describe('AgentHost global npm CLI installer', () => {
   })
 
   it('rejects one-click npm install for standalone binary-only CLIs with an install hint', async () => {
-    const stateDir = tempDir('dsh-ah-binary-')
+    const stateDir = tempDir('superagent-ah-binary-')
     await expect(installManagedCli(stateDir, 'trae')).rejects.toThrow('traecli')
   })
 
@@ -181,7 +181,7 @@ describe('AgentHost global npm CLI installer', () => {
 
 describe('AgentHost isolated Model Provider config', () => {
   it('writes isolated Codex, Claude Code, and CodeBuddy files, masks secrets, and syncs/clears env', () => {
-    const stateDir = tempDir('dsh-ah-provider-cfg-')
+    const stateDir = tempDir('superagent-ah-provider-cfg-')
     const env: NodeJS.ProcessEnv = {}
 
     const codex = saveAgentModelProviderConfig(stateDir, 'codex', {
@@ -258,7 +258,7 @@ describe('AgentHost isolated Model Provider config', () => {
   })
 
   it('writes isolated OpenCode, Qwen Code, Gemini CLI, and Kimi Code provider files with masked previews', () => {
-    const stateDir = tempDir('dsh-ah-provider-more-')
+    const stateDir = tempDir('superagent-ah-provider-more-')
     const env: NodeJS.ProcessEnv = {}
 
     const oc = saveAgentModelProviderConfig(stateDir, 'opencode', {
@@ -333,7 +333,7 @@ describe('AgentHost isolated Model Provider config', () => {
   })
 
   it('fetches upstream models for OpenAI, Anthropic, and Gemini APIs and reuses saved secrets', async () => {
-    const stateDir = tempDir('dsh-ah-fetch-models-')
+    const stateDir = tempDir('superagent-ah-fetch-models-')
     const env: NodeJS.ProcessEnv = {}
     saveAgentModelProviderConfig(stateDir, 'opencode', {
       mode: 'provider',
@@ -379,7 +379,7 @@ describe('AgentHost isolated Model Provider config', () => {
 
 describe('AgentHost Web API for install, model-provider, and auth terminal SSE', () => {
   it('exposes install, model-provider, and interactive auth terminal SSE endpoints', async () => {
-    const root = tempDir('dsh-ah-web-actions-')
+    const root = tempDir('superagent-ah-web-actions-')
     const stateDir = join(root, 'state')
     const configPath = join(root, 'config.json')
     writeAgentHostConfig({ stateDir, servers: [] }, configPath)
@@ -489,7 +489,7 @@ describe('AgentHost Web API for install, model-provider, and auth terminal SSE',
       expect((await fetch(`${base}/assets/xterm-addon-fit.js`)).status).toBe(200)
       expect((await fetch(`${base}/assets/xterm.css`)).status).toBe(200)
 
-      // 5. WebSocket auth terminal (same protocol as Manager)
+      // 5. WebSocket auth terminal (same protocol as SuperAgent Studio)
       const wsEvents: Array<Record<string, unknown>> = []
       await new Promise<void>((resolveWs, rejectWs) => {
         const ws = new WebSocket(`ws://127.0.0.1:${port}/ws/auth-terminal/doubao`)

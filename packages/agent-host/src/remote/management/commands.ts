@@ -13,7 +13,7 @@ import { runAgentModelTestCommand } from './model-test-command.ts'
 type ForegroundRunner = (configPath: string, daemon: boolean, ui: AgentHostUiAddress) => Promise<void>
 type LegacyConfigParser = (args: string[]) => unknown
 
-const usage = `用法  dsh-agent-host <命令> [--config <文件>]
+const usage = `用法  agent-host <命令> [--config <文件>]
   providers                检测本机可用的 CLI 执行器，输出 JSON
   start | restart [-d]     启动或重启执行器与管理页，-d 表示后台运行
     [--ui-host IP] [--ui-port N]  临时覆盖配置文件中的 ui.host / ui.port，默认 127.0.0.1:19831
@@ -46,7 +46,7 @@ export async function runAgentHostCommand(
   const detached = args.includes('-d') || args.includes('--detach')
 
   if (command === 'providers') {
-    if (args.length && (args.length !== 2 || configAt !== 0)) throw new Error('用法  dsh-agent-host providers [--config <文件>]')
+    if (args.length && (args.length !== 2 || configAt !== 0)) throw new Error('用法  agent-host providers [--config <文件>]')
     const { providers } = await discoverAgentHostProviders(readAgentHostStateDir(configPath))
     console.log(JSON.stringify({ providers }, null, 2))
     return
@@ -54,7 +54,7 @@ export async function runAgentHostCommand(
 
   if (command === 'rekey-config-store') {
     if (args.length !== 2 || configAt !== 0 || !existsSync(configPath)) {
-      throw new Error('用法  dsh-agent-host rekey-config-store --config <现有配置文件>')
+      throw new Error('用法  agent-host rekey-config-store --config <现有配置文件>')
     }
     const stateDir = readAgentHostStateDir(configPath)
     const file = join(stateDir, 'agent-host.sqlite')
@@ -79,7 +79,7 @@ export async function runAgentHostCommand(
     const from = optionValue(args, '--from')
     const to = optionValue(args, '--to')
     if (command === 'rebind' && (!from || !to)) {
-      throw new Error('Usage: dsh-agent-host rebind --from <routeId> --to <hub|listen|server:N> [--client <id>] [--config <file>]')
+      throw new Error('Usage: agent-host rebind --from <routeId> --to <hub|listen|server:N> [--client <id>] [--config <file>]')
     }
     const result = await manageAgentHostRoutes(configPath, from && to ? { from, to, client: optionValue(args, '--client') } : undefined)
     console.log(JSON.stringify(result, null, 2))

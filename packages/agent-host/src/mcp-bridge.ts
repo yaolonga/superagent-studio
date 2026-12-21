@@ -172,7 +172,7 @@ export async function startMcpBridge(
     })
     signal?.throwIfAborted()
     const { port } = server.address() as { port: number }
-    scriptDir = mkdtempSync(join(tmpdir(), 'dsh-mcp-bridge-'))
+    scriptDir = mkdtempSync(join(tmpdir(), 'superagent-mcp-bridge-'))
     const scriptPath = join(scriptDir, 'bridge.cjs')
     writeFileSync(scriptPath, MCP_STDIO_SCRIPT, { encoding: 'utf8', mode: 0o600 })
     writeFileSync(join(scriptDir, 'tools.json'), JSON.stringify(schemas), { encoding: 'utf8', mode: 0o600 })

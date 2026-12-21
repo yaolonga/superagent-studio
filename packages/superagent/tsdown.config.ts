@@ -15,8 +15,8 @@ const raw = { name: 'raw',
   load: (id: string) => id.endsWith('?raw') ? { code: `export default ${JSON.stringify(readFileSync(id.slice(0, -4), 'utf8'))}`, moduleType: 'js' as const }
     : undefined }
 export default defineConfig([
-  { entry: { index: 'src/index.ts', 'github-watch': 'src/sources/repo/index.ts', 'feishu-watch': 'src/sources/feishu/index.ts', 'dingtalk-watch': 'src/sources/dingtalk/index.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, plugins: [raw], deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile', 'node-pty'], alwaysBundle: [/^@superagent-studio\//, /^dsh-agent-host(?:\/|$)/] } },
+  { entry: { index: 'src/index.ts', 'github-watch': 'src/sources/repo/index.ts', 'feishu-watch': 'src/sources/feishu/index.ts', 'dingtalk-watch': 'src/sources/dingtalk/index.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, plugins: [raw], deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile', 'node-pty'], alwaysBundle: [/^@superagent-studio\//, /^@superagent-studio\/agent-host(?:\/|$)/] } },
   { entry: { client: 'src/client/index.tsx' }, outDir: 'lib', format: 'cjs', platform: 'browser', dts: false, clean: false, plugins: [raw],
-    deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'], alwaysBundle: [/^@superagent-studio\//, /^dsh-agent-host(?:\/|$)/] },
+    deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'], alwaysBundle: [/^@superagent-studio\//, /^@superagent-studio\/agent-host(?:\/|$)/] },
     outputOptions: { entryFileNames: 'client.js', banner: 'window.__ModuleLoader__.load({ id: "dsh-superagent", factory: (require) => {', footer: 'return module.exports; } });', intro: 'var module = { exports: {} }; var exports = module.exports;' } },
 ])

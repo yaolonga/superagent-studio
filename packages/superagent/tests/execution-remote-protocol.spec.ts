@@ -4,11 +4,11 @@ import { createServer, type AddressInfo, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { AgentHost, LocalExecutionGateway } from 'dsh-agent-host/host'
-import { DefaultAgentRegistry } from 'dsh-agent-host/agent-registry'
-import * as acp from 'dsh-agent-host/providers/acp/discovery'
-import * as claude from 'dsh-agent-host/providers/claude/discovery'
-import * as codex from 'dsh-agent-host/providers/codex/discovery'
+import { AgentHost, LocalExecutionGateway } from '@superagent-studio/agent-host/host'
+import { DefaultAgentRegistry } from '@superagent-studio/agent-host/agent-registry'
+import * as acp from '@superagent-studio/agent-host/providers/acp/discovery'
+import * as claude from '@superagent-studio/agent-host/providers/claude/discovery'
+import * as codex from '@superagent-studio/agent-host/providers/codex/discovery'
 import type {
   AgentAdapter,
   AgentOpenSpec,
@@ -23,17 +23,17 @@ import type {
   ToolBinding,
 } from '@superagent-studio/contracts/hosted'
 import { REMOTE_PROTOCOL_VERSION, type EventsBatchNotification, type NodeHelloParams } from '@superagent-studio/contracts/remote-protocol'
-import { RemoteExecutionGateway } from 'dsh-agent-host/remote/gateway'
-import { createEndpointGateway, EndpointOwnership } from 'dsh-agent-host/remote/endpoint-ownership'
-import { ARTIFACT_CHUNK_LIMIT, decodeArtifactChunk, encodeArtifactChunk } from 'dsh-agent-host/remote/artifacts/chunk'
-import { RemoteHostBridge } from 'dsh-agent-host/remote/host-bridge'
-import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from 'dsh-agent-host/remote/json-rpc-peer'
-import { createRemoteControlToolService } from 'dsh-agent-host/remote/control-tool-service'
+import { RemoteExecutionGateway } from '@superagent-studio/agent-host/remote/gateway'
+import { createEndpointGateway, EndpointOwnership } from '@superagent-studio/agent-host/remote/endpoint-ownership'
+import { ARTIFACT_CHUNK_LIMIT, decodeArtifactChunk, encodeArtifactChunk } from '@superagent-studio/agent-host/remote/artifacts/chunk'
+import { RemoteHostBridge } from '@superagent-studio/agent-host/remote/host-bridge'
+import { createLoopbackTransportPair, JsonRpcPeer, JsonRpcRemoteError } from '@superagent-studio/agent-host/remote/json-rpc-peer'
+import { createRemoteControlToolService } from '@superagent-studio/agent-host/remote/control-tool-service'
 import { DefaultTargetResolver } from '../src/execution/application/target-resolver.ts'
-import { RemoteNodeRegistry } from 'dsh-agent-host/remote/node-registry'
-import { RoutedExecutionGateway } from 'dsh-agent-host/remote/routed-gateway'
-import { ensureRemoteWorkspace, startRemoteAgentHost } from 'dsh-agent-host/remote/cli'
-import { connectWebSocketTransport, RemoteWsServer } from 'dsh-agent-host/remote/ws-transport'
+import { RemoteNodeRegistry } from '@superagent-studio/agent-host/remote/node-registry'
+import { RoutedExecutionGateway } from '@superagent-studio/agent-host/remote/routed-gateway'
+import { ensureRemoteWorkspace, startRemoteAgentHost } from '@superagent-studio/agent-host/remote/cli'
+import { connectWebSocketTransport, RemoteWsServer } from '@superagent-studio/agent-host/remote/ws-transport'
 import { SettingsSchema } from '../src/policy.ts'
 import { hostedRouting } from './fixtures/execution-routing.ts'
 import { Store } from '../src/app/store.ts'
@@ -723,7 +723,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     vi.spyOn(codex, 'discoverCodexRuntime').mockResolvedValue(missing)
   }
 
-  it('accepts authenticated real WebSocket dsh-agent-host clients over /ws/nodes, supports multi-server, and rejects bad tokens', async () => {
+  it('accepts authenticated real WebSocket agent-host clients over /ws/nodes, supports multi-server, and rejects bad tokens', async () => {
     noLocalCli()
     const registryA = new RemoteNodeRegistry({ owner: { controllerId: 'owner-a', profileId: 'team' } })
     const registryB = new RemoteNodeRegistry({ owner: { controllerId: 'owner-b', profileId: 'team' } })
@@ -736,7 +736,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
     const urlA = `ws://${addrA.host}:${addrA.port}/ws/nodes`
     const urlB = `ws://${addrB.host}:${addrB.port}/ws/nodes`
 
-    const stateDir = mkdtempSync(join(tmpdir(), 'dsh-agent-host-ws-'))
+    const stateDir = mkdtempSync(join(tmpdir(), 'agent-host-ws-'))
     dirs.push(stateDir)
     let runningHost: Awaited<ReturnType<typeof startRemoteAgentHost>> | undefined
     try {
@@ -821,7 +821,7 @@ describe('Remote JSON-RPC 2.0 protocol & loopback gateway', () => {
 
   it('supports reverse direct connection when AgentHost listens and SuperAgent connects as the client', async () => {
     noLocalCli()
-    const stateDir = mkdtempSync(join(tmpdir(), 'dsh-agent-host-listener-'))
+    const stateDir = mkdtempSync(join(tmpdir(), 'agent-host-listener-'))
     dirs.push(stateDir)
     const registry = new RemoteNodeRegistry({ owner: { controllerId: 'controller-direct', profileId: 'profile-direct' } })
     const host = await startRemoteAgentHost({

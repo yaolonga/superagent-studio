@@ -10,7 +10,7 @@ export interface OutboxHost {
   readonly store: Pick<Store, 'atomic' | 'receipts' | 'tickets'>
   readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'> & Partial<Pick<SourceRegistry, 'sendArtifact'>>
-  readonly artifacts?: Pick<import('dsh-agent-host/remote/artifacts/store').ArtifactStore, 'verified'>
+  readonly artifacts?: Pick<import('@superagent-studio/agent-host/remote/artifacts/store').ArtifactStore, 'verified'>
   readonly commands: Commands
   relay?(id: string, text: string): void
   onSent?(message: Pick<OutboundMessage, 'channel' | 'ticketId'>): void

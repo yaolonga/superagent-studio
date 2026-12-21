@@ -3,7 +3,6 @@ import { accessSync, constants, existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { isAbsolute, join } from 'node:path'
 import type { Writable } from 'node:stream'
-import type { IPty } from 'node-pty'
 import type { LocalProviderCatalog } from '../../providers/registry.ts'
 import {
   AGENT_AUTH_TERMINAL_VERSION,
@@ -19,13 +18,17 @@ const MAX_INPUT_BYTES_PER_SECOND = 32 * 1024
 
 interface PtyLike {
   onData(handler: (data: string) => void): { dispose(): void }
-  onExit(handler: (event: { exitCode: number; signal: number }) => void): { dispose(): void }
+  onExit(handler: (event: { exitCode: number; signal?: number }) => void): { dispose(): void }
   write(data: string): void
   resize(cols: number, rows: number): void
   kill(): void
 }
 
-type PtySpawn = typeof import('node-pty')['spawn']
+// Expose the injected terminal contract without requiring optional node-pty types.
+type PtySpawn = (file: string, args: string[], options: {
+  name: string; cols: number; rows: number; cwd: string
+  env: Record<string, string>; useConpty?: boolean
+}) => PtyLike
 
 interface Session {
   id: string
@@ -114,7 +117,7 @@ export class AgentAuthTerminalManager {
     const exitSubscription = pty.onExit(event => {
       if (session.ended) return
       this.finish(session, false)
-      emit({ type: 'exit', exitCode: event.exitCode, signal: event.signal })
+      emit({ type: 'exit', exitCode: event.exitCode, signal: event.signal ?? 0 })
     })
     session.disposeData = () => dataSubscription.dispose()
     session.disposeExit = () => exitSubscription.dispose()

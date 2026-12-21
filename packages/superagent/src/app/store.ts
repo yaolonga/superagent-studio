@@ -6,7 +6,7 @@ import { key, threadKey, type ChannelRef, type Decision, type OutboundMessage, t
   type ThreadFacts, type Ticket, type Trigger, type TriggerDisposition } from '@superagent-studio/core'
 import { KV, type Family, type Key } from '../kv.ts'
 import { DevlogStore } from './devlog.ts'
-import { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 import { DeliveryIntentStore } from './delivery/store.ts'
 import { SettingsSchema, type Settings, type SettingsOrigin, type SettingsSave } from '../policy.ts'
 import { OLDEST_SCHEMA, SCHEMA_VERSION, migrateTo11, tooOld } from './migration.ts'

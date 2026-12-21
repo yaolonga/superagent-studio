@@ -4,7 +4,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import { ReasoningEffortId } from '@deepseek-ai/dsh-llm'
 import { RoleModelSchema, type ExecutorRouting, type RoleModel, type Settings } from '../../policy.ts'
 import type { RouteInventory } from './route-inventory.ts'
-import { agentConfigurations } from 'dsh-agent-host/providers/configurations'
+import { agentConfigurations } from '@superagent-studio/agent-host/providers/configurations'
 
 const revisionOf = ({ executor, eval: evaluation }: Settings): string => createHash('sha256')
   .update(JSON.stringify([executor.routing, executor.allowInternalSubagents ?? true, executor.model,

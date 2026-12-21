@@ -7,7 +7,7 @@ import type { Ticket } from '@superagent-studio/core'
 import type { Settings } from '../../policy.ts'
 import { routeTarget } from './route-policy.ts'
 import { negotiateCapabilities, targetRequirements } from '@superagent-studio/contracts/eligibility'
-import { defaultLocalProviderCatalog } from 'dsh-agent-host/providers/registry'
+import { defaultLocalProviderCatalog } from '@superagent-studio/agent-host/providers/registry'
 import { canonicalDigest, canonicalizeJson } from '@superagent-studio/contracts/canonical-digest'
 import type {
   AgentProvider,

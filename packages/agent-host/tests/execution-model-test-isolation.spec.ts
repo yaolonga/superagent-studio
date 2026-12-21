@@ -16,7 +16,7 @@ const answer = 'MODEL_TEST_OK'
 const now = '2026-12-16T00:00:00.000Z'
 let dir: string
 let session: AgentSession | undefined
-beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'dsh-test-model-')) })
+beforeEach(() => { dir = mkdtempSync(join(tmpdir(), 'superagent-test-model-')) })
 afterEach(async () => {
   await session?.close()
   session = undefined

@@ -44,7 +44,7 @@ interface ActiveLease {
   readonly isHttp: boolean
 }
 
-const HELPER_SOURCE = `// Written by dsh-agent-host for managed-scoped Git credentials.
+const HELPER_SOURCE = `// Written by agent-host for managed-scoped Git credentials.
 import { request } from 'node:http'
 
 if (process.argv[2] !== 'get') process.exit(0)
@@ -97,7 +97,7 @@ await new Promise(resolve => {
       } else if (raw) {
         try {
           const err = JSON.parse(raw)
-          if (err && typeof err.error === 'string') process.stderr.write('[dsh-git-broker] ' + err.error + '\\n')
+          if (err && typeof err.error === 'string') process.stderr.write('[superagent-git-broker] ' + err.error + '\\n')
         } catch {}
       }
       resolve()
@@ -229,7 +229,7 @@ export class RemoteGitCredentialBroker {
 
     const helperCmd = `!${shellQuote(posixPath(this.nodeExecPath))} ${shellQuote(posixPath(this.helperPath))}`
     const lines = [
-      '# Written by dsh-agent-host for managed-scoped Git isolation; contains no secrets.',
+      '# Written by agent-host for managed-scoped Git isolation; contains no secrets.',
       '[core]',
       '\taskPass =',
       '[credential]',

@@ -59,7 +59,6 @@
   "dependencies": {
     "@superagent-studio/contracts": "workspace:*",
     "@superagent-studio/core": "workspace:*",
-    "dsh-agent-host": "workspace:*",
     "proper-lockfile": "4.1.2",
     "zod": "4.4.3"
   },
@@ -89,6 +88,7 @@
     "@deepseek-ai/schemastery": "3.18.5-alpha.1"
   },
   "devDependencies": {
+    "@superagent-studio/agent-host": "workspace:*",
     "@deepseek-ai/cordis": "4.0.5-alpha.1",
     "@deepseek-ai/dsh-agent": "0.2.1-alpha.2",
     "@deepseek-ai/dsh-api-session-controller": "0.2.1-alpha.2",

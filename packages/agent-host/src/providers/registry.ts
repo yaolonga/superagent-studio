@@ -54,3 +54,5 @@ export const builtinLocalProviders = [codexProvider, claudeProvider, ...ACP_CLI_
   executionConfiguration: 'executionConfiguration' in provider ? provider.executionConfiguration : undefined,
 }))] as const
 export const defaultLocalProviderCatalog = createBuiltinLocalProviderCatalog()
+// Consumers can name the capability type returned by registered adapters.
+export type { ExecutionCapabilities } from '@superagent-studio/contracts/hosted'

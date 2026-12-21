@@ -1,0 +1,78 @@
+{
+  "name": "@superagent-studio/studio",
+  "version": "0.3.2",
+  "studioUpdateProtocol": 2,
+  "description": "SuperAgent Studio 本地控制台，提供 Profile、插件、模型 Provider 与执行器 Hub 管理",
+  "type": "module",
+  "bin": {
+    "superagent-studio": "dist/server/cli.mjs"
+  },
+  "files": [
+    "dist/",
+    "scripts/",
+    "!scripts/**/__pycache__/**",
+    "templates/",
+    "runtime/",
+    "README.md",
+    "docs/cli.md",
+    "README.en.md",
+    "LICENSE",
+    "DESIGN.md"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/yaolonga/superagent-studio.git",
+    "directory": "packages/studio"
+  },
+  "engines": {
+    "node": "^22.19.0 || >=24.0.0"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "pnpm run build:server && pnpm run build:web",
+    "build:start": "pnpm run build && node scripts/studio.mjs start",
+    "studio:stop": "node scripts/studio.mjs stop",
+    "build:server": "tsup",
+    "build:web": "vite build",
+    "typecheck": "tsc --noEmit",
+    "lint": "biome check src",
+    "format": "biome format --write src",
+    "test": "vitest run",
+    "verify-pack": "node tests/verify-pack.mjs",
+    "bundle": "node scripts/prepare-superagent-bundle.mjs",
+    "build:studio": "pnpm --filter dsh-superagent... run build && pnpm run build && pnpm run bundle",
+    "prepack": "pnpm run build:studio",
+    "start": "node dist/server/cli.mjs",
+    "init": "bash scripts/init.sh",
+    "upgrade": "bash scripts/init.sh --upgrade"
+  },
+  "dependencies": {
+    "@superagent-studio/agent-host": "workspace:*",
+    "@xterm/addon-fit": "^0.11.0",
+    "@xterm/xterm": "^6.0.0",
+    "node-pty": "^1.1.0",
+    "react": "^18.3.1",
+    "react-dom": "^18.3.1",
+    "ws": "^8.23.2"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^1.9.4",
+    "@superagent-studio/contracts": "workspace:*",
+    "@types/node": "^22.10.0",
+    "@types/react": "^18.3.28",
+    "@types/react-dom": "^18.3.7",
+    "@types/ws": "^8.18.2",
+    "@vitejs/plugin-react": "^4.3.4",
+    "tsup": "^8.3.5",
+    "typescript": "^5.7.2",
+    "vite": "^6.0.5",
+    "vitest": "^2.1.8"
+  },
+  "keywords": [
+    "superagent-studio",
+    "profile",
+    "execution-hub",
+    "agent-host"
+  ],
+  "license": "MIT"
+}

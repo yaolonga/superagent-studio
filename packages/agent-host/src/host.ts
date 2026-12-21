@@ -423,7 +423,7 @@ export class AgentHost implements ExecutionGateway {
       : this.shutdownAbort.signal
     const session = await adapter.open({ ref, runtime, workspace: spec.workspace, spec }, services, turnTimeoutSignal)
     if (this.closed || !this.config.ledger.isCurrentAttempt(ref)) {
-      const stopReason = this.closed ? 'dsh-superagent stopped' : 'Superseded while opening'
+      const stopReason = this.closed ? 'SuperAgent Studio stopped' : 'Superseded while opening'
       const cancelledObs = await session.cancel(stopReason, new Date(Date.now() + 5000).toISOString()).catch(() => undefined)
       await session.close().catch(() => {})
       if (!this.closed) {
@@ -606,7 +606,7 @@ export class AgentHost implements ExecutionGateway {
       this.config.toolService.revokeAttempt(attemptId)
       this.config.onAttemptFinished?.(attemptId)
       const deadline = new Date(Date.now() + 5000).toISOString()
-      const obs = await entry.session.cancel('dsh-superagent stopped', deadline)
+      const obs = await entry.session.cancel('SuperAgent Studio stopped', deadline)
       await entry.session.close()
       const terminal = { ...obs, ...nodeConfigObservation(entry.spec), ref: entry.ref, nodeIncarnation: this.incarnation, state: 'terminal' as const }
       const event = this.config.ledger.appendEvent(entry.ref, randomUUID(), { kind: 'attempt.terminal', observation: terminal })

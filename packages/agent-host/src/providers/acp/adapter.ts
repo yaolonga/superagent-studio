@@ -254,7 +254,7 @@ class AcpSession implements AgentSession {
       let error: ExecutionError | undefined
       try {
         const initialized = await rpc.request('initialize', {
-          protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'dsh-superagent', version },
+          protocolVersion: 1, clientCapabilities: {}, clientInfo: { name: 'superagent-studio', version },
         })
         if (!isRecord(initialized) || initialized.protocolVersion !== 1 || !isRecord(initialized.agentCapabilities)) {
           throw failure('ACP_PROTOCOL_INCOMPATIBLE', 'Expected ACP protocol v1 with agent capabilities.', 'start')

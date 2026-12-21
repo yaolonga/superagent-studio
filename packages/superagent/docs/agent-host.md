@@ -1,49 +1,49 @@
 # AgentHost 本机管理
 
-`dsh-agent-host` 是独立于 SuperAgent 插件的执行节点进程。它可以作为服务端等 SuperAgent 连接，也可以主动连接多个 SuperAgent，还可以连接 Manager 执行器 Hub。三种方式可以同时启用。
+`agent-host` 是独立于 SuperAgent 插件的执行节点进程。它可以作为服务端等 SuperAgent 连接，也可以主动连接多个 SuperAgent，还可以连接 SuperAgent Studio 执行器 Hub。三种方式可以同时启用。
 
 ## 构建与启动
 
 在 Windows 上开发并由 WSL 运行插件时，参见 [一键构建、重启和 63 直连](windows-wsl.md)。
 
-在原型仓库根目录构建一次：
+在 `superagent-studio` monorepo 根目录构建 AgentHost：
 
 ```sh
-pnpm build
+pnpm agent-host:build
 ```
 
-默认配置文件位于 `~/.dsh-agent-host/agent-host.config.json`。在执行机上运行以下命令启动 AgentHost 和本机管理页。
+默认配置文件位于 `~/.superagent-studio/agent-host/agent-host.config.json`。在执行机上运行以下命令启动 AgentHost 和本机管理页。
 
 ```sh
-node lib/agent-host.js start
+node packages/agent-host/lib/cli.js start
 ```
 
-终端会打印管理页地址，默认是 `http://127.0.0.1:19831`。尚未配置连接时，直接在管理页填写并保存，再点「启动」接入。页面可管理 state 文件夹、节点 ID、SuperAgent `servers` 列表、Manager `hub` 地址和 Token，以及可选的 AgentHost 直连监听配置。管理页只监听本机回环地址。
+终端会打印管理页地址，默认是 `http://127.0.0.1:19831`。尚未配置连接时，直接在管理页填写并保存，再点「启动」接入。页面可管理 state 文件夹、节点 ID、SuperAgent `servers` 列表、SuperAgent Studio `hub` 地址和 Token，以及可选的 AgentHost 直连监听配置。管理页只监听本机回环地址。
 
 在「本机执行器」中重新检测并展开某个 CLI，可查看程序路径、版本和检测结果。安装、登录、切换节点与常见问题见[本机和远程 CLI Worker](integrations/cli-workers.md)。只在远端执行时，插件所在电脑无需安装同一个 CLI。
 
-管理页中的「作为服务端」「作为客户端」「连接 Manager Hub」分别对应 `listen.enabled`、`serversEnabled`、`hub.enabled`。关闭开关会保留已填写的配置。旧文件省略开关时，已配置的路径仍会启用。执行节点至少需要启用一种连接方式。已接入的节点修改配置后可在管理页点「重启」重新加载连接。点击「停止」会同时关闭执行节点和管理页。
+管理页中的「作为服务端」「作为客户端」「连接 SuperAgent Studio Hub」分别对应 `listen.enabled`、`serversEnabled`、`hub.enabled`。关闭开关会保留已填写的配置。旧文件省略开关时，已配置的路径仍会启用。执行节点至少需要启用一种连接方式。已接入的节点修改配置后可在管理页点「重启」重新加载连接。点击「停止」会同时关闭执行节点和管理页。
 
 ## CLI 命令
 
 ```sh
-node lib/agent-host.js --help         # 只显示命令帮助
-node lib/agent-host.js providers      # 在当前环境检测 CLI 并输出 JSON，无需启动节点
-node lib/agent-host.js start          # 前台启动 AgentHost 和管理页
-node lib/agent-host.js start -d       # 后台启动 AgentHost 和管理页
-node lib/agent-host.js restart        # 前台重启并保持当前终端
-node lib/agent-host.js restart -d     # 后台重启
-node lib/agent-host.js stop           # 停止执行节点、托管执行进程和管理页
-node lib/agent-host.js status         # 查看运行状态、PID 和管理页地址
-node lib/agent-host.js routes         # 列出控制器和 Profile 的已有路由绑定
+node packages/agent-host/lib/cli.js --help         # 只显示命令帮助
+node packages/agent-host/lib/cli.js providers      # 在当前环境检测 CLI 并输出 JSON，无需启动节点
+node packages/agent-host/lib/cli.js start          # 前台启动 AgentHost 和管理页
+node packages/agent-host/lib/cli.js start -d       # 后台启动 AgentHost 和管理页
+node packages/agent-host/lib/cli.js restart        # 前台重启并保持当前终端
+node packages/agent-host/lib/cli.js restart -d     # 后台重启
+node packages/agent-host/lib/cli.js stop           # 停止执行节点、托管执行进程和管理页
+node packages/agent-host/lib/cli.js status         # 查看运行状态、PID 和管理页地址
+node packages/agent-host/lib/cli.js routes         # 列出控制器和 Profile 的已有路由绑定
 ```
 
 上述命令都支持 `--config <路径>`，可为不同节点指定独立配置和 PID 文件。
 
 ```sh
-node lib/agent-host.js start -d --config ./agent-host.config.json
-node lib/agent-host.js restart -d --config ./agent-host.config.json
-node lib/agent-host.js stop --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js start -d --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js restart -d --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js stop --config ./agent-host.config.json
 ```
 
 在同一份配置文件加入 `ui.host` 和 `ui.port`，就可以为每个节点固定管理页地址。例如 `"ui": { "host": "127.0.0.1", "port": 19831 }`。管理页只接受 `localhost`、`127.x.x.x` 或 `::1`，省略的字段使用默认值 `127.0.0.1` 和 `19831`。
@@ -54,7 +54,7 @@ node lib/agent-host.js stop --config ./agent-host.config.json
 
 从使用共享 `agent-host.pid` 的旧版本升级时，请先在原启动终端关闭旧进程并确认已退出，再用新版本启动。新版无法通过旧 PID 文件识别或停止旧进程。
 
-构建后若将仓库作为 npm 包安装，`bin` 入口名为 `dsh-agent-host`；在源码工作区中可直接使用上面的 `node lib/agent-host.js` 命令。
+构建后若将仓库作为 npm 包安装，`bin` 入口名为 `agent-host`；在源码工作区中可直接使用上面的 `node packages/agent-host/lib/cli.js` 命令。
 
 ## 核验旧执行进程是否已停止
 
@@ -63,14 +63,14 @@ node lib/agent-host.js stop --config ./agent-host.config.json
 **远端执行器**使用该节点原有配置。先停止 AgentHost，再列出该节点尚未确认停止的执行记录。
 
 ```sh
-node lib/agent-host.js stop --config ./agent-host.config.json
-node lib/agent-host.js unconfirmed --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js stop --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js unconfirmed --config ./agent-host.config.json
 ```
 
 **插件本机执行器**需要先停止对应的 SuperAgent 插件实例，再指定该实例的 `stateDir`。这里仅能核验插件本机执行的任务，控制面保存的远程执行记录需要在对应 AgentHost 上核验。
 
 ```sh
-node lib/agent-host.js unconfirmed --local-state-dir /srv/superagent/state
+node packages/agent-host/lib/cli.js unconfirmed --local-state-dir /srv/superagent/state
 ```
 
 逐条核对 `nodeId`、`controllerId`、`profileId`、`ticketId` 和执行机工作区 `workspace`。检查进程树及工作区占用，确认原 Worker 和派生进程都已停止。**命令只记录人工核验结果，不会自动结束进程。** 若 `workspace` 为 `null`，路径缺失或无法确定归属，命令会拒绝确认。请核对原机器、配置与目录保留情况，不要用新建的空目录替代旧工作区。
@@ -78,8 +78,8 @@ node lib/agent-host.js unconfirmed --local-state-dir /srv/superagent/state
 确认后，按执行模式选择下面一条命令。将示例中的工单 ID、Attempt ID、fence 和绝对路径全部替换为 `unconfirmed` 输出的同一条记录，证据填写实际核查过程。`--evidence` 去除首尾空白后须为 1 到 1000 个字符。命令行可能保留在终端历史中，请勿写入凭据或对话正文。
 
 ```sh
-node lib/agent-host.js confirm-stopped --config ./agent-host.config.json --ticket ticket-a --attempt att-1 --fence 3 --workspace "/实际执行机工作区绝对路径" --evidence "已核对进程树，旧任务及派生进程均已退出，工作区无人写入"
-node lib/agent-host.js confirm-stopped --local-state-dir /srv/superagent/state --ticket ticket-b --attempt att-2 --fence 1 --workspace "/实际本机工作区绝对路径" --evidence "已核对进程树和目录占用，旧任务已停止"
+node packages/agent-host/lib/cli.js confirm-stopped --config ./agent-host.config.json --ticket ticket-a --attempt att-1 --fence 3 --workspace "/实际执行机工作区绝对路径" --evidence "已核对进程树，旧任务及派生进程均已退出，工作区无人写入"
+node packages/agent-host/lib/cli.js confirm-stopped --local-state-dir /srv/superagent/state --ticket ticket-b --attempt att-2 --fence 1 --workspace "/实际本机工作区绝对路径" --evidence "已核对进程树和目录占用，旧任务已停止"
 ```
 
 两个命令都要求显式指定 `--config` 或 `--local-state-dir`，且状态目录必须可独占。确认结果写入本机账本，包含操作系统用户名、时间、核验依据和原状态。命令不回显审计内容。重复确认、任务身份不匹配或 `ownedWork` 已变更时，原记录会保留。
@@ -88,16 +88,16 @@ node lib/agent-host.js confirm-stopped --local-state-dir /srv/superagent/state -
 
 ## 配置示例
 
-连接 Manager Hub：
+连接 SuperAgent Studio Hub：
 
 ```json
 {
   "nodeId": "worker-windows-01",
-  "stateDir": "~/.dsh-agent-host",
+  "stateDir": "~/.superagent-studio/agent-host",
   "servers": [],
   "hub": {
     "endpointUrl": "ws://192.168.1.20:3090/ws/execution-hub/node",
-    "token": "由 Manager 为远程执行器生成的 Token"
+    "token": "由 SuperAgent Studio 为远程执行器生成的 Token"
   }
 }
 ```
@@ -107,7 +107,7 @@ node lib/agent-host.js confirm-stopped --local-state-dir /srv/superagent/state -
 ```json
 {
   "nodeId": "worker-linux-01",
-  "stateDir": "/var/lib/dsh-agent-host",
+  "stateDir": "/var/lib/agent-host",
   "servers": [
     { "url": "ws://superagent-a:19830/ws/nodes", "token": "节点授权令牌" },
     { "url": "wss://superagent-b.example/ws/nodes", "token": "另一节点授权令牌" }
@@ -121,28 +121,28 @@ node lib/agent-host.js confirm-stopped --local-state-dir /srv/superagent/state -
 
 在本机管理页展开已检测到的 Codex，点击「配置执行默认值」，可以编辑模型、思考程度和沙箱权限。选择「沿用默认」会移除该字段的节点值。默认值按节点和智能体保存在 `stateDir` 下。保存后即用于该节点新建的执行会话，无需重启。现有会话的后续消息和原生恢复继续使用启动时保存的选项。选择沿用 CLI 自身的模型或思考程度时，由执行机上的原生配置决定。
 
-需要通过 Manager 查看或编辑时，在「连接 Manager Hub」下将「Hub 的智能体配置权限」设为「只读」或「允许读写」，保存后在管理页点「重启」。这个开关默认为关闭。两个页面读写同一份配置。仅使用直连时可继续通过 AgentHost 本机页面管理。
+需要通过 SuperAgent Studio 查看或编辑时，在「连接 SuperAgent Studio Hub」下将「Hub 的智能体配置权限」设为「只读」或「允许读写」，保存后在管理页点「重启」。这个开关默认为关闭。两个页面读写同一份配置。仅使用直连时可继续通过 AgentHost 本机页面管理。
 
 支持节点默认值的插件只让 Profile 中显式填写的值覆盖节点默认值。旧插件沿用原有的启动参数。需要明确限制沙箱权限时，可在 AgentHost 配置文件加入 `"providerPolicies": { "codex": { "sandbox": ["read-only"] } }`，同时将节点默认值设为 `read-only`。这项本地限制会检查所有新启动和原生会话恢复，超出范围的请求会被拒绝。更改权限上限后需要重启 AgentHost。智能体的登录仍在执行机上由运行 AgentHost 的系统用户完成。
 
-若从备份回滚 `agent-host.sqlite`，请停机回滚，并在重新启动之前运行 `dsh-agent-host rekey-config-store --config <配置文件>`。命令会保留恢复后的默认值，更新配置版本的存储身份。Manager 和本机页面需重新读取配置后再保存。
+若从备份回滚 `agent-host.sqlite`，请停机回滚，并在重新启动之前运行 `agent-host rekey-config-store --config <配置文件>`。命令会保留恢复后的默认值，更新配置版本的存储身份。SuperAgent Studio 和本机页面需重新读取配置后再保存。
 
-已连接 Manager Hub 的 AgentHost 可接受已登录的 Manager 发起一次模型测试。测试由节点上已安装的智能体执行，沿用节点的认证和模型配置。可在 AgentHost 管理页关闭「允许 Manager 发起模型测试」，或设置 `hub.agentModelTestEnabled` 为 `false`。保存后重启节点生效。该设置独立于「Hub 的智能体配置权限」。
+已连接 SuperAgent Studio Hub 的 AgentHost 可接受已登录的 SuperAgent Studio 发起一次模型测试。测试由节点上已安装的智能体执行，沿用节点的认证和模型配置。可在 AgentHost 管理页关闭「允许 SuperAgent Studio 发起模型测试」，或设置 `hub.agentModelTestEnabled` 为 `false`。保存后重启节点生效。该设置独立于「Hub 的智能体配置权限」。
 
 ## 迁移已有连接
 
-同一个 Manager 的 SuperAgent 客户端只换 Hub 地址或端口时，保留客户端 ID、控制器 ID 和 Profile，更新两端的 Hub 地址，重启 AgentHost 即可。换成另一种接入方式或在 Manager 中删除、重建 SuperAgent 客户端时，需要在执行机上显式迁移该归属。客户端 ID 可在 Manager 的 SuperAgent 节点「查看连接配置」里找到。
+同一个 SuperAgent Studio 的 SuperAgent 客户端只换 Hub 地址或端口时，保留客户端 ID、控制器 ID 和 Profile，更新两端的 Hub 地址，重启 AgentHost 即可。换成另一种接入方式或在 SuperAgent Studio 中删除、重建 SuperAgent 客户端时，需要在执行机上显式迁移该归属。客户端 ID 可在 SuperAgent Studio 的 SuperAgent 节点「查看连接配置」里找到。
 
 先让该归属下的任务正常结束，在本机管理页保存目标配置并保留原 `stateDir` 和节点 ID。保存后用 CLI 停机，再运行 `routes` 核对 `controllerId`、`profileId` 和旧地址，复制对应的 `routeId`。以下示例将旧路由切换到 Hub，请换成实际的路由 ID 和 SuperAgent 客户端 ID。
 
 ```sh
-node lib/agent-host.js stop --config ./agent-host.config.json
-node lib/agent-host.js routes --config ./agent-host.config.json
-node lib/agent-host.js rebind --from <routeId> --to hub --client <SuperAgent客户端ID> --config ./agent-host.config.json
-node lib/agent-host.js start -d --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js stop --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js routes --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js rebind --from <routeId> --to hub --client <SuperAgent客户端ID> --config ./agent-host.config.json
+node packages/agent-host/lib/cli.js start -d --config ./agent-host.config.json
 ```
 
-迁移到直连时将 `--to hub --client <SuperAgent客户端ID>` 替换为 `--to listen`（AgentHost 监听）或 `--to server:1`（AgentHost 主动连接 `servers` 的第 1 项，序号从 1 开始）。目标必须已在当前配置中。`--client` 填 Manager 分配给 SuperAgent 的 UUID，勿填 Token。
+迁移到直连时将 `--to hub --client <SuperAgent客户端ID>` 替换为 `--to listen`（AgentHost 监听）或 `--to server:1`（AgentHost 主动连接 `servers` 的第 1 项，序号从 1 开始）。目标必须已在当前配置中。`--client` 填 SuperAgent Studio 分配给 SuperAgent 的 UUID，勿填 Token。
 
 `rebind` 只更新选定归属的连接地址和客户端绑定，保留工单、执行账本及其他归属。状态目录仍在使用、旧路由已变更、目标被占用、任务未确认停止或命令尚未结算时，命令会拒绝迁移。请通过原连接核对任务状态。旧版 AgentHost 没有状态目录锁，升级前须先停止旧进程。迁移后如需切回，保留原配置，重新运行 `routes`，使用最新的 `routeId` 迁回原目标。
 
@@ -153,7 +153,7 @@ node lib/agent-host.js start -d --config ./agent-host.config.json
 ```json
 {
   "nodeId": "worker-windows-01",
-  "stateDir": "~/.dsh-agent-host",
+  "stateDir": "~/.superagent-studio/agent-host",
   "serversEnabled": true,
   "servers": [
     { "url": "ws://superagent-b:19830/ws/nodes", "token": "controller-b-token" }

@@ -9,7 +9,7 @@ import { ensureRemoteWorkspace } from '../src/remote/workspace/git-worktree.ts'
 import { resolveNodeGitPolicy } from '@superagent-studio/contracts/git-policy'
 import { gitEnv } from './fixtures/git.ts'
 
-const prefix = 'dsh-remote-workspace-branch-'
+const prefix = 'superagent-remote-workspace-branch-'
 const temporaryRoot = realpathSync.native(tmpdir())
 const temporaryDirectories: string[] = []
 const folder = 'delivery-worker'

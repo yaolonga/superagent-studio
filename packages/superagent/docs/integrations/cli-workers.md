@@ -6,7 +6,7 @@
 
 1. 在实际运行 Worker 的环境中安装所需 CLI，用启动插件或 AgentHost 的系统账户完成登录。在 WSL 里运行插件时，「本机节点」指该 Linux 环境。要使用 Windows 上的 CLI，可在 Windows 运行独立 AgentHost。
 2. 在插件的执行设置中，打开「浏览智能体与节点」下的「本机节点」，点击「重新检测全部 CLI」查看可用智能体。本机执行无需另起服务，后台首次接单也会按需探测。
-3. 使用远端时，按 [AgentHost 配置说明](../agent-host.md) 建立直连或通过 Manager Hub 连接。在「远程节点」展开目标机器，查看该节点报告的智能体。跨机继续用已有连接，ACP 只连接执行机与本地子进程。登录信息和 CLI 安装留在执行机上。
+3. 使用远端时，按 [AgentHost 配置说明](../agent-host.md) 建立直连或通过 SuperAgent Studio Hub 连接。在「远程节点」展开目标机器，查看该节点报告的智能体。跨机继续用已有连接，ACP 只连接执行机与本地子进程。登录信息和 CLI 安装留在执行机上。
 
 切换标签、展开节点、查看智能体和刷新探测都无需保存，也不会改变派工。编辑模型参数或连接配置后需要保存。
 
@@ -14,18 +14,18 @@
 
 在执行节点上设置 `DSH_SUPERAGENT_<大写目录 ID>_BIN` 可指定程序的绝对路径。例如 `DSH_SUPERAGENT_GEMINI_BIN` 指向 Gemini CLI。Windows 使用 `.exe` 或 `.cmd` 文件，Linux 使用具备执行权限的本机文件。Antigravity 只接受 `DSH_SUPERAGENT_ANTIGRAVITY_BIN` 指定的独立 CLI，请避开 IDE 的 `antigravity.cmd`。控制面无法通过工单替换命令、参数数组或环境变量。
 
-## 在 Manager 测试智能体和登录
+## 在 SuperAgent Studio 测试智能体和登录
 
 本机使用安装的插件提供的能力清单。Hub 使用对应 AgentHost 注册的清单，节点要在线、允许测试，且能找到相应 CLI。远端登录还要满足节点的终端授权和加密连接要求。登录和模型测试分开授权。
 
-| 内置 CLI | 测试模型 | 执行默认模型 | Manager 登录终端 |
+| 内置 CLI | 测试模型 | 执行默认模型 | SuperAgent Studio 登录终端 |
 | --- | --- | --- | --- |
 | Codex、Claude Code、Gemini、CodeBuddy、Doubao CLI | 默认或临时指定 | 各自的专属配置 | 支持 |
 | Qwen Code、OpenCode、Kimi Code、GitHub Copilot CLI | 默认或临时指定 | 运行时核对会话支持的模型 | 支持 |
 | Cursor CLI | 默认或临时指定 | 运行时核对会话支持的模型 | 在执行机自行登录 |
 | 下表其余 17 种 CLI | 仅 CLI 默认模型 | 在执行机配置 | 在执行机自行登录 |
 
-模型测试在临时目录调用实际智能体一次，可能消耗模型额度。测试不绑定工单，不挂载工单 MCP，并拒绝 ACP 权限请求。执行机上各 CLI 自带的全局扩展、工具和网络权限仍取决于本机配置。临时模型不写回 Manager 或节点默认值。测试通过只证明本次样例获得预期回复，工具授权、仓库权限和工单验收需要单独核对。
+模型测试在临时目录调用实际智能体一次，可能消耗模型额度。测试不绑定工单，不挂载工单 MCP，并拒绝 ACP 权限请求。执行机上各 CLI 自带的全局扩展、工具和网络权限仍取决于本机配置。临时模型不写回 SuperAgent Studio 或节点默认值。测试通过只证明本次样例获得预期回复，工具授权、仓库权限和工单验收需要单独核对。
 
 新增的五种会话模型配置使用 ACP `configOptions`。指定模型时，当前会话必须已选中它，或明确列出它并在 `session/set_config_option` 回执中确认切换。旧版 CLI 只提供 `session/set_model` 或模型不匹配时，执行器会在发送任务前报错。此时可留空使用 CLI 默认模型。目录探测最多并行打开两个元数据会话，结果按运行环境短期缓存，派工时会再核对实际会话。
 
@@ -73,7 +73,7 @@ Gemini 继续使用 ACP 通信，并单独声明可配置能力。本机和远�
 
 需要人工批准的 ACP 操作会进入工单的人工确认流程，批准仅针对本次调用，不选择永久授权。拒绝、超时、取消或执行轮次失效时均不授权。`auto_edit` 只自动批准编辑类请求，`yolo` 仅在用户显式选择后生效。审批不会替代 CLI 自身的工具策略。
 
-配置能力声明位于 `providers/shared/cli-configuration.ts`，与 ACP 传输及执行能力分开。执行节点发布 `configuration`，Manager Hub 校验并保留此字段。新增智能体可继续使用 ACP，同时扩展各自的配置声明和启动映射。
+CLI 配置由 `packages/agent-host/src/providers/` 下的各 Provider 声明，共享契约位于 `packages/contracts/src/agent-defaults.ts`。ACP 目录和会话元数据定义见 `packages/agent-host/src/providers/acp/catalog.ts`；执行节点发布的 `configuration` 会由 SuperAgent Studio Hub 校验并保留。新增智能体可继续使用 ACP，同时扩展各自的配置声明和启动映射。
 
 ## 续轮、权限和验收
 
@@ -87,7 +87,7 @@ Gemini 继续使用 ACP 通信，并单独声明可配置能力。本机和远�
 - 2026-12-14（北京时间）查阅了 [ACP Registry](https://cdn.agentclientprotocol.com/registry/v1/latest/registry.json)、[注册表格式](https://github.com/agentclientprotocol/registry/blob/main/FORMAT.md) 和厂商文档。
 - 上游 `distribution` 中的 `npx` 或 `uvx` 描述分发方式。插件只运行已安装的 CLI，探测和派工均不会调用包管理器安装软件。
 
-下表版本取自查阅时的上游发行项或厂商文档，不代表逐个完成了真实 Agent 运行测试，也不限定用户安装版本。代码目录见 [catalog.ts](../../src/execution/providers/acp/catalog.ts)。
+下表版本取自查阅时的上游发行项或厂商文档，不代表逐个完成了真实 Agent 运行测试，也不限定用户安装版本。代码目录见 [catalog.ts](../../../agent-host/src/providers/acp/catalog.ts)。
 
 ## 已核实的启动元数据
 

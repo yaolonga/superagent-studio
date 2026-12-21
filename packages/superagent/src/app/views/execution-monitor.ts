@@ -3,7 +3,7 @@ import { latestAssignment, ticketStage, type ThreadFacts, type Ticket } from '@s
 import { KV } from '../../kv.ts'
 import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
 import { hostedObservations, type HostedObservation } from '../../execution/application/hosted/observations.ts'
-import { agentConfigurations } from 'dsh-agent-host/providers/configurations'
+import { agentConfigurations } from '@superagent-studio/agent-host/providers/configurations'
 import type { SourceRegistry } from '../../sources/registry.ts'
 import type { ActivityKind, ActivitySignal, MonitorActivity } from '../monitor-activity.ts'
 import type { Store } from '../store.ts'

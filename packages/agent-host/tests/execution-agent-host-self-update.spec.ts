@@ -3,14 +3,14 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { checkAgentHostUpdate, clearSelfUpdateCache, installAgentHostUpdate } from '../src/remote/management/self-update.ts'
+import { AGENT_HOST_PACKAGE, checkAgentHostUpdate, clearSelfUpdateCache, installAgentHostUpdate } from '../src/remote/management/self-update.ts'
 import { startAgentHostWeb } from '../src/remote/management/web.ts'
 
 beforeEach(() => {
   clearSelfUpdateCache()
 })
 
-describe('dsh-agent-host self-update', () => {
+describe('agent-host self-update', () => {
   it('detects available updates, up-to-date, unpublished 404, and network errors cleanly', async () => {
     const fetchMock = vi.fn<typeof fetch>()
       .mockResolvedValueOnce(new Response(JSON.stringify({ version: '0.3.0' }), { status: 200 }))
@@ -19,7 +19,7 @@ describe('dsh-agent-host self-update', () => {
       .mockRejectedValueOnce(new Error('offline'))
 
     const newer = await checkAgentHostUpdate({ currentVersion: '0.2.0', registry: 'https://registry.example.test', fetchImpl: fetchMock, refresh: true })
-    expect(newer).toMatchObject({ packageName: 'dsh-agent-host', current: '0.2.0', latest: '0.3.0', updateAvailable: true, status: 'update-available' })
+    expect(newer).toMatchObject({ packageName: AGENT_HOST_PACKAGE, current: '0.2.0', latest: '0.3.0', updateAvailable: true, status: 'update-available' })
 
     const same = await checkAgentHostUpdate({ currentVersion: '0.2.0', registry: 'https://registry.example.test', fetchImpl: fetchMock, refresh: true })
     expect(same).toMatchObject({ current: '0.2.0', latest: '0.2.0', updateAvailable: false, status: 'up-to-date' })
@@ -55,7 +55,7 @@ describe('dsh-agent-host self-update', () => {
       runNpm: async args => { calls.push([...args]); return { ok: true, code: 0, stdout: 'added 1 package', stderr: '' } },
       scheduleRestart: restarted,
     })
-    expect(calls).toEqual([['install', '--global', 'dsh-agent-host@0.2.5', '--registry', 'https://registry.npmmirror.com']])
+    expect(calls).toEqual([['install', '--global', '@superagent-studio/agent-host@0.2.5', '--registry', 'https://registry.npmmirror.com']])
     expect(result).toMatchObject({ ok: true, from: '0.2.0', to: '0.2.5', restarting: true })
     await vi.waitFor(() => expect(restarted).toHaveBeenCalledTimes(1))
   })
@@ -70,7 +70,7 @@ describe('dsh-agent-host self-update', () => {
       afterStop: () => {},
       executionError: () => undefined,
       checkSelfUpdate: async refresh => ({
-        packageName: 'dsh-agent-host',
+        packageName: AGENT_HOST_PACKAGE,
         current: '0.2.0',
         latest: refresh ? '0.2.9' : '0.2.8',
         updateAvailable: true,
@@ -79,7 +79,7 @@ describe('dsh-agent-host self-update', () => {
       }),
       selfUpdate: async input => ({
         ok: true,
-        packageName: 'dsh-agent-host',
+        packageName: AGENT_HOST_PACKAGE,
         from: '0.2.0',
         to: input.version ?? '0.2.9',
         restarting: true,

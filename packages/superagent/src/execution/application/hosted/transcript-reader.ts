@@ -11,7 +11,7 @@ import type {
   TranscriptPage,
 } from '@superagent-studio/contracts'
 import type { ExecutionGateway } from '@superagent-studio/contracts/hosted'
-import type { ExecutionLedgerStore } from 'dsh-agent-host/ledger'
+import type { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 
 export interface HostedReaderDeps {
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'execution'>

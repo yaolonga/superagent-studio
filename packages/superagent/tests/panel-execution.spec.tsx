@@ -594,7 +594,7 @@ it('renders Workspaces header without raw host stop noise, groups multi-step too
       {
         ticketId: 't1',
         ticketTitle: '版本号水印展示',
-        directory: '/home/yaolong/.dsh-superagent-manager/data/projects/tle/state/work/add-version-watermark',
+        directory: '/home/yaolong/.superagent-studio/data/projects/tle/state/work/add-version-watermark',
         worktreeName: 'add-version-watermark',
         state: 'ended',
         stage: 'ended',

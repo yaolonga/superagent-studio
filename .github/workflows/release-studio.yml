@@ -1,0 +1,159 @@
+name: Release Studio
+
+on:
+  push:
+    tags:
+      - 'superagent-studio@v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.33.2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+          registry-url: https://registry.npmjs.org
+      - name: Verify tag matches package.json version
+        id: meta
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          VERSION="${TAG#superagent-studio@v}"
+          PKG_VERSION="$(node -p "require('./packages/studio/package.json').version")"
+          if [ "$VERSION" != "$PKG_VERSION" ]; then
+            echo "Tag version ($VERSION) does not match packages/studio/package.json ($PKG_VERSION)"
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+      - run: pnpm install --frozen-lockfile
+      - name: Test bundled runtime in isolation
+        run: python3 packages/studio/tests/bundled-runtime.test.py
+      - name: Pack once, verify package and bundled runtime
+        id: package
+        run: |
+          set -euo pipefail
+          mkdir -p release-assets
+          pnpm --filter @superagent-studio/studio pack --pack-destination "$PWD/release-assets"
+
+          mapfile -t packages < <(find release-assets -maxdepth 1 -type f -name '*.tgz' -print)
+          if [ "${#packages[@]}" -ne 1 ]; then
+            echo "Expected exactly one Studio package tarball, found ${#packages[@]}"
+            exit 1
+          fi
+          # Keep the asset name expected by the GitHub updater after scoping the npm package.
+          package_version="$(node -p "require('./packages/studio/package.json').version")"
+          asset="release-assets/superagent-studio-$package_version.tgz"
+          if [ "${packages[0]}" != "$asset" ]; then
+            mv -- "${packages[0]}" "$asset"
+          fi
+          tarball="$(realpath "$asset")"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+
+          tar -tzf "$tarball" > "$work/entries.txt"
+          for entry in \
+            package/package.json \
+            package/dist/server/cli.mjs \
+            package/dist/server/index.mjs \
+            package/dist/web/index.html \
+            package/runtime/dsh-superagent.tar.gz \
+            package/runtime/dsh-superagent.manifest.json \
+            package/scripts/install-bundled-superagent.py; do
+            grep -Fxq "$entry" "$work/entries.txt" || {
+              echo "Studio package is missing $entry"
+              exit 1
+            }
+          done
+          mkdir "$work/unpacked"
+          tar -xzf "$tarball" -C "$work/unpacked"
+
+          node - "$work/unpacked/package" "${{ steps.meta.outputs.version }}" <<'NODE'
+          const { lstatSync, readFileSync } = require('node:fs')
+          const { isAbsolute, join, relative, resolve, sep } = require('node:path')
+          const [root, expectedVersion] = process.argv.slice(2)
+          const readJson = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'))
+          const pkg = readJson('package.json')
+          if (pkg.name !== '@superagent-studio/studio' || pkg.version !== expectedVersion) {
+            throw new Error(`Unexpected Studio package identity/version: ${pkg.name}@${pkg.version}`)
+          }
+          if (pkg.bin?.['superagent-studio'] !== 'dist/server/cli.mjs') {
+            throw new Error('Studio CLI entry point is missing or invalid')
+          }
+          if (pkg.studioUpdateProtocol !== 2 || typeof pkg.engines?.node !== 'string') {
+            throw new Error('Studio package is missing its update protocol or Node.js requirement')
+          }
+          const requireFile = (path) => {
+            const file = lstatSync(join(root, path))
+            if (!file.isFile() || file.size === 0) throw new Error(`Studio package has an invalid file: ${path}`)
+          }
+          for (const path of [
+            'dist/server/cli.mjs',
+            'dist/server/index.mjs',
+            'dist/web/index.html',
+            'runtime/dsh-superagent.tar.gz',
+            'runtime/dsh-superagent.manifest.json',
+            'scripts/init.sh',
+            'scripts/gen-shims.sh',
+            'scripts/install-bundled-superagent.sh',
+            'scripts/install-bundled-superagent.py',
+            'templates/bin/dsh',
+            'templates/bin/prepare-profile-workspace',
+            'templates/bin/new-project',
+            'templates/bin/configure-project.py',
+          ]) requireFile(path)
+          const web = resolve(root, 'dist/web')
+          const html = readFileSync(join(web, 'index.html'), 'utf8')
+          const assets = [...html.matchAll(/(?:src|href)=["']([^"']+\.(?:m?js|css)(?:\?[^"']*)?)["']/g)]
+            .map(match => match[1])
+          if (!assets.some(asset => /\.m?js(?:\?|$)/.test(asset))) {
+            throw new Error('Studio package is missing its frontend entry point')
+          }
+          for (const asset of assets) {
+            if (/^(?:[a-z]+:|\/\/)/i.test(asset)) throw new Error('Frontend assets must be bundled')
+            const target = resolve(web, asset.replace(/^\//, '').split('?')[0])
+            const path = relative(web, target)
+            if (isAbsolute(path) || path === '..' || path.startsWith(`..${sep}`)) {
+              throw new Error(`Frontend asset is outside dist/web: ${asset}`)
+            }
+            requireFile(relative(root, target))
+          }
+          const runtime = readJson('runtime/dsh-superagent.manifest.json')
+          if (runtime.studioVersion !== pkg.version) {
+            throw new Error(`Bundled runtime targets Studio ${runtime.studioVersion}, not ${pkg.version}`)
+          }
+          for (const [name, spec] of Object.entries(pkg.dependencies ?? {})) {
+            if (/^(git\+|git:|github:|gitlab:|bitbucket:|ssh:|workspace:|link:|file:)/i.test(spec)) {
+              throw new Error(`Studio package has a non-registry runtime dependency: ${name}@${spec}`)
+            }
+          }
+          NODE
+
+          python3 packages/studio/scripts/install-bundled-superagent.py \
+            --package "$work/unpacked/package" --verify
+          pnpm --filter @superagent-studio/studio verify-pack "$tarball" "$package_version"
+          (cd release-assets && sha256sum "$(basename "$tarball")" > SHA256SUMS.txt)
+          (cd release-assets && sha256sum --check SHA256SUMS.txt)
+          echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
+      # prepack has now built the workspace declaration files required by typecheck.
+      - run: pnpm --filter dsh-superagent typecheck
+      - run: pnpm --filter @superagent-studio/studio typecheck
+      - name: Publish to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN secret is not configured; skipping npm publish."
+            exit 0
+          fi
+          pnpm publish "${{ steps.package.outputs.tarball }}" --access public --no-git-checks --ignore-scripts
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "${GITHUB_REF_NAME}" "${{ steps.package.outputs.tarball }}" release-assets/SHA256SUMS.txt --title "SuperAgent Studio v${{ steps.meta.outputs.version }}" --generate-notes

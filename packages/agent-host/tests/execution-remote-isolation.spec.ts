@@ -52,7 +52,7 @@ describe('remote execution identity and workspace isolation', () => {
   })
 
   it('keeps worktrees and their bare mirrors separate for different profiles on one node', async () => {
-    const root = makeDirectory('dsh-profile-isolation-')
+    const root = makeDirectory('superagent-profile-isolation-')
     const { stateDir, identity } = createRepository(root)
     const controlDirectory = '/control/shared-ticket/ticket-shared-id'
     const first = await ensureRemoteWorkspace(stateDir, attemptRef('profile-a', 'one'), controlDirectory, identity, 'main')
@@ -71,7 +71,7 @@ describe('remote execution identity and workspace isolation', () => {
   }, 30_000)
 
   it('preserves an existing workspace when its repository mirror does not match', async () => {
-    const root = makeDirectory('dsh-origin-mismatch-')
+    const root = makeDirectory('superagent-origin-mismatch-')
     const { stateDir, identity } = createRepository(root)
     const ref = attemptRef('profile-a', 'one')
     const controlDirectory = '/control/shared-ticket/ticket-shared-id'
@@ -97,7 +97,7 @@ describe('remote execution identity and workspace isolation', () => {
   }, 30_000)
 
   it('keeps a legacy workspace and refuses to create a parallel writer for its Ticket', async () => {
-    const stateDir = makeDirectory('dsh-legacy-workspace-')
+    const stateDir = makeDirectory('superagent-legacy-workspace-')
     const legacy = join(stateDir, 'work', 'profile-a', 'legacy-ticket')
     mkdirSync(legacy, { recursive: true })
     writeFileSync(join(legacy, 'notes.txt'), 'uncommitted work')

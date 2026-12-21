@@ -22,7 +22,7 @@ import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
 import { listReportArtifacts } from './report-artifacts.ts'
 import { currentReviewTicket, needsReviewEvidence, readReviewEvidence } from './review-evidence.ts'
-import type { ArtifactStore } from 'dsh-agent-host/remote/artifacts/store'
+import type { ArtifactStore } from '@superagent-studio/agent-host/remote/artifacts/store'
 import type { TextCache } from './cache.ts'
 import type { CiTrials } from './ci-trial/index.ts'
 

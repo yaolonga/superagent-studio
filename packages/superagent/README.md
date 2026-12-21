@@ -4,7 +4,7 @@
 >
 > We have adapted it for publication, so it is not identical to our internal version or the implementation described in *Exploring Super-agent Design: Towards a More Autonomous Agent System*. Some designs discussed in the article are directions for future development and are not implemented in this prototype.
 
-dsh-superagent is the SuperAgent orchestration and DSH host bundle adapter. It remains DSH-compatible and retains its package identity, but the official Studio product ships it inside `superagent-studio` rather than as an independently released plugin. The standalone/source-oriented setup below is for direct DSH compatibility work only; Studio users should install `superagent-studio` and run `superagent-studio start`.
+dsh-superagent is the SuperAgent orchestration and DSH host bundle adapter. It remains DSH-compatible and retains its package identity, but the official Studio product ships it inside `@superagent-studio/studio` rather than as an independently released plugin. The standalone/source-oriented setup below is for direct DSH compatibility work only; Studio users should install `@superagent-studio/studio` and run `superagent-studio start`.
 
 It is also a way of working with an agent: **take as little human attention as possible, and give as much value as possible.** An agent that can act for a whole team can also waste a whole team's attention, so it acts only when asked or when a rule the team wrote allows it, and speaks only when someone must act or can use a result. [docs/000-philosophy.md](docs/000-philosophy.md) explains the principle and what it asks of the operator.
 
@@ -47,7 +47,7 @@ dsh-superagent 是 SuperAgent Studio 当前使用的编排和 DSH 兼容 runtime
 Studio 用户的正式入口是 Studio：
 
 ~~~bash
-npm install -g superagent-studio
+npm install -g @superagent-studio/studio
 superagent-studio start
 ~~~
 

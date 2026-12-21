@@ -126,7 +126,7 @@ def archive_files(package):
     studio = read_json(package / 'package.json')
     archive = plain(runtime / f'{PLUGIN}.tar.gz')
     require(valid_manifest(manifest)
-            and studio.get('name') == 'superagent-studio'
+            and studio.get('name') == '@superagent-studio/studio'
             and isinstance(studio.get('version'), str) and bool(studio['version'])
             and manifest['studioVersion'] == studio['version'], 'Studio 与随包清单不匹配')
     size = manifest['archiveBytes']

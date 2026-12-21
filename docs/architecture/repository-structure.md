@@ -18,7 +18,7 @@
 | @superagent-studio/core | Ticket、Assignment、Engine、交互、记忆和领域错误等宿主无关能力 | private | @superagent-studio/contracts |
 | @superagent-studio/agent-host | 独立 AgentHost 产品：执行节点、CLI、Web 管理台、Provider 和远程连接 | 公开 npm 包 | @superagent-studio/contracts |
 | dsh-superagent | SuperAgent 编排、执行路由和当前 DSH 兼容运行时 | private，随 Studio 交付 | contracts、core、agent-host 及 DSH 运行时 |
-| superagent-studio | Studio 控制面、Profile、Execution Hub、CLI、打包和更新 | 公开 npm 包 | 编译时使用并内联 contracts，随包携带匹配 runtime |
+| @superagent-studio/studio | Studio 控制面、Profile、Execution Hub、CLI、打包和更新 | 公开 npm 包 | 编译时使用并内联 contracts，随包携带匹配 runtime |
 
 AgentHost 目前同时被作为独立产品和 SuperAgent 的运行时库使用。它不依赖 Studio 或 SuperAgent，但 dsh-superagent 会引用它的运行时模块。这是当前有意保留的边界，不能在文档中写成“AgentHost 与 SuperAgent 完全无关”。如果以后运行时库和独立产品的职责继续膨胀，再评估拆出私有 agent-runtime 包。
 
@@ -31,7 +31,7 @@ flowchart LR
   Core --> SuperAgent["dsh-superagent"]
   AgentHost -. "源码依赖，构建时内联" .-> SuperAgent
   Contracts --> SuperAgent
-  Contracts --> Studio["superagent-studio"]
+  Contracts --> Studio["@superagent-studio/studio"]
   Studio -. "打包匹配 runtime" .-> SuperAgent
   Studio -->|"npm 运行时依赖：模型测试 CLI"| AgentHost
 ~~~

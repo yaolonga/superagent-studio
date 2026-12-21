@@ -20,7 +20,7 @@
 
 **SuperAgent Studio** 是面向本机和自托管环境的可视化项目控制台与执行器 Hub。它把 DSH Profile、SuperAgent 工作流、模型与机器人身份、执行器和运行环境集中到一个 Web 管理界面，帮助你在同一台机器上隔离管理多个项目，并将任务路由到本机或远程执行器。
 
-Studio 的唯一源码、开发和正式发布入口是本仓库 monorepo。正式 npm 包为 `superagent-studio`，命令为 `superagent-studio`。Studio 正式包携带与自身匹配的 `dsh-superagent` 运行包，并通过 npm 依赖调用 AgentHost 的公开 CLI；SuperAgent 不再单独发布或更新。独立 `@superagent-studio/agent-host` 产品仍保留自己的版本与发布流程。
+Studio 的唯一源码、开发和正式发布入口是本仓库 monorepo。正式 npm 包为 `@superagent-studio/studio`，CLI 命令为 `superagent-studio`。Studio 正式包携带与自身匹配的 `dsh-superagent` 运行包，并通过 npm 依赖调用 AgentHost 的公开 CLI；SuperAgent 不再单独发布或更新。独立 `@superagent-studio/agent-host` 产品仍保留自己的版本与发布流程。
 
 > **适用范围：** Studio 是单用户运维控制台，不是多租户 SaaS。Studio 控制台与 Execution Hub 共用监听地址和端口，默认只监听本机 `127.0.0.1:3090`。Profile 的运行语义由 DSH 和 `dsh-superagent` 提供；外部 CLI 和远端节点执行由 AgentHost 支持。
 
@@ -115,7 +115,7 @@ SuperAgent Studio 将这些日常操作集中起来：
 | 路径 | 职责 | 发布方式 |
 |---|---|---|
 | `packages/contracts` | 共享执行协议、远程通信、Git 策略和配置契约 | 构建时内联，不单独发布 |
-| `packages/studio` | Studio Web 管理台、Execution Hub、`superagent-studio` CLI 和正式包 | `superagent-studio`，统一携带匹配的 SuperAgent 运行包 |
+| `packages/studio` | Studio Web 管理台、Execution Hub、`superagent-studio` CLI 和正式包 | `@superagent-studio/studio`，统一携带匹配的 SuperAgent 运行包 |
 | `packages/superagent` | `dsh-superagent` 编排、执行和 DSH 宿主适配 | 随 Studio 正式包分发，不单独发布插件 |
 | `packages/agent-host` | 独立 AgentHost 运行时、CLI 管理界面和 Provider 适配器 | `@superagent-studio/agent-host` 独立发布 |
 | `references/` | 旧仓库历史快照和只读基线 | 不作为开发入口 |
@@ -149,7 +149,7 @@ Studio 的运行状态与源码分离。默认运行根为 `~/.superagent-studio
 对应版本已发布到 npm 后，在宿主机终端运行：
 
 ```sh
-npm install -g superagent-studio
+npm install -g @superagent-studio/studio
 superagent-studio start --open
 ```
 
@@ -158,8 +158,8 @@ Studio 默认监听 `127.0.0.1:3090`。启动日志会给出带访问令牌的�
 临时运行或安装固定版本可使用：
 
 ```sh
-npx --yes --package superagent-studio@latest superagent-studio start --open
-npm install -g superagent-studio@0.3.0
+npx --yes --package @superagent-studio/studio@latest -- superagent-studio start --open
+npm install -g @superagent-studio/studio@0.3.2
 ```
 
 示例版本仅用于展示命令格式，实际可用版本取决于 npm registry 中已发布的版本。
@@ -190,7 +190,7 @@ pnpm studio:start
 
 ### 正式包分发
 
-- Studio npm 包：`superagent-studio`，CLI：`superagent-studio`。
+- Studio npm 包：`@superagent-studio/studio`，CLI：`superagent-studio`。
 - Studio GitHub Release 标签：`superagent-studio@vX.Y.Z`。
 - Studio 与匹配版本的 SuperAgent 运行包使用同一个已验证的 `.tgz` 发布和更新。
 - 独立 AgentHost 使用自己的 `agent-host@vX.Y.Z` 标签和发布工作流。
@@ -222,8 +222,8 @@ pnpm studio:build:start
 pnpm studio:stop
 
 # 按包验证
-pnpm --filter superagent-studio typecheck
-pnpm --filter superagent-studio test
+pnpm --filter @superagent-studio/studio typecheck
+pnpm --filter @superagent-studio/studio test
 pnpm hub:test
 
 # 需要构建独立 AgentHost 时
@@ -235,7 +235,7 @@ pnpm agent-host:build
 修改 Studio 页面时可单独启动 Vite 开发服务：
 
 ```sh
-pnpm --filter superagent-studio dev
+pnpm --filter @superagent-studio/studio dev
 ```
 
 具体的构建、测试、端口转发和部署参数见 [Windows 与 WSL 本地开发](packages/superagent/docs/windows-wsl.md) 与 [CLI 与 npm 分发](packages/studio/docs/cli.md)。

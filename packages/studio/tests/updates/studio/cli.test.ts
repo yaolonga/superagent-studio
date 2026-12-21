@@ -42,7 +42,7 @@ function managerArchive(version: string, executionMarker: string): Buffer {
   const recordExecution = `import { writeFileSync } from 'node:fs'; writeFileSync(${JSON.stringify(executionMarker)}, 'unexpected execution');`
   const files: Record<string, string | Buffer> = {
     'package/package.json': JSON.stringify({
-      name: 'superagent-studio',
+      name: '@superagent-studio/studio',
       version,
       type: 'module',
       studioUpdateProtocol: 2,
@@ -93,7 +93,7 @@ function managerArchive(version: string, executionMarker: string): Buffer {
 }
 
 describe('Studio CLI 到真实隔离安装器的集成', () => {
-  const packageName = 'superagent-studio'
+  const packageName = '@superagent-studio/studio'
   const repo = 'example/manager'
   let temporaryRoot: string
   let launcherRoot: string

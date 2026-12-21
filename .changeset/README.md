@@ -2,7 +2,7 @@
 
 为会随正式 npm 包交付的改动添加一份 Changeset。运行 `pnpm changeset`，选择受影响的公开包，填写 semver bump 和面向用户的简短说明。
 
-- Manager 或其内置 SuperAgent runtime 的可见改动：选择 `superagent-studio`。
+- Studio 或其内置 SuperAgent runtime 的可见改动：选择 `@superagent-studio/studio`。
 - 独立 AgentHost 的可见改动：选择 `@superagent-studio/agent-host`。
 - 同一共享改动影响两个公开产物：分别选择两个包。
 - 只影响私有实现、文档或仓库工具且不改变公开产品行为时，不需要创建空的版本记录。

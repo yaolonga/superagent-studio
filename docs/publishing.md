@@ -55,6 +55,6 @@ Studio 的 .tgz 必须同时包含：
 - 运行包 manifest 和校验信息
 
 Studio 发布工作流对唯一 .tgz 执行结构和 runtime manifest 检查后，还会在系统临时目录建立独立 npm 消费者，禁用安装脚本并安装这份归档及其运行时依赖。它从安装路径运行 superagent-studio --help 和 --version，核对 CLI 版本及 runtime manifest，然后清理临时消费者。之后的 SHA256、npm 发布和 GitHub Release 都继续使用最初 pack 的同一个 .tgz；不会重新 pack，也不会启动 Studio 服务。
-首次 AgentHost npm 发布前，可在本地将 AgentHost tarball 作为第三个参数传给 `pnpm --filter superagent-studio verify-pack <studio.tgz> <version> <agent-host.tgz>`；正式 Studio Release 不传此参数，以验证精确版本已可从 npm 安装。
+首次 AgentHost npm 发布前，可在本地将 AgentHost tarball 作为第三个参数传给 `pnpm --filter @superagent-studio/studio verify-pack <studio.tgz> <version> <agent-host.tgz>`；正式 Studio Release 不传此参数，以验证精确版本已可从 npm 安装。
 
 更新失败时，Studio 和内置 runtime 必须整体回滚。发布流程不能只替换运行包目录，也不能在源码工作树中覆盖正在运行的 bundle。

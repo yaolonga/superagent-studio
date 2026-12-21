@@ -7,15 +7,15 @@
 npm 正式发布后，可使用以下命令全局安装：
 
 ```sh
-npm install -g superagent-studio
+npm install -g @superagent-studio/studio
 superagent-studio start --open
 ```
 
 临时启动或固定 CLI 安装版本：
 
 ```sh
-npx --yes --package superagent-studio@latest superagent-studio start --open
-npm install -g superagent-studio@0.4.0
+npx --yes --package @superagent-studio/studio@latest -- superagent-studio start --open
+npm install -g @superagent-studio/studio@0.4.0
 ```
 
 以上 npm 安装命令需要 registry 已发布对应版本，文档中的 `0.4.0` 为参数示例。GitHub Release 标签采用完整的 `superagent-studio@vX.Y.Z`；下载目标 `job.to` 只传纯版本 `X.Y.Z`。发布包随附预构建的管理台与匹配运行包，无需获取独立 SuperAgent 仓库，也不依赖客户端 Git 或 pnpm。源码开发请在 monorepo 根目录运行 `pnpm install`，再按需显式运行 `pnpm build`（完整工作区）或 `pnpm studio:build`（Studio 与运行包）及 `pnpm studio:start`；后台构建启动和停止分别使用 `pnpm studio:build:start` 与 `pnpm studio:stop`。源码模式下正式自更新不会替换开发运行包。
@@ -82,7 +82,7 @@ superagent-studio update 0.4.0 --source npm
 superagent-studio update --source npm --registry https://registry.npmjs.org
 ```
 
-npm 来源固定为 `superagent-studio`，仅接受 `latest` 或完整的稳定版本号。默认 registry 为 `https://registry.npmjs.org`；可显式指定 `--registry`，或沿用环境变量 `npm_config_registry`。自更新读取公开 registry 元数据，不读取本地 `.npmrc` 的认证令牌，不支持需要 npm 登录的私有 registry。
+npm 来源固定为 `@superagent-studio/studio`，仅接受 `latest` 或完整的稳定版本号。默认 registry 为 `https://registry.npmjs.org`；可显式指定 `--registry`，或沿用环境变量 `npm_config_registry`。自更新读取公开 registry 元数据，不读取本地 `.npmrc` 的认证令牌，不支持需要 npm 登录的私有 registry。
 
 两种来源都先下载到宿主机用户目录的独立版本存储中，验证包名、版本、Node.js 要求、完整性摘要、服务端入口、网页资产、自更新协议和随包运行包的匹配清单，再等待应用。npm 校验使用 registry 提供的 SRI，旧元数据可使用 SHA-1 `shasum`；GitHub Release 使用 SHA256。自更新不执行包内安装脚本，也不覆盖全局 npm 包或源码工作树。正式安装和更新依赖已构建的包，不调用独立 SuperAgent 仓库、Git 或 pnpm；仅接受支持管理台自更新协议且带有匹配运行包的版本。
 
@@ -104,11 +104,11 @@ CLI `update` 校验并准备匹配的新版，但不会直接切换全局 CLI，
 
 ## Studio 与内置运行包
 
-SuperAgent 不作为独立插件更新。每个正式 `superagent-studio` 包同时携带 Studio 与匹配版本的 `dsh-superagent` 运行包；本机 Agent 模型测试从 Studio 的 `@superagent-studio/agent-host` npm 依赖调用公开 CLI，AgentHost 不复制进插件运行目录。更新时只接受 Studio 与运行包版本匹配的完整安装包；不读取独立仓库或分支，也不单独安装、构建、升级或回滚插件。独立 AgentHost 产品仍保留原有独立发布范围。
+SuperAgent 不作为独立插件更新。每个正式 `@superagent-studio/studio` 包同时携带 Studio 与匹配版本的 `dsh-superagent` 运行包；本机 Agent 模型测试从 Studio 的 `@superagent-studio/agent-host` npm 依赖调用公开 CLI，AgentHost 不复制进插件运行目录。更新时只接受 Studio 与运行包版本匹配的完整安装包；不读取独立仓库或分支，也不单独安装、构建、升级或回滚插件。独立 AgentHost 产品仍保留原有独立发布范围。
 
 ## 打包与发布
 
-根目录 GitHub Actions 使用项目固定的 `pnpm@10.33.2`。先执行随包运行包隔离测试，再只调用一次 `pnpm --filter superagent-studio pack`，由 Studio `prepack` 自动构建 Studio、依赖工作区和内置运行包。不要预先重复构建，也不要在发布阶段再次打包。
+根目录 GitHub Actions 使用项目固定的 `pnpm@10.33.2`。先执行随包运行包隔离测试，再只调用一次 `pnpm --filter @superagent-studio/studio pack`，由 Studio `prepack` 自动构建 Studio、依赖工作区和内置运行包。不要预先重复构建，也不要在发布阶段再次打包。
 
 打包后核对外层 tgz 的包名、版本、CLI、服务端入口、网页资产、自更新协议与运行包文件，并针对解包目录验证内置运行包：
 

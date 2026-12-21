@@ -109,7 +109,7 @@ function fixture() {
   const packageRoot = join(base, 'temporary Studio package')
   mkdirSync(join(packageRoot, 'runtime'), { recursive: true })
   mkdirSync(join(packageRoot, 'scripts'), { recursive: true })
-  writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name: 'superagent-studio', version: manifest.studioVersion }))
+  writeFileSync(join(packageRoot, 'package.json'), JSON.stringify({ name: '@superagent-studio/studio', version: manifest.studioVersion }))
   writeFileSync(join(packageRoot, 'runtime', 'dsh-superagent.manifest.json'), JSON.stringify(manifest))
   writeFileSync(join(packageRoot, 'runtime', 'dsh-superagent.tar.gz'), manifestBytes)
   writeFileSync(join(packageRoot, 'scripts', 'install-bundled-superagent.sh'), '# fixture only; runtime adapter is mocked\n')

@@ -6,7 +6,7 @@
 
 - Studio 的 HTTP 控制面、网页服务和执行器 Hub 在宿主机运行，支持 Windows、Linux 和 macOS。
 - Linux / macOS 直接调用本机运行环境；Windows 通过 `RuntimeAdapter` 桥接所选 WSL2 发行版中的 DSH、Profile 与运行文件。
-- 正式包为 `superagent-studio`，统一 CLI 为 `superagent-studio`。包内包含构建好的 Studio 和匹配的 `dsh-superagent` 运行包；本机 Agent 模型测试通过 `@superagent-studio/agent-host` npm 运行时依赖调用其公开 CLI。
+- 正式包为 `@superagent-studio/studio`，统一 CLI 为 `superagent-studio`。包内包含构建好的 Studio 和匹配的 `dsh-superagent` 运行包；本机 Agent 模型测试通过 `@superagent-studio/agent-host` npm 运行时依赖调用其公开 CLI。
 - `@superagent-studio/agent-host` 保留独立产品、CLI、版本和发布边界，不复制进 `dsh-superagent` runtime。
 
 ## 2. 源码与运行根分离

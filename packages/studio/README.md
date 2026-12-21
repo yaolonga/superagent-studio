@@ -146,7 +146,7 @@ SuperAgent 运行包随 Studio 正式包一起构建、发布与更新，不提�
 对应版本正式发布到 npm 后，在**宿主机终端**（Windows PowerShell / macOS / Linux）运行：
 
 ```sh
-npm install -g superagent-studio
+npm install -g @superagent-studio/studio
 superagent-studio start --open
 ```
 
@@ -220,7 +220,7 @@ superagent-studio version
   -h, --help        显示帮助
 ```
 
-CLI 已提供 npm 的命令入口。npm 包正式发布后，可通过 `npm install -g superagent-studio` 安装，再运行 `superagent-studio start --open`；临时运行可使用 `npx --yes --package superagent-studio@latest superagent-studio start --open`。当前是否可安装取决于 npm registry 的实际发布状态。
+CLI 已提供 npm 的命令入口。npm 包正式发布后，可通过 `npm install -g @superagent-studio/studio` 安装，再运行 `superagent-studio start --open`；临时运行可使用 `npx --yes --package @superagent-studio/studio@latest -- superagent-studio start --open`。当前是否可安装取决于 npm registry 的实际发布状态。
 
 `update` 默认读取 GitHub 的最新正式 Release；`update --source npm` 从 npm registry 读取最新稳定版本。两种来源都只准备并校验整包；用户先满足 Profile 停止条件，随后经同一 `superagent-studio start` 入口切换，待 Studio 与运行包均就绪后提交，失败则一起回滚。安装、固定版本、镜像和发布检查见 [CLI 与 npm 分发](docs/cli.md)。
 
@@ -228,7 +228,7 @@ CLI 已提供 npm 的命令入口。npm 包正式发布后，可通过 `npm inst
 
 ## 版本检测与更新
 
-Studio 使用唯一正式包 `superagent-studio`（CLI：`superagent-studio`）。同一个 `superagent-studio@vX.Y.Z` GitHub Release 与 npm 版本对应同一 `.tgz`；包内包含与 Studio 版本匹配的 SuperAgent 运行包，并声明 AgentHost npm 运行时依赖。保留 `dsh-superagent` 身份和 DSH 兼容状态。独立 `@superagent-studio/agent-host` 产品及其现有发布流程不变。
+Studio 使用唯一正式 npm 包 `@superagent-studio/studio`（CLI：`superagent-studio`）。同一个 `superagent-studio@vX.Y.Z` GitHub Release 与 npm 版本对应同一 `.tgz`；包内包含与 Studio 版本匹配的 SuperAgent 运行包，并声明 AgentHost npm 运行时依赖。保留 `dsh-superagent` 身份和 DSH 兼容状态。独立 `@superagent-studio/agent-host` 产品及其现有发布流程不变。
 
 正式标签始终使用完整的 `superagent-studio@vX.Y.Z`。传给 GitHub Release 下载任务 `job.to` 的目标值只能是纯版本号 `X.Y.Z`。安装或更新正式包不要求用户获取独立 SuperAgent 仓库，也不依赖用户机器上的 Git 或 pnpm。
 
@@ -240,17 +240,17 @@ Studio 使用唯一正式包 `superagent-studio`（CLI：`superagent-studio`）�
 
 ```bash
 # 启动 Vite 前端开发服务（自动将 /api 代理到 127.0.0.1:3090）
-pnpm --filter superagent-studio dev
+pnpm --filter @superagent-studio/studio dev
 
 # 类型检查
-pnpm --filter superagent-studio typecheck
+pnpm --filter @superagent-studio/studio typecheck
 
 # 代码规范检查与格式化（Biome）
-pnpm --filter superagent-studio lint
-pnpm --filter superagent-studio format
+pnpm --filter @superagent-studio/studio lint
+pnpm --filter @superagent-studio/studio format
 
 # 运行单元测试与接口冒烟测试（Vitest）
-pnpm --filter superagent-studio test
+pnpm --filter @superagent-studio/studio test
 
 # 生产构建（tsup 后端 + Vite 前端）
 pnpm studio:build

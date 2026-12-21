@@ -146,7 +146,7 @@ Existing environments keep their current bundled Node version. Choose **环境�
 Once the requested version is published to npm, run in your **host terminal** (Windows PowerShell, macOS, or Linux):
 
 ```sh
-npm install -g superagent-studio
+npm install -g @superagent-studio/studio
 superagent-studio start --open
 ```
 
@@ -205,7 +205,7 @@ Options:
 
 ## Updates
 
-`superagent-studio` (CLI: `superagent-studio`) is the single Studio release and update unit. The `superagent-studio@vX.Y.Z` GitHub Release and npm package use the same `.tgz`, which includes a version-matched SuperAgent runtime and declares AgentHost as an npm runtime dependency. The `dsh-superagent` identity and DSH compatibility remain. The independent `@superagent-studio/agent-host` product and its existing release flow are unchanged.
+`@superagent-studio/studio` (CLI: `superagent-studio`) is the single Studio release and update unit. The `superagent-studio@vX.Y.Z` GitHub Release and npm package use the same `.tgz`, which includes a version-matched SuperAgent runtime and declares AgentHost as an npm runtime dependency. The `dsh-superagent` identity and DSH compatibility remain. The independent `@superagent-studio/agent-host` product and its existing release flow are unchanged.
 
 Keep the real GitHub tag as `superagent-studio@vX.Y.Z`; the download task's `job.to` value is the plain version `X.Y.Z`. Formal package installation and updates do not require a separate SuperAgent repository, Git, or pnpm on the client.
 
@@ -218,11 +218,11 @@ For source development, run root `pnpm build` for the full workspace or `pnpm st
 ## Development
 
 ```bash
-pnpm --filter superagent-studio dev        # Vite frontend dev server (proxies /api to 127.0.0.1:3090)
-pnpm --filter superagent-studio typecheck  # TypeScript type checking
-pnpm --filter superagent-studio lint       # Biome linting
-pnpm --filter superagent-studio format     # Biome formatting
-pnpm --filter superagent-studio test       # Vitest unit & API smoke tests
+pnpm --filter @superagent-studio/studio dev        # Vite frontend dev server (proxies /api to 127.0.0.1:3090)
+pnpm --filter @superagent-studio/studio typecheck  # TypeScript type checking
+pnpm --filter @superagent-studio/studio lint       # Biome linting
+pnpm --filter @superagent-studio/studio format     # Biome formatting
+pnpm --filter @superagent-studio/studio test       # Vitest unit & API smoke tests
 pnpm studio:build                                  # Production build (tsup + Vite)
 ```
 

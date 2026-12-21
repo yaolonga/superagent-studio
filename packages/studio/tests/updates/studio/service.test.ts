@@ -58,7 +58,7 @@ describe('Manager 更新服务与宿主任务恢复', () => {
     mkdirSync(join(pkg, 'dist', 'server'), { recursive: true })
     writeFileSync(
       join(pkg, 'package.json'),
-      JSON.stringify({ name: 'superagent-studio', version: '0.3.1' }),
+      JSON.stringify({ name: '@superagent-studio/studio', version: '0.3.1' }),
     )
     writeFileSync(join(pkg, 'dist', 'server', 'cli.mjs'), '// isolated CLI fixture')
     vi.stubEnv('SUPERAGENT_MANAGER_PACKAGE_ROOT', pkg)
@@ -191,7 +191,7 @@ describe('Manager 更新服务与宿主任务恢复', () => {
         phase: 'ready',
         source: 'npm',
         registry: 'https://registry.example.test',
-        repo: 'npm:superagent-studio',
+        repo: 'npm:@superagent-studio/studio',
         tag: '0.4.0',
         to: '0.4.0',
       }),

@@ -134,7 +134,7 @@ export function portableStartCommand(
   const { kind } = describeStudioInstallation(context)
   const args =
     kind === 'npx'
-      ? ['npx', STUDIO_CLI_NAME, 'start']
+      ? ['npx', '--package', STUDIO_PACKAGE_NAME, '--', STUDIO_CLI_NAME, 'start']
       : kind === 'npm'
         ? [STUDIO_CLI_NAME, 'start']
         : ['node', 'dist/server/cli.mjs', 'start']
@@ -155,7 +155,7 @@ export function describeStudioInstallation(
   const launcher = context.launcherRoot.replace(/\\/g, '/').toLowerCase()
   const kind: StudioInstallation['kind'] = existsSync(join(context.launcherRoot, 'src', 'server', 'cli.ts'))
     ? 'source'
-    : /(?:^|\/)node_modules\/superagent-studio$/.test(launcher)
+    : launcher.endsWith('/node_modules/' + STUDIO_PACKAGE_NAME)
       ? /(?:^|\/)_npx\//.test(launcher)
         ? 'npx'
         : 'npm'

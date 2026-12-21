@@ -6,7 +6,7 @@
 
 1. **唯一开发根目录是 `仓库根目录`。** 构建、测试、运行和发布都从这个 monorepo 根目录执行，使用仓库固定的 `pnpm@10.33.2`。
 2. `references/` 只是从旧仓库导入的只读基线和历史参考，**不要直接在其中开发或修复代码**。旧的平级 checkout 也不再是当前实现入口。
-3. Studio 的正式发布单元是 `superagent-studio`（CLI：`superagent-studio`）。它携带版本匹配的 `dsh-superagent` 运行包，并通过 npm 运行时依赖调用 AgentHost 公开 CLI；不再为 SuperAgent 插件创建单独的发布、升级或回滚流程。
+3. Studio 的正式 npm 包是 `@superagent-studio/studio`（CLI：`superagent-studio`）。它携带版本匹配的 `dsh-superagent` 运行包，并通过 npm 运行时依赖调用 AgentHost 公开 CLI；不再为 SuperAgent 插件创建单独的发布、升级或回滚流程。
 4. `@superagent-studio/agent-host` 仍是独立产品，拥有独立的 CLI、版本和发布工作流。Studio 依赖它用于本机 Agent 模型测试，不把它复制进 `dsh-superagent` runtime。
 5. **不要自动 `git push`、打标签、发布 npm/GitHub Release、部署远端服务器或重启用户环境。** 这些动作必须在用户明确确认后执行。
 
@@ -79,7 +79,7 @@ pnpm agent-host:start
 pnpm hub:test
 
 # 按包做类型检查
-pnpm --filter superagent-studio typecheck
+pnpm --filter @superagent-studio/studio typecheck
 pnpm --filter dsh-superagent typecheck
 ```
 

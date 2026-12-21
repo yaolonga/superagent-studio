@@ -10,7 +10,7 @@
 - `packages/contracts` (`@superagent-studio/contracts`) holds shared protocol, git policy, environment, and agent configuration contracts (zero `@deepseek-ai/*` dependencies).
 - `packages/agent-host` (`@superagent-studio/agent-host`) is the standalone, npm-publishable AgentHost runtime, local CLI management UI, and execution provider package (zero `@deepseek-ai/*` dependencies).
 - `packages/superagent` (`dsh-superagent`) is the SuperAgent orchestration and DSH host bundle adapter, consuming `@superagent-studio/contracts` and `@superagent-studio/agent-host`.
-- `packages/studio` (`superagent-studio`; CLI: `superagent-studio`) is the SuperAgent Studio web console and Hub server (aligned to React 18.3.1), sharing `@superagent-studio/contracts`.
+- `packages/studio` (`@superagent-studio/studio`; CLI: `superagent-studio`) is the SuperAgent Studio web console and Hub server (aligned to React 18.3.1), sharing `@superagent-studio/contracts`.
 
 ## Canonical Development Root
 
@@ -26,7 +26,7 @@
 
 ## Studio Package and Bundled Runtime
 
-- The official product is npm package `superagent-studio`, exposed as CLI `superagent-studio`. Its prepack builds the Studio and packages the version-matched SuperAgent runtime and built-in AgentHost CLI entry point. Do not create separate SuperAgent plugin release, update, branch, or rollback flows. Preserve the `dsh-superagent` identity and DSH compatibility; the standalone `@superagent-studio/agent-host` product and its release flow remain independent and unchanged.
+- The official Studio npm package is `@superagent-studio/studio`, exposed as CLI `superagent-studio`. Its prepack builds the Studio and packages the version-matched SuperAgent runtime and built-in AgentHost CLI entry point. Do not create separate SuperAgent plugin release, update, branch, or rollback flows. Preserve the `dsh-superagent` identity and DSH compatibility; the standalone `@superagent-studio/agent-host` product and its release flow remain independent and unchanged.
 - Formal Studio releases use tag `superagent-studio@vX.Y.Z`, exactly matching the package version. Retain the full tag in GitHub Release metadata; pass only the plain version (`X.Y.Z`) as the download target `job.to`.
 - For Studio release CI, install the root-pinned `pnpm@10.33.2` and run `python3 packages/studio/tests/bundled-runtime.test.py` in isolation. Let the single Studio `pnpm pack` invoke `prepack`; validate the outer tarball and the bundled runtime with `python3 packages/studio/scripts/install-bundled-superagent.py --package <unpacked-package-directory> --verify`, then generate and verify `SHA256SUMS.txt`. Run workspace-dependent typechecks after prepack has emitted declaration files. Publish that exact `.tgz` to npm with `--ignore-scripts` and attach the same file and checksum to GitHub Release; do not pack or rebuild during publish. Keep the existing tag trigger and optional `NPM_TOKEN` publish condition.
 - Runtime version matching is manifest-based: `studioVersion` equals the outer Studio package version, and `pluginVersion` equals the bundled `dsh-superagent` version; these two version strings need not be identical. Run the Python bundle verifier and isolated tests with POSIX Python (Linux, WSL, or macOS), not Windows Python; verification must not access an actual runtime root.

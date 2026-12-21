@@ -78,7 +78,7 @@ Both presets run with `danger-full-access` as the operator's OS user and read me
 For the supported product installation, use the unified Studio package on the host machine:
 
 ```sh
-npm install -g superagent-studio
+npm install -g @superagent-studio/studio
 superagent-studio start --open
 ```
 

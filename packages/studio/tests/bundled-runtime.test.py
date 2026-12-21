@@ -73,7 +73,7 @@ def write_package(package, files=None, *, plugin_version='9.8.7', extra_members=
     package.mkdir(parents=True, exist_ok=True)
     (package / 'runtime').mkdir(exist_ok=True)
     files = files if files is not None else base_files(plugin_version)
-    (package / 'package.json').write_text(json.dumps({'name': 'superagent-studio', 'version': '1.2.3'}), encoding='utf-8')
+    (package / 'package.json').write_text(json.dumps({'name': '@superagent-studio/studio', 'version': '1.2.3'}), encoding='utf-8')
     archive = make_tar(files, extra_members=extra_members, omit=omit)
     (package / 'runtime' / f'{PLUGIN}.tar.gz').write_bytes(archive)
     manifest = {

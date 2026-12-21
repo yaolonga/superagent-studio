@@ -6,14 +6,14 @@ Changesets 记录公开包的 semver 意图和用户可读变更摘要。它负�
 
 | 包 | Changesets 行为 | 正式发布入口 |
 | --- | --- | --- |
-| `superagent-studio` | 记录 Studio 版本和 changelog | `superagent-studio@vX.Y.Z` |
+| `@superagent-studio/studio` | 记录 Studio 版本和 changelog | `superagent-studio@vX.Y.Z` |
 | `@superagent-studio/agent-host` | 记录 AgentHost 独立版本和 changelog | `agent-host@vX.Y.Z` |
 | `dsh-superagent` | 忽略；代码随 Studio 归档交付 | 不单独发布 |
 | `@superagent-studio/contracts`、`@superagent-studio/core` | 忽略；构建时内联或随消费者打包 | 不单独发布 |
 
-`superagent-studio` 与 `@superagent-studio/agent-host` 不属于固定版本组。单个 Changeset 只提升它列出的产品；若当前积累的 Changeset 同时涉及两个产品，`pnpm changeset version` 会一起准备两份版本，但之后仍可以按两个产品各自的 tag 和发布工作流独立发布。不要用 Changesets 的通用 publish 命令代替既有 pack-once 流程。
+`@superagent-studio/studio` 与 `@superagent-studio/agent-host` 不属于固定版本组。单个 Changeset 只提升它列出的产品；若当前积累的 Changeset 同时涉及两个产品，`pnpm changeset version` 会一起准备两份版本，但之后仍可以按两个产品各自的 tag 和发布工作流独立发布。不要用 Changesets 的通用 publish 命令代替既有 pack-once 流程。
 
-修改 contracts/core 时，要按最终打包影响为 Studio 和/或 AgentHost 添加 Changeset。修改 `packages/superagent` 中的产品行为或内置 runtime 时，只为 `superagent-studio` 添加 Changeset，因为 runtime 只随 Studio 交付。纯内部重构、测试和不影响公开产品的仓库文档无需虚构 patch。
+修改 contracts/core 时，要按最终打包影响为 Studio 和/或 AgentHost 添加 Changeset。修改 `packages/superagent` 中的产品行为或内置 runtime 时，只为 `@superagent-studio/studio` 添加 Changeset，因为 runtime 只随 Studio 交付。纯内部重构、测试和不影响公开产品的仓库文档无需虚构 patch。
 
 ## 为 PR 记录变更
 
@@ -35,7 +35,7 @@ pnpm changeset
 
 ~~~md
 ---
-"superagent-studio": minor
+"@superagent-studio/studio": minor
 ---
 
 新增工作区执行器健康状态展示。

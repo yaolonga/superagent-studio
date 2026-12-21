@@ -55,7 +55,7 @@ function fixture(overrides: Record<string, string> = {}) {
   })
   const files: Record<string, string | Buffer> = {
     'package/package.json': JSON.stringify({
-      name: 'superagent-studio',
+      name: '@superagent-studio/studio',
       version: '0.4.0',
       type: 'module',
       studioUpdateProtocol: 2,
@@ -240,14 +240,14 @@ describe('Manager 正式包隔离安装', () => {
     ['缺失共享chunk', { 'package/dist/server/index.mjs': 'import "./missing.mjs";' }, '缺少完整文件'],
     [
       '版本错误',
-      { 'package/package.json': JSON.stringify({ name: 'superagent-studio', version: '0.5.0' }) },
+      { 'package/package.json': JSON.stringify({ name: '@superagent-studio/studio', version: '0.5.0' }) },
       '名称或版本',
     ],
     [
       '旧版不支持协议',
       {
         'package/package.json': JSON.stringify({
-          name: 'superagent-studio',
+          name: '@superagent-studio/studio',
           version: '0.4.0',
           engines: { node: '>=20.11' },
         }),
@@ -258,7 +258,7 @@ describe('Manager 正式包隔离安装', () => {
       '不兼容Node',
       {
         'package/package.json': JSON.stringify({
-          name: 'superagent-studio',
+          name: '@superagent-studio/studio',
           version: '0.4.0',
           studioUpdateProtocol: 2,
           engines: { node: '>=999' },

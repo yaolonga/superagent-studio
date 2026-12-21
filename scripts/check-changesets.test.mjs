@@ -20,7 +20,7 @@ test('maps published implementation changes to their public packages', () => {
 
   assert.deepEqual([...packages].sort(), [
     '@superagent-studio/agent-host',
-    'superagent-studio',
+    '@superagent-studio/studio',
   ])
 })
 
@@ -37,8 +37,8 @@ test('ignores tests and repository documentation', () => {
 test('does not require a Changeset for a version-only manifest change', () => {
   assert.equal(
     manifestChangedBeyondVersion(
-      '{"name":"superagent-studio","version":"0.3.0"}',
-      '{"name":"superagent-studio","version":"0.4.0"}',
+      '{"name":"@superagent-studio/studio","version":"0.3.0"}',
+      '{"name":"@superagent-studio/studio","version":"0.4.0"}',
     ),
     false,
   )
@@ -49,7 +49,7 @@ test('accepts a versioned release when the package changelog records the new ver
     isVersionedRelease(
       '{"version":"0.3.0"}',
       '{"version":"0.3.1"}',
-      '# superagent-studio\n\n## 0.3.1\n\n### Patch Changes\n',
+      '# @superagent-studio/studio\n\n## 0.3.1\n\n### Patch Changes\n',
     ),
     true,
   )
@@ -63,8 +63,8 @@ test('does not treat a version or changelog change alone as a completed release'
 test('requires a Changeset for a manifest dependency change', () => {
   assert.equal(
     manifestChangedBeyondVersion(
-      '{"name":"superagent-studio","version":"0.3.0","dependencies":{"ws":"8.23.2"}}',
-      '{"name":"superagent-studio","version":"0.3.0","dependencies":{"ws":"8.24.0"}}',
+      '{"name":"@superagent-studio/studio","version":"0.3.0","dependencies":{"ws":"8.23.2"}}',
+      '{"name":"@superagent-studio/studio","version":"0.3.0","dependencies":{"ws":"8.24.0"}}',
     ),
     true,
   )
@@ -74,7 +74,7 @@ test('reads quoted package entries from Changeset frontmatter', () => {
   const quote = String.fromCharCode(34)
   const content = [
     '---',
-    quote + 'superagent-studio' + quote + ': minor',
+    quote + '@superagent-studio/studio' + quote + ': minor',
     quote + '@superagent-studio/agent-host' + quote + ': patch',
     '---',
     'Release notes.',
@@ -82,15 +82,15 @@ test('reads quoted package entries from Changeset frontmatter', () => {
 
   assert.deepEqual([...packagesDeclaredByChangeset(content)].sort(), [
     '@superagent-studio/agent-host',
-    'superagent-studio',
+    '@superagent-studio/studio',
   ])
 })
 
 test('reports each public package missing from the changed Changesets', () => {
   assert.deepEqual(
     missingChangesetPackages(
-      new Set(['superagent-studio', '@superagent-studio/agent-host']),
-      new Set(['superagent-studio']),
+      new Set(['@superagent-studio/studio', '@superagent-studio/agent-host']),
+      new Set(['@superagent-studio/studio']),
     ),
     ['@superagent-studio/agent-host'],
   )
@@ -99,9 +99,9 @@ test('reports each public package missing from the changed Changesets', () => {
 test('accepts a generated package release record in place of its consumed Changeset', () => {
   assert.deepEqual(
     missingChangesetPackages(
-      new Set(['superagent-studio', '@superagent-studio/agent-host']),
+      new Set(['@superagent-studio/studio', '@superagent-studio/agent-host']),
       new Set(),
-      new Set(['superagent-studio']),
+      new Set(['@superagent-studio/studio']),
     ),
     ['@superagent-studio/agent-host'],
   )

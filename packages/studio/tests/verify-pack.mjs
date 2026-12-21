@@ -74,7 +74,7 @@ function main() {
     const npmCommand = process.platform === 'win32' ? 'npm.cmd' : 'npm'
     run(npmCommand, npmArgs, { cwd: consumer, env, shell: process.platform === 'win32' })
 
-    const packageRoot = join(consumer, 'node_modules', 'superagent-studio')
+    const packageRoot = join(consumer, 'node_modules', '@superagent-studio', 'studio')
     const installedRoot = realpathSync(packageRoot)
     const consumerRoot = realpathSync(consumer)
     const installedRelative = relative(consumerRoot, installedRoot)
@@ -84,7 +84,7 @@ function main() {
 
     const packageJsonPath = join(installedRoot, 'package.json')
     const pkg = JSON.parse(readFileSync(packageJsonPath, 'utf8'))
-    if (pkg.name !== 'superagent-studio' || pkg.version !== expectedVersion) {
+    if (pkg.name !== '@superagent-studio/studio' || pkg.version !== expectedVersion) {
       fail('Installed package identity/version mismatch: ' + pkg.name + '@' + pkg.version)
     }
     const cliRelative = pkg.bin?.['superagent-studio']

@@ -40,14 +40,20 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p release-assets
-          pnpm --filter superagent-studio pack --pack-destination "$PWD/release-assets"
+          pnpm --filter @superagent-studio/studio pack --pack-destination "$PWD/release-assets"
 
           mapfile -t packages < <(find release-assets -maxdepth 1 -type f -name '*.tgz' -print)
           if [ "${#packages[@]}" -ne 1 ]; then
             echo "Expected exactly one Studio package tarball, found ${#packages[@]}"
             exit 1
           fi
-          tarball="$(realpath "${packages[0]}")"
+          # Keep the asset name expected by the GitHub updater after scoping the npm package.
+          package_version="$(node -p "require('./packages/studio/package.json').version")"
+          asset="release-assets/superagent-studio-$package_version.tgz"
+          if [ "${packages[0]}" != "$asset" ]; then
+            mv -- "${packages[0]}" "$asset"
+          fi
+          tarball="$(realpath "$asset")"
           work="$(mktemp -d)"
           trap 'rm -rf "$work"' EXIT
 
@@ -74,7 +80,7 @@ jobs:
           const [root, expectedVersion] = process.argv.slice(2)
           const readJson = (path) => JSON.parse(readFileSync(join(root, path), 'utf8'))
           const pkg = readJson('package.json')
-          if (pkg.name !== 'superagent-studio' || pkg.version !== expectedVersion) {
+          if (pkg.name !== '@superagent-studio/studio' || pkg.version !== expectedVersion) {
             throw new Error(`Unexpected Studio package identity/version: ${pkg.name}@${pkg.version}`)
           }
           if (pkg.bin?.['superagent-studio'] !== 'dist/server/cli.mjs') {
@@ -131,14 +137,13 @@ jobs:
 
           python3 packages/studio/scripts/install-bundled-superagent.py \
             --package "$work/unpacked/package" --verify
-          package_version="$(node -p "require('./packages/studio/package.json').version")"
-          pnpm --filter superagent-studio verify-pack "$tarball" "$package_version"
+          pnpm --filter @superagent-studio/studio verify-pack "$tarball" "$package_version"
           (cd release-assets && sha256sum "$(basename "$tarball")" > SHA256SUMS.txt)
           (cd release-assets && sha256sum --check SHA256SUMS.txt)
           echo "tarball=$tarball" >> "$GITHUB_OUTPUT"
       # prepack has now built the workspace declaration files required by typecheck.
       - run: pnpm --filter dsh-superagent typecheck
-      - run: pnpm --filter superagent-studio typecheck
+      - run: pnpm --filter @superagent-studio/studio typecheck
       - name: Publish to npm
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}

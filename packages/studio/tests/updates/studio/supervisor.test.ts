@@ -43,7 +43,7 @@ function packageFixture(root: string, version: string) {
   mkdirSync(join(root, 'dist', 'server'), { recursive: true })
   writeFileSync(
     join(root, 'package.json'),
-    JSON.stringify({ name: 'superagent-studio', version, studioUpdateProtocol: 1 }),
+    JSON.stringify({ name: '@superagent-studio/studio', version, studioUpdateProtocol: 1 }),
   )
   writeFileSync(join(root, 'dist', 'server', 'index.mjs'), childSource)
 }

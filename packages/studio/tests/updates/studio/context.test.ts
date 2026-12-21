@@ -23,7 +23,7 @@ describe('Manager 宿主安装上下文与正式版本命令', () => {
     mkdirSync(join(installation, 'dist', 'server'), { recursive: true })
     writeFileSync(
       join(installation, 'package.json'),
-      JSON.stringify({ name: 'superagent-studio', version: '0.3.1' }),
+      JSON.stringify({ name: '@superagent-studio/studio', version: '0.3.1' }),
     )
     writeFileSync(
       join(installation, 'dist', 'server', 'cli.mjs'),
@@ -182,15 +182,15 @@ describe('Manager 宿主安装上下文与正式版本命令', () => {
   })
 
   it.each([
-    ['npm', ['global', 'lib', 'node_modules', 'superagent-studio']],
-    ['npm', ['AppData', 'Roaming', 'npm', 'node_modules', 'superagent-studio']],
-    ['npx', ['npm-cache', '_npx', 'temporary-id', 'node_modules', 'superagent-studio']],
+    ['npm', ['global', 'lib', 'node_modules', '@superagent-studio', 'studio']],
+    ['npm', ['AppData', 'Roaming', 'npm', 'node_modules', '@superagent-studio', 'studio']],
+    ['npx', ['npm-cache', '_npx', 'temporary-id', 'node_modules', '@superagent-studio', 'studio']],
   ] as const)('根据稳定启动入口识别%s安装，隔离更新包不改变安装类型', (kind, components) => {
     const launcherRoot = join(root, ...components)
     mkdirSync(join(launcherRoot, 'dist', 'server'), { recursive: true })
     writeFileSync(
       join(launcherRoot, 'package.json'),
-      JSON.stringify({ name: 'superagent-studio', version: '0.4.0' }),
+      JSON.stringify({ name: '@superagent-studio/studio', version: '0.4.0' }),
     )
     writeFileSync(join(launcherRoot, 'dist', 'server', 'cli.mjs'), 'fixture')
     const context = readStudioContext({ launcherRoot })
@@ -245,11 +245,11 @@ describe('Manager 宿主安装上下文与正式版本命令', () => {
   })
 
   it('通用启动命令不暴露宿主机绝对路径，仅在非默认参数时附加标志', () => {
-    const npmRoot = join(root, 'global', 'node_modules', 'superagent-studio')
-    const npxRoot = join(root, 'cache', '_npx', '123', 'node_modules', 'superagent-studio')
+    const npmRoot = join(root, 'global', 'node_modules', '@superagent-studio', 'studio')
+    const npxRoot = join(root, 'cache', '_npx', '123', 'node_modules', '@superagent-studio', 'studio')
     for (const targetRoot of [npmRoot, npxRoot]) {
       mkdirSync(join(targetRoot, 'dist', 'server'), { recursive: true })
-      writeFileSync(join(targetRoot, 'package.json'), JSON.stringify({ name: 'superagent-studio', version: '0.4.0' }))
+      writeFileSync(join(targetRoot, 'package.json'), JSON.stringify({ name: '@superagent-studio/studio', version: '0.4.0' }))
       writeFileSync(join(targetRoot, 'dist', 'server', 'cli.mjs'), 'fixture')
     }
     const defaultRoot = '/home/test/.superagent-studio'
@@ -257,7 +257,7 @@ describe('Manager 宿主安装上下文与正式版本命令', () => {
     expect(portableStartCommand(npmCtx, { defaultRoot })).toBe('superagent-studio start')
 
     const npxCtx = readStudioContext({ launcherRoot: npxRoot, runtimeRoot: defaultRoot, wslDistro: 'Ubuntu-22.04' })
-    expect(portableStartCommand(npxCtx, { defaultRoot })).toBe('npx superagent-studio start')
+    expect(portableStartCommand(npxCtx, { defaultRoot })).toBe('npx --package @superagent-studio/studio -- superagent-studio start')
 
     const customCtx = readStudioContext({
       launcherRoot: npmRoot,

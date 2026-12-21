@@ -4,7 +4,7 @@ import { resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const packageNames = {
-  studio: 'superagent-studio',
+  studio: '@superagent-studio/studio',
   agentHost: '@superagent-studio/agent-host',
 }
 
@@ -77,7 +77,7 @@ export function packagesDeclaredByChangeset(content) {
   const normalized = frontmatter
     .replaceAll(String.fromCharCode(34), '')
     .replaceAll(String.fromCharCode(39), '')
-  const packageLine = /^\s*(superagent-studio|@superagent-studio\/agent-host)\s*:\s*(?:patch|minor|major)\s*$/gm
+  const packageLine = /^\s*(@superagent-studio\/studio|@superagent-studio\/agent-host)\s*:\s*(?:patch|minor|major)\s*$/gm
   const declared = new Set()
   for (const match of normalized.matchAll(packageLine)) declared.add(match[1])
   return declared

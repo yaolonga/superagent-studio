@@ -7,11 +7,8 @@ const configReload = $('reloadAgentConfig')
 let configProvider, providerConfig, configRequest = 0
 const authLabels = { 'known-valid': '已检测到本机认证', required: '需要在执行机登录', unknown: '本机认证状态未知' }
 
-function agentConfigUrl() { return '/api/providers/' + encodeURIComponent(configProvider.id) + '/config' }
-async function fetchAgentConfig(method = 'GET', body) {
-  const response = await fetch(agentConfigUrl(), {
-    method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
-  }).then(res => res.json())
+async function fetchAgentConfig(body) {
+  const response = await providerRequest(body ? 'config.apply' : 'config.get', configProvider.id, body)
   if (!response.ok) throw Error(response.error?.message || '节点配置暂不可用')
   return response.result
 }
@@ -141,7 +138,7 @@ configSave.onclick = async () => {
   syncAllSelects(configFields)
   feedback(configFeedback, '保存中…')
   try {
-    const result = await fetchAgentConfig('PUT', { schemaVersion, baseRevision: revision, operationId, patch })
+    const result = await fetchAgentConfig({ schemaVersion, baseRevision: revision, operationId, patch })
     if (requestId !== configRequest) return
     if (result.status !== 'applied') throw Error(result.error.message)
     await loadAgentConfig('已保存，新会话生效。')

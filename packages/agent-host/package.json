@@ -1,6 +1,6 @@
 {
   "name": "@superagent-studio/agent-host",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "license": "MIT",
   "description": "Standalone remote AgentHost runtime, local CLI management UI, and execution provider adapters for SuperAgent Studio.",
   "type": "module",

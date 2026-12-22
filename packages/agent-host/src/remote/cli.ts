@@ -16,10 +16,11 @@ import { ExecutionLedgerStore } from '../ledger.ts'
 import type { AttemptRef, ExecutionTurn, StartSpec } from '@superagent-studio/contracts/hosted'
 import type { NodeLifecycleResult, RemoteTransport } from '@superagent-studio/contracts/remote-protocol'
 import { remoteClientUrlKey } from '@superagent-studio/contracts/connection-config'
+import type { ManagementAccess } from '@superagent-studio/contracts/management-preview'
 import { RemoteHostBridge } from './host-bridge.ts'
 import { detectNodeIp } from './network-address.ts'
 import { recoverInterruptedAttempts } from './recover-interrupted.ts'
-import { registerHubHost, type HubLinkStatus } from './hub-host.ts'
+import { registerHubHost, type AgentHostHubConfig, type HubLinkStatus } from './hub-host.ts'
 import { readAgentHostVersion, type AgentHostSelfUpdateResult } from './management/self-update.ts'
 import { createRemoteControlToolService } from './control-tool-service.ts'
 import { connectWebSocketTransport, RemoteWsServer } from './ws-transport.ts'
@@ -30,18 +31,19 @@ import { sameAttemptRef } from './ownership.ts'
 import { ArtifactStore } from './artifacts/store.ts'
 import { artifactError } from './artifacts/protocol.ts'
 import { prepareArtifact, publishPreparedArtifact } from './artifacts/sender.ts'
-import { activeAgentHostConfig } from './management/config.ts'
+import { activeAgentHostConfig, isLoopbackUiHost, managementActor, secureManagementEndpoint } from './management/config.ts'
 import { lockAgentHostState } from './management/state-lock.ts'
 import { runAgentHostCommand } from './management/commands.ts'
 import { runManagedAgentHost } from './management/managed-host.ts'
 import { parseLegacyAgentHostArgs } from './management/legacy-config.ts'
 import { createRemoteProviders } from './management/providers.ts'
 import { syncAgentHostManagedHomes } from './management/provider-model-config.ts'
-import { NodeAgentConfigError, type AgentConfigAccess, type NodeAgentPolicies } from './management/agent-config-protocol.ts'
+import { NodeAgentConfigError, type NodeAgentPolicies } from './management/agent-config-protocol.ts'
 import { NodeAgentConfigStore } from './management/agent-config-store.ts'
 import { NodeAgentConfigService, priorNodeRuntimeConfig } from './management/agent-config.ts'
 import { defaultLocalProviderCatalog } from '../providers/registry.ts'
 import { resolveNodeGitPolicy, type NodeGitPolicy } from '@superagent-studio/contracts/git-policy'
+import { createManagementPreview, withManagementAccess } from './management/preview.ts'
 
 export { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
 
@@ -50,6 +52,7 @@ export interface RemoteServerEndpoint {
   readonly url: string
   readonly token?: string
   readonly enabled?: boolean
+  readonly managementAccess?: ManagementAccess
 }
 
 export interface RemoteAgentHostConfig {
@@ -58,9 +61,9 @@ export interface RemoteAgentHostConfig {
   readonly servers: readonly RemoteServerEndpoint[]
   /** Configured connections are active by default for compatibility with existing nodes. */
   readonly serversEnabled?: boolean
-  readonly listen?: { readonly enabled?: boolean; readonly host: string; readonly port: number; readonly token: string }
-  readonly hub?: { readonly enabled?: boolean; readonly endpointUrl: string; readonly token: string;
-    readonly agentConfigAccess?: AgentConfigAccess; readonly agentModelTestEnabled?: boolean }
+  readonly listen?: { readonly enabled?: boolean; readonly host: string; readonly port: number; readonly token: string;
+    readonly managementAccess?: ManagementAccess }
+  readonly hub?: AgentHostHubConfig
   readonly providerPolicies?: NodeAgentPolicies
   readonly gitPolicy?: NodeGitPolicy
   readonly agentHostVersion?: string
@@ -263,7 +266,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     await gitBroker.start()
   }
   const gitCredentialBrokerVersion = gitBroker ? (1 as const) : undefined
-  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, status } = createRemoteProviders(
+  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, registrations, status } = createRemoteProviders(
     config.nodeId, resolvedStateDir, defaultLocalProviderCatalog, gitPolicy,
     ref => gitBroker?.environmentForAttempt(ref.attemptId) ?? {},
   )
@@ -371,6 +374,9 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   })
   const localGateway = new LocalExecutionGateway(agentHost)
   const runningCount = () => agentHost.runningCount()
+  const preview = createManagementPreview({ stateDir: resolvedStateDir, registrations, status, probeGit, runningCount,
+    nodeAgentConfig, refresh: async () => { await probeRuntime({ refresh: true }) },
+    nodeId: config.nodeId, hostname: hostname(), platform: platform(), arch: arch(), agentHostVersion })
 
   let stopped = false
   const delays = config.reconnectDelaysMs?.length ? config.reconnectDelaysMs : DEFAULT_RECONNECT_DELAYS
@@ -507,6 +513,10 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
             lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
               accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
             }),
+            preview: withManagementAccess(preview, {
+              access: currentEndpoint.managementAccess, secure: secureManagementEndpoint(currentEndpoint.url),
+              actor: managementActor(currentEndpoint.url, currentEndpoint.token),
+            }),
           })
           handle.bridge = bridge
           bridges.add(bridge)
@@ -566,7 +576,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
               scheduleReconnect(Math.max(attempt, handle.reconnectAttempts) + 1)
             }
           })
-          bridge.confirmBinding(ack.controlPlaneIncarnation)
+          bridge.confirmBinding(ack.controlPlaneIncarnation, () => ready && !handle.stopped && bridgesByEndpoint.get(currentEndpoint.url) === bridge)
         } catch (error) {
           if (bridge) {
             bridges.delete(bridge)
@@ -605,7 +615,8 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
         serverHandles.delete(key)
         continue
       }
-      if (handle.endpoint.url !== next.url || (handle.endpoint.token ?? '') !== (next.token ?? '')) {
+      if (handle.endpoint.url !== next.url || (handle.endpoint.token ?? '') !== (next.token ?? '')
+        || (handle.endpoint.managementAccess ?? 'read') !== (next.managementAccess ?? 'read')) {
         handle.stop('Connection updated')
         serverHandles.delete(key)
       } else {
@@ -693,6 +704,10 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
           }),
+          preview: withManagementAccess(preview, {
+            access: listenCfg.managementAccess, secure: isLoopbackUiHost(listenCfg.host),
+            actor: managementActor(endpoint, listenCfg.token),
+          }),
         })
         bridges.add(bridge)
         listenBridges.add(bridge)
@@ -731,7 +746,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
               listenConnectedAt = undefined
             }
           })
-          bridge!.confirmBinding(ack.controlPlaneIncarnation)
+          bridge!.confirmBinding(ack.controlPlaneIncarnation, () => bridgesByEndpoint.get(endpoint) === bridge)
         }).catch(() => {
           bridges.delete(bridge!)
           listenBridges.delete(bridge!)
@@ -749,6 +764,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
       && activeListenConfig.host === nextListen.host
       && activeListenConfig.port === nextListen.port
       && activeListenConfig.token === nextListen.token
+      && (activeListenConfig.managementAccess ?? 'read') === (nextListen.managementAccess ?? 'read')
     if (same) return
     await stopListen()
     if (nextListen) await startListen(nextListen)
@@ -783,7 +799,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
       onStatus: status => { if (hubGen === gen) hubStatus = status },
       host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), ...(nodeIp ? { ip: nodeIp } : {}), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
         ...(gitCredentialBrokerVersion ? { gitCredentialBrokerVersion } : {}),
-        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount },
+        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount, preview },
       lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
         accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
       }),
@@ -796,6 +812,8 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     const same = !!activeHubConfig && !!nextHub
       && activeHubConfig.endpointUrl === nextHub.endpointUrl
       && activeHubConfig.token === nextHub.token
+      && (activeHubConfig.managementAccess ?? 'read') === (nextHub.managementAccess ?? 'read')
+      && (activeHubConfig.projectManagementAccess ?? 'read') === (nextHub.projectManagementAccess ?? 'read')
       && (activeHubConfig.agentConfigAccess ?? undefined) === (nextHub.agentConfigAccess ?? undefined)
       && (activeHubConfig.agentModelTestEnabled !== false) === (nextHub.agentModelTestEnabled !== false)
     if (same) return

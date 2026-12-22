@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -21,9 +21,11 @@ const load = (module: string) => import(pathToFileURL(join(source, `${module}.ts
 it.runIf(available)('shares an AgentHost between Profiles and recovers each channel independently across reconnects', async () => {
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite')!
   const [{ registerHubHost }, { HubDiscoveryClient }, { RemoteNodeRegistry }, { RemoteExecutionGateway },
-    { ExecutionLedgerStore }, { EndpointOwnership }, capabilities] = await Promise.all([
+    { ExecutionLedgerStore }, { EndpointOwnership }, capabilities, { createManagementPreview },
+    { NodeAgentConfigStore }, { NodeAgentConfigService }, { defaultLocalProviderCatalog }] = await Promise.all([
     load('remote/hub-host'), load('remote/hub-client'), load('remote/node-registry'), load('remote/gateway'),
-    load('ledger'), load('remote/endpoint-ownership'), load('providers/shared/cli-capabilities'),
+    load('ledger'), load('remote/endpoint-ownership'), load('providers/shared/cli-capabilities'), load('remote/management/preview'),
+    load('remote/management/agent-config-store'), load('remote/management/agent-config'), load('providers/registry'),
   ])
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hub-e2e-'))
   vi.stubEnv('SUPERAGENT_MANAGER_HUB_STATE_FILE', join(dir, 'hub.json'))
@@ -32,6 +34,7 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
   const server = createServer((request, response) => {
     const url = new URL(request.url!, 'http://localhost')
     if (!routeExecutionHub(request, response, url, hub, {
+      managerAuthorized: request.headers['x-test-studio'] === '1',
       readBody: async () => ({}),
       json: (res, status, body) => res.writeHead(status).end(JSON.stringify(body)),
     })) response.writeHead(404).end()
@@ -44,7 +47,7 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
   const executor = createHubClient({ name: 'executor', type: 'executor' })
   const controller = createHubClient({ name: 'superagent', type: 'superagent' })
   const nodeId = 'worker-a'
-  const database = new DatabaseSync(':memory:')
+  const database = new DatabaseSync(join(dir, 'agent-host.sqlite'))
   const ledger = new ExecutionLedgerStore(database)
   const ownership = new EndpointOwnership(database)
   const bridges = new Map()
@@ -63,10 +66,15 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
     probe: { runtimeId: `${providerId}-default`, state: 'available', authentication: 'unknown', checkedAt: new Date().toISOString(),
       adapterVersion: '1.0.0', configDigest: 'remote-default', capabilities },
   }))
+  const nodeAgentConfig = new NodeAgentConfigService(new NodeAgentConfigStore(database), defaultLocalProviderCatalog)
+  const refresh = vi.fn(async () => {})
+  const preview = createManagementPreview({ nodeId, nodeAgentConfig, refresh, hostname: 'test', platform: process.platform, arch: process.arch,
+    agentHostVersion: 'test', stateDir: dir, runningCount: () => 0, registrations: () => [], status: () => undefined,
+    probeGit: async () => ({ git: { available: true }, lfs: { available: false }, checkedAt: new Date().toISOString() }) })
   const startHost = (nodeIncarnation: string) => registerHubHost({
-    hub: { endpointUrl, token: executor.token }, bridges, ledger, ownership, delays: [100],
+    hub: { endpointUrl, token: executor.token, managementAccess: 'agents', projectManagementAccess: 'full' }, bridges, ledger, ownership, delays: [100],
     host: { nodeId, nodeIncarnation, hostname: 'test', platform: process.platform, arch: process.arch,
-      agentHostVersion: 'test', probeRuntime: () => providers },
+      agentHostVersion: 'test', probeRuntime: () => providers, preview },
     lifecycle: async (action: string) => ({ accepted: action === 'start', action, state: 'running' }),
     local: { inspect: async (attempt: ReturnType<typeof ref>) => ledger.getAttempt(attempt.attemptId)?.observation },
     accept: (command: ReturnType<typeof cancel>) => ledger.recordCommand(command, command.commandId).receipt,
@@ -107,6 +115,97 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
     const beta = connect('beta')
     await Promise.all([alpha.ready('inc-1'), beta.ready('inc-1')])
     expect(bridges.size).toBe(2)
+    const connection = hub.listNodes()[0].node.previewConnectionId!
+    expect(connection).toBeTruthy()
+    expect(hub.discoverNodes(controller.token)[0].node).not.toHaveProperty('previewConnectionId')
+    const url = 'http://127.0.0.1:' + address.port + '/api/execution-hub/preview?' + new URLSearchParams({ nodeId, connection })
+    const headers = { 'x-test-studio': '1', 'x-orchestrator-request': '1' }
+    expect((await fetch(url, { headers: { authorization: 'Bearer ' + controller.token } })).status).toBe(403)
+    expect((await fetch(url + '&resource=status', { headers: { 'x-test-studio': '1' } })).status).toBe(403)
+    expect((await fetch(url + '&resource=config', { headers })).status).toBe(400)
+    expect((await fetch(url, { headers, method: 'POST' })).status).toBe(405)
+    expect(await (await fetch(url, { headers })).text()).toContain('只读预览')
+    expect(await (await fetch(url + '&resource=status', { headers })).json()).toMatchObject({ nodeId, scope: 'hub', access: 'agents', secure: true })
+    for (const asset of ['xterm.js', 'xterm-addon-fit.js', 'xterm.css']) {
+      const response = await fetch(url + '&asset=' + asset, { headers: { 'x-test-studio': '1' } })
+      expect(response.headers.get('content-type')).toContain(asset.endsWith('.css') ? 'text/css' : 'javascript')
+      expect((await response.text()).length).toBeGreaterThan(1000)
+    }
+    expect((await fetch(url + '&asset=anything.js', { headers })).status).toBe(400)
+    const post = (command: object, overrides: Record<string, string> = {}, suffix = '') => fetch(url + suffix, {
+      method: 'POST', headers: { ...headers, 'content-type': 'application/json', ...overrides }, body: JSON.stringify(command),
+    })
+    const read = { action: 'config.get', providerId: 'codex' }
+    const reprobe = { action: 'providers.refresh' }
+    expect((await post(reprobe, { 'x-test-studio': '', authorization: 'Bearer ' + controller.token })).status).toBe(403)
+    expect((await post(reprobe, { 'x-orchestrator-request': '' })).status).toBe(403)
+    expect((await post(reprobe, { origin: 'https://other.example.test' })).status).toBe(403)
+    expect((await post(reprobe, {}, '&nodeId=worker-b')).status).toBe(400)
+    expect((await post({ ...reprobe, access: 'full' })).status).toBe(400)
+    expect((await post({ ...read, action: 'modelProvider.get' }, { 'x-forwarded-for': '192.0.2.1' })).status).toBe(403)
+    expect((await post({ ...read, action: 'config.apply', body: { data: 'x'.repeat(50 * 1024) } })).status).toBe(400)
+    expect(refresh).not.toHaveBeenCalled()
+    expect(await (await post(reprobe)).json()).toEqual({ ok: true })
+    expect(refresh).toHaveBeenCalledOnce()
+    const { result: { snapshot } } = await (await post(read)).json() as { result: { snapshot: { revision: string; schemaVersion: number } } }
+    const write = { ...read, action: 'config.apply', body: { operationId: 'test-default', baseRevision: snapshot.revision,
+      schemaVersion: snapshot.schemaVersion, patch: { set: { model: 'demo-model' }, unset: [] } } }
+    const receipt = await (await post(write)).json()
+    expect(receipt).toMatchObject({ ok: true, result: { status: 'applied' } })
+    expect(await (await post(write)).json()).toEqual(receipt)
+    const alphaConnection = alpha.registry.getNode(nodeId).previewConnectionId
+    const alphaQuery = { nodeId, resource: 'workspaces', connection: alphaConnection }
+    const projectAction = (command: object) => alpha.registry.actOnManagement({ nodeId, connection: alphaConnection, command }, AbortSignal.timeout(3000))
+    await expect(alpha.registry.readManagementPreview({ ...alphaQuery, resource: 'status' }, AbortSignal.timeout(3000)))
+      .resolves.toMatchObject({ access: 'full', secure: true, scope: 'project' })
+    await expect(projectAction(read)).resolves.toMatchObject({ ok: true, value: { result: { effective: { model: 'demo-model' } } } })
+    await expect(projectAction(write)).resolves.toMatchObject({ ok: true, value: { result: { status: 'rejected', error: { code: 'revisionConflict' } } } })
+    // The same node also owns a direct workspace and a project belonging to another Hub.
+    // Neither is in the registration's scope. Each attached project has an even narrower scope.
+    ownership.pin('direct://localhost', owner('direct'))
+    ownership.pinHub('ws://other.example.test', 'another-client', owner('other'))
+    for (const profile of ['alpha', 'beta', 'direct', 'other']) {
+      const attempt = ref('preview-' + profile, 1)
+      attempt.scope.profileId = profile
+      attempt.scope.assignmentId = 'preview-assignment-' + profile
+      const workspaceDirectory = join(dir, 'work', profile, 'repo')
+      mkdirSync(workspaceDirectory, { recursive: true })
+      const createdAt = new Date().toISOString()
+      ledger.saveRun({ runId: attempt.runId, scope: attempt.scope, target: { nodeId, providerId: 'codex' }, createdAt, configDigest: 'preview' })
+      ledger.saveAttempt({ ...attempt, nodeIncarnation: 'inc-1', createdAt, adapterVersion: '1',
+        observation: { ref: attempt, state: 'terminal', ownedWork: 'confirmed-stopped', workspaceDirectory } })
+    }
+    mkdirSync(join(dir, 'work', 'alpha', 'unknown'), { recursive: true })
+    const inventory = await (await fetch(url + '&resource=workspaces', { headers })).json() as { workspaces: { id: string; profileId: string }[] }
+    expect(inventory.workspaces.map(item => item.profileId).sort()).toEqual(['alpha', 'beta'])
+    await expect(alpha.registry.readManagementPreview(alphaQuery, AbortSignal.timeout(3000)))
+      .resolves.toMatchObject({ workspaces: [{ profileId: 'alpha' }] })
+    await expect(beta.registry.readManagementPreview(alphaQuery, AbortSignal.timeout(3000)))
+      .rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
+    await expect(beta.registry.readManagementPreview({ ...alphaQuery, connection: beta.registry.getNode(nodeId).previewConnectionId }, AbortSignal.timeout(3000)))
+      .resolves.toMatchObject({ workspaces: [{ profileId: 'beta' }] })
+    const remove = (id: string) => ({ action: 'workspace.remove', body: { id: inventory.workspaces.find(ws => ws.profileId === id)!.id } })
+    expect((await post(remove('alpha'))).status).toBe(403)
+    await expect(projectAction(remove('beta'))).resolves.toMatchObject({ ok: false })
+    await expect(projectAction(remove('alpha'))).resolves.toMatchObject({ ok: true, value: { removed: true } })
+    expect(existsSync(join(dir, 'work', 'alpha', 'repo'))).toBe(false)
+    expect(existsSync(join(dir, 'work', 'beta', 'repo'))).toBe(true)
+    // Larger than a Hub management frame. Missing active directories require no Git subprocesses.
+    const checked = vi.spyOn(ownership, 'belongsToHub')
+    for (let i = 0; i < 201; i++) {
+      const attempt = ref('page-' + i, 1)
+      attempt.scope.profileId = 'alpha'
+      attempt.scope.assignmentId = 'page-' + i
+      const createdAt = new Date().toISOString()
+      ledger.saveRun({ runId: attempt.runId, scope: attempt.scope, target: { nodeId, providerId: 'codex' }, createdAt, configDigest: 'page' })
+      ledger.saveAttempt({ ...attempt, nodeIncarnation: 'inc-1', createdAt, adapterVersion: '1',
+        observation: { ref: attempt, state: 'running', ownedWork: 'active', workspaceDirectory: join(dir, 'work', 'alpha', 'missing-' + i) } })
+    }
+    const paged = await (await fetch(url + '&resource=workspaces', { headers })).json() as { truncated: boolean; workspaces: { id: string }[] }
+    expect(paged.truncated).toBe(true)
+    expect(new Set(paged.workspaces.map(item => item.id)).size).toBe(200)
+    expect(checked).toHaveBeenCalledTimes(4)
+    checked.mockRestore()
     expect(alpha.registry.getNode(nodeId)?.nodeOptionOverridesVersion).toBeUndefined()
     await expect(alpha.gateway.dispatch(cancel(first))).resolves.toMatchObject({ state: 'durably-accepted' })
     await expect(beta.gateway.dispatch(cancel(second))).resolves.toMatchObject({ state: 'durably-accepted' })
@@ -120,6 +219,8 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
     expect(hub.listNodes()[0].nodeConnected).toBe(true)
     alpha = connect('alpha')
     await alpha.ready('inc-1')
+    await expect(alpha.registry.readManagementPreview(alphaQuery, AbortSignal.timeout(2000))).rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
+    await expect(projectAction(reprobe)).rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
     expect(beta.registry.getPeer(nodeId)).toBe(peer)
     await expect(callback(first)).resolves.toMatchObject({ output: 'alpha' })
     await expect(alpha.gateway.inspect(first)).resolves.toMatchObject({ state: 'terminal' })
@@ -133,6 +234,9 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
     await vi.waitFor(() => expect(hub.listNodes()).toEqual([]))
     stopHost = startHost('inc-2')
     await Promise.all([alpha.ready('inc-2'), beta.ready('inc-2')])
+    expect((await fetch(url + '&resource=status', { headers })).status).toBe(409)
+    expect((await post(reprobe)).status).toBe(409)
+    expect(refresh).toHaveBeenCalledOnce()
     await expect(callback(second)).resolves.toMatchObject({ output: 'beta' })
     await expect(alpha.gateway.dispatch(cancel(first))).resolves.toMatchObject({ state: 'durably-accepted' })
     expect(hub.revokeClient(controller.id)).toBe(true)

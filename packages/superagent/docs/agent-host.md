@@ -4,7 +4,7 @@
 
 ## 构建与启动
 
-在 Windows 上开发并由 WSL 运行插件时，参见 [一键构建、重启和 63 直连](windows-wsl.md)。
+在 Windows 与 WSL 环境下开发时，参见 [Windows 与 WSL 本地开发](windows-wsl.md)。
 
 在 `superagent-studio` monorepo 根目录构建 AgentHost：
 
@@ -96,7 +96,7 @@ node packages/agent-host/lib/cli.js confirm-stopped --local-state-dir /srv/super
   "stateDir": "~/.superagent-studio/agent-host",
   "servers": [],
   "hub": {
-    "endpointUrl": "ws://192.168.1.20:3090/ws/execution-hub/node",
+    "endpointUrl": "ws://studio.example.test:3090/ws/execution-hub/node",
     "token": "由 SuperAgent Studio 为远程执行器生成的 Token"
   }
 }
@@ -183,8 +183,8 @@ node packages/agent-host/lib/cli.js start -d --config ./agent-host.config.json
   "serverEnabled": false,
   "clientEnabled": true,
   "clients": [
-    { "url": "ws://192.168.1.31:19840/ws/nodes", "token": "worker-01-token", "enabled": true },
-    { "url": "ws://192.168.1.32:19840/ws/nodes", "token": "worker-02-token", "enabled": true }
+    { "url": "ws://worker-01.example.test:19840/ws/nodes", "token": "worker-01-token", "enabled": true },
+    { "url": "ws://worker-02.example.test:19840/ws/nodes", "token": "worker-02-token", "enabled": true }
   ]
 }
 ```

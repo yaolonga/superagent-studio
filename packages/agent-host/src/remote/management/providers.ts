@@ -4,7 +4,8 @@ import type { AgentRuntime, AttemptRef, StartSpec } from '@superagent-studio/con
 import type { RemoteProviderSnapshot, RuntimeProbeParams } from '@superagent-studio/contracts/remote-protocol'
 import { defaultLocalProviderCatalog, type LocalProviderCatalog } from '../../providers/registry.ts'
 import { ProviderRuntimeInventory } from '../../providers/runtime-inventory.ts'
-import { parseRuntimeOptions } from '@superagent-studio/contracts/agent-defaults'
+import { parseRuntimeOptions, portableModel } from '@superagent-studio/contracts/agent-defaults'
+import type { ProviderRuntimeStatus } from '../../providers/shared/discovery.ts'
 import type { LocalProviderStatus } from '../../providers/shared/registration.ts'
 import type { NodeAgentConfigService } from './agent-config.ts'
 import { DEFAULT_NODE_GIT_POLICY, type NodeGitPolicy } from '@superagent-studio/contracts/git-policy'
@@ -31,12 +32,10 @@ export function bindProviders(
   return { registry, descriptors, inventory: new ProviderRuntimeInventory(catalog, descriptors, { stateDir }) }
 }
 
-/** Share the installed CLI and capabilities with operators; diagnostic text and settings stay on the node. */
-function managementStatus(runtime: LocalProviderStatus, stateDir: string) {
-  const available = runtime.state === 'available' && !!runtime.binaryPath
-  const reg = defaultLocalProviderCatalog.get(runtime.id)
-  const managed = inspectManagedCli(stateDir, runtime.id)
-  const providerConfig = summarizeAgentModelProvider(stateDir, runtime.id)
+/** Provider capabilities shared by both management clients. Paths and previews stay local. */
+function managementFields(stateDir: string, id: string, runtime: ProviderRuntimeStatus, managed: ReturnType<typeof inspectManagedCli>) {
+  const reg = defaultLocalProviderCatalog.get(id)
+  const providerConfig = summarizeAgentModelProvider(stateDir, id)
   const modelSlugs: string[] = []
   const seenModels = new Set<string>()
   const pushModel = (slug?: string) => {
@@ -60,10 +59,6 @@ function managementStatus(runtime: LocalProviderStatus, stateDir: string) {
       }
     : undefined
   return {
-    id: runtime.id, title: runtime.title, available, checkedAt: runtime.checkedAt, source: runtime.source,
-    authentication: runtime.authentication,
-    ...(runtime.binaryPath ? { binary: runtime.binaryPath } : {}),
-    ...(runtime.binaryVersion ? { version: runtime.binaryVersion } : {}),
     ...(runtime.defaultModel ? { defaultModel: runtime.defaultModel } : {}),
     ...(modelSlugs.length ? { modelCount: modelSlugs.length, models: modelSlugs } : {}),
     installable: managed.installable,
@@ -71,13 +66,31 @@ function managementStatus(runtime: LocalProviderStatus, stateDir: string) {
     ...(managed.installHint ? { installHint: managed.installHint } : {}),
     managedInstalled: managed.managedInstalled,
     ...(managed.managedVersion ? { managedVersion: managed.managedVersion } : {}),
-    ...(managed.managedBinary ? { managedBinary: managed.managedBinary } : {}),
     ...(managed.installScope ? { installScope: managed.installScope } : {}),
-    ...(managed.installPrefix ? { installPrefix: managed.installPrefix } : {}),
     ...(reg?.configuration?.remoteDefaults?.length ? { configurable: true } : {}),
     ...(reg?.authenticationTerminal ? { authSupported: true } : {}),
     ...(reg?.modelTest ? { modelTestSupported: true } : {}),
     ...(providerConfigView ? { providerConfig: providerConfigView } : {}),
+  }
+}
+
+export function providerManagementInfo(stateDir: string, id: string, status: ProviderRuntimeStatus) {
+  const fields = managementFields(stateDir, id, status, inspectManagedCli(stateDir, id))
+  const models = (fields.models ?? []).filter(model => portableModel.safeParse(model).success).slice(0, 100)
+  return { ...fields, defaultModel: portableModel.safeParse(fields.defaultModel).data, models, modelCount: models.length }
+}
+
+function managementStatus(runtime: LocalProviderStatus, stateDir: string) {
+  const available = runtime.state === 'available' && !!runtime.binaryPath
+  const managed = inspectManagedCli(stateDir, runtime.id)
+  return {
+    id: runtime.id, title: runtime.title, available, checkedAt: runtime.checkedAt, source: runtime.source,
+    authentication: runtime.authentication,
+    ...(runtime.binaryPath ? { binary: runtime.binaryPath } : {}),
+    ...(runtime.binaryVersion ? { version: runtime.binaryVersion } : {}),
+    ...(managed.managedBinary ? { managedBinary: managed.managedBinary } : {}),
+    ...(managed.installPrefix ? { installPrefix: managed.installPrefix } : {}),
+    ...managementFields(stateDir, runtime.id, runtime, managed),
     ...(available ? { connection: runtime.connection, capabilities: runtime.capabilities }
       : { error: runtime.state === 'missing' ? '未找到 CLI' : 'CLI 检测失败' }),
   }
@@ -156,7 +169,7 @@ export function createRemoteProviders(
     const snapshots = await (pending ??= scan().finally(() => { pending = undefined }))
     return providerId ? snapshots.filter(snapshot => snapshot.providerId === providerId) : snapshots
   }
-  return { registry, resolveRuntime, probeRuntime, probeGit, status: (id: string) => inventory.status(id),
+  return { registry, resolveRuntime, probeRuntime, probeGit, registrations: () => inventory.registrations(), status: (id: string) => inventory.status(id),
     assertOptions: (spec: Pick<StartSpec, 'target' | 'runtimeOptions'>) => assertRemoteProviderOptions(spec, catalog),
   }
 }

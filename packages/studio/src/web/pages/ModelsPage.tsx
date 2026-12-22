@@ -131,8 +131,7 @@ export function ModelsPage({
   const removeProvider = async (name: string) => {
     const yes = await onConfirm({
       title: `删除 provider ${name}`,
-      message:
-        '会从共享模型层 models.patch.yml 里移除它；运行中的相关项目不会自动重启，需稍后手动重启生效。',
+      message: '会从共享模型层 models.patch.yml 里移除它；运行中的相关项目不会自动重启，需稍后手动重启生效。',
       confirmLabel: '删除',
       danger: true,
     })
@@ -218,8 +217,8 @@ export function ModelsPage({
   }
 
   return (
-    <>
-      <div className="card">
+    <div className="models-page">
+      <div className="card models-card">
         <div className="card-head">
           <h2>公共 provider</h2>
           <span className="spacer" />
@@ -284,32 +283,34 @@ export function ModelsPage({
           </button>
         </div>
 
-        {providers.length ? (
-          providers.map((provider) => (
-            <div key={provider.name} className="provider-card">
-              <div className="pc-main">
-                <div className="pc-name">
-                  {provider.displayName || provider.name}{' '}
-                  {provider.name === defaultName ? <span className="tag ok">默认</span> : null}
+        <div className="models-provider-list">
+          {providers.length ? (
+            providers.map((provider) => (
+              <div key={provider.name} className="provider-card">
+                <div className="pc-main">
+                  <div className="pc-name">
+                    {provider.displayName || provider.name}{' '}
+                    {provider.name === defaultName ? <span className="tag ok">默认</span> : null}
+                  </div>
+                  <div className="pc-id">{provider.name}</div>
                 </div>
-                <div className="pc-id">{provider.name}</div>
+                <button type="button" className="icon-btn" title="编辑" onClick={() => openEdit(provider)}>
+                  <Icon name="config" size={15} />
+                </button>
+                <button
+                  type="button"
+                  className="icon-btn danger"
+                  title="删除"
+                  onClick={() => removeProvider(provider.name)}
+                >
+                  <Icon name="trash" size={15} />
+                </button>
               </div>
-              <button type="button" className="icon-btn" title="编辑" onClick={() => openEdit(provider)}>
-                <Icon name="config" size={15} />
-              </button>
-              <button
-                type="button"
-                className="icon-btn danger"
-                title="删除"
-                onClick={() => removeProvider(provider.name)}
-              >
-                <Icon name="trash" size={15} />
-              </button>
-            </div>
-          ))
-        ) : (
-          <div className="muted">还没有 provider</div>
-        )}
+            ))
+          ) : (
+            <div className="muted">还没有 provider</div>
+          )}
+        </div>
       </div>
 
       {draft && !draft.picker ? (
@@ -552,6 +553,6 @@ export function ModelsPage({
           </div>
         </div>
       ) : null}
-    </>
+    </div>
   )
 }

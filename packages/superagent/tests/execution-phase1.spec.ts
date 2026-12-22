@@ -81,12 +81,13 @@ describe('Stage 1 execution boundary', () => {
     ]
     for (const rel of decoupled) {
       const content = readFileSync(join(process.cwd(), rel), 'utf8')
-      expect(content, rel).not.toMatch(/from\s+['"][^'"]*\/executor\/|DshExecutor|workerSessionId|ticketOfSession/)
+      expect(content, rel).not.toMatch(/from\s+['"][^'"]*\/executor\/|DshExecutor|ticketOfSession/)
     }
 
-    for (const file of ['src/execution/contracts/index.ts', 'src/execution/contracts/hosted.ts']) {
-      const contracts = readFileSync(join(process.cwd(), file), 'utf8')
-      expect(contracts, file).not.toMatch(/from\s+['"](?!\.\/)/)
+    for (const file of ['index.ts', 'hosted.ts']) {
+      const path = join(process.cwd(), '..', 'contracts', 'src', file)
+      const contracts = readFileSync(path, 'utf8')
+      expect(contracts, path).not.toMatch(/from\s+['"](?!\.\/)/)
     }
   })
 

@@ -15,6 +15,10 @@
       "types": "./dist/hosted.d.ts",
       "default": "./dist/hosted.js"
     },
+    "./management-preview": {
+      "types": "./dist/management-preview.d.ts",
+      "default": "./dist/management-preview.js"
+    },
     "./remote-protocol": {
       "types": "./dist/remote-protocol.d.ts",
       "default": "./dist/remote-protocol.js"

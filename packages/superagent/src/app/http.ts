@@ -24,6 +24,8 @@ import type { ExecutionService } from '../execution/application/execution-servic
 import { ExecutionReadDenied } from './remote-execution-authorization.ts'
 import { JsonRpcRemoteError } from '@superagent-studio/agent-host/remote/json-rpc-peer'
 import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
+import type { ManagementActionQuery, ManagementPreviewQuery, ManagementReply } from '@superagent-studio/contracts/management-preview'
+import { serveManagementPreview } from '@superagent-studio/agent-host/remote/management/preview-http'
 import type { HubNodeInventoryItem } from '@superagent-studio/agent-host/remote/hub-client'
 import type { ProviderRuntimeFilter } from '@superagent-studio/agent-host/providers/runtime-inventory'
 import type { ProviderRegistrationView } from '@superagent-studio/agent-host/providers/shared/registration'
@@ -87,6 +89,8 @@ export interface HttpHost {
   executionProviders?(): ProviderRegistrationView[]
   providerRuntimes?(refresh?: boolean, filter?: ProviderRuntimeFilter): Promise<ApiResponse<'GET execution/provider-runtimes'>>
   remoteNodes?(refresh?: boolean): Promise<RemoteNodeRecord[]> | RemoteNodeRecord[]
+  readManagementPreview?(query: ManagementPreviewQuery, signal: AbortSignal): Promise<unknown>
+  actOnManagement?(query: ManagementActionQuery, signal: AbortSignal): Promise<ManagementReply>
   directClients?(): ApiResponse<'GET execution/direct-clients'>
   hubNodes?(): HubNodeInventoryItem[]
 }
@@ -108,10 +112,13 @@ async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<un
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(value))
 }
-export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number): boolean {
+function localOrigin(req: Pick<IncomingMessage, 'headers'>, port: number): boolean {
   const host = req.headers.host
   if (host !== `127.0.0.1:${port}` && host !== `localhost:${port}`) return false
-  return req.headers['x-orchestrator-request'] === '1' && (req.headers.origin === undefined || req.headers.origin === `http://${host}`)
+  return req.headers.origin === undefined || req.headers.origin === `http://${host}`
+}
+export function sameOrigin(req: Pick<IncomingMessage, 'headers'>, port: number): boolean {
+  return req.headers['x-orchestrator-request'] === '1' && localOrigin(req, port)
 }
 /** Maps errors to HTTP status codes and structured payloads that the panel localizes in the interface language. */
 function failure(error: unknown): [number, Record<string, unknown>] {
@@ -440,6 +447,14 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
   const disposers = [
     ctx.webServer.register({ kind: 'prefix', path: '/orchestrator', handler: async (req, res) => {
       const url = new URL(req.url ?? '/', 'http://localhost')
+      if (url.pathname === '/orchestrator/preview' && runtime.readManagementPreview) {
+        const site = req.headers['sec-fetch-site']
+        if (!localOrigin(req, ctx.webServer.port) || (site && site !== 'same-origin' && site !== 'none')) {
+          json(res, 403, { error: 'Same-origin management request required' }); return
+        }
+        await serveManagementPreview(req, res, url, runtime.readManagementPreview, runtime.actOnManagement)
+        return
+      }
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }
       if (!sameOrigin(req, ctx.webServer.port)) { json(res, 403, { error: 'Same-origin management request required' }); return }
       try {

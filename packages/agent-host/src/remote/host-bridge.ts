@@ -25,6 +25,8 @@ import {
   type WorkspaceRemoveResult,
 } from '@superagent-studio/contracts/remote-protocol'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
+import { MANAGEMENT_PREVIEW_VERSION } from '@superagent-studio/contracts/management-preview'
+import type { BindManagementPreview } from './management/preview.ts'
 import { ARTIFACT_UPLOAD_VERSION } from './artifacts/protocol.ts'
 import { ArtifactSender } from './artifacts/sender.ts'
 import { ArtifactDownloader } from './artifacts/downloader.ts'
@@ -50,6 +52,7 @@ export interface RemoteHostBridgeConfig {
   readonly runningCount?: () => number
   readonly removeWorkspace?: (params: WorkspaceRemoveParams) => Promise<WorkspaceRemoveResult> | WorkspaceRemoveResult
   readonly lifecycle?: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult> | NodeLifecycleResult
+  readonly preview?: BindManagementPreview
 }
 
 /**
@@ -63,6 +66,7 @@ export class RemoteHostBridge {
   private heartbeatTimer?: ReturnType<typeof setInterval>
   private nodeOptionOverridesNegotiated = false
   private _gitCredentialBrokerNegotiated = false
+  private previewHandshake?: Extract<NodeHelloResult, { accepted: true }> | undefined
 
   get gitCredentialBrokerNegotiated(): boolean {
     return this._gitCredentialBrokerNegotiated
@@ -145,6 +149,7 @@ export class RemoteHostBridge {
       ...(this.config.nodeOptionOverridesVersion ? { nodeOptionOverridesVersion: this.config.nodeOptionOverridesVersion } : {}),
       ...(this.config.gitCredentialBrokerVersion ? { gitCredentialBrokerVersion: this.config.gitCredentialBrokerVersion } : {}),
       ...(this.config.stateDir ? { stateDir: this.config.stateDir } : {}),
+      ...(this.config.preview ? { managementPreviewVersion: MANAGEMENT_PREVIEW_VERSION } : {}),
       ...(gitStatus ? { gitStatus } : {}),
       providers,
       ...(this.transport.binary && this.config.artifactInbox ? { artifactDownloadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
@@ -157,6 +162,7 @@ export class RemoteHostBridge {
       params,
     )
     if (result.accepted) {
+      if (result.owner && result.managementPreviewVersion === MANAGEMENT_PREVIEW_VERSION) this.previewHandshake = result
       this.nodeOptionOverridesNegotiated = this.config.nodeOptionOverridesVersion === 1 && result.nodeOptionOverridesVersion === 1
       this._gitCredentialBrokerNegotiated = this.config.gitCredentialBrokerVersion === 1 && result.gitCredentialBrokerVersion === 1
       if (result.owner && result.artifactUploadVersion === ARTIFACT_UPLOAD_VERSION && this.transport.binary) {
@@ -179,8 +185,15 @@ export class RemoteHostBridge {
   }
 
   /** Publish readiness on the same transport that received the owner, after installing its callback route. */
-  confirmBinding(controlPlaneIncarnation: string): void {
+  confirmBinding(controlPlaneIncarnation: string, current: () => boolean = () => true): void {
     const { nodeId, nodeIncarnation, directBindingVersion } = this.config
+    const handshake = this.previewHandshake
+    this.previewHandshake = undefined
+    if (handshake?.owner && handshake.controlPlaneIncarnation === controlPlaneIncarnation) {
+      const { controllerId, profileId } = handshake.owner
+      this.config.preview?.(this.peer, this.transport, { kind: 'project', current,
+        allows: owner => owner.controllerId === controllerId && owner.profileId === profileId })
+    }
     this.peer.notify<NodeBoundNotification>(directBindingVersion ? 'node.bound' : 'hub.bound', {
       nodeId, nodeIncarnation, controlPlaneIncarnation,
     })

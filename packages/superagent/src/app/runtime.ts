@@ -790,6 +790,8 @@ export class Runtime extends Service implements SourceHost {
       executionProviders: () => runtime.providerInventory.registrations(),
       providerRuntimes: (refresh, filter) => runtime.providerRuntimes(refresh, filter),
       remoteNodes: refresh => refresh ? runtime.remoteRegistry.refreshAllNodes() : runtime.remoteRegistry.listNodes(),
+      readManagementPreview: (query, signal) => runtime.remoteRegistry.readManagementPreview(query, signal),
+      actOnManagement: (query, signal) => runtime.remoteRegistry.actOnManagement(query, signal),
       directClients: () => runtime.directClients.statuses(runtime.store.settings().executor.remoteServer),
       hubNodes: (): HubNodeInventoryItem[] => runtime.hubDiscovery?.listInventory() ?? [] }
   }

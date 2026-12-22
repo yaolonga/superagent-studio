@@ -28,6 +28,19 @@ export type RemoteServerFormConfig = {
   hubToken: string
 }
 
+function NodePreviewButton({ node }: { node: ApiResponse<'GET execution/remote-nodes'>[number] }) {
+  const { t } = usePanel()
+  const connection = node.status === 'online' && node.previewConnectionId
+  return <Button size="sm" variant="outline" icon={<Icon name="external" size={13} />} disabled={!connection}
+    title={t(connection ? 'remoteNodeManagementHint' : node.status === 'online' ? 'remoteNodeManagementUnsupported' : 'remoteNodeOffline')}
+    onClick={() => {
+      if (!connection) return
+      const prefix = window.location.pathname.match(/^\/panel\/[^/]+(?=\/|$)/)?.[0] ?? ''
+      const query = new URLSearchParams({ nodeId: node.nodeId, connection })
+      window.open(prefix + '/orchestrator/preview?' + query, '_blank', 'noopener,noreferrer')
+    }}>{t('remoteNodeManagement')}</Button>
+}
+
 function generateRemoteToken(): string {
   const bytes = new Uint8Array(18)
   globalThis.crypto.getRandomValues(bytes)
@@ -227,6 +240,7 @@ export function RemoteNodesSection({
               const authText = activeProvider && authLabel ? translateKey(t, `${authLabel}.${activeProvider.probe.authentication}`) : undefined
               return (
                 <div key={node.nodeId} className="dt-node-card" data-selected={open ? 'true' : 'false'} data-open={open ? 'true' : 'false'}>
+                  <div className="dt-node-summary">
                   <button
                     type="button"
                     className="dt-node-head"
@@ -253,6 +267,8 @@ export function RemoteNodesSection({
                       {!available.length && <Tag tone="warning">{t('acpCliUnavailable')}</Tag>}
                     </span>
                   </button>
+                  <NodePreviewButton node={node} />
+                  </div>
                   {open && (
                     <div className="dt-node-body">
                       <KeyValues rows={[
@@ -314,6 +330,8 @@ export function RemoteNodesSection({
             <Tag tone={item.status === 'connected-here' ? 'success' : 'warning'}>{t(`remoteHubNode.${item.status}`)}</Tag>
             {item.error && <span className="dt-hint" role="alert">{item.error}</span>}
             {item.node && <span className="dt-hint">{item.node.ip || item.node.hostname} · {item.node.platform}/{item.node.arch}</span>}
+            {item.status === 'connected-here' && displayNodes.filter(node => node.nodeId === item.nodeId && node.status === 'online')
+              .map(node => <NodePreviewButton key={node.nodeId} node={node} />)}
           </div>)}</div> : !hubNodesError && <Hint>{t('remoteHubInventoryEmpty')}</Hint>}
         </Section>}
       </div>

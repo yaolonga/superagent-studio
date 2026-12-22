@@ -32,7 +32,8 @@ import { AgentDefaultsConflict } from './services/local-agents/shared/execution-
 import { previewProfileAgentDefaults, syncProfileAgentDefaults } from './services/profile/agent-defaults.js'
 import { ExecutionHub, routeExecutionHub } from './services/execution-hub/hub.js'
 import { createRemoteAgentAuthTerminalManager } from './services/execution-hub/auth-terminal.js'
-import { createPortForwarder, readPortForwardConfig, type PortForwarder } from './services/port-forwarder.js'
+import { createPortForwarder, type PortForwarder } from './services/port-forwarder.js'
+import { describeForwardSettings, readForwardSettings, resolveForwardSettings, saveForwardSettings } from './services/port-forward-settings.js'
 import { syncLocalAgentsFromProviders } from './services/local-agents/index.js'
 import { routeStudioUpdates } from './routes/studio-updates.js'
 import { routeProfileResources } from './routes/profile-resources.js'
@@ -391,6 +392,19 @@ const server = createServer(async (req, res) => {
     if (await routeLocalAgents(req, res, url, { json, readBody })) return
 
     /* ---------- System & Overview ---------- */
+    if (url.pathname === '/api/port-forward-settings' && (req.method === 'GET' || req.method === 'PUT')) {
+      let settings
+      try {
+        settings = req.method === 'PUT'
+          ? saveForwardSettings(PATHS.configDir, await readBody(req))
+          : readForwardSettings(PATHS.configDir)
+      } catch (error) {
+        json(res, 400, { error: error instanceof Error ? error.message : String(error) })
+        return
+      }
+      json(res, 200, describeForwardSettings(settings, portForwarder, portForwardStartupError))
+      return
+    }
     if (req.method === 'GET' && url.pathname === '/api/overview') {
       json(res, 200, await overview(requestHostname(req)))
       return
@@ -997,6 +1011,7 @@ process.on('uncaughtException', (error) => {
 
 const profileRecovery = new AbortController()
 let portForwarder: PortForwarder | null = null
+let portForwardStartupError: string | undefined
 let shuttingDown = false
 const stopManager = () => {
   if (shuttingDown) return
@@ -1058,7 +1073,9 @@ server.listen(PORT, HOST, async () => {
   }
   if (process.env.NODE_ENV !== 'test') {
     try {
-      const config = readPortForwardConfig()
+      const settings = readForwardSettings(PATHS.configDir)
+      if (settings.warning) console.error(`[port-forward] ${settings.warning}`)
+      const { config } = resolveForwardSettings(settings.saved)
       if (config) {
         const forwarder = createPortForwarder(config)
         portForwarder = forwarder
@@ -1080,6 +1097,7 @@ server.listen(PORT, HOST, async () => {
       }
     } catch (error) {
       portForwarder = null
+      portForwardStartupError = error instanceof Error ? error.message : String(error)
       console.error(`[port-forward] 启动失败：${error instanceof Error ? error.message : String(error)}`)
     }
   }

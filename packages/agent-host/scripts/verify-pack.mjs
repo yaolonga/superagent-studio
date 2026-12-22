@@ -1,8 +1,8 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { basename, join, resolve, sep } from 'node:path'
 import { tmpdir } from 'node:os'
-import { join, resolve, sep } from 'node:path'
 
 const [tarball, expectedVersion] = process.argv.slice(2)
 assert(tarball && expectedVersion, 'Usage: pnpm --filter @superagent-studio/agent-host verify-pack <tarball> <expected-version>')
@@ -10,19 +10,24 @@ const pnpm = process.env.npm_execpath
 assert(pnpm, 'Run verify-pack through the repository-pinned pnpm')
 assert.equal(execFileSync(process.execPath, [pnpm, '--version'], { encoding: 'utf8' }).trim(), '10.33.2')
 const source = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
+const archive = resolve(tarball)
 const work = mkdtempSync(join(tmpdir(), 'agent-host-pack-'))
 
 try {
-  const archive = resolve(tarball)
+  // Keep the consumer outside the pnpm workspace, and pass tar only relative paths.
+  // GNU tar may treat a Windows drive-letter path as a remote host.
+  const archiveFile = basename(archive)
+  copyFileSync(archive, join(work, archiveFile))
+  const tarOptions = { cwd: work, encoding: 'utf8' }
   // Check our build artifact before extracting, including wildcard exports below.
-  const entries = execFileSync('tar', ['-tzf', archive], { encoding: 'utf8' }).trim().split(/\r?\n/)
+  const entries = execFileSync('tar', ['-tzf', archiveFile], tarOptions).trim().split(/\r?\n/)
   for (const entry of entries) {
     assert(entry.startsWith('package/') && !entry.includes('\\'), 'Invalid archive path: ' + entry)
     assert(!entry.split('/').some(part => ['..', '.', 'node_modules'].includes(part)), 'Invalid archive path: ' + entry)
   }
-  const listing = execFileSync('tar', ['-tvzf', archive], { encoding: 'utf8' }).trim().split(/\r?\n/)
+  const listing = execFileSync('tar', ['-tvzf', archiveFile], tarOptions).trim().split(/\r?\n/)
   assert(listing.every(line => /^[-d]/.test(line)), 'Tarball must contain only regular files and directories')
-  execFileSync('tar', ['-xzf', archive, '-C', work])
+  execFileSync('tar', ['-xzf', archiveFile], { cwd: work })
   const root = join(work, 'package')
   const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
   assert.equal(pkg.name, source.name, 'Tarball identity must match the package manifest')

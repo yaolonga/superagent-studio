@@ -899,6 +899,7 @@ export interface ExecutionHubNode {
     platform: string
     arch: string
     agentHostVersion: string
+    previewConnectionId?: string
     stateDir?: string
     providers: ExecutionHubProvider[]
     agentConfig?: import('./node-agent-config.js').NodeAgentConfigCapability

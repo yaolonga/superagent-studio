@@ -73,14 +73,15 @@ describe('remote workspace history', () => {
     expect(gateway.readTranscript).toHaveBeenCalledExactlyOnceWith(ref, 'before-5')
   })
 
-  it('keeps each session on its own executor and never substitutes a previous node or controller path for an unreported directory', () => {
+  it.each(['Cancelled all active workers', 'dsh-superagent stopped', 'SuperAgent Studio stopped', 'AgentHost stopped'])(
+    'keeps attempt locations and classifies confirmed versus unconfirmed shutdowns: %s', (message) => {
     const attempts = [saveAttempt(1, { nodeId: 'self', providerId: 'claude-code' }),
       saveAttempt(2, { directory: remotePath }), saveAttempt(3, { nodeId: 'win-02' })]
     for (const ref of attempts.slice(1)) {
       const observation = ledger.getAttempt(ref.attemptId)!.observation
       ledger.updateAttemptObservation(ref.attemptId, {
         ...observation, state: 'terminal', ownedWork: ref.attemptNumber === 3 ? 'confirmed-stopped' : 'unknown',
-        exit: { kind: 'cancelled', at, error: { code: 'CANCELLED', message: 'Cancelled all active workers', phase: 'stop', retryable: false } },
+        exit: { kind: 'cancelled', at, error: { code: 'CANCELLED', message, phase: 'stop', retryable: false } },
       })
     }
     const ticket: Ticket = {
@@ -104,6 +105,13 @@ describe('remote workspace history', () => {
           executor: { kind: 'hosted-agent', providerId: 'claude-code', placement: 'local' } } },
       ],
     })
+    const ref = attempts[2]!
+    const observation = ledger.getAttempt(ref.attemptId)!.observation
+    ledger.updateAttemptObservation(ref.attemptId, { ...observation,
+      exit: { kind: 'failure', at, error: { code: 'PROCESS_FAILED', message, phase: 'stop', retryable: false } },
+    })
+    expect(workspacesView({ execution: ledger, tickets }, () => '').items[0]?.sessions[0]).toMatchObject({ exitReason: message })
+    expect(workspacesView({ execution: ledger, tickets }, () => '').items[0]?.sessions[0]?.hostStop).toBeUndefined()
   })
 
   it('retains a directory first reported in the same event page as subsequent status and terminal observations', () => {

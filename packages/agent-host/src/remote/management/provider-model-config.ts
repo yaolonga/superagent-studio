@@ -224,6 +224,19 @@ function validateBaseUrl(raw: string): string {
   return parsed.toString().replace(/\/+$/, '')
 }
 
+export class ProviderEndpointChanged extends Error {
+  constructor() { super('模型服务地址或协议已变化，请重新填写 API Key。') }
+}
+
+/** Keep the credential and its endpoint bound to the same read of the store. */
+function resolveProviderKey(previous: StoredAgentModelProvider | undefined, api: AgentHostModelApi, baseURL: string, input?: string) {
+  const supplied = input?.trim()
+  if (supplied) return supplied
+  if (!previous?.apiKey) return ''
+  if (previous.api !== api || previous.baseURL !== baseURL) throw new ProviderEndpointChanged()
+  return previous.apiKey
+}
+
 function sanitizeProviderSlug(name: string): string {
   const slug = name.trim().toLowerCase().replace(/[^a-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '')
   return slug || 'custom-provider'
@@ -631,9 +644,8 @@ export function saveAgentModelProviderConfig(
   }
   const models = normalizeModelList(input.models, model)
   const providerName = (input.providerName ?? '').trim().slice(0, 80) || 'custom-provider'
-  const apiKey = input.clearApiKey
-    ? ''
-    : (typeof input.apiKey === 'string' && input.apiKey.trim() ? input.apiKey.trim() : (previous?.apiKey ?? ''))
+  if (/[\r\n]/.test(providerName)) throw new Error('模型服务名称不能包含换行符')
+  const apiKey = input.clearApiKey ? '' : resolveProviderKey(previous, api, baseURL, input.apiKey)
   if (!apiKey) {
     throw new Error('请填写 API Key')
   }
@@ -743,6 +755,7 @@ export async function fetchAgentModelProviderModels(
   providerId: string,
   input: FetchAgentModelProviderModelsInput,
   fetchImpl: typeof fetch = globalThis.fetch,
+  signal?: AbortSignal,
 ): Promise<FetchAgentModelProviderModelsResult> {
   const spec = MANAGED_MODEL_PROVIDER_SPECS[providerId]
   if (!spec) {
@@ -755,7 +768,7 @@ export async function fetchAgentModelProviderModels(
     throw new Error(`不支持的 API 协议：${api}`)
   }
   const baseURL = validateBaseUrl(input.baseURL?.trim() || previous?.baseURL || '')
-  const apiKey = input.apiKey?.trim() || previous?.apiKey || ''
+  const apiKey = resolveProviderKey(previous, api, baseURL, input.apiKey)
   if (!apiKey) {
     throw new Error('请先填写 API Key（或先保存过密钥）再获取模型列表')
   }
@@ -763,11 +776,14 @@ export async function fetchAgentModelProviderModels(
   const candidates = modelListCandidates(api, baseURL, apiKey)
   let lastError = '未获取到可用模型列表'
   for (const candidate of candidates) {
+    signal?.throwIfAborted()
     try {
+      const timeout = AbortSignal.timeout(12_000)
       const response = await fetchImpl(candidate.url, {
         method: 'GET',
+        redirect: 'error',
         headers: candidate.headers,
-        signal: AbortSignal.timeout(12_000),
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
       })
       if (!response.ok) {
         const bodyText = await response.text().catch(() => '')
@@ -778,7 +794,7 @@ export async function fetchAgentModelProviderModels(
         continue
       }
       const payload = await response.json() as unknown
-      const models = parseModelIdsFromPayload(payload)
+      const models = parseModelIdsFromPayload(payload).filter(model => model !== apiKey)
       if (models.length > 0) {
         return { models, endpoint: candidate.url }
       }

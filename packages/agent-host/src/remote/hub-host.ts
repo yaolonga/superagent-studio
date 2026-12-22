@@ -2,11 +2,14 @@ import type { ExecutionLedgerStore } from '../ledger.ts'
 import { AGENT_MODEL_TEST_VERSION, agentModelTestInput, modelTestFailure, type AgentModelTestResult } from '@superagent-studio/contracts/agent-model-test'
 import type { ExecutionCommand, ExecutionGateway } from '@superagent-studio/contracts/hosted'
 import type { NodeLifecycleResult, RemoteTransport } from '@superagent-studio/contracts/remote-protocol'
+import { MANAGEMENT_PREVIEW_VERSION, type ManagementAccess } from '@superagent-studio/contracts/management-preview'
 import { createEndpointGateway, createEndpointWorkspaceRemover, type EndpointOwnership } from './endpoint-ownership.ts'
 import { RemoteHostBridge, type RemoteHostBridgeConfig } from './host-bridge.ts'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
 import { connectWebSocketTransport } from './ws-transport.ts'
 import { bindHubAgentConfig } from './management/agent-config-hub.ts'
+import { managementActor, secureManagementEndpoint } from './management/config.ts'
+import { withManagementAccess } from './management/preview.ts'
 import type { AgentConfigAccess } from './management/agent-config-protocol.ts'
 import type { NodeAgentConfigService } from './management/agent-config.ts'
 import { modelTestProviders, runAgentModelTest } from './management/model-test.ts'
@@ -22,8 +25,18 @@ export interface HubLinkStatus {
   readonly error?: string
 }
 
+export interface AgentHostHubConfig {
+  readonly enabled?: boolean
+  readonly endpointUrl: string
+  readonly token: string
+  readonly agentConfigAccess?: AgentConfigAccess
+  readonly agentModelTestEnabled?: boolean
+  readonly managementAccess?: ManagementAccess
+  readonly projectManagementAccess?: ManagementAccess
+}
+
 interface RegistrationOptions {
-  hub: { endpointUrl: string; token: string; agentConfigAccess?: AgentConfigAccess; agentModelTestEnabled?: boolean }
+  hub: AgentHostHubConfig
   nodeAgentConfig?: NodeAgentConfigService
   host: Omit<RemoteHostBridgeConfig, 'gateway' | 'lifecycle'>
   lifecycle: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult>
@@ -37,11 +50,20 @@ interface RegistrationOptions {
   onStatus?: (status: HubLinkStatus) => void
 }
 
-interface Attachment { channelId: string; clientId: string }
+interface Attachment { channelId: string; clientId: string; secureController?: true }
 
 export function registerHubHost(options: RegistrationOptions): () => Promise<void> {
   const { host, hub, ownership, bridges, delays } = options
   const endpoint = new URL('/ws/execution-hub/node', hub.endpointUrl).toString()
+  // The Hub registration and each forwarded project are separate authority domains.
+  const limits = {
+    defaults: hub.agentConfigAccess !== 'read',
+    modelTest: hub.agentModelTestEnabled !== false,
+  }
+  const hubPreview = host.preview && withManagementAccess(host.preview, {
+    ...limits, access: hub.managementAccess, secure: secureManagementEndpoint(endpoint),
+    actor: managementActor(endpoint, hub.token, 'hub'),
+  })
   const authTerminal = new AgentAuthTerminalManager(defaultLocalProviderCatalog)
   let stopped = false
   let registration: RemoteTransport | undefined
@@ -180,8 +202,9 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
         }
       })
       const { nodeId, nodeIncarnation, hostname, ip, platform, arch, agentHostVersion, stateDir } = host
-      const ack = await peer.request<unknown, { version: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
+      const ack = await peer.request<unknown, { version: number; managementPreviewVersion?: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
         version: 2, nodeId, nodeIncarnation, hostname, ...(ip ? { ip } : {}), platform, arch, agentHostVersion, stateDir, providers,
+        ...(hubPreview ? { managementPreviewVersion: MANAGEMENT_PREVIEW_VERSION } : {}),
         ...(gitStatus ? { gitStatus } : {}),
         ...(configBinding?.capability.providers.length ? { agentConfig: configBinding.capability } : {}),
         ...(testProviders.length ? { agentModelTest: { version: AGENT_MODEL_TEST_VERSION, providers: testProviders } } : {}),
@@ -190,6 +213,10 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       }, 10_000)
       if (ack?.version !== 2) throw new Error('Unsupported Hub version')
       if (transport !== registration) return
+      if (ack.managementPreviewVersion === MANAGEMENT_PREVIEW_VERSION) {
+        hubPreview?.(peer, transport, { kind: 'hub', current: () => !stopped && transport === registration,
+          allows: owner => ownership.belongsToHub(endpoint, owner) })
+      }
       configBinding?.start(ack.agentConfigVersion)
       modelTestReady.resolve(ack.agentModelTestVersion === AGENT_MODEL_TEST_VERSION)
       authenticationReady.resolve(ack.agentAuthTerminalVersion === AGENT_AUTH_TERMINAL_VERSION)
@@ -212,7 +239,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
     }
   }
 
-  async function attach(parent: RemoteTransport, { channelId, clientId }: Attachment,
+  async function attach(parent: RemoteTransport, { channelId, clientId, secureController }: Attachment,
     providers: Awaited<ReturnType<RemoteHostBridgeConfig['probeRuntime']>>) {
     let channel: RemoteTransport | undefined
     try {
@@ -230,6 +257,15 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       })
       bridge = new RemoteHostBridge(channel, {
         ...host,
+        // Only confirmBinding knows the pinned client, controller and project. Older
+        // Hubs lacking evidence of a secure second hop cannot enable sensitive actions.
+        preview: host.preview && hub.projectManagementAccess !== 'none' ? (peer, transport, scope) => {
+          if (!route || !host.preview) return
+          withManagementAccess(host.preview, {
+            ...limits, access: hub.projectManagementAccess, actor: managementActor(route, hub.token),
+            secure: secureManagementEndpoint(endpoint) && secureController === true,
+          })?.(peer, transport, scope)
+        } : undefined,
         gateway,
         ...(host.stateDir ? {
           removeWorkspace: createEndpointWorkspaceRemover({
@@ -252,7 +288,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       const previous = bridges.get(route)
       bridges.set(route, bridge)
       previous?.close(4008, 'Controller reconnected')
-      bridge.confirmBinding(ack.controlPlaneIncarnation)
+      bridge.confirmBinding(ack.controlPlaneIncarnation, () => !stopped && parent === registration && !!route && bridges.get(route) === bridge)
     } catch {
       channel?.close(4002, 'Channel setup failed')
       if (registration === parent) console.error('[agent-host] Hub 执行通道握手失败。')

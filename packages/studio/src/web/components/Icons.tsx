@@ -65,6 +65,7 @@ const PATHS = {
       <path d="M20 4v4h-4" />
     </>
   ),
+  play: <path d="m8 5 11 7-11 7V5z" />,
   trash: <path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12" />,
   plus: <path d="M12 5v14M5 12h14" />,
   newInstance: (

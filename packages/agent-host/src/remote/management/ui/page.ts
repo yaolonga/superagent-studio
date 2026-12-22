@@ -1,6 +1,13 @@
-import { script } from './script.ts'
+import { pageScript } from './script.ts'
+import { previewOverview } from './preview.ts'
 
-export const page = `<!doctype html>
+const managementOptions = '<option value="none">禁止访问</option><option value="read" selected>只读预览</option><option value="agents">智能体管理</option><option value="full">完整管理</option>'
+const managementHint = '<p class="muted">智能体管理可修改节点共享配置、安装升级 CLI 和测试模型。CLI 登录与模型 Provider 需安全连接。完整管理还可卸载 CLI、清理归属明确的已结束干净工作区。</p>'
+
+export const page = renderPage(false)
+
+export function renderPage(preview: boolean) {
+  return `<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AgentHost 管理</title>
@@ -165,6 +172,8 @@ button.sm{height:28px;padding:0 11px;font-size:12.5px}
 .grid,.server{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin-top:12px}
 .server{grid-template-columns:minmax(120px,.9fr) minmax(0,1.7fr) minmax(0,1fr) auto;align-items:end;margin-bottom:12px;padding-bottom:10px;border-bottom:1px solid var(--border-subtle)}
 .server:last-child{border-bottom:none;padding-bottom:0}
+.server .server-access{grid-column:1 / -1;flex-direction:row;align-items:center;gap:12px}
+.server-access .cselect{width:164px}
 .server.is-disabled .field{opacity:.62}
 .server-status{grid-column:1 / -1;display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:-2px;font-size:12px}
 .server-status[hidden]{display:none}
@@ -520,7 +529,7 @@ dialog .footer{
       <div class="nav-label">节点</div>
       <button type="button" class="nav-item" data-nav="control" aria-current="page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5V8.5z"/></svg>
-        <span>运行与连接</span>
+        <span>${preview ? '节点概览' : '运行与连接'}</span>
       </button>
       <button type="button" class="nav-item" data-nav="workspaces">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5h6l2 2h9v8.7a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M3.5 7.5V5.8A1.8 1.8 0 0 1 5.3 4h4.2l2 2h5.2"/></svg>
@@ -529,13 +538,13 @@ dialog .footer{
       </button>
       <button type="button" class="nav-item" data-nav="providers">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>
-        <span>本机执行器</span>
+        <span>${preview ? '节点智能体' : '本机执行器'}</span>
         <span id="navProviderBadge" class="nav-badge"></span>
       </button>
     </div>
   </div>
   <div class="sidebar-foot">
-    <div id="sidebarPath" class="sidebar-path mono" title="State 文件夹">~/.superagent-studio/agent-host</div>
+    ${preview ? '<div id="remoteAccess" class="sidebar-path">远程节点</div>' : '<div id="sidebarPath" class="sidebar-path mono" title="State 文件夹">~/.superagent-studio/agent-host</div>'}
     <div class="theme-bar" role="group" aria-label="界面主题">
       <button type="button" class="theme-btn" data-theme-choice="light">浅色</button>
       <button type="button" class="theme-btn" data-theme-choice="dark">深色</button>
@@ -551,11 +560,12 @@ dialog .footer{
     </div>
     <div class="topbar-right">
       <span id="selfVersion" class="topbar-node mono" hidden></span>
-      <button type="button" id="selfUpdateBtn" class="update-pill" hidden></button>
+      ${preview ? '' : '<button type="button" id="selfUpdateBtn" class="update-pill" hidden></button>'}
       <button type="button" id="topbarRefresh" class="sm">刷新</button>
     </div>
   </header>
   <div class="workspace">
+    ${preview ? previewOverview : `
     <section data-panel="control">
       <div class="section-head">
         <div class="section-head-left">
@@ -612,7 +622,11 @@ dialog .footer{
             <label class="field">监听地址<input id="listenHost" placeholder="127.0.0.1" spellcheck="false"></label>
             <label class="field">监听端口<input id="listenPort" type="number" min="1" max="65535" placeholder="19840"></label>
           </div>
-          <label class="field" style="margin-top:12px">监听 Token<input id="listenToken" type="password" autocomplete="off"></label>
+          <div class="grid">
+            <label class="field">监听 Token<input id="listenToken" type="password" autocomplete="off"></label>
+            <label class="field">远程管理权限<select id="listenManagementAccess">${managementOptions}</select></label>
+          </div>
+          ${managementHint}
           <p class="muted" id="listenExample"></p>
         </div>
       </section>
@@ -629,6 +643,7 @@ dialog .footer{
         </div>
         <p class="muted">可同时连接多个已开启「允许 AgentHost 主动接入」的 SuperAgent，每条连接可独立启用、断开或重连。更换地址后请重新填写接入 Token。</p>
         <div id="serverFields" hidden>
+          ${managementHint}
           <div id="servers"></div><button id="addServer" class="sm">添加 SuperAgent</button>
         </div>
       </section>
@@ -649,10 +664,15 @@ dialog .footer{
           <label class="field">Hub 地址<input id="hubUrl" placeholder="wss://manager:3090/ws/execution-hub/node" spellcheck="false"></label>
           <label class="field">Hub Token<input id="hubToken" type="password" autocomplete="off"></label>
         </div>
-          <label class="field" style="margin-top:12px">Hub 的智能体配置权限<select id="hubAgentConfigAccess">
+          <div class="grid">
+            <label class="field">Studio 管理页权限<select id="hubManagementAccess">${managementOptions}</select></label>
+            <label class="field">经 Hub 接入的项目管理页权限<select id="projectManagementAccess">${managementOptions}</select></label>
+          </div>
+          ${managementHint}
+          <label class="field" style="margin-top:12px">Hub 智能体配置接口<select id="hubAgentConfigAccess">
             <option value="">关闭</option><option value="read">只读</option><option value="manage">允许读写</option>
           </select></label>
-          <p class="muted">允许读写后，可在 SuperAgent Studio 中修改此节点的智能体执行默认值。保存配置可热生效。</p>
+          <p class="muted">关闭接口时，管理页仍按上方权限运行。设为「只读」时，管理页也不能修改执行默认值。关闭模型测试后，管理页也无法发起测试。</p>
           <label class="switch" style="margin-top:12px">允许 SuperAgent Studio 发起模型测试<input type="checkbox" role="switch" id="hubModelTestEnabled"></label>
         </div>
       </section>
@@ -684,14 +704,15 @@ dialog .footer{
       </section>
     </section>
 
+    `}
     <section data-panel="workspaces" aria-labelledby="workspaceTitle" hidden>
       <div class="section-head">
         <div class="section-head-left">
           <div class="section-title-row"><h2 id="workspaceTitle">工作区管理</h2><span id="workspaceCount" class="muted"></span></div>
-          <p class="muted">显示 AgentHost 本机磁盘中的工作目录。运行状态来自本机执行账本，Git 状态反映当前目录里的改动。</p>
+          <p class="muted">${preview ? '仅展示归属已核实的工作区。展开可查看任务与 Git 状态。' : '显示 AgentHost 本机磁盘中的工作目录。运行状态来自本机执行账本，Git 状态反映当前目录里的改动。'}</p>
         </div>
         <div class="actions">
-          <button id="pruneWorkspaces" type="button" class="danger">清理已结束工作区</button>
+          ${preview ? '' : '<button id="pruneWorkspaces" type="button" class="danger">清理已结束工作区</button>'}
           <button id="refreshWorkspaces" type="button">刷新工作区</button>
         </div>
       </div>
@@ -712,13 +733,13 @@ dialog .footer{
       <div class="section-head">
         <div class="section-head-left">
           <div class="section-title-row">
-            <h2 id="providerTitle">本机执行器</h2>
+            <h2 id="providerTitle">${preview ? '节点智能体' : '本机执行器'}</h2>
             <span id="providerCount" class="muted"></span>
           </div>
-          <p class="muted">检测、安装、登录认证及配置本机智能体 CLI（支持执行默认值、自定义模型 Provider 与模型测试）。</p>
+          <p class="muted" id="providerHint">${preview ? '查看节点最近一次检测到的智能体、版本和登录状态。' : '检测、安装、登录认证及配置本机智能体 CLI（支持执行默认值、自定义模型 Provider 与模型测试）。'}</p>
         </div>
         <div class="actions">
-          <button id="probeProviders">重新检测</button>
+          <button id="probeProviders">${preview ? '刷新列表' : '重新检测'}</button>
         </div>
       </div>
       <div id="providerMessage" role="status" class="feedback"></div>
@@ -785,7 +806,7 @@ dialog .footer{
         <img id="authTermIcon" class="auth-term-head-icon" width="24" height="24" alt="">
         <div class="auth-term-heading">
           <h2 id="authTermTitle">CLI 登录</h2>
-          <span class="muted">登录凭据由本机 CLI 写入其配置目录</span>
+          <span class="muted">登录凭据由执行机上的 CLI 写入其配置目录</span>
         </div>
         <span id="authTermStatus" class="status" style="margin-left:8px">准备中</span>
         <button id="closeAuthDialog" class="close-dialog" aria-label="关闭" type="button">×</button>
@@ -801,7 +822,7 @@ dialog .footer{
     <dialog id="modelTestDialog" aria-labelledby="mtTitle">
       <div class="head"><h2 id="mtTitle">模型测试</h2><button id="closeMtDialog" class="close-dialog" aria-label="关闭" type="button">×</button></div>
       <div class="dialog-body">
-        <p class="muted">在临时目录调用本机 CLI 进行一次只读测试，不挂载工单工具，不修改执行默认值。</p>
+        <p class="muted">在执行机的临时目录调用 CLI 进行一次只读测试，不挂载工单工具，不修改执行默认值。</p>
         <div id="mtFeedback" role="status" class="feedback" style="margin-top:10px"></div>
         <div class="grid">
           <label class="field">测试样例
@@ -817,12 +838,14 @@ dialog .footer{
       <div class="footer"><button id="mtRun" class="primary" type="button">开始测试</button></div>
     </dialog>
     <div id="actionToast" class="toast" role="status" aria-live="polite" hidden></div>
+    ${preview ? '' : `
     <template id="serverTemplate">
       <div class="server">
         <label class="field">名称<input class="name" placeholder="例如：测试环境（可选）" maxlength="80"></label>
         <label class="field">SuperAgent 地址<input class="url" placeholder="ws://superagent:19830/ws/nodes" spellcheck="false"></label>
         <label class="field">接入 Token<input class="token" type="password" autocomplete="off" placeholder="如有则填写"></label>
         <button type="button" class="danger sm server-remove">移除</button>
+        <label class="field server-access">远程管理权限<select class="management-access">${managementOptions}</select></label>
         <div class="server-status" hidden>
           <label class="server-enable"><input type="checkbox" role="switch" class="server-enabled" checked><span>启用</span></label>
           <span class="status server-status-badge"></span>
@@ -835,6 +858,8 @@ dialog .footer{
         </div>
       </div>
     </template>
+    `}
   </div>
 </main>
-</div><script>${script}</script></body></html>`
+</div><script>${pageScript(preview)}</script></body></html>`
+}

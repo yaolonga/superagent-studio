@@ -138,9 +138,9 @@ function collectDirectories(root: string, depth: number): string[] {
   return current
 }
 
-function gitSummary(directory: string): Promise<NonNullable<AgentHostWorkspace['git']>> {
+function gitSummary(directory: string, signal?: AbortSignal): Promise<NonNullable<AgentHostWorkspace['git']>> {
   return execFileAsync('git', ['-C', directory, 'status', '--porcelain=v1', '--branch', '--untracked-files=normal'], {
-    windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    signal, windowsHide: true, timeout: 5000, maxBuffer: 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   }).then(({ stdout }) => {
     const lines = stdout.split(/\r?\n/)
     const header = lines.shift() ?? ''
@@ -227,22 +227,48 @@ function makeWorkspace(directory: string, attempt?: LedgerAttempt): AgentHostWor
 }
 
 /** Lists only the AgentHost's local work roots and reads execution metadata from a read-only ledger connection. */
-export async function listAgentHostWorkspaces(inputStateDir: string): Promise<AgentHostWorkspaceInventory> {
+export async function listAgentHostWorkspaces(inputStateDir: string, scope?: {
+  allows(owner: { controllerId: string; profileId: string }): boolean
+  signal: AbortSignal
+}): Promise<AgentHostWorkspaceInventory> {
+  scope?.signal.throwIfAborted()
   const stateDir = resolve(inputStateDir)
   const { available, attempts } = readLedger(stateDir)
+  // Resolve ownership once per project, before the display limit or any Git subprocess.
+  const hidden = new Set<string>()
+  if (scope) {
+    const rootsByOwner = new Map<string, string[]>()
+    const owners = new Map<string, string>()
+    for (const attempt of attempts) {
+      const directory = attemptDirectory(attempt)
+      if (!directory || !approvedWorkspacePath(directory, stateDir)) continue
+      const key = normalizePath(directory)
+      const { controllerId, profileId } = attempt
+      if (!controllerId || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/.test(profileId)) { hidden.add(key); continue }
+      const owner = JSON.stringify([controllerId, profileId])
+      if (owners.has(key) && owners.get(key) !== owner) { hidden.add(key); continue }
+      owners.set(key, owner)
+      if (!rootsByOwner.has(owner)) {
+        rootsByOwner.set(owner, scope.allows({ controllerId, profileId })
+          ? [join(stateDir, 'work-by-owner', ownerNamespace(controllerId, profileId)), join(stateDir, 'work', profileId)] : [])
+      }
+      if (!rootsByOwner.get(owner)!.some(root => isWithin(directory, root))) hidden.add(key)
+    }
+  }
   const roots = [join(stateDir, 'work-by-owner'), join(stateDir, 'work')]
   const directories = [...new Set([
     ...collectDirectories(roots[0]!, 3),
     ...collectDirectories(roots[1]!, 2),
   ].map(directory => resolve(directory)))]
   const known = currentAttemptForDirectory(attempts, stateDir)
-  const entries = directories.map(directory => makeWorkspace(directory, known.get(normalizePath(directory))))
+  const entries = directories.filter(directory => !scope || (known.has(normalizePath(directory)) && !hidden.has(normalizePath(directory))))
+    .map(directory => makeWorkspace(directory, known.get(normalizePath(directory))))
   const knownDirectories = new Set(entries.map(entry => normalizePath(entry.directory)))
   for (const attempt of attempts) {
     const directory = attemptDirectory(attempt)
     if (!directory || !approvedWorkspacePath(directory, stateDir)) continue
     const key = normalizePath(directory)
-    if (knownDirectories.has(key) || attempt.currentAttemptId !== attempt.attemptId) continue
+    if (hidden.has(key) || knownDirectories.has(key) || attempt.currentAttemptId !== attempt.attemptId) continue
     const state = attempt.observation.state
     if (state !== 'starting' && state !== 'running' && state !== 'idle' && state !== 'stopping' && state !== 'unknown'
       && attempt.observation.ownedWork !== 'unknown') continue
@@ -253,9 +279,11 @@ export async function listAgentHostWorkspaces(inputStateDir: string): Promise<Ag
     || left.directory.localeCompare(right.directory))
   const truncated = entries.length > MAX_WORKSPACES
   const workspaces = entries.slice(0, MAX_WORKSPACES)
-  const gitStates = await mapLimit(workspaces, 4, async workspace => workspace.exists
-    ? { git: await gitSummary(workspace.directory) }
-    : { git: undefined })
+  const gitStates = await mapLimit(workspaces, 4, async workspace => {
+    scope?.signal.throwIfAborted()
+    return { git: workspace.exists ? await gitSummary(workspace.directory, scope?.signal) : undefined }
+  })
+  scope?.signal.throwIfAborted()
   for (let index = 0; index < workspaces.length; index++) {
     const status = gitStates[index]?.git
     if (status) {
@@ -294,7 +322,7 @@ function removeEmptyParent(dir: string, stopAt: string): void {
 export async function removeRemoteWorkspaceDirectory(
   inputStateDir: string,
   directory: string,
-  options: { force?: boolean; owner?: { controllerId: string; profileId: string; ticketId?: string } } = {},
+  options: { force?: boolean; owner?: { controllerId: string; profileId: string; ticketId?: string }; current?: () => boolean } = {},
 ): Promise<WorkspaceRemoveResult> {
   const stateDir = resolve(inputStateDir)
   const target = resolve(directory)
@@ -340,6 +368,17 @@ export async function removeRemoteWorkspaceDirectory(
 
   const { attempts } = readLedger(stateDir)
   const targetKey = normalizePath(target)
+  const stillRemovable = () => {
+    if (!options.current) return true
+    if (!options.current() || !options.owner || normalizePath(actual) !== targetKey || normalizePath(realpathSync(target)) !== targetKey) return false
+    const latest = readLedger(stateDir).attempts.filter(item => {
+      const path = attemptDirectory(item)
+      return !!path && normalizePath(path) === targetKey
+    })
+    return latest.length > 0 && latest.every(item => item.controllerId === options.owner!.controllerId
+      && item.profileId === options.owner!.profileId && item.ticketId === options.owner!.ticketId
+      && item.observation.state === 'terminal' && item.observation.ownedWork === 'confirmed-stopped')
+  }
   const matchingAttempts = attempts.filter(attempt => {
     const dir = attemptDirectory(attempt)
     return !!dir && normalizePath(dir) === targetKey
@@ -364,6 +403,7 @@ export async function removeRemoteWorkspaceDirectory(
       }
       if (!options.force) {
         const status = await gitSummary(actual)
+        if (options.current && status.kind !== 'clean') return { removed: false, directory: target, reason: 'dirty' }
         if (status.kind === 'dirty') {
           return { removed: false, directory: target, reason: 'dirty', message: `工作区存在 ${status.changed} 项未提交改动` }
         }
@@ -372,15 +412,18 @@ export async function removeRemoteWorkspaceDirectory(
         windowsHide: true, timeout: 15_000,
       })
       const commonDir = resolve(actual, stdout.trim())
+      if (!stillRemovable()) return { removed: false, directory: target, reason: 'forbidden' }
       const args = ['--git-dir', commonDir, 'worktree', 'remove', ...(options.force ? ['--force'] : []), '--', actual]
       await execFileAsync('git', args, { windowsHide: true, timeout: 30_000 })
-      await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'prune'], { windowsHide: true, timeout: 15_000 }).catch(() => {})
+      if (!options.current) await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'prune'], { windowsHide: true, timeout: 15_000 }).catch(() => {})
     } else {
       const entries = readdirSync(actual)
       if (entries.length > 0 && !options.force) {
         return { removed: false, directory: target, reason: 'dirty', message: '目录非空，请确认后强制清理' }
       }
-      rmSync(actual, { recursive: true, force: true })
+      if (!stillRemovable()) return { removed: false, directory: target, reason: 'forbidden' }
+      if (options.current) rmdirSync(actual)
+      else rmSync(actual, { recursive: true, force: true })
     }
     if (isWithin(target, workByOwnerRoot)) {
       const ticketDir = dirname(target)

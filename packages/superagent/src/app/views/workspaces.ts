@@ -85,8 +85,10 @@ export function workspacesView(
       for (const attempt of attempts) {
         const { observation, startSpec } = attempt
         const exitMessage = observation.exit?.error?.message
+        // Include persisted shutdown reasons from older hosts without rewriting their history.
         const hostStop = observation.exit?.kind === 'cancelled' &&
-          (exitMessage === 'Cancelled all active workers' || exitMessage === 'dsh-superagent stopped')
+          ['Cancelled all active workers', 'dsh-superagent stopped', 'SuperAgent Studio stopped', 'AgentHost stopped']
+            .includes(exitMessage ?? '')
         const target = startSpec?.target ?? targets.get(attempt.runId)
         // The remote start spec on this side contains the controller's directory, never the node's.
         const location = target && {

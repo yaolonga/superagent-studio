@@ -5,7 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import * as acp from '../src/providers/acp/discovery.ts'
 import * as claude from '../src/providers/claude/discovery.ts'
 import * as codex from '../src/providers/codex/discovery.ts'
-import { activeAgentHostConfig, readAgentHostConfig, readAgentHostStartupConfig, writeAgentHostConfig } from '../src/remote/management/config.ts'
+import { activeAgentHostConfig, readAgentHostConfig, readAgentHostStartupConfig, secureManagementEndpoint, writeAgentHostConfig } from '../src/remote/management/config.ts'
 import { parseLegacyAgentHostArgs } from '../src/remote/management/legacy-config.ts'
 import { startAgentHostWeb } from '../src/remote/management/web.ts'
 import { agentHostStatus, prepareAgentHostRestart, registerAgentHostProcess, stopAgentHost } from '../src/remote/management/process.ts'
@@ -190,6 +190,25 @@ describe('AgentHost 本机管理配置', () => {
       .toThrow(/不能重复连接/)
   })
 
+  it('拒绝已禁用连接中的无效管理等级，只把 WSS 或回环 WS 视为受保护通道', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'agent-host-grants-'))
+    directories.push(directory)
+    const path = join(directory, 'config.json')
+    for (const config of [
+      { listen: { enabled: false, managementAccess: 'admin' } },
+      { serversEnabled: false, servers: [{ managementAccess: true }] },
+      { hub: { enabled: false, managementAccess: null } },
+      { hub: { enabled: false, projectManagementAccess: 'owner' } },
+    ]) expect(() => writeAgentHostConfig({ nodeId: 'node', ...config }, path)).toThrow(/远程管理权限/)
+    expect(existsSync(path)).toBe(false)
+    for (const url of ['ws://127.0.0.1:4000', 'ws://[::1]', 'ws://localhost', 'wss://studio.test']) {
+      expect(secureManagementEndpoint(url)).toBe(true)
+    }
+    for (const url of ['ws://127.0.0.1.example.test', 'ws://192.168.1.1', 'ws://0.0.0.0']) {
+      expect(secureManagementEndpoint(url)).toBe(false)
+    }
+  })
+
   it('旧式 CLI 参数可配置 AgentHost 作为直连服务端', () => {
     const directory = mkdtempSync(join(tmpdir(), 'agent-host-listener-'))
     directories.push(directory)
@@ -287,6 +306,24 @@ describe('AgentHost 本机管理配置', () => {
           hub: { state: 'connected' },
         })
       }, { timeout: 3000 })
+      // Both directions use the bound WS, without a local management HTTP server or fresh CLI probes.
+      const connections = registries.map(registry => registry.getNode(host.nodeId)!.previewConnectionId!)
+      expect(new Set(connections).size).toBe(3)
+      const signal = AbortSignal.timeout(3000)
+      for (const [index, registry] of registries.entries()) {
+        const query = { nodeId: host.nodeId, connection: connections[index]! }
+        await expect(registry.readManagementPreview({ ...query, resource: 'status' }, signal))
+          .resolves.toMatchObject({ nodeId: host.nodeId, scope: 'project', runningCount: 0 })
+        const preview = await registry.readManagementPreview({ ...query, resource: 'providers' }, signal)
+        expect(preview).toMatchObject({ providers: expect.arrayContaining([expect.objectContaining({ id: 'gemini', available: true,
+          capabilities: expect.objectContaining({ inputModes: ['next-turn'] }) })]) })
+        expect(JSON.stringify(preview)).not.toContain('/node/gemini')
+        await expect(registry.getPeer(host.nodeId)!.request('node.management.read', { resource: 'status', path: '/api/config' }))
+          .rejects.toThrow('Invalid preview request')
+      }
+      await expect(registries[1]!.readManagementPreview({ nodeId: host.nodeId, resource: 'status', connection: connections[0]! }, signal))
+        .rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
+      expect(geminiProbes()).toBe(1)
       acpProbe.mockResolvedValue(missing)
       await registries[0]!.refreshAllNodes()
       expect(probe).toHaveBeenCalledTimes(2)
@@ -306,6 +343,7 @@ describe('AgentHost 本机管理配置', () => {
       })
       await vi.waitFor(() => {
         expect(registries[2]!.getNode(host.nodeId)?.status).toBe('offline')
+        expect(registries[2]!.getNode(host.nodeId)?.previewConnectionId).toBeUndefined()
       }, { timeout: 3000 })
       expect(registries[0]!.getNode(host.nodeId)?.status).toBe('online')
       expect(registries[1]!.getNode(host.nodeId)?.status).toBe('online')
@@ -358,6 +396,95 @@ describe('AgentHost 本机管理配置', () => {
       await host.stop()
       for (const server of servers) await server.stop()
       for (const registry of registries) registry.closeAll()
+    }
+  }, 10000)
+
+  it('直连双向与 Hub 分别授权，热更新只撤销变更连接的管理能力', async () => {
+    vi.spyOn(claude, 'discoverClaudeRuntime').mockResolvedValue(missingProviderRuntime)
+    vi.spyOn(codex, 'discoverCodexRuntime').mockResolvedValue(missingProviderRuntime)
+    vi.spyOn(acp, 'discoverAcpRuntime').mockResolvedValue(missingProviderRuntime)
+    const stateDir = mkdtempSync(join(tmpdir(), 'agent-host-management-'))
+    directories.push(stateDir)
+    const outbound = new RemoteNodeRegistry({ owner: { controllerId: 'out', profileId: 'test' } })
+    const inbound = new RemoteNodeRegistry({ owner: { controllerId: 'in', profileId: 'test' } })
+    const bind = { host: '127.0.0.1', port: 0, authTokens: ['token'] }
+    const server = new RemoteWsServer({ ...bind, path: '/ws/nodes', registry: outbound })
+    const registrations: { peer: JsonRpcPeer; info: unknown }[] = []
+    const relay = new RemoteWsServer({ ...bind, path: '/ws/execution-hub/node', onTransport: transport => {
+      const peer = new JsonRpcPeer(transport)
+      peer.onRequest('hub.register', info => {
+        registrations.push({ peer, info })
+        return { version: 2, managementPreviewVersion: 1 }
+      })
+    } })
+    const servers = [{ url: 'ws://127.0.0.1:' + (await server.start()).port + '/ws/nodes', token: 'token' }]
+    const listen = { host: '127.0.0.1', port: 0, token: 'token', managementAccess: 'agents' } as const
+    const hub = { endpointUrl: 'ws://127.0.0.1:' + (await relay.start()).port, token: 'token',
+      managementAccess: 'full', agentConfigAccess: 'read', agentModelTestEnabled: false } as const
+    const nodeId = 'test-node'
+    const host = await startRemoteAgentHost({ nodeId, stateDir, servers, listen, hub })
+    const connectInbound = async () => inbound.bindTransport(await connectWebSocketTransport(
+      'ws://127.0.0.1:' + host.listening!.port + '/ws/nodes', 'token'))
+    const status = (registry: RemoteNodeRegistry, connection: string) => registry.readManagementPreview(
+      { nodeId, connection, resource: 'status' }, AbortSignal.timeout(3000))
+    const waitHub = async (count: number) => vi.waitFor(() => {
+      expect(registrations).toHaveLength(count)
+      expect(host.connectionsStatus?.().hub?.state).toBe('connected')
+    }, { timeout: 3000 })
+    try {
+      await connectInbound()
+      await waitHub(1)
+      await vi.waitFor(() => {
+        expect(outbound.getNode(nodeId)?.previewConnectionId).toBeTruthy()
+        expect(inbound.getNode(nodeId)?.previewConnectionId).toBeTruthy()
+      }, { timeout: 3000 })
+      const oldOut = outbound.getNode(nodeId)!.previewConnectionId!
+      const oldIn = inbound.getNode(nodeId)!.previewConnectionId!
+      await expect(status(outbound, oldOut)).resolves.toMatchObject({ access: 'read' })
+      await expect(status(inbound, oldIn)).resolves.toMatchObject({ access: 'agents', secure: true })
+      const configGet = { action: 'config.get', providerId: 'codex' }
+      await expect(outbound.getPeer(nodeId)!.request('node.management.act', configGet)).rejects.toThrow('Method not found')
+      await expect(inbound.getPeer(nodeId)!.request('node.management.act', configGet)).resolves.toMatchObject({ ok: true })
+      const first = registrations[0]!.peer
+      await expect(first.request('node.management.read', { resource: 'status' })).resolves.toMatchObject({
+        items: [{ scope: 'hub', access: 'full', secure: true, defaults: false, modelTest: false }],
+      })
+      for (const command of [configGet, { action: 'modelTest.run', providerId: 'codex', body: { sample: 'reply' } }]) {
+        await expect(first.request('node.management.act', command)).resolves.toMatchObject({ ok: false, code: 'denied' })
+      }
+
+      const disabledServers = [{ ...servers[0]!, managementAccess: 'none' as const }]
+      await host.reconfigureConnections!({ servers: disabledServers, listen, hub })
+      await vi.waitFor(() => {
+        expect(outbound.getNode(nodeId)?.status).toBe('online')
+        expect(outbound.getNode(nodeId)?.previewConnectionId).toBeUndefined()
+      }, { timeout: 3000 })
+      await expect(status(outbound, oldOut)).rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
+      await expect(outbound.getPeer(nodeId)!.request('node.management.read', { resource: 'status' })).rejects.toThrow('Method not found')
+      await expect(status(inbound, oldIn)).resolves.toMatchObject({ access: 'agents' })
+
+      const disabled = { servers: disabledServers, listen: { ...listen, managementAccess: 'none' as const } }
+      await host.reconfigureConnections!({ ...disabled, hub })
+      await vi.waitFor(() => expect(inbound.getNode(nodeId)?.status).toBe('offline'))
+      await connectInbound()
+      await vi.waitFor(() => expect(inbound.getNode(nodeId)?.status).toBe('online'))
+      expect(inbound.getNode(nodeId)?.previewConnectionId).toBeUndefined()
+      await expect(status(inbound, oldIn)).rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
+      expect(registrations).toHaveLength(1)
+
+      const scopedHub = { ...hub, projectManagementAccess: 'none' as const }
+      await host.reconfigureConnections!({ ...disabled, hub: scopedHub })
+      await waitHub(2)
+      expect(registrations[1]!.info).toHaveProperty('managementPreviewVersion', 1)
+      await host.reconfigureConnections!({ ...disabled, hub: { ...scopedHub, managementAccess: 'none' } })
+      await waitHub(3)
+      expect(registrations[2]!.info).not.toHaveProperty('managementPreviewVersion')
+    } finally {
+      await host.stop()
+      await server.stop()
+      await relay.stop()
+      outbound.closeAll()
+      inbound.closeAll()
     }
   }, 10000)
 

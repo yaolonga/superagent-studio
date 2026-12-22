@@ -5,6 +5,7 @@
 import type { TranscriptPage } from './index.js'
 import type { CliConfigurationCapabilities } from './agent-defaults.js'
 import type { GitCredentialMode, NodeGitPolicy } from './git-policy.js'
+import type { ManagementCommand, ManagementReply, ManagementPreviewRequest, ManagementPreviewPage } from './management-preview.js'
 import type {
   AttemptObservation,
   AttemptRef,
@@ -122,6 +123,7 @@ export interface NodeHelloParams {
   gitCredentialBrokerVersion?: 1
   artifactUploadVersion?: number
   artifactDownloadVersion?: number
+  managementPreviewVersion?: 1
   stateDir?: string
   gitStatus?: NodeGitStatus
   providers: RemoteProviderSnapshot[]
@@ -139,6 +141,7 @@ export type NodeHelloResult =
       heartbeatTimeoutMs: number
       artifactUploadVersion?: number
       artifactDownloadVersion?: number
+      managementPreviewVersion?: 1
       nodeOptionOverridesVersion?: 1
       gitCredentialBrokerVersion?: 1
       /** Stable owner of this direct connection, independent of process incarnation. */
@@ -200,6 +203,8 @@ export interface NodeBoundNotification {
 
 /** Control -> Host JSON-RPC requests. */
 export interface ControlToHostRequests {
+  'node.management.read': { params: ManagementPreviewRequest; result: ManagementPreviewPage }
+  'node.management.act': { params: ManagementCommand; result: ManagementReply }
   'gateway.dispatch': { params: ExecutionCommand; result: CommandReceipt }
   'gateway.inspect': { params: { ref: AttemptRef }; result: AttemptObservation }
   'gateway.readEvents': { params: { ref: AttemptRef; afterSeq: number; limit: number }; result: EventPage }
@@ -284,4 +289,6 @@ export interface RemoteNodeRecord {
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
   runningCount?: number
+  /** Ephemeral identifier of this bound connection, invalidated on reconnect. */
+  previewConnectionId?: string
 }

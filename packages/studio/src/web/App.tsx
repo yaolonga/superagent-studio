@@ -446,7 +446,16 @@ export function App() {
           </button>
         </div>
 
-        <div ref={mainBodyRef} className={`main-body${isPanel ? ' plain' : ''}`}>
+        {activeBusy ? (
+          <div className="busy-overlay" role="status">
+            <span className="spinner lg" />
+            <span>
+              {profileLabel(activeProfile) || (route.kind === 'p' ? route.name : '')} {activeBusy}，请稍候…
+            </span>
+          </div>
+        ) : null}
+
+        <div ref={mainBodyRef} className={`main-body${isPanel ? ' plain' : ''}`} aria-busy={!!activeBusy}>
           {!isPanel && pendingRestart.size ? (
             <div className="banner">
               <span>
@@ -471,16 +480,7 @@ export function App() {
             </div>
           ) : null}
 
-          {activeBusy ? (
-            <div className="busy-overlay">
-              <span className="spinner lg" />
-              <span>
-                {profileLabel(activeProfile) || (route.kind === 'p' ? route.name : '')} {activeBusy}，请稍候…
-              </span>
-            </div>
-          ) : null}
-
-          <div className={activeBusy ? 'busy-blur' : undefined}>
+          <div>
             {!overview ? (
               <div className="skeleton">加载中…</div>
             ) : route.kind === 'g' ? (

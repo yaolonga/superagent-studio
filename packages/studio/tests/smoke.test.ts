@@ -90,6 +90,11 @@ describe('Server API smoke', () => {
       SUPERAGENT_MANAGER_HUB_STATE_FILE: undefined,
       SUPERAGENT_MANAGER_PACKAGE_ROOT: undefined,
       SUPERAGENT_MANAGER_LAUNCH_PACKAGE: undefined,
+      SUPERAGENT_MANAGER_PORT_FORWARD: undefined,
+      SUPERAGENT_MANAGER_PORT_FORWARD_HOST: undefined,
+      SUPERAGENT_MANAGER_PORT_FORWARD_TARGET_HOST: undefined,
+      SUPERAGENT_MANAGER_PORT_FORWARD_START: undefined,
+      SUPERAGENT_MANAGER_PORT_FORWARD_END: undefined,
       HOST: undefined,
       PORT: undefined,
       PM_TOKEN: `isolated-smoke-${randomUUID()}`,
@@ -126,6 +131,25 @@ describe('Server API smoke', () => {
   it('rejects unauthenticated API requests with 401', async () => {
     const res = await fetch(`http://127.0.0.1:${port}/api/platform`)
     expect(res.status).toBe(401)
+  })
+
+  it.skipIf(IS_WIN_HOST && !WSL_INFO.available)('端口转发配置受鉴权保护，保存不启用监听，拒绝无效配置', async () => {
+    const endpoint = `http://127.0.0.1:${port}/api/port-forward-settings`
+    const input = { enabled: true, listenHost: '192.0.2.10', targetHost: '127.0.0.1', startPort: 19830, endPort: 19840 }
+    const get = async () => (await fetch(endpoint, { headers: { cookie } })).json()
+    const put = (body: unknown, auth = true) => fetch(endpoint, {
+      method: 'PUT', headers: { cookie: auth ? cookie : '', 'content-type': 'application/json' }, body: JSON.stringify(body),
+    })
+    expect((await fetch(endpoint)).status).toBe(401)
+    expect((await put(input, false)).status).toBe(401)
+    expect(await get()).toMatchObject({ saved: null, active: null, activePorts: [], pendingRestart: false })
+    const response = await put(input)
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({ saved: input, active: null, activePorts: [], pendingRestart: true })
+    expect((await put({ ...input, listenHost: '0.0.0.0' })).status).toBe(400)
+    expect((await get()).saved).toEqual(input)
+    expect((await put({ ...input, enabled: false })).status).toBe(200)
+    expect(await get()).toMatchObject({ active: null, pendingRestart: false })
   })
 
   it('returns a stable update-required conflict for every legacy SuperAgent update path and method', async () => {

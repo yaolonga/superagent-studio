@@ -1,4 +1,5 @@
 import type { ReleaseWorkflow, ReleaseWorkflowView } from '@shared/release-workflow'
+import type { PortForwardSettings, PortForwardSettingsResponse } from '@shared/port-forward'
 import type { AgentDefaultsForm, AgentDefaultsSnapshot, AgentDefaultValues, ProfileAgentDefaultsPreview } from '@shared/agent-defaults'
 import type { NodeAgentConfigApply, NodeAgentConfigForm, NodeAgentConfigOperation, NodeAgentConfigReceipt } from '@shared/node-agent-config'
 export type { ReleaseWorkflowView } from '@shared/release-workflow'
@@ -142,6 +143,9 @@ export const client = {
       { method: 'POST', body: JSON.stringify(body) },
     ),
   studioServerSettings: () => api<StudioServerSettingsResponse>('/api/server-settings'),
+  portForwardSettings: () => api<PortForwardSettingsResponse>('/api/port-forward-settings'),
+  savePortForwardSettings: (input: PortForwardSettings) =>
+    api<PortForwardSettingsResponse>('/api/port-forward-settings', { method: 'PUT', body: JSON.stringify(input) }),
   saveStudioServerSettings: (input: StudioServerSettings) =>
     api<StudioServerSettingsResponse>('/api/server-settings', {
       method: 'PUT',

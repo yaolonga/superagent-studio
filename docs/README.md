@@ -5,6 +5,7 @@
 ## 仓库治理
 
 - [仓库结构与包边界](architecture/repository-structure.md)
+- [多项目运行时与 Studio 集成（设计提案）](architecture/multi-project-runtime.md)
 - [产品术语与命名规则](terminology.md)
 - [工具链与支持矩阵](toolchain.md)
 - [版本与发布单元](versioning.md)

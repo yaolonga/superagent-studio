@@ -23,6 +23,7 @@ import {
   type WorkspaceRemoveResult,
 } from '@superagent-studio/contracts/remote-protocol'
 import { JsonRpcPeer, JsonRpcRemoteError } from './json-rpc-peer.ts'
+import { collectManagementPreview, MANAGEMENT_PREVIEW_VERSION, type ManagementPreviewQuery } from '@superagent-studio/contracts/management-preview'
 import { validNodeIp } from './network-address.ts'
 import { bindArtifactReceiver } from './artifacts/receiver.ts'
 import { ARTIFACT_UPLOAD_VERSION, artifactError, type ArtifactDownloadRequest } from './artifacts/protocol.ts'
@@ -274,6 +275,8 @@ export class RemoteNodeRegistry {
         agentHostVersion: params.agentHostVersion,
         ...(params.nodeOptionOverridesVersion === 1 ? { nodeOptionOverridesVersion: 1 } : {}),
         ...(params.gitCredentialBrokerVersion === 1 ? { gitCredentialBrokerVersion: 1 } : {}),
+        ...(needsBinding && this.config.owner && params.managementPreviewVersion === MANAGEMENT_PREVIEW_VERSION
+          ? { previewConnectionId: randomUUID() } : {}),
         ...(params.stateDir ? { stateDir: params.stateDir } : {}),
         ...(params.gitStatus ? { gitStatus: params.gitStatus } : {}),
         status: 'online',
@@ -298,6 +301,7 @@ export class RemoteNodeRegistry {
         ...(downloadNegotiated ? { artifactDownloadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
         ...(params.nodeOptionOverridesVersion === 1 ? { nodeOptionOverridesVersion: 1 } : {}),
         ...(gitCredentialNegotiated ? { gitCredentialBrokerVersion: 1 } : {}),
+        ...(record.previewConnectionId ? { managementPreviewVersion: MANAGEMENT_PREVIEW_VERSION } : {}),
         heartbeatIntervalMs: this.config.heartbeatIntervalMs ?? 15_000,
         heartbeatTimeoutMs: this.config.heartbeatTimeoutMs ?? 45_000,
         ...(this.config.owner ? { owner: this.config.owner } : {}),
@@ -457,6 +461,7 @@ export class RemoteNodeRegistry {
           this.nodes.set(boundNodeId, {
             ...existing,
             status: 'offline',
+            previewConnectionId: undefined,
             runningCount: undefined,
             disconnectedAt: nowIso(),
           })
@@ -484,6 +489,13 @@ export class RemoteNodeRegistry {
 
   getPeer(nodeId: string): JsonRpcPeer | undefined {
     return this.peers.get(nodeId)
+  }
+
+  readManagementPreview({ nodeId, connection, resource }: ManagementPreviewQuery, signal: AbortSignal) {
+    const peer = this.peers.get(nodeId)
+    return collectManagementPreview(resource, signal,
+      () => !!peer && this.peers.get(nodeId) === peer && this.liveNode(nodeId)?.previewConnectionId === connection,
+      (params, deadline) => peer!.request('node.management.read', params, 30_000, deadline))
   }
 
   async removeWorkspace(nodeId: string, params: WorkspaceRemoveParams, timeoutMs = 30_000): Promise<WorkspaceRemoveResult> {

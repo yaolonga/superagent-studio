@@ -95,6 +95,8 @@ interface NodeProps {
 export function HubNode({ node, busy, updateInfo, checkingUpdate, onCheckUpdate, onApplyUpdate, onAction, onConfigure, onTest, onLogin }: NodeProps) {
   const { hostname, ip, platform, arch, agentHostVersion, providers } = node.node
   const displayName = ip || hostname
+  const preview = node.nodeConnected && node.node.previewConnectionId
+    ? new URLSearchParams({ nodeId: node.nodeId, connection: node.node.previewConnectionId }) : null
   return (
     <section className="hub-node-card" aria-label={displayName}>
       <header className="hub-node-head">
@@ -110,6 +112,11 @@ export function HubNode({ node, busy, updateInfo, checkingUpdate, onCheckUpdate,
         <span>{providers.length} 个智能体</span>
         {!node.nodeConnected && <span>最近在线 {new Date(node.nodeSeenAt).toLocaleString('zh-CN')}</span>}
         <div className="hub-node-actions">
+          <button type="button" disabled={!preview}
+            title={preview ? '通过当前 Hub 连接只读查看 AgentHost' : node.nodeConnected ? '请升级 AgentHost 后重新连接' : '节点离线'}
+            onClick={() => window.open('/api/execution-hub/preview?' + preview, '_blank', 'noopener,noreferrer')}>
+            访问管理页
+          </button>
           {node.node.selfUpdate && onCheckUpdate && onApplyUpdate && (
             updateInfo?.updateAvailable && updateInfo.latest ? (
               <button type="button" className="btn-primary" disabled={busy || checkingUpdate || !node.nodeConnected}

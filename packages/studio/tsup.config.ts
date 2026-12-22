@@ -12,7 +12,7 @@ export default defineConfig({
   clean: true,
   splitting: true,
   sourcemap: false,
-  noExternal: ['@superagent-studio/contracts', 'ws'],
+  noExternal: ['@superagent-studio/contracts', '@superagent-studio/agent-host/remote/management/preview-http', 'ws', 'zod'],
   // ws is CommonJS. A staged Studio release does not have its own node_modules.
   banner: { js: `import { createRequire as __studioRequire } from 'node:module'; const require = __studioRequire(import.meta.url);` },
   outExtension: () => ({ js: '.mjs' }),

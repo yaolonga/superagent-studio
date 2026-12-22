@@ -188,6 +188,29 @@ it('按三层节点列出智能体，默认仅启用内置 DSH，本机与远端
   expect(new Set(targets.map(target => target.id)).size).toBe(4)
 })
 
+it('节点管理页保留 Studio 项目前缀，仅允许打开当前在线且支持预览的连接', async () => {
+  const connection = '49834d86-b109-4aaf-8a03-3bbe3aec4722'
+  server.remoteNodes = [{ ...node('node + /'), previewConnectionId: connection }, node('legacy'), { ...node('offline', 'offline'), previewConnectionId: connection }]
+  await open()
+  await click(zh.placementRemote)
+  const buttons = all('.dt-node-summary > button.dt-btn') as HTMLButtonElement[]
+  expect(buttons.map(item => item.disabled)).toEqual([false, true, true])
+  const popup = vi.spyOn(window, 'open').mockReturnValue(null)
+  const original = location.href
+  try {
+    for (const prefix of ['', '/panel/project-a']) {
+      history.replaceState(null, '', prefix + '/#/settings')
+      await click(buttons[0]!)
+      expect(popup).toHaveBeenLastCalledWith(prefix + '/orchestrator/preview?nodeId=node+%2B+%2F&connection=' + connection, '_blank', 'noopener,noreferrer')
+    }
+    expect(document.querySelector('.dt-savebar')).toBeNull()
+    expect(document.querySelector('.dt-node-card[data-open=true]')).toBeNull()
+  } finally {
+    history.replaceState(null, '', original)
+    popup.mockRestore()
+  }
+})
+
 it('预览远程节点与智能体不会创建草稿，显式设为默认目标后可重新加载', async () => {
   server.remoteNodes = [node('alpha'), node('beta')]
   await open()

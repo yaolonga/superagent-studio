@@ -156,7 +156,7 @@ export function createRemoteProviders(
     const snapshots = await (pending ??= scan().finally(() => { pending = undefined }))
     return providerId ? snapshots.filter(snapshot => snapshot.providerId === providerId) : snapshots
   }
-  return { registry, resolveRuntime, probeRuntime, probeGit, status: (id: string) => inventory.status(id),
+  return { registry, resolveRuntime, probeRuntime, probeGit, registrations: () => inventory.registrations(), status: (id: string) => inventory.status(id),
     assertOptions: (spec: Pick<StartSpec, 'target' | 'runtimeOptions'>) => assertRemoteProviderOptions(spec, catalog),
   }
 }

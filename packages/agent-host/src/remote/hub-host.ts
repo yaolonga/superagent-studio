@@ -2,6 +2,7 @@ import type { ExecutionLedgerStore } from '../ledger.ts'
 import { AGENT_MODEL_TEST_VERSION, agentModelTestInput, modelTestFailure, type AgentModelTestResult } from '@superagent-studio/contracts/agent-model-test'
 import type { ExecutionCommand, ExecutionGateway } from '@superagent-studio/contracts/hosted'
 import type { NodeLifecycleResult, RemoteTransport } from '@superagent-studio/contracts/remote-protocol'
+import { MANAGEMENT_PREVIEW_VERSION } from '@superagent-studio/contracts/management-preview'
 import { createEndpointGateway, createEndpointWorkspaceRemover, type EndpointOwnership } from './endpoint-ownership.ts'
 import { RemoteHostBridge, type RemoteHostBridgeConfig } from './host-bridge.ts'
 import { JsonRpcPeer } from './json-rpc-peer.ts'
@@ -180,8 +181,9 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
         }
       })
       const { nodeId, nodeIncarnation, hostname, ip, platform, arch, agentHostVersion, stateDir } = host
-      const ack = await peer.request<unknown, { version: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
+      const ack = await peer.request<unknown, { version: number; managementPreviewVersion?: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
         version: 2, nodeId, nodeIncarnation, hostname, ...(ip ? { ip } : {}), platform, arch, agentHostVersion, stateDir, providers,
+        ...(host.preview ? { managementPreviewVersion: MANAGEMENT_PREVIEW_VERSION } : {}),
         ...(gitStatus ? { gitStatus } : {}),
         ...(configBinding?.capability.providers.length ? { agentConfig: configBinding.capability } : {}),
         ...(testProviders.length ? { agentModelTest: { version: AGENT_MODEL_TEST_VERSION, providers: testProviders } } : {}),
@@ -190,6 +192,10 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       }, 10_000)
       if (ack?.version !== 2) throw new Error('Unsupported Hub version')
       if (transport !== registration) return
+      if (ack.managementPreviewVersion === MANAGEMENT_PREVIEW_VERSION) {
+        host.preview?.(peer, transport, { kind: 'hub', current: () => !stopped && transport === registration,
+          allows: owner => ownership.belongsToHub(endpoint, owner) })
+      }
       configBinding?.start(ack.agentConfigVersion)
       modelTestReady.resolve(ack.agentModelTestVersion === AGENT_MODEL_TEST_VERSION)
       authenticationReady.resolve(ack.agentAuthTerminalVersion === AGENT_AUTH_TERMINAL_VERSION)
@@ -252,7 +258,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       const previous = bridges.get(route)
       bridges.set(route, bridge)
       previous?.close(4008, 'Controller reconnected')
-      bridge.confirmBinding(ack.controlPlaneIncarnation)
+      bridge.confirmBinding(ack.controlPlaneIncarnation, () => !stopped && parent === registration && !!route && bridges.get(route) === bridge)
     } catch {
       channel?.close(4002, 'Channel setup failed')
       if (registration === parent) console.error('[agent-host] Hub 执行通道握手失败。')

@@ -42,6 +42,7 @@ import { NodeAgentConfigStore } from './management/agent-config-store.ts'
 import { NodeAgentConfigService, priorNodeRuntimeConfig } from './management/agent-config.ts'
 import { defaultLocalProviderCatalog } from '../providers/registry.ts'
 import { resolveNodeGitPolicy, type NodeGitPolicy } from '@superagent-studio/contracts/git-policy'
+import { createManagementPreview } from './management/preview.ts'
 
 export { ensureRemoteWorkspace } from './workspace/git-worktree.ts'
 
@@ -263,7 +264,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
     await gitBroker.start()
   }
   const gitCredentialBrokerVersion = gitBroker ? (1 as const) : undefined
-  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, status } = createRemoteProviders(
+  const { registry, resolveRuntime, probeRuntime, probeGit, assertOptions, registrations, status } = createRemoteProviders(
     config.nodeId, resolvedStateDir, defaultLocalProviderCatalog, gitPolicy,
     ref => gitBroker?.environmentForAttempt(ref.attemptId) ?? {},
   )
@@ -371,6 +372,8 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   })
   const localGateway = new LocalExecutionGateway(agentHost)
   const runningCount = () => agentHost.runningCount()
+  const preview = createManagementPreview({ stateDir: resolvedStateDir, registrations, status, probeGit, runningCount,
+    nodeId: config.nodeId, hostname: hostname(), platform: platform(), arch: arch(), agentHostVersion })
 
   let stopped = false
   const delays = config.reconnectDelaysMs?.length ? config.reconnectDelaysMs : DEFAULT_RECONNECT_DELAYS
@@ -507,6 +510,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
             lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
               accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
             }),
+            preview,
           })
           handle.bridge = bridge
           bridges.add(bridge)
@@ -566,7 +570,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
               scheduleReconnect(Math.max(attempt, handle.reconnectAttempts) + 1)
             }
           })
-          bridge.confirmBinding(ack.controlPlaneIncarnation)
+          bridge.confirmBinding(ack.controlPlaneIncarnation, () => ready && !handle.stopped && bridgesByEndpoint.get(currentEndpoint.url) === bridge)
         } catch (error) {
           if (bridge) {
             bridges.delete(bridge)
@@ -693,6 +697,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
             accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
           }),
+          preview,
         })
         bridges.add(bridge)
         listenBridges.add(bridge)
@@ -731,7 +736,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
               listenConnectedAt = undefined
             }
           })
-          bridge!.confirmBinding(ack.controlPlaneIncarnation)
+          bridge!.confirmBinding(ack.controlPlaneIncarnation, () => bridgesByEndpoint.get(endpoint) === bridge)
         }).catch(() => {
           bridges.delete(bridge!)
           listenBridges.delete(bridge!)
@@ -783,7 +788,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
       onStatus: status => { if (hubGen === gen) hubStatus = status },
       host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), ...(nodeIp ? { ip: nodeIp } : {}), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
         ...(gitCredentialBrokerVersion ? { gitCredentialBrokerVersion } : {}),
-        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount },
+        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount, preview },
       lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
         accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
       }),

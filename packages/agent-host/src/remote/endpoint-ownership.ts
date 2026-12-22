@@ -68,6 +68,12 @@ export class EndpointOwnership {
     return this.pin(route, owner) ? route : undefined
   }
 
+  belongsToHub(hub: string, owner: EndpointOwner): boolean {
+    const endpoint = this.db.prepare('SELECT endpoint FROM remote_endpoint_owner WHERE controller_id = ? AND profile_id = ?')
+      .get(owner.controllerId, owner.profileId)?.endpoint
+    return typeof endpoint === 'string' && parseHubRoute(endpoint, owner)?.hub === hub
+  }
+
   matches(endpoint: string, owner: EndpointOwner): boolean {
     return !!this.db.prepare('SELECT 1 FROM remote_endpoint_owner WHERE endpoint = ? AND controller_id = ? AND profile_id = ?')
       .get(endpoint, owner.controllerId, owner.profileId)

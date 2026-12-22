@@ -12,6 +12,8 @@ import { configRevisionPattern, HubAgentConfigError, readAgentConfigCapability, 
 import { HubNodeRpc, HubNodeRpcError } from './node-rpc.js'
 import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, readModelTestResult } from '../agent-model-test-protocol.js'
 import { routeHubModelTest } from './model-test.js'
+import { collectManagementPreview, MANAGEMENT_PREVIEW_VERSION, type ManagementPreviewQuery } from '@superagent-studio/contracts/management-preview'
+import { serveManagementPreview } from '@superagent-studio/agent-host/remote/management/preview-http'
 
 interface HubChannel {
   id: string
@@ -126,6 +128,7 @@ export class ExecutionHub {
         }
         const nodeId = message.params.nodeId.trim()
         const nodeInfo = registrationInfo(message.params)
+        if (message.params.managementPreviewVersion === MANAGEMENT_PREVIEW_VERSION) nodeInfo.previewConnectionId = randomUUID()
         const agentConfig = readAgentConfigCapability(message.params.agentConfig, nodeInfo.providers.map(item => item.providerId))
         if (agentConfig) nodeInfo.agentConfig = agentConfig
         const agentModelTest = readModelTestCapability(message.params.agentModelTest,
@@ -147,6 +150,7 @@ export class ExecutionHub {
         this.nodes.set(nodeId, node)
         this.recentlyOffline.delete(nodeId)
         socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { version: 2,
+          ...(nodeInfo.previewConnectionId ? { managementPreviewVersion: MANAGEMENT_PREVIEW_VERSION } : {}),
           ...(agentConfig ? { agentConfigVersion: agentConfig.version } : {}),
           ...(agentModelTest ? { agentModelTestVersion: agentModelTest.version } : {}),
             ...(agentAuthTerminal ? { agentAuthTerminalVersion: agentAuthTerminal.version } : {}),
@@ -164,7 +168,8 @@ export class ExecutionHub {
   private disconnectNode(node: HubNode, reason: string) {
     if (this.nodes.get(node.nodeId) !== node) return
     if (node.nodeInfo.agentConfig && reason !== 'Hub client revoked' && reason !== 'Manager stopping') {
-      this.recentlyOffline.set(node.nodeId, { ...this.nodeView(node), nodeConnected: false, controllerConnected: false })
+      const { previewConnectionId: _connection, ...offline } = node.nodeInfo
+      this.recentlyOffline.set(node.nodeId, { ...this.nodeView(node), node: offline, nodeConnected: false, controllerConnected: false })
       if (this.recentlyOffline.size > 128) this.recentlyOffline.delete(this.recentlyOffline.keys().next().value!)
     }
     this.nodes.delete(node.nodeId)
@@ -264,7 +269,7 @@ export class ExecutionHub {
     if (!authenticateHubToken(token, 'superagent')) throw new Error('无效的 SuperAgent Hub 令牌')
     return this.listNodes().filter(node => node.nodeConnected).map(({ node, ...summary }) => {
       const { agentConfig: _managementAccess, agentConfigRevisions: _managementRevisions,
-        agentModelTest: _modelTest, agentAuthTerminal: _authTerminal, ...visible } = node
+        agentModelTest: _modelTest, agentAuthTerminal: _authTerminal, previewConnectionId: _preview, ...visible } = node
       return { ...summary, node: visible }
     })
   }
@@ -375,6 +380,13 @@ export class ExecutionHub {
     }
   }
 
+  readManagementPreview({ nodeId, connection, resource }: ManagementPreviewQuery, signal: AbortSignal) {
+    const node = this.nodes.get(nodeId)
+    return collectManagementPreview(resource, signal,
+      () => !!node && this.nodes.get(nodeId) === node && node.node.readyState === WebSocket.OPEN && node.nodeInfo.previewConnectionId === connection,
+      (params, deadline) => node!.rpc.request('node.management.read', params, { timeoutMs: 30_000, signal: deadline, cancelOnTimeout: true }))
+  }
+
   async lifecycleNode(nodeId: string, action: 'start' | 'restart' | 'stop'): Promise<unknown> {
     const node = this.nodes.get(nodeId)
     if (!node?.node || node.node.readyState !== WebSocket.OPEN) throw new Error('执行器节点当前未连接 Hub')
@@ -432,6 +444,10 @@ export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url
     try { context.json(res, 200, { nodes: hub.discoverNodes(tokenOf(req)) }) }
     catch (error) { return fail(error, 401) }
     return true
+  }
+  if (url.pathname === '/api/execution-hub/preview') {
+    if (!context.managerAuthorized) return fail(new Error('需要登录 Studio'), 403)
+    return serveManagementPreview(req, res, url, (query, signal) => hub.readManagementPreview(query, signal))
   }
   if (url.pathname === '/api/execution-hub' && req.method === 'GET') {
     let stored: ReturnType<typeof listHubClients>

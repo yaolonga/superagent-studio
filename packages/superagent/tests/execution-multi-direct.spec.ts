@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { join } from 'node:path'
 import { expect, it, vi } from 'vitest'
 import * as processes from '@superagent-studio/agent-host/process-tree'
@@ -71,6 +72,21 @@ it('connects a Profile to two listening AgentHosts while one serves another Prof
       nodeId, status: 'online', providers: [expect.objectContaining({ providerId: 'codex', binaryPath: join(panel.directory, nodeId, 'test-codex') })],
     }))))
 
+    const preview = async (url: string, headers = {}) => {
+      let status = 0, body = ''
+      await panel.http({ method: 'GET', url, headers: { host: '127.0.0.1:3082', ...headers } },
+        Object.assign(new EventEmitter(), { writeHead: (code: number) => { status = code }, end: (value: string) => { body = value } }))
+      return { status, body }
+    }
+    const page = '/orchestrator/preview?nodeId=host-a&connection=' + registry.getNode('host-a')!.previewConnectionId
+    const statusUrl = page + '&resource=status'
+    const marker = { 'x-orchestrator-request': '1' }
+    expect((await preview(page)).body).toContain('只读预览')
+    expect((await preview(page, { 'sec-fetch-site': 'cross-site' })).status).toBe(403)
+    expect((await preview(statusUrl)).status).toBe(403)
+    expect((await preview(statusUrl, { ...marker, origin: 'https://another.example.test' })).status).toBe(403)
+    expect(JSON.parse((await preview(statusUrl, marker)).body)).toMatchObject({ nodeId: 'host-a', scope: 'project' })
+
     const directA = new RemoteExecutionGateway(registry, 'host-a')
     const directB = new RemoteExecutionGateway(registry, 'host-b')
     const outboundA = new RemoteExecutionGateway(other, 'host-a')
@@ -96,6 +112,7 @@ it('connects a Profile to two listening AgentHosts while one serves another Prof
       expect(registry.getPeer('host-a')).not.toBe(originalA)
     }, { timeout: 5000 })
     await expect(directA.getCommand('cancel-a')).resolves.toMatchObject({ receipt: { ref } })
+    expect((await preview(statusUrl, marker)).status).toBe(409)
     await save([{ ...a, enabled: false }, b])
     await expectClients(undefined, 'host-b')
     expect(registry.getPeer('host-a')).toBeUndefined()

@@ -287,6 +287,24 @@ describe('AgentHost 本机管理配置', () => {
           hub: { state: 'connected' },
         })
       }, { timeout: 3000 })
+      // Both directions use the bound WS, without a local management HTTP server or fresh CLI probes.
+      const connections = registries.map(registry => registry.getNode(host.nodeId)!.previewConnectionId!)
+      expect(new Set(connections).size).toBe(3)
+      const signal = AbortSignal.timeout(3000)
+      for (const [index, registry] of registries.entries()) {
+        const query = { nodeId: host.nodeId, connection: connections[index]! }
+        await expect(registry.readManagementPreview({ ...query, resource: 'status' }, signal))
+          .resolves.toMatchObject({ nodeId: host.nodeId, scope: 'project', runningCount: 0 })
+        const preview = await registry.readManagementPreview({ ...query, resource: 'providers' }, signal)
+        expect(preview).toMatchObject({ providers: expect.arrayContaining([expect.objectContaining({ id: 'gemini', available: true,
+          capabilities: expect.objectContaining({ inputModes: ['next-turn'] }) })]) })
+        expect(JSON.stringify(preview)).not.toContain('/node/gemini')
+        await expect(registry.getPeer(host.nodeId)!.request('node.management.read', { resource: 'status', path: '/api/config' }))
+          .rejects.toThrow('Invalid preview request')
+      }
+      await expect(registries[1]!.readManagementPreview({ nodeId: host.nodeId, resource: 'status', connection: connections[0]! }, signal))
+        .rejects.toMatchObject({ name: 'PreviewConnectionChanged' })
+      expect(geminiProbes()).toBe(1)
       acpProbe.mockResolvedValue(missing)
       await registries[0]!.refreshAllNodes()
       expect(probe).toHaveBeenCalledTimes(2)
@@ -306,6 +324,7 @@ describe('AgentHost 本机管理配置', () => {
       })
       await vi.waitFor(() => {
         expect(registries[2]!.getNode(host.nodeId)?.status).toBe('offline')
+        expect(registries[2]!.getNode(host.nodeId)?.previewConnectionId).toBeUndefined()
       }, { timeout: 3000 })
       expect(registries[0]!.getNode(host.nodeId)?.status).toBe('online')
       expect(registries[1]!.getNode(host.nodeId)?.status).toBe('online')

@@ -52,7 +52,22 @@ Hub 连接地址取自运行中的监听。`127.0.0.1` 仅供本机。绑定 `0.
 
 节点按 `providerId` 唯一标识智能体，未发现可用智能体时上报空数组。每项包含适配器版本 `adapterVersion` 和探测结果 `probe`。探测结果包括认证状态、能力和探测时间。CLI 路径、默认模型、模型目录和推理强度仅在执行机上报时展示。重复标识、旧版字符串列表或不符合当前格式的快照会导致注册被拒绝。
 
-Hub 只保留注册时的智能体快照，重新注册后更新。执行中的任务数随 `node.hello` 和 `heartbeat` 经独立通道送达各 SuperAgent。注册连接不提供这项统计，SuperAgent Studio 的节点列表不显示实时任务数。
+Hub 只保留注册时的智能体快照，重新注册后更新。执行中的任务数随 `node.hello` 和 `heartbeat` 经独立通道送达各 SuperAgent。Studio 节点列表不显示实时任务数，打开管理页预览可按需读取。
+
+## 通过已有连接预览 AgentHost
+
+在 Studio 的远程执行器卡片或项目面板的在线节点列表点击「访问管理页」。预览复用 AgentHost 的页面模板，由当前站点加载，浏览器无需直连执行机。工作区支持筛选、展开、复制路径和刷新。智能体列表显示节点最近一次探测结果，刷新列表不会启动 CLI。节点概览在页面可见时每 15 秒更新。
+
+| 入口 | 预览请求的通道 | 工作区范围 |
+| --- | --- | --- |
+| SuperAgent 监听，AgentHost 主动连接 | 已绑定的直连 WebSocket | 当前控制器和项目 |
+| AgentHost 监听，SuperAgent 主动连接 | 已绑定的直连 WebSocket | 当前控制器和项目 |
+| Studio 登录后的执行器页 | Hub 注册 WebSocket | 该 Hub 已绑定的项目，不含直连和其他 Hub |
+| SuperAgent 通过 Hub 连接 | Studio 已转发的项目专属通道 | 当前控制器和项目，发现但未附着时无法预览 |
+
+双方在 `hub.register` 或 `node.hello` 协商 `managementPreviewVersion: 1`。项目还须确认 `node.bound` 或 `hub.bound`。每次连接分配新的 `previewConnectionId`；它只标识连接，不能代替页面认证。旧节点保持现有执行能力，预览按钮不可用。断开、替换节点或重连后，旧页面停止读取，需要重新打开。
+
+同源页面在原路径附加 `resource=status|providers|workspaces` 读取数据，携带 `x-orchestrator-request: 1`。唯一新增 RPC 为 `node.management.read({resource, cursor?})`。节点根据连接确定归属，只返回允许的字段，单页最多 48 KiB，游标与连接和资源绑定、一次有效，30 秒过期。一次读取总限时 30 秒，最多展示最近 200 个已核实的工作区。节点信任范围不包含匿名目录、原始配置、凭据、任意 HTTP 目标或脚本。配置、认证、模型测试及生命周期控制继续使用原有授权入口。
 
 ## 归属迁移与升级
 
@@ -104,6 +119,7 @@ SuperAgent Studio 和 AgentHost 本机页使用同一份节点配置。保存模
 | 请求 | 用途 |
 | --- | --- |
 | `GET /api/execution-hub` | 读取已注册客户端、连接状态和在线节点能力 |
+| `GET /api/execution-hub/preview?nodeId=…&connection=…` | Studio 登录后打开节点管理页预览；项目端对应 `/orchestrator/preview`，经过 Studio 面板时保留 `/panel/<项目>/` 前缀 |
 | `POST /api/execution-hub/clients` | 新增执行器或 SuperAgent 客户端，可自定义或自动生成 Token |
 | `POST /api/execution-hub/clients/:id/revoke` | 撤销指定客户端并断开它的连接 |
 | `GET /api/execution-hub/nodes` | 使用 `Authorization: Bearer <controller-token>` 发现在线节点 |
@@ -122,4 +138,4 @@ SuperAgent Studio 管理 API 由面板 Cookie/Token 认证。智能体配置路�
 pnpm hub:test
 ```
 
-[联调测试](../tests/execution-hub-integration.test.ts) 使用临时状态文件、内存账本和回环 WebSocket，覆盖共享节点、跨 Profile 访问拒绝、回调归属、单通道重连、节点进程重建、重复取消、归属冲突及令牌撤销。设置 `DSH_HUB_TEST_IDLE=1` 后再运行可额外观察 32 秒空闲连接。Node 不支持 `node:sqlite` 时用例会跳过；AgentHost 源码缺失则会直接报错。该测试使用模拟命令处理和生命周期回执，不调用付费智能体，也不验证实际跨网段网络或真实进程重启。
+[联调测试](../tests/execution-hub-integration.test.ts) 使用临时状态文件、临时 SQLite 账本和回环 WebSocket，覆盖共享节点、预览范围、跨 Profile 访问拒绝、回调归属、单通道重连、节点进程重建、重复取消、归属冲突及令牌撤销。设置 `DSH_HUB_TEST_IDLE=1` 后再运行可额外观察 32 秒空闲连接。Node 不支持 `node:sqlite` 时用例会跳过；AgentHost 源码缺失则会直接报错。该测试使用模拟命令处理和生命周期回执，不调用付费智能体，也不验证实际跨网段网络或真实进程重启。

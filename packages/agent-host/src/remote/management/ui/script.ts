@@ -2,10 +2,14 @@ import { cliIcons } from '../../../providers/shared/cli-presentation.ts'
 import { agentConfigScript } from './agent-config.ts'
 import { customSelectScript } from './custom-select.ts'
 import { providerActionsScript } from './provider-actions.ts'
+import { previewClient, startPreview } from './preview.ts'
 
-export const script = String.raw`
+export function pageScript(preview: boolean) {
+  return String.raw`
+const preview = ${preview}
 const $ = id => document.getElementById(id)
 const cliIcons = new Map(${JSON.stringify([...cliIcons])})
+${preview ? previewClient : String.raw`
 let config, addresses = []
 let closed = false
 async function request(path, method = 'GET', body) {
@@ -16,6 +20,7 @@ async function request(path, method = 'GET', body) {
   if (!response.ok) throw Error(data.error || response.statusText)
   return data
 }
+`}
 function feedback(node, text, state = false) {
   node.textContent = text
   const kind = state === true || state === 'error' ? ' error' : state === 'ok' ? ' ok' : ''
@@ -85,6 +90,7 @@ function providerRow(provider, previous) {
     ver.textContent = curVersion
     titleGroup.append(ver)
   }
+  ${preview ? '' : String.raw`
   const latestVersion = providerUpdates[provider.id]?.latestVersion
   const hasUpdate = provider.available && provider.installable && isNewerSemver(provider.version, latestVersion)
   if (hasUpdate) {
@@ -101,6 +107,7 @@ function providerRow(provider, previous) {
     })
     titleGroup.append(pill)
   }
+  `}
   const summaryRight = document.createElement('span')
   summaryRight.className = 'provider-summary-actions'
   if (provider.managedInstalled) {
@@ -120,6 +127,7 @@ function providerRow(provider, previous) {
   badge.className = needsLogin ? 'status warn' : provider.available ? 'status on' : 'status'
   badge.textContent = needsLogin ? '需登录' : provider.available ? '已检测到' : '暂不可用'
   summaryRight.append(badge)
+  ${preview ? '' : String.raw`
   if (!provider.available && provider.installable) {
     const quickInstall = document.createElement('button')
     quickInstall.type = 'button'
@@ -134,6 +142,7 @@ function providerRow(provider, previous) {
     })
     summaryRight.append(quickInstall)
   }
+  `}
   heading.append(icon, titleGroup, summaryRight)
   item.append(heading)
   const line = (value, style = 'muted') => {
@@ -151,7 +160,7 @@ function providerRow(provider, previous) {
     line('来源　' + scopeLabel)
   }
   if (provider.available && provider.authentication) {
-    const authText = { 'known-valid': '已检测到认证', required: '尚未登录（请点击下方「CLI 登录」或配置模型 Provider）', unknown: '状态未知（执行时确认）' }[provider.authentication]
+    const authText = { 'known-valid': '已检测到认证', required: preview ? '尚未登录' : '尚未登录（请点击下方「CLI 登录」或配置模型 Provider）', unknown: '状态未知（执行时确认）' }[provider.authentication]
     if (authText) line('认证　' + authText, provider.authentication === 'required' ? 'error' : 'muted')
   }
   if (provider.defaultModel || provider.modelCount) {
@@ -177,6 +186,7 @@ function providerRow(provider, previous) {
     line('工具　' + values(caps.toolBridges) + '　·　图片　' + values(caps.images) + '　·　子智能体　' + caps.subagents)
   }
   if (provider.available && provider.connection === 'acp' && !caps?.resume.includes('native-session')) line('原生会话恢复待 ACP 握手确认。')
+  ${preview ? '' : String.raw`
   const actions = document.createElement('div')
   actions.className = 'actions'
   if (provider.available && provider.configurable) {
@@ -244,6 +254,7 @@ function providerRow(provider, previous) {
     }
   }
   if (actions.childNodes.length) item.append(actions)
+  `}
   return item
 }
 let detection = 0
@@ -263,6 +274,7 @@ function renderProviderLists(providers) {
   return available.length
 }
 
+${preview ? '' : String.raw`
 async function checkProviderUpdates(providers, forceRefresh = false) {
   const ids = providers.filter(p => p.available && p.installable).map(p => p.id)
   if (!ids.length) return
@@ -276,17 +288,18 @@ async function checkProviderUpdates(providers, forceRefresh = false) {
   } catch { /* non-blocking */ }
 }
 
+`}
 async function refreshProviders(forceUpdateCheck = false) {
   const id = ++detection
   $('probeProviders').disabled = true
-  feedback($('providerMessage'), '正在检测本机 CLI…')
+  feedback($('providerMessage'), preview ? '正在读取智能体列表…' : '正在检测本机 CLI…')
   try {
     const { providers, gitStatus } = await request('/api/providers')
     if (id !== detection) return
-    renderGitStatusSummary(gitStatus)
+    if (!preview) renderGitStatusSummary(gitStatus)
     const count = renderProviderLists(providers)
     feedback($('providerMessage'), count ? '' : '当前未检测到可用的 CLI。')
-    void checkProviderUpdates(providers, forceUpdateCheck)
+    if (!preview) void checkProviderUpdates(providers, forceUpdateCheck)
   } catch (error) {
     if (id !== detection) return
     $('providers').replaceChildren()
@@ -298,6 +311,7 @@ async function refreshProviders(forceUpdateCheck = false) {
     if (id === detection) $('probeProviders').disabled = false
   }
 }
+${preview ? '' : String.raw`
 function updateModes() {
   $('listenFields').hidden = !$('listenEnabled').checked
   $('serverFields').hidden = !$('serversEnabled').checked
@@ -895,6 +909,7 @@ $('probeProviders').addEventListener('click', () => void refreshProviders(true))
 ${customSelectScript}
 ${agentConfigScript}
 ${providerActionsScript}
+`}
 let workspaceSnapshot = []
 let workspaceFilter = 'all'
 let workspaceRequest = 0
@@ -990,6 +1005,7 @@ function workspaceCard(item) {
     } catch { feedback($('workspaceMessage'), '无法访问剪贴板，请手动复制路径', true) }
   })
   pathRow.append(path, copy)
+  ${preview ? '' : String.raw`
   if (item.exists && !workspaceActive(item)) {
     const removeBtn = document.createElement('button')
     removeBtn.type = 'button'
@@ -1013,6 +1029,7 @@ function workspaceCard(item) {
     })
     pathRow.append(removeBtn)
   }
+  `}
   body.append(pathRow)
   card.append(body)
   return card
@@ -1035,20 +1052,20 @@ function renderWorkspaces() {
   if (!visible.length) {
     const empty = document.createElement('div')
     empty.className = 'workspace-empty'
-    empty.textContent = workspaceSnapshot.length ? '没有符合筛选条件的工作区。' : '当前 state 文件夹下没有发现工作区目录。'
+    empty.textContent = workspaceSnapshot.length ? '没有符合筛选条件的工作区。' : preview ? '当前连接下暂无可查看的工作区。' : '当前 state 文件夹下没有发现工作区目录。'
     $('workspaceCards').replaceChildren(empty)
   } else $('workspaceCards').replaceChildren(...visible.map(workspaceCard))
 }
 async function refreshWorkspaces() {
   const requestId = ++workspaceRequest
   $('refreshWorkspaces').disabled = true
-  feedback($('workspaceMessage'), '正在读取本机工作区…')
+  feedback($('workspaceMessage'), preview ? '正在读取远程工作区…' : '正在读取本机工作区…')
   try {
     const result = await request('/api/workspaces')
     if (requestId !== workspaceRequest) return
     workspaceSnapshot = result.workspaces || []
     const messages = []
-    if (!result.ledgerAvailable) messages.push('没有可识别的本机执行账本；未关联账本的目录会标记为“归属待核验”。')
+    if (!result.ledgerAvailable) messages.push(preview ? '节点执行账本暂不可用。' : '没有可识别的本机执行账本；未关联账本的目录会标记为“归属待核验”。')
     if (result.truncated) messages.push('工作区较多，当前只显示最近的 200 个。')
     feedback($('workspaceMessage'), messages.join(' '))
     renderWorkspaces()
@@ -1068,6 +1085,7 @@ for (const button of document.querySelectorAll('[data-workspace-filter]')) {
 }
 $('workspaceSearch').addEventListener('input', renderWorkspaces)
 $('refreshWorkspaces').addEventListener('click', refreshWorkspaces)
+${preview ? '' : String.raw`
 $('pruneWorkspaces')?.addEventListener('click', async () => {
   const btn = $('pruneWorkspaces')
   btn.disabled = true
@@ -1084,7 +1102,8 @@ $('pruneWorkspaces')?.addEventListener('click', async () => {
     btn.disabled = false
   }
 })
-const panelTitles = { control: '运行与连接', workspaces: '工作区管理', providers: '本机执行器' }
+`}
+const panelTitles = { control: preview ? '节点概览' : '运行与连接', workspaces: '工作区管理', providers: '本机执行器' }
 function showPanel(name) {
   const normalized = name === 'connections' ? 'control' : name
   const panels = document.querySelectorAll('[data-panel]')
@@ -1095,7 +1114,8 @@ function showPanel(name) {
     else nav.removeAttribute('aria-current')
   }
   if ($('topbarTitle')) $('topbarTitle').textContent = panelTitles[target] || 'AgentHost 管理'
-  if (target === 'control') renderOverviewConnections()
+  if (target === 'control' && !preview) renderOverviewConnections()
+  if (target === 'providers' && preview) void refreshProviders()
   if (target === 'workspaces') void refreshWorkspaces()
   if (location.hash !== '#' + target) history.replaceState(null, '', '#' + target)
 }
@@ -1136,6 +1156,7 @@ mediaTheme.addEventListener('change', () => {
   } catch { applyTheme('system') }
 })
 try { applyTheme(localStorage.getItem('agenthost-theme') || 'system') } catch { applyTheme('system') }
+${preview ? startPreview : String.raw`
 let selfUpdateTarget = null
 let selfUpdateBusy = false
 function setSelfUpdateToast(text, mode = 'busy') {
@@ -1237,4 +1258,6 @@ void refreshProviders()
 void checkSelfUpdate(false)
 load()
 statusTimer = setInterval(refreshStatus, 3000)
+`}
 `
+}

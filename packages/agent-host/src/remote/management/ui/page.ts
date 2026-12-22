@@ -1,6 +1,10 @@
-import { script } from './script.ts'
+import { pageScript } from './script.ts'
+import { previewOverview } from './preview.ts'
 
-export const page = `<!doctype html>
+export const page = renderPage(false)
+
+export function renderPage(preview: boolean) {
+  return `<!doctype html>
 <html lang="zh-CN"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>AgentHost 管理</title>
@@ -520,7 +524,7 @@ dialog .footer{
       <div class="nav-label">节点</div>
       <button type="button" class="nav-item" data-nav="control" aria-current="page">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M10 8.5l6 3.5-6 3.5V8.5z"/></svg>
-        <span>运行与连接</span>
+        <span>${preview ? '节点概览' : '运行与连接'}</span>
       </button>
       <button type="button" class="nav-item" data-nav="workspaces">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 7.5h6l2 2h9v8.7a1.8 1.8 0 0 1-1.8 1.8H5.3a1.8 1.8 0 0 1-1.8-1.8z"/><path d="M3.5 7.5V5.8A1.8 1.8 0 0 1 5.3 4h4.2l2 2h5.2"/></svg>
@@ -535,7 +539,7 @@ dialog .footer{
     </div>
   </div>
   <div class="sidebar-foot">
-    <div id="sidebarPath" class="sidebar-path mono" title="State 文件夹">~/.superagent-studio/agent-host</div>
+    ${preview ? '<div class="sidebar-path">远程节点 · 只读预览</div>' : '<div id="sidebarPath" class="sidebar-path mono" title="State 文件夹">~/.superagent-studio/agent-host</div>'}
     <div class="theme-bar" role="group" aria-label="界面主题">
       <button type="button" class="theme-btn" data-theme-choice="light">浅色</button>
       <button type="button" class="theme-btn" data-theme-choice="dark">深色</button>
@@ -551,11 +555,12 @@ dialog .footer{
     </div>
     <div class="topbar-right">
       <span id="selfVersion" class="topbar-node mono" hidden></span>
-      <button type="button" id="selfUpdateBtn" class="update-pill" hidden></button>
+      ${preview ? '' : '<button type="button" id="selfUpdateBtn" class="update-pill" hidden></button>'}
       <button type="button" id="topbarRefresh" class="sm">刷新</button>
     </div>
   </header>
   <div class="workspace">
+    ${preview ? previewOverview : `
     <section data-panel="control">
       <div class="section-head">
         <div class="section-head-left">
@@ -684,14 +689,15 @@ dialog .footer{
       </section>
     </section>
 
+    `}
     <section data-panel="workspaces" aria-labelledby="workspaceTitle" hidden>
       <div class="section-head">
         <div class="section-head-left">
           <div class="section-title-row"><h2 id="workspaceTitle">工作区管理</h2><span id="workspaceCount" class="muted"></span></div>
-          <p class="muted">显示 AgentHost 本机磁盘中的工作目录。运行状态来自本机执行账本，Git 状态反映当前目录里的改动。</p>
+          <p class="muted">${preview ? '仅展示归属已核实的工作区。展开可查看任务与 Git 状态。' : '显示 AgentHost 本机磁盘中的工作目录。运行状态来自本机执行账本，Git 状态反映当前目录里的改动。'}</p>
         </div>
         <div class="actions">
-          <button id="pruneWorkspaces" type="button" class="danger">清理已结束工作区</button>
+          ${preview ? '' : '<button id="pruneWorkspaces" type="button" class="danger">清理已结束工作区</button>'}
           <button id="refreshWorkspaces" type="button">刷新工作区</button>
         </div>
       </div>
@@ -715,10 +721,10 @@ dialog .footer{
             <h2 id="providerTitle">本机执行器</h2>
             <span id="providerCount" class="muted"></span>
           </div>
-          <p class="muted">检测、安装、登录认证及配置本机智能体 CLI（支持执行默认值、自定义模型 Provider 与模型测试）。</p>
+          <p class="muted">${preview ? '查看节点最近一次检测到的智能体、版本和登录状态。' : '检测、安装、登录认证及配置本机智能体 CLI（支持执行默认值、自定义模型 Provider 与模型测试）。'}</p>
         </div>
         <div class="actions">
-          <button id="probeProviders">重新检测</button>
+          <button id="probeProviders">${preview ? '刷新列表' : '重新检测'}</button>
         </div>
       </div>
       <div id="providerMessage" role="status" class="feedback"></div>
@@ -726,6 +732,7 @@ dialog .footer{
       <details id="unavailableProviders" hidden><summary id="unavailableCount"></summary><div id="unavailableItems"></div></details>
     </section>
 
+    ${preview ? '' : `
     <dialog id="agentConfigDialog" aria-labelledby="agentConfigTitle">
       <div class="head"><h2 id="agentConfigTitle">执行默认值</h2><button id="closeAgentConfig" class="close-dialog" aria-label="关闭" type="button">×</button></div>
       <div class="dialog-body">
@@ -835,6 +842,8 @@ dialog .footer{
         </div>
       </div>
     </template>
+    `}
   </div>
 </main>
-</div><script>${script}</script></body></html>`
+</div><script>${pageScript(preview)}</script></body></html>`
+}

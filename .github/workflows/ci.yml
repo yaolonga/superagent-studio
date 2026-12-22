@@ -21,6 +21,12 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # Changesets resolves baseBranch as a local ref, including on main and detached PR checkouts.
+      - name: Resolve Changesets base branch
+        run: |
+          if ! git show-ref --verify --quiet refs/heads/dev; then
+            git branch --no-track dev refs/remotes/origin/dev
+          fi
       - run: pnpm changeset:status
       - run: pnpm changeset:check:test
       - name: Require Changesets for public package changes

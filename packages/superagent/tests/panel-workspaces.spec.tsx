@@ -2,7 +2,7 @@
 import { expect, it } from 'vitest'
 import { zh } from '../src/client/locales.ts'
 import type { WorkspaceSessionItem } from '../src/client/api.ts'
-import { all, at, click, mount, text, usePanel } from './fixtures/panel.tsx'
+import { all, at, click, mount, remount, text, usePanel } from './fixtures/panel.tsx'
 import { refuse, server } from './fixtures/panel-server.ts'
 
 usePanel()
@@ -71,4 +71,24 @@ it('keeps unconfirmed stops visible and reloads only the selected transcript aft
   expect(server.requests.filter(r => r.path.includes('/transcript')).map(r => r.path))
     .toEqual(['tickets/t1/transcript?attemptId=a11', 'tickets/t1/transcript?attemptId=a11'])
   expect(server.requests.every(r => r.method === 'GET')).toBe(true)
+})
+
+it('hides confirmed host cleanup for completed tickets but retains failures and unfinished ticket stop notices', async () => {
+  workspaces({ ...current, hostStop: 'confirmed', exitReason: 'SuperAgent Studio stopped' })
+  server.transcriptPages = () => ({ entries: [] })
+  await mount()
+  expect(text()).not.toContain('SuperAgent Studio stopped')
+  expect(all('.dt-ws-detail .dt-banner')).toHaveLength(0)
+
+  workspaces({ ...current, exitReason: 'Process exited with code 1' })
+  await remount()
+  expect(text()).toContain('Process exited with code 1')
+
+  workspaces({ ...current, hostStop: 'confirmed', exitReason: 'AgentHost stopped' })
+  const item = server.workspaces!.items[0]!
+  item.state = 'open'
+  delete item.ended
+  await remount()
+  expect(text()).toContain(zh.workspaceHostStopped)
+  expect(text()).not.toContain('AgentHost stopped')
 })

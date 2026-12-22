@@ -1,10 +1,11 @@
-import { randomUUID } from 'node:crypto'
+import { createHmac, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { isIP } from 'node:net'
 import { hostname, homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import type { RemoteAgentHostConfig } from '../cli.ts'
 import { remoteClientUrlKey } from '@superagent-studio/contracts/connection-config'
+import { managementAccess } from '@superagent-studio/contracts/management-preview'
 import { nodeAgentPolicies } from './agent-config-protocol.ts'
 import { resolveNodeGitPolicy } from '@superagent-studio/contracts/git-policy'
 
@@ -26,6 +27,18 @@ export function agentHostUiUrl({ host, port }: AgentHostUiAddress): string {
 
 export function isLoopbackUiHost(host: string): boolean {
   return host === 'localhost' || host === '::1' || (isIP(host) === 4 && host.startsWith('127.'))
+}
+
+/** Trust the configured WebSocket destination, never headers supplied by the browser. */
+export function secureManagementEndpoint(endpoint: string): boolean {
+  const { protocol, hostname } = new URL(endpoint)
+  return protocol === 'wss:' || (protocol === 'ws:' && isLoopbackUiHost(hostname.replace(/^\[|\]$/g, '')))
+}
+
+/** Scope write receipts to a credential and route without persisting URLs, tokens or Hub client IDs. */
+export function managementActor(route: string, token?: string, scope: 'project' | 'hub' = 'project'): string {
+  const digest = createHmac('sha256', token ?? '').update(JSON.stringify([scope, route])).digest('hex')
+  return 'management:' + digest
 }
 
 export function validateAgentHostUi({ host, port }: AgentHostUiAddress, allowDynamicPort = false): void {
@@ -107,6 +120,11 @@ export function activeAgentHostConfig(value: RemoteAgentHostConfig, options: { a
   }
   if (value.gitPolicy !== undefined) resolveNodeGitPolicy(value.gitPolicy)
   if (!Array.isArray(value.servers)) throw new Error('servers 必须是数组')
+  const accessLevels = [value.listen?.managementAccess, value.hub?.managementAccess, value.hub?.projectManagementAccess,
+    ...value.servers.map(server => server?.managementAccess)]
+  if (accessLevels.some(level => level !== undefined && !managementAccess.safeParse(level).success)) {
+    throw new Error('远程管理权限必须为 none、read、agents 或 full')
+  }
   const configuredServers = value.serversEnabled === false ? [] : value.servers
   const listen = value.listen?.enabled === false ? undefined : value.listen
   const hub = value.hub?.enabled === false ? undefined : value.hub

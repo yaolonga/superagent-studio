@@ -1,6 +1,7 @@
 import { type IncomingMessage, type ServerResponse, request as httpRequest } from 'node:http'
 import { connect as netConnect } from 'node:net'
 import type { Duplex } from 'node:stream'
+import { protectedManagementRequest, sameManagementOrigin } from '@superagent-studio/agent-host/remote/management/preview-http'
 
 export interface ParsedPanelRoute {
   profile: string
@@ -103,13 +104,22 @@ export function proxyPanelHttp(
   upstreamPath: string,
 ): void {
   const wantsHtml = req.method === 'GET' && String(req.headers.accept ?? '').includes('text/html')
+  const management = upstreamPath.split('?', 1)[0] === '/orchestrator/preview'
+  if (management && !sameManagementOrigin(req)) {
+    res.writeHead(403, { 'content-type': 'application/json; charset=utf-8' })
+    res.end(JSON.stringify({ error: '需要同源管理请求' }))
+    return
+  }
+  const headers = rewriteUpstreamHeaders(req, port, prefix, wantsHtml)
+  // The upstream sees a loopback socket even when Studio serves a remote browser.
+  if (management && !protectedManagementRequest(req)) headers['x-studio-insecure-panel'] = '1'
   const proxyReq = httpRequest(
     {
       hostname: '127.0.0.1',
       port,
       method: req.method,
       path: upstreamPath,
-      headers: rewriteUpstreamHeaders(req, port, prefix, wantsHtml),
+      headers,
     },
     proxyRes => {
       const contentType = String(proxyRes.headers['content-type'] ?? '')
@@ -161,6 +171,7 @@ export function proxyPanelHttp(
   })
 
   req.on('aborted', () => proxyReq.destroy())
+  res.once('close', () => { if (!res.writableFinished) proxyReq.destroy() })
   req.pipe(proxyReq)
 }
 

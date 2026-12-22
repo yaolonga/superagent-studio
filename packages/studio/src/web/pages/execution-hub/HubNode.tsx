@@ -113,7 +113,7 @@ export function HubNode({ node, busy, updateInfo, checkingUpdate, onCheckUpdate,
         {!node.nodeConnected && <span>最近在线 {new Date(node.nodeSeenAt).toLocaleString('zh-CN')}</span>}
         <div className="hub-node-actions">
           <button type="button" disabled={!preview}
-            title={preview ? '通过当前 Hub 连接只读查看 AgentHost' : node.nodeConnected ? '请升级 AgentHost 后重新连接' : '节点离线'}
+            title={preview ? '通过当前 Hub 连接访问 AgentHost，操作范围由节点授权' : node.nodeConnected ? '请检查 AgentHost 版本和 Studio 管理页权限' : '节点离线'}
             onClick={() => window.open('/api/execution-hub/preview?' + preview, '_blank', 'noopener,noreferrer')}>
             访问管理页
           </button>

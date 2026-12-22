@@ -23,7 +23,7 @@ import {
   type WorkspaceRemoveResult,
 } from '@superagent-studio/contracts/remote-protocol'
 import { JsonRpcPeer, JsonRpcRemoteError } from './json-rpc-peer.ts'
-import { collectManagementPreview, MANAGEMENT_PREVIEW_VERSION, type ManagementPreviewQuery } from '@superagent-studio/contracts/management-preview'
+import { collectManagementPreview, MANAGEMENT_PREVIEW_VERSION, requestManagementAction, type ManagementActionQuery, type ManagementPreviewQuery, type ManagementReply } from '@superagent-studio/contracts/management-preview'
 import { validNodeIp } from './network-address.ts'
 import { bindArtifactReceiver } from './artifacts/receiver.ts'
 import { ARTIFACT_UPLOAD_VERSION, artifactError, type ArtifactDownloadRequest } from './artifacts/protocol.ts'
@@ -489,6 +489,15 @@ export class RemoteNodeRegistry {
 
   getPeer(nodeId: string): JsonRpcPeer | undefined {
     return this.peers.get(nodeId)
+  }
+
+  actOnManagement(query: ManagementActionQuery, signal: AbortSignal): Promise<ManagementReply> {
+    const { nodeId, connection } = query
+    const peer = this.peers.get(nodeId)
+    return requestManagementAction(peer, query, signal,
+      () => !!peer && this.peers.get(nodeId) === peer && this.liveNode(nodeId)?.previewConnectionId === connection,
+      () => this.readManagementPreview({ nodeId, connection, resource: 'status' }, signal),
+      (command, timeout) => peer!.request('node.management.act', command, timeout, signal))
   }
 
   readManagementPreview({ nodeId, connection, resource }: ManagementPreviewQuery, signal: AbortSignal) {

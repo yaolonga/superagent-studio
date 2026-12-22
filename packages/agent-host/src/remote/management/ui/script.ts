@@ -12,13 +12,41 @@ const cliIcons = new Map(${JSON.stringify([...cliIcons])})
 ${preview ? previewClient : String.raw`
 let config, addresses = []
 let closed = false
-async function request(path, method = 'GET', body) {
+async function request(path, method = 'GET', body, signal) {
   const response = await fetch(path, {
-    method, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
+    method, signal, headers: { 'content-type': 'application/json' }, ...(body ? { body: JSON.stringify(body) } : {}),
   })
   const data = await response.json()
-  if (!response.ok) throw Error(data.error || response.statusText)
+  if (!response.ok) throw Error(data.error?.message || data.error || response.statusText)
   return data
+}
+function providerRequest(action, id, body, signal) {
+  const [method, suffix] = {
+    'config.get': ['GET', 'config'], 'config.apply': ['PUT', 'config'],
+    'modelProvider.get': ['GET', 'model-provider'], 'modelProvider.save': ['PUT', 'model-provider'],
+    'modelProvider.fetch': ['POST', 'model-provider/fetch-models'], 'modelTest.run': ['POST', 'model-test'],
+    'cli.install': ['POST', 'install'], 'cli.uninstall': ['POST', 'uninstall'],
+  }[action]
+  return request('/api/providers/' + encodeURIComponent(id) + '/' + suffix, method, body, signal)
+}
+function terminalAsset(name) { return '/assets/' + name }
+function loginChannel(id, receive, fail) {
+  const scheme = location.protocol === 'https:' ? 'wss:' : 'ws:'
+  const socket = new WebSocket(scheme + '//' + location.host + '/ws/auth-terminal/' + encodeURIComponent(id))
+  socket.addEventListener('message', event => {
+    if (typeof event.data !== 'string') return
+    let message
+    try { message = JSON.parse(event.data) } catch { return }
+    receive(message)
+  })
+  socket.addEventListener('close', event => {
+    if (event.code !== 1000 && event.code !== 1001) fail('登录终端连接已关闭；请检查 AgentHost 是否仍在运行。')
+  })
+  socket.addEventListener('error', () => fail('无法连接登录终端，请刷新页面后重试。'))
+  return {
+    send: message => { if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)) },
+    close: () => socket.close(1000, 'Dialog closed'),
+  }
 }
 `}
 function feedback(node, text, state = false) {
@@ -69,6 +97,8 @@ function makeDownloadSvg() {
 }
 
 function providerRow(provider, previous) {
+  const manage = !preview || canManage()
+  const canInstall = manage && provider.installable
   const item = document.createElement('details')
   item.className = 'provider'
   item.dataset.provider = provider.id
@@ -90,9 +120,8 @@ function providerRow(provider, previous) {
     ver.textContent = curVersion
     titleGroup.append(ver)
   }
-  ${preview ? '' : String.raw`
   const latestVersion = providerUpdates[provider.id]?.latestVersion
-  const hasUpdate = provider.available && provider.installable && isNewerSemver(provider.version, latestVersion)
+  const hasUpdate = provider.available && canInstall && isNewerSemver(provider.version, latestVersion)
   if (hasUpdate) {
     const pill = document.createElement('button')
     pill.type = 'button'
@@ -107,7 +136,6 @@ function providerRow(provider, previous) {
     })
     titleGroup.append(pill)
   }
-  `}
   const summaryRight = document.createElement('span')
   summaryRight.className = 'provider-summary-actions'
   if (provider.managedInstalled) {
@@ -127,8 +155,7 @@ function providerRow(provider, previous) {
   badge.className = needsLogin ? 'status warn' : provider.available ? 'status on' : 'status'
   badge.textContent = needsLogin ? '需登录' : provider.available ? '已检测到' : '暂不可用'
   summaryRight.append(badge)
-  ${preview ? '' : String.raw`
-  if (!provider.available && provider.installable) {
+  if (!provider.available && canInstall) {
     const quickInstall = document.createElement('button')
     quickInstall.type = 'button'
     quickInstall.className = 'sm primary'
@@ -142,7 +169,6 @@ function providerRow(provider, previous) {
     })
     summaryRight.append(quickInstall)
   }
-  `}
   heading.append(icon, titleGroup, summaryRight)
   item.append(heading)
   const line = (value, style = 'muted') => {
@@ -172,7 +198,7 @@ function providerRow(provider, previous) {
   }
   if (provider.checkedAt) line('检测时间　' + new Date(provider.checkedAt).toLocaleString())
   if (provider.error) line(provider.error, 'error')
-  if (!provider.available && provider.installable && provider.npmPackage) {
+  if (!provider.available && canInstall && provider.npmPackage) {
     line('支持界面一键全局安装：npm install -g ' + provider.npmPackage)
   } else if (!provider.available && provider.installHint) {
     line(provider.installHint)
@@ -186,10 +212,10 @@ function providerRow(provider, previous) {
     line('工具　' + values(caps.toolBridges) + '　·　图片　' + values(caps.images) + '　·　子智能体　' + caps.subagents)
   }
   if (provider.available && provider.connection === 'acp' && !caps?.resume.includes('native-session')) line('原生会话恢复待 ACP 握手确认。')
-  ${preview ? '' : String.raw`
+  if (!manage) return item
   const actions = document.createElement('div')
   actions.className = 'actions'
-  if (provider.available && provider.configurable) {
+  if (provider.available && provider.configurable && (!preview || management.defaults)) {
     const configButton = document.createElement('button')
     configButton.type = 'button'
     configButton.className = 'sm'
@@ -197,7 +223,7 @@ function providerRow(provider, previous) {
     configButton.addEventListener('click', () => openAgentConfig(provider))
     actions.append(configButton)
   }
-  if (provider.available && provider.authSupported) {
+  if (provider.available && provider.authSupported && (!preview || canSendSecrets())) {
     const authBtn = document.createElement('button')
     authBtn.type = 'button'
     authBtn.className = needsLogin ? 'sm primary' : 'sm'
@@ -205,7 +231,7 @@ function providerRow(provider, previous) {
     authBtn.addEventListener('click', () => void openAuthTerminalDialog(provider))
     actions.append(authBtn)
   }
-  if (provider.providerConfig?.supported) {
+  if (provider.providerConfig?.supported && (!preview || canSendSecrets())) {
     const pmBtn = document.createElement('button')
     pmBtn.type = 'button'
     pmBtn.className = 'sm'
@@ -213,7 +239,7 @@ function providerRow(provider, previous) {
     pmBtn.addEventListener('click', () => void openProviderModelDialog(provider))
     actions.append(pmBtn)
   }
-  if (provider.available && provider.modelTestSupported) {
+  if (provider.available && provider.modelTestSupported && (!preview || management.modelTest)) {
     const testBtn = document.createElement('button')
     testBtn.type = 'button'
     testBtn.className = 'sm'
@@ -221,7 +247,7 @@ function providerRow(provider, previous) {
     testBtn.addEventListener('click', () => openModelTestDialog(provider))
     actions.append(testBtn)
   }
-  if (!provider.available && provider.installable) {
+  if (!provider.available && canInstall) {
     const installBtn = document.createElement('button')
     installBtn.type = 'button'
     installBtn.className = 'sm primary'
@@ -231,18 +257,18 @@ function providerRow(provider, previous) {
     installBtn.addEventListener('click', () => void runInstallProvider(provider, false))
     actions.append(installBtn)
   }
-  if (provider.available && provider.installable) {
-    if (hasUpdate) {
+  if (provider.available && canInstall) {
+    if (preview || hasUpdate) {
       const upgradeBtn = document.createElement('button')
       upgradeBtn.type = 'button'
       upgradeBtn.className = 'sm'
       upgradeBtn.dataset.installBtn = provider.id
-      upgradeBtn.textContent = providerBusyId === provider.id ? '更新中…' : ('更新到 ' + latestVersion)
+      upgradeBtn.textContent = providerBusyId === provider.id ? '更新中…' : preview ? '更新到最新版' : ('更新到 ' + latestVersion)
       upgradeBtn.disabled = !!providerBusyId
       upgradeBtn.addEventListener('click', () => void runInstallProvider(provider, true))
       actions.append(upgradeBtn)
     }
-    if (provider.managedInstalled) {
+    if (provider.managedInstalled && (!preview || management.access === 'full')) {
       const uninstallBtn = document.createElement('button')
       uninstallBtn.type = 'button'
       uninstallBtn.className = 'sm danger'
@@ -254,7 +280,6 @@ function providerRow(provider, previous) {
     }
   }
   if (actions.childNodes.length) item.append(actions)
-  `}
   return item
 }
 let detection = 0
@@ -294,6 +319,7 @@ async function refreshProviders(forceUpdateCheck = false) {
   $('probeProviders').disabled = true
   feedback($('providerMessage'), preview ? '正在读取智能体列表…' : '正在检测本机 CLI…')
   try {
+    if (preview && forceUpdateCheck && canManage()) await providerRequest('providers.refresh')
     const { providers, gitStatus } = await request('/api/providers')
     if (id !== detection) return
     if (!preview) renderGitStatusSummary(gitStatus)
@@ -667,12 +693,25 @@ function bindToken(address, token, saved) {
   token.value = saved || ''
   const key = () => destination(address) || 'draft:' + address.value.trim()
   let bound = token.value ? key() : undefined
+  let previous = key()
   const check = () => {
+    if (previous !== key()) {
+      previous = key()
+      const hub = address.id === 'hubUrl'
+      const grants = hub ? [$('hubManagementAccess'), $('projectManagementAccess')] : [address.closest('.server').querySelector('.management-access')]
+      for (const grant of grants) {
+        if (grant.value !== 'none') grant.value = 'read'
+        syncSelectUi(grant)
+      }
+      if (hub) {
+        $('hubAgentConfigAccess').value = ''
+        syncSelectUi($('hubAgentConfigAccess'))
+      }
+    }
     if (bound && bound !== key()) {
       token.value = ''
       token.placeholder = '地址已变更，请重新填写'
       bound = undefined
-      if (address.id === 'hubUrl') $('hubAgentConfigAccess').value = ''
     }
   }
   address.oninput = check
@@ -689,6 +728,9 @@ function addServer(server = {}) {
   nameInput.addEventListener('input', renderOverviewConnections)
   const urlInput = row.querySelector('.url')
   urlInput.value = server.url || ''
+  const access = row.querySelector('.management-access')
+  access.value = server.managementAccess || 'read'
+  enhanceSelect(access)
   bindToken(urlInput, row.querySelector('.token'), server.token)
   const enabledInput = row.querySelector('.server-enabled')
   if (enabledInput) enabledInput.checked = server.enabled !== false
@@ -712,7 +754,8 @@ function collectServers() {
     const token = row.querySelector('.token').value.trim()
     const enabledInput = row.querySelector('.server-enabled')
     const enabled = enabledInput ? enabledInput.checked : true
-    return { ...(name ? { name } : {}), url, token, ...(enabled ? {} : { enabled: false }) }
+    const managementAccess = row.querySelector('.management-access').value
+    return { ...(name ? { name } : {}), url, token, managementAccess, ...(enabled ? {} : { enabled: false }) }
   }).filter(server => server.name || server.url || server.token)
 }
 function loadConfig(c) {
@@ -725,7 +768,10 @@ function loadConfig(c) {
   $('listenHost').value = c.listen?.host || '127.0.0.1'
   $('listenPort').value = c.listen?.port || '19840'
   $('listenToken').value = c.listen?.token || ''
+  $('listenManagementAccess').value = c.listen?.managementAccess || 'read'
   $('hubUrl').value = c.hub?.endpointUrl || ''
+  $('hubManagementAccess').value = c.hub?.managementAccess || 'read'
+  $('projectManagementAccess').value = c.hub?.projectManagementAccess || 'read'
   $('hubAgentConfigAccess').value = c.hub?.agentConfigAccess || ''
   $('hubModelTestEnabled').checked = c.hub?.agentModelTestEnabled !== false
   bindToken($('hubUrl'), $('hubToken'), c.hub?.token)
@@ -815,12 +861,15 @@ async function save() {
       next.listen = {
         ...config.listen, enabled: $('listenEnabled').checked, host: $('listenHost').value.trim(),
         port: Number($('listenPort').value), token: $('listenToken').value.trim(),
+        managementAccess: $('listenManagementAccess').value,
       }
     }
     if (config.hub || $('hubEnabled').checked || $('hubUrl').value.trim() || $('hubToken').value.trim()) {
       next.hub = {
         ...config.hub, enabled: $('hubEnabled').checked,
         endpointUrl: $('hubUrl').value.trim(), token: $('hubToken').value.trim(),
+        managementAccess: $('hubManagementAccess').value,
+        projectManagementAccess: $('projectManagementAccess').value,
         agentConfigAccess: $('hubAgentConfigAccess').value || undefined,
         agentModelTestEnabled: $('hubModelTestEnabled').checked,
       }
@@ -906,10 +955,10 @@ for (const id of ['stateDir', 'nodeId', 'listenHost', 'listenPort', 'hubUrl']) $
 $('addServer').addEventListener('click', () => addServer())
 $('save').addEventListener('click', save)
 $('probeProviders').addEventListener('click', () => void refreshProviders(true))
+`}
 ${customSelectScript}
 ${agentConfigScript}
 ${providerActionsScript}
-`}
 let workspaceSnapshot = []
 let workspaceFilter = 'all'
 let workspaceRequest = 0
@@ -1005,8 +1054,10 @@ function workspaceCard(item) {
     } catch { feedback($('workspaceMessage'), '无法访问剪贴板，请手动复制路径', true) }
   })
   pathRow.append(path, copy)
-  ${preview ? '' : String.raw`
-  if (item.exists && !workspaceActive(item)) {
+  const remoteRemoval = preview && management.access === 'full' && item.ownership === 'ledger'
+    && item.state === 'terminal' && item.ownedWork === 'confirmed-stopped'
+    && ['clean', 'not-git'].includes(item.git?.kind)
+  if (item.exists && !workspaceActive(item) && (!preview || remoteRemoval)) {
     const removeBtn = document.createElement('button')
     removeBtn.type = 'button'
     removeBtn.className = 'sm danger'
@@ -1015,10 +1066,11 @@ function workspaceCard(item) {
       event.preventDefault()
       event.stopPropagation()
       const needsConfirm = item.git?.kind === 'dirty' || item.ownership !== 'ledger'
+      if (preview && !confirm('确认清理远程节点上已结束的工作区？此操作会删除其目录。\n' + item.directory)) return
       if (needsConfirm && !confirm('该工作区存在未提交改动或归属未核验，确认强制清理目录？\\n' + item.directory)) return
       removeBtn.disabled = true
       try {
-        await request('/api/workspaces/remove', 'POST', { directory: item.directory, force: needsConfirm })
+        ${preview ? "await providerRequest('workspace.remove', undefined, { id: item.id })" : "await request('/api/workspaces/remove', 'POST', { directory: item.directory, force: needsConfirm })"}
         await refreshWorkspaces()
         feedback($('workspaceMessage'), '已清理工作区：' + item.directory)
       } catch (error) {
@@ -1029,7 +1081,6 @@ function workspaceCard(item) {
     })
     pathRow.append(removeBtn)
   }
-  `}
   body.append(pathRow)
   card.append(body)
   return card
@@ -1103,7 +1154,7 @@ $('pruneWorkspaces')?.addEventListener('click', async () => {
   }
 })
 `}
-const panelTitles = { control: preview ? '节点概览' : '运行与连接', workspaces: '工作区管理', providers: '本机执行器' }
+const panelTitles = { control: preview ? '节点概览' : '运行与连接', workspaces: '工作区管理', providers: preview ? '节点智能体' : '本机执行器' }
 function showPanel(name) {
   const normalized = name === 'connections' ? 'control' : name
   const panels = document.querySelectorAll('[data-panel]')

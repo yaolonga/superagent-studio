@@ -322,7 +322,7 @@ function removeEmptyParent(dir: string, stopAt: string): void {
 export async function removeRemoteWorkspaceDirectory(
   inputStateDir: string,
   directory: string,
-  options: { force?: boolean; owner?: { controllerId: string; profileId: string; ticketId?: string } } = {},
+  options: { force?: boolean; owner?: { controllerId: string; profileId: string; ticketId?: string }; current?: () => boolean } = {},
 ): Promise<WorkspaceRemoveResult> {
   const stateDir = resolve(inputStateDir)
   const target = resolve(directory)
@@ -368,6 +368,17 @@ export async function removeRemoteWorkspaceDirectory(
 
   const { attempts } = readLedger(stateDir)
   const targetKey = normalizePath(target)
+  const stillRemovable = () => {
+    if (!options.current) return true
+    if (!options.current() || !options.owner || normalizePath(actual) !== targetKey || normalizePath(realpathSync(target)) !== targetKey) return false
+    const latest = readLedger(stateDir).attempts.filter(item => {
+      const path = attemptDirectory(item)
+      return !!path && normalizePath(path) === targetKey
+    })
+    return latest.length > 0 && latest.every(item => item.controllerId === options.owner!.controllerId
+      && item.profileId === options.owner!.profileId && item.ticketId === options.owner!.ticketId
+      && item.observation.state === 'terminal' && item.observation.ownedWork === 'confirmed-stopped')
+  }
   const matchingAttempts = attempts.filter(attempt => {
     const dir = attemptDirectory(attempt)
     return !!dir && normalizePath(dir) === targetKey
@@ -392,6 +403,7 @@ export async function removeRemoteWorkspaceDirectory(
       }
       if (!options.force) {
         const status = await gitSummary(actual)
+        if (options.current && status.kind !== 'clean') return { removed: false, directory: target, reason: 'dirty' }
         if (status.kind === 'dirty') {
           return { removed: false, directory: target, reason: 'dirty', message: `工作区存在 ${status.changed} 项未提交改动` }
         }
@@ -400,15 +412,18 @@ export async function removeRemoteWorkspaceDirectory(
         windowsHide: true, timeout: 15_000,
       })
       const commonDir = resolve(actual, stdout.trim())
+      if (!stillRemovable()) return { removed: false, directory: target, reason: 'forbidden' }
       const args = ['--git-dir', commonDir, 'worktree', 'remove', ...(options.force ? ['--force'] : []), '--', actual]
       await execFileAsync('git', args, { windowsHide: true, timeout: 30_000 })
-      await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'prune'], { windowsHide: true, timeout: 15_000 }).catch(() => {})
+      if (!options.current) await execFileAsync('git', ['--git-dir', commonDir, 'worktree', 'prune'], { windowsHide: true, timeout: 15_000 }).catch(() => {})
     } else {
       const entries = readdirSync(actual)
       if (entries.length > 0 && !options.force) {
         return { removed: false, directory: target, reason: 'dirty', message: '目录非空，请确认后强制清理' }
       }
-      rmSync(actual, { recursive: true, force: true })
+      if (!stillRemovable()) return { removed: false, directory: target, reason: 'forbidden' }
+      if (options.current) rmdirSync(actual)
+      else rmSync(actual, { recursive: true, force: true })
     }
     if (isWithin(target, workByOwnerRoot)) {
       const ticketDir = dirname(target)

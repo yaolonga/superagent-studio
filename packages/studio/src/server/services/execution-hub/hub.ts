@@ -12,8 +12,8 @@ import { configRevisionPattern, HubAgentConfigError, readAgentConfigCapability, 
 import { HubNodeRpc, HubNodeRpcError } from './node-rpc.js'
 import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, readModelTestResult } from '../agent-model-test-protocol.js'
 import { routeHubModelTest } from './model-test.js'
-import { collectManagementPreview, MANAGEMENT_PREVIEW_VERSION, type ManagementPreviewQuery } from '@superagent-studio/contracts/management-preview'
-import { serveManagementPreview } from '@superagent-studio/agent-host/remote/management/preview-http'
+import { collectManagementPreview, MANAGEMENT_PREVIEW_VERSION, requestManagementAction, type ManagementActionQuery, type ManagementPreviewQuery } from '@superagent-studio/contracts/management-preview'
+import { protectedManagementRequest, serveManagementPreview } from '@superagent-studio/agent-host/remote/management/preview-http'
 
 interface HubChannel {
   id: string
@@ -93,7 +93,7 @@ export class ExecutionHub {
       ws.on('error', () => ws.terminate())
       if (route === 'node') this.connectNode(ws, client.id)
       else if (route === 'channel') this.connectRelay(ws, node!, channel!)
-      else this.connectController(ws, client.id, node!)
+      else this.connectController(ws, client.id, node!, protectedManagementRequest(req))
     })
   }
 
@@ -185,7 +185,7 @@ export class ExecutionHub {
     channel.relay?.close(4004, reason)
   }
 
-  private connectController(socket: WebSocket, credentialId: string, node: HubNode): void {
+  private connectController(socket: WebSocket, credentialId: string, node: HubNode, secureController: boolean): void {
     const id = randomUUID()
     const channel: HubChannel = { id, controller: socket, clientId: credentialId, requested: false, ready: false,
       deadline: setTimeout(() => this.disconnectChannel(node, channel, 'Hub handshake timeout'), 30_000) }
@@ -201,7 +201,9 @@ export class ExecutionHub {
           return socket.close(4002, 'Expected hub.ready v2')
         }
         channel.requested = true
-        node.node.send(JSON.stringify({ jsonrpc: '2.0', method: 'hub.attach', params: { channelId: id, clientId: credentialId } }))
+        node.node.send(JSON.stringify({ jsonrpc: '2.0', method: 'hub.attach', params: {
+          channelId: id, clientId: credentialId, ...(secureController ? { secureController: true } : {}),
+        } }))
         return
       }
       if (channel.relay?.readyState !== WebSocket.OPEN) return socket.close(4002, 'Channel not ready')
@@ -380,6 +382,15 @@ export class ExecutionHub {
     }
   }
 
+  actOnManagement(query: ManagementActionQuery, signal: AbortSignal) {
+    const { nodeId, connection } = query
+    const node = this.nodes.get(nodeId)
+    return requestManagementAction(node, query, signal,
+      () => !!node && this.nodes.get(nodeId) === node && node.node.readyState === WebSocket.OPEN && node.nodeInfo.previewConnectionId === connection,
+      () => this.readManagementPreview({ nodeId, connection, resource: 'status' }, signal),
+      (command, timeoutMs) => node!.rpc.request('node.management.act', command, { timeoutMs, signal, cancelOnTimeout: true }))
+  }
+
   readManagementPreview({ nodeId, connection, resource }: ManagementPreviewQuery, signal: AbortSignal) {
     const node = this.nodes.get(nodeId)
     return collectManagementPreview(resource, signal,
@@ -447,7 +458,8 @@ export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url
   }
   if (url.pathname === '/api/execution-hub/preview') {
     if (!context.managerAuthorized) return fail(new Error('需要登录 Studio'), 403)
-    return serveManagementPreview(req, res, url, (query, signal) => hub.readManagementPreview(query, signal))
+    return serveManagementPreview(req, res, url, (query, signal) => hub.readManagementPreview(query, signal),
+      (query, signal) => hub.actOnManagement(query, signal))
   }
   if (url.pathname === '/api/execution-hub' && req.method === 'GET') {
     let stored: ReturnType<typeof listHubClients>

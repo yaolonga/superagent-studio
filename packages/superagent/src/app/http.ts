@@ -24,7 +24,7 @@ import type { ExecutionService } from '../execution/application/execution-servic
 import { ExecutionReadDenied } from './remote-execution-authorization.ts'
 import { JsonRpcRemoteError } from '@superagent-studio/agent-host/remote/json-rpc-peer'
 import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
-import type { ManagementPreviewQuery } from '@superagent-studio/contracts/management-preview'
+import type { ManagementActionQuery, ManagementPreviewQuery, ManagementReply } from '@superagent-studio/contracts/management-preview'
 import { serveManagementPreview } from '@superagent-studio/agent-host/remote/management/preview-http'
 import type { HubNodeInventoryItem } from '@superagent-studio/agent-host/remote/hub-client'
 import type { ProviderRuntimeFilter } from '@superagent-studio/agent-host/providers/runtime-inventory'
@@ -90,6 +90,7 @@ export interface HttpHost {
   providerRuntimes?(refresh?: boolean, filter?: ProviderRuntimeFilter): Promise<ApiResponse<'GET execution/provider-runtimes'>>
   remoteNodes?(refresh?: boolean): Promise<RemoteNodeRecord[]> | RemoteNodeRecord[]
   readManagementPreview?(query: ManagementPreviewQuery, signal: AbortSignal): Promise<unknown>
+  actOnManagement?(query: ManagementActionQuery, signal: AbortSignal): Promise<ManagementReply>
   directClients?(): ApiResponse<'GET execution/direct-clients'>
   hubNodes?(): HubNodeInventoryItem[]
 }
@@ -451,7 +452,7 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         if (!localOrigin(req, ctx.webServer.port) || (site && site !== 'same-origin' && site !== 'none')) {
           json(res, 403, { error: 'Same-origin management request required' }); return
         }
-        await serveManagementPreview(req, res, url, runtime.readManagementPreview)
+        await serveManagementPreview(req, res, url, runtime.readManagementPreview, runtime.actOnManagement)
         return
       }
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }

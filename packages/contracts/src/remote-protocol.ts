@@ -5,7 +5,7 @@
 import type { TranscriptPage } from './index.js'
 import type { CliConfigurationCapabilities } from './agent-defaults.js'
 import type { GitCredentialMode, NodeGitPolicy } from './git-policy.js'
-import type { ManagementPreviewRequest, ManagementPreviewPage } from './management-preview.js'
+import type { ManagementCommand, ManagementReply, ManagementPreviewRequest, ManagementPreviewPage } from './management-preview.js'
 import type {
   AttemptObservation,
   AttemptRef,
@@ -204,6 +204,7 @@ export interface NodeBoundNotification {
 /** Control -> Host JSON-RPC requests. */
 export interface ControlToHostRequests {
   'node.management.read': { params: ManagementPreviewRequest; result: ManagementPreviewPage }
+  'node.management.act': { params: ManagementCommand; result: ManagementReply }
   'gateway.dispatch': { params: ExecutionCommand; result: CommandReceipt }
   'gateway.inspect': { params: { ref: AttemptRef }; result: AttemptObservation }
   'gateway.readEvents': { params: { ref: AttemptRef; afterSeq: number; limit: number }; result: EventPage }

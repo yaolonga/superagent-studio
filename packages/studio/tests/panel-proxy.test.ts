@@ -1,5 +1,7 @@
 import { createServer } from 'node:http'
+import { randomUUID } from 'node:crypto'
 import { connect as netConnect } from 'node:net'
+import { serveManagementPreview } from '@superagent-studio/agent-host/remote/management/preview-http'
 import { describe, expect, it } from 'vitest'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from '../src/server/infra/panel-proxy.js'
 
@@ -30,6 +32,11 @@ describe('parsePanelRoute', () => {
 describe('single-port panel-proxy HTTP and WebSocket forwarding', () => {
   it('rewrites Host/Origin/Location/Set-Cookie, injects HTML shim, and tunnels Upgrade', async () => {
     const upstream = createServer((req, res) => {
+      if (req.url?.startsWith('/orchestrator/preview?')) {
+        void serveManagementPreview(req, res, new URL(req.url, 'http://localhost'), async () => ({ secure: true }),
+          async ({ command }) => ({ ok: true, value: { received: command.action } }))
+        return
+      }
       if (req.url === '/?token=tok123') {
         res.writeHead(303, {
           location: '/',
@@ -123,6 +130,22 @@ describe('single-port panel-proxy HTTP and WebSocket forwarding', () => {
       expect(body.host).toBe(`127.0.0.1:${upstreamPort}`)
       expect(body.origin).toBe(`http://127.0.0.1:${upstreamPort}`)
       expect(body.xOrch).toBe('1')
+
+      // Validate the browser's origin before the local panel rewrites it to loopback.
+      const origin = 'http://127.0.0.1:' + gwPort
+      const page = origin + '/panel/demo/orchestrator/preview?nodeId=test&connection=' + randomUUID()
+      const headers = { origin, 'x-orchestrator-request': '1', 'content-type': 'application/json' }
+      const post = (action: string, extra = {}) => fetch(page, { method: 'POST', headers: { ...headers, ...extra },
+        body: JSON.stringify({ action, providerId: 'codex' }) })
+      expect(await (await post('modelProvider.get')).json()).toEqual({ received: 'modelProvider.get' })
+      expect((await post('config.get', { origin: 'https://other.example.test' })).status).toBe(403)
+      const forwarded = { 'x-forwarded-for': '192.0.2.1' }
+      expect((await post('modelProvider.get', forwarded)).status).toBe(403)
+      expect((await post('config.get', forwarded)).status).toBe(200)
+      expect(await (await fetch(page + '&resource=status', { headers: { ...headers, ...forwarded } })).json()).toEqual({ secure: false })
+      const script = await fetch(page + '&asset=xterm.js')
+      expect(script.headers.get('content-type')).toContain('javascript')
+      expect((await script.text()).length).toBeGreaterThan(1000)
 
       // 4. WebSocket upgrade strips prefix and rewrites Host & Origin
       const wsPayload = await new Promise<string>((resolve, reject) => {

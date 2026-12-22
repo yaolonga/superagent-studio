@@ -26,7 +26,7 @@ async function runInstallProvider(provider, isUpgrade = false) {
   if (providerBusyId) return
   providerBusyId = provider.id
   const verb = isUpgrade ? '更新' : '安装'
-  const progressText = '正在' + verb + ' ' + (provider.title || provider.id) + '（' + (provider.npmPackage || '') + '），请稍候…'
+  const progressText = '正在' + verb + ' ' + (provider.title || provider.id) + (provider.npmPackage ? '（' + provider.npmPackage + '）' : '') + '，请稍候…'
   feedback($('providerMessage'), progressText)
   showToast(progressText, 'loading')
   for (const btn of document.querySelectorAll('[data-install-btn], [data-uninstall-btn]')) {
@@ -34,9 +34,9 @@ async function runInstallProvider(provider, isUpgrade = false) {
     if (btn.dataset.installBtn === provider.id) btn.textContent = verb + '中…'
   }
   try {
-    const res = await request('/api/providers/' + encodeURIComponent(provider.id) + '/install', 'POST')
+    const res = await providerRequest('cli.install', provider.id)
     providerBusyId = null
-    await refreshProviders(true)
+    await refreshProviders(!preview)
     const doneText = res.message || ('已完成' + verb + ' ' + (provider.title || provider.id))
     feedback($('providerMessage'), doneText, 'ok')
     showToast(doneText, 'ok')
@@ -65,9 +65,9 @@ async function runUninstallProvider(provider) {
     if (btn.dataset.uninstallBtn === provider.id) btn.textContent = '卸载中…'
   }
   try {
-    const res = await request('/api/providers/' + encodeURIComponent(provider.id) + '/uninstall', 'POST')
+    const res = await providerRequest('cli.uninstall', provider.id)
     providerBusyId = null
-    await refreshProviders(true)
+    await refreshProviders(!preview)
     const doneText = res.message || ('已卸载 ' + (provider.title || provider.id))
     feedback($('providerMessage'), doneText, 'ok')
     showToast(doneText, 'ok')
@@ -87,6 +87,7 @@ const pmDialog = $('providerModelDialog')
 let pmProvider = null
 let pmCurrent = null
 let pmFetchedModels = []
+let pmRequest = 0
 
 function parsePmModelsTextarea() {
   return $('pmModels').value.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean)
@@ -168,19 +169,29 @@ function renderProviderModelPreview(files) {
 }
 
 async function openProviderModelDialog(provider) {
+  const revision = ++pmRequest
   pmProvider = provider
   pmCurrent = null
   pmFetchedModels = []
+  $('pmMode').value = 'cli'
+  updateProviderModelFields()
+  syncAllSelects(pmDialog)
+  $('pmNote').textContent = $('pmConfigHome').textContent = ''
+  $('pmApiKey').value = ''
+  $('pmFetchModels').disabled = true
+  $('pmFetchModels').textContent = '自动获取可用模型'
+  renderProviderModelPreview([])
   renderPmFetchedChips()
   $('pmTitle').textContent = (provider.title || provider.id) + ' · 模型 Provider 配置'
   feedback($('pmFeedback'), '正在读取配置…')
   $('pmSave').disabled = true
   pmDialog.showModal()
   try {
-    const view = await request('/api/providers/' + encodeURIComponent(provider.id) + '/model-provider')
+    const view = await providerRequest('modelProvider.get', provider.id)
+    if (revision !== pmRequest) return
     pmCurrent = view
     $('pmNote').textContent = view.note || ''
-    $('pmConfigHome').textContent = '当前生效配置目录：' + view.configHome + '（格式：' + view.configFormatHint + '）'
+    $('pmConfigHome').textContent = preview ? '配置将保存在远程执行节点。' : '当前生效配置目录：' + view.configHome + '（格式：' + view.configFormatHint + '）'
     $('pmMode').value = view.mode || 'cli'
     const apiSelect = $('pmApi')
     const apiLabels = {
@@ -204,8 +215,9 @@ async function openProviderModelDialog(provider) {
     renderProviderModelPreview(view.previewFiles)
     feedback($('pmFeedback'), '')
     $('pmSave').disabled = false
+    $('pmFetchModels').disabled = false
   } catch (error) {
-    feedback($('pmFeedback'), error.message, true)
+    if (revision === pmRequest) feedback($('pmFeedback'), error.message, true)
   }
 }
 
@@ -223,7 +235,8 @@ $('pmClearSelectedModels').addEventListener('click', () => {
   renderPmFetchedChips()
 })
 $('pmFetchModels').addEventListener('click', async () => {
-  if (!pmProvider) return
+  if (!pmProvider || !pmCurrent) return
+  const revision = pmRequest
   const btn = $('pmFetchModels')
   const baseURL = $('pmBaseUrl').value.trim()
   if (!baseURL) {
@@ -235,11 +248,12 @@ $('pmFetchModels').addEventListener('click', async () => {
   btn.textContent = '获取中…'
   feedback($('pmFeedback'), '正在向上游接口请求可用模型列表…')
   try {
-    const res = await request('/api/providers/' + encodeURIComponent(pmProvider.id) + '/model-provider/fetch-models', 'POST', {
+    const res = await providerRequest('modelProvider.fetch', pmProvider.id, {
       api: $('pmApi').value,
       baseURL,
       apiKey: $('pmApiKey').value.trim(),
     })
+    if (revision !== pmRequest) return
     pmFetchedModels = Array.isArray(res.models) ? res.models : []
     if (pmFetchedModels.length && !$('pmModel').value.trim()) {
       $('pmModel').value = pmFetchedModels[0]
@@ -250,16 +264,23 @@ $('pmFetchModels').addEventListener('click', async () => {
     renderPmFetchedChips()
     feedback($('pmFeedback'), '已获取 ' + pmFetchedModels.length + ' 个可用模型，可在「默认模型」下拉框或下方标签直接选择', 'ok')
   } catch (error) {
-    feedback($('pmFeedback'), error.message, true)
+    if (revision === pmRequest) feedback($('pmFeedback'), error.message, true)
   } finally {
-    btn.disabled = false
-    btn.textContent = '自动获取可用模型'
+    if (revision === pmRequest) {
+      btn.disabled = false
+      btn.textContent = '自动获取可用模型'
+    }
   }
 })
 $('closePmDialog').addEventListener('click', () => pmDialog.close())
-pmDialog.addEventListener('close', closeOpenDropdown)
+pmDialog.addEventListener('close', () => {
+  pmRequest++
+  $('pmApiKey').value = ''
+  closeOpenDropdown()
+})
 $('pmSave').addEventListener('click', async () => {
-  if (!pmProvider) return
+  if (!pmProvider || !pmCurrent) return
+  const revision = pmRequest
   $('pmSave').disabled = true
   feedback($('pmFeedback'), '正在保存并同步隔离配置目录…')
   try {
@@ -275,30 +296,32 @@ $('pmSave').addEventListener('click', async () => {
           model: $('pmModel').value.trim(),
           models: $('pmModels').value.split(/[\r\n,]+/).map(s => s.trim()).filter(Boolean),
         }
-    const res = await request('/api/providers/' + encodeURIComponent(pmProvider.id) + '/model-provider', 'PUT', payload)
+    const res = await providerRequest('modelProvider.save', pmProvider.id, payload)
+    if (revision !== pmRequest) return
     pmCurrent = res.config
     $('pmApiKey').value = ''
     $('pmApiKey').placeholder = res.config.hasApiKey
       ? ('已保存密钥 ' + res.config.apiKeyPreview + '（留空则保持不变）')
       : '输入第三方 API Key / Auth Token'
-    $('pmConfigHome').textContent = '当前生效配置目录：' + res.config.configHome + '（格式：' + res.config.configFormatHint + '）'
+    if (!preview) $('pmConfigHome').textContent = '当前生效配置目录：' + res.config.configHome + '（格式：' + res.config.configFormatHint + '）'
     renderProviderModelPreview(res.config.previewFiles)
     feedback($('pmFeedback'), res.message || '配置已保存', 'ok')
     void refreshProviders()
   } catch (error) {
-    feedback($('pmFeedback'), error.message, true)
+    if (revision === pmRequest) feedback($('pmFeedback'), error.message, true)
   } finally {
-    $('pmSave').disabled = false
+    if (revision === pmRequest) $('pmSave').disabled = false
   }
 })
 
-/* ===== Interactive CLI Auth Terminal Dialog (xterm.js + WebSocket, matching Manager) ===== */
+/* ===== Interactive CLI Auth Terminal Dialog ===== */
 const authDialog = $('authTerminalDialog')
 let authSocket = null
 let authTerminal = null
 let authResizeObserver = null
 let authInputDisposable = null
 let xtermLoadPromise = null
+let authRequest = 0
 const authLinks = new Set()
 
 function ensureXtermLoaded() {
@@ -308,7 +331,7 @@ function ensureXtermLoaded() {
     if (!document.querySelector('link[data-xterm-css]')) {
       const link = document.createElement('link')
       link.rel = 'stylesheet'
-      link.href = '/assets/xterm.css'
+      link.href = terminalAsset('xterm.css')
       link.dataset.xtermCss = '1'
       document.head.append(link)
     }
@@ -316,11 +339,11 @@ function ensureXtermLoaded() {
       const s = document.createElement('script')
       s.src = src
       s.onload = () => res()
-      s.onerror = () => rej(new Error('加载终端组件失败：' + src))
+      s.onerror = () => rej(new Error('加载终端组件失败，请刷新后重试。'))
       document.head.append(s)
     })
-    loadScript('/assets/xterm.js')
-      .then(() => loadScript('/assets/xterm-addon-fit.js'))
+    loadScript(terminalAsset('xterm.js'))
+      .then(() => loadScript(terminalAsset('xterm-addon-fit.js')))
       .then(() => {
         if (!window.Terminal || !window.FitAddon?.FitAddon) throw new Error('终端组件初始化失败')
         resolve()
@@ -366,27 +389,27 @@ function renderAuthLinks() {
 }
 
 function teardownAuthTerminal(refresh = false) {
+  authRequest++
   if (authResizeObserver) { authResizeObserver.disconnect(); authResizeObserver = null }
   if (authInputDisposable) { authInputDisposable.dispose(); authInputDisposable = null }
   if (authSocket) {
     const sock = authSocket
     authSocket = null
-    if (sock.readyState === WebSocket.OPEN || sock.readyState === WebSocket.CONNECTING) {
-      try { sock.close(1000, 'Dialog closed') } catch { /* ignore */ }
-    }
+    try { sock.close() } catch { /* ignore */ }
   }
   if (authTerminal) {
     try { authTerminal.dispose() } catch { /* ignore */ }
     authTerminal = null
   }
   $('authTermHost').replaceChildren()
-  if (refresh) void refreshProviders()
+  authLinks.clear()
+  renderAuthLinks()
+  if (refresh && (!preview || !disconnected)) void refreshProviders(preview)
 }
 
 async function openAuthTerminalDialog(provider) {
   teardownAuthTerminal(false)
-  authLinks.clear()
-  renderAuthLinks()
+  const revision = authRequest
   $('authTermIcon').src = cliIcons.get(provider.id) || cliIcons.get('default')
   $('authTermTitle').textContent = (provider.title || provider.id) + ' · CLI 登录'
   $('authTermStatus').className = 'status warn'
@@ -396,7 +419,7 @@ async function openAuthTerminalDialog(provider) {
 
   try {
     await ensureXtermLoaded()
-    if (!authDialog.open) return
+    if (revision !== authRequest || !authDialog.open) return
     const host = $('authTermHost')
     host.replaceChildren()
     const terminal = new window.Terminal({
@@ -414,14 +437,11 @@ async function openAuthTerminalDialog(provider) {
     authTerminal = terminal
     requestAnimationFrame(() => { try { fit.fit() } catch {} })
 
-    const scheme = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const socket = new WebSocket(scheme + '//' + window.location.host + '/ws/auth-terminal/' + encodeURIComponent(provider.id))
-    authSocket = socket
     let ready = false
 
     const sendResize = () => {
-      if (socket.readyState === WebSocket.OPEN && ready && terminal.cols > 0 && terminal.rows > 0) {
-        socket.send(JSON.stringify({ type: 'resize', cols: terminal.cols, rows: terminal.rows }))
+      if (ready && terminal.cols > 0 && terminal.rows > 0) {
+        socket.send({ type: 'resize', cols: terminal.cols, rows: terminal.rows })
       }
     }
     if (typeof ResizeObserver !== 'undefined') {
@@ -432,18 +452,11 @@ async function openAuthTerminalDialog(provider) {
       authResizeObserver.observe(host)
     }
     authInputDisposable = terminal.onData(data => {
-      if (socket.readyState === WebSocket.OPEN && ready) {
-        socket.send(JSON.stringify({ type: 'input', data }))
-      }
+      if (ready) socket.send({ type: 'input', data })
     })
 
-    socket.addEventListener('open', () => {
-      $('authTermFeedback').textContent = '终端已连接，等待 CLI 启动…'
-    })
-    socket.addEventListener('message', event => {
-      if (typeof event.data !== 'string') return
-      let msg
-      try { msg = JSON.parse(event.data) } catch { return }
+    const socket = loginChannel(provider.id, msg => {
+      if (revision !== authRequest) return
       if (msg.type === 'ready') {
         ready = true
         $('authTermStatus').className = 'status live'
@@ -471,21 +484,18 @@ async function openAuthTerminalDialog(provider) {
         $('authTermFeedback').textContent = msg.message || '登录终端启动失败'
         terminal.writeln('\r\n\x1b[31m[AgentHost] ' + (msg.message || '登录终端异常结束') + '\x1b[0m')
       }
-    })
-    socket.addEventListener('close', event => {
+    }, message => {
+      if (revision !== authRequest) return
       ready = false
-      if (authSocket === socket && event.code !== 1000 && event.code !== 1001) {
-        $('authTermStatus').className = 'status'
-        $('authTermStatus').textContent = '连接已关闭'
-        $('authTermFeedback').textContent = '登录终端连接已关闭；请检查 AgentHost 是否仍在运行。'
-      }
-    })
-    socket.addEventListener('error', () => {
+      teardownAuthTerminal()
       $('authTermStatus').className = 'status err'
       $('authTermStatus').textContent = '连接失败'
-      $('authTermFeedback').textContent = '无法连接登录终端，请刷新页面后重试。'
+      $('authTermFeedback').textContent = message
     })
+    authSocket = socket
   } catch (error) {
+    if (revision !== authRequest) return
+    teardownAuthTerminal()
     $('authTermStatus').className = 'status err'
     $('authTermStatus').textContent = '启动失败'
     $('authTermFeedback').textContent = error.message
@@ -495,10 +505,12 @@ async function openAuthTerminalDialog(provider) {
 $('closeAuthDialog').addEventListener('click', () => authDialog.close())
 $('authTermDone').addEventListener('click', () => authDialog.close())
 authDialog.addEventListener('close', () => { teardownAuthTerminal(true) })
+window.addEventListener('pagehide', () => { if (authDialog.open) teardownAuthTerminal() })
 
 /* ===== Local Model Test Dialog ===== */
 const mtDialog = $('modelTestDialog')
 let mtProvider = null
+let mtPending
 
 enhanceCombobox($('mtModel'), () => {
   const defLabel = mtProvider?.defaultModel
@@ -528,17 +540,19 @@ function openModelTestDialog(provider) {
 }
 
 $('closeMtDialog').addEventListener('click', () => mtDialog.close())
-mtDialog.addEventListener('close', closeOpenDropdown)
+mtDialog.addEventListener('close', () => { closeOpenDropdown(); mtPending?.abort() })
 $('mtRun').addEventListener('click', async () => {
   if (!mtProvider) return
+  const controller = mtPending = new AbortController()
   $('mtRun').disabled = true
   $('mtResult').hidden = true
-  feedback($('mtFeedback'), '正在调用本机 CLI 执行一次模型测试，请稍候…')
+  feedback($('mtFeedback'), '正在调用执行机上的 CLI 进行模型测试，请稍候…')
   try {
-    const res = await request('/api/providers/' + encodeURIComponent(mtProvider.id) + '/model-test', 'POST', {
+    const res = await providerRequest('modelTest.run', mtProvider.id, {
       sample: $('mtSample').value,
       model: $('mtModel').value.trim() || undefined,
-    })
+    }, controller.signal)
+    if (controller.signal.aborted) return
     const r = res.result || {}
     const passed = r.status === 'passed'
     feedback(
@@ -553,9 +567,9 @@ $('mtRun').addEventListener('click', async () => {
       $('mtResult').textContent = r.output
     }
   } catch (error) {
-    feedback($('mtFeedback'), '测试失败：' + error.message, true)
+    if (!controller.signal.aborted) feedback($('mtFeedback'), '测试失败：' + error.message, true)
   } finally {
-    $('mtRun').disabled = false
+    if (!controller.signal.aborted) $('mtRun').disabled = false
   }
 })
 `

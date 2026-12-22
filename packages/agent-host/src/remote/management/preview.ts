@@ -1,30 +1,36 @@
 import { randomUUID } from 'node:crypto'
 import type { NodeGitStatus, RemoteTransport } from '@superagent-studio/contracts/remote-protocol'
-import { PREVIEW_PAGE_BYTES, previewRequest, projectPreviewItems, type ManagementPreviewPage,
+import { PREVIEW_PAGE_BYTES, previewRequest, projectPreviewItems, type ManagementGrant, type ManagementPreviewPage,
   type ManagementPreviewResource } from '@superagent-studio/contracts/management-preview'
 import type { ProviderRuntimeStatus } from '../../providers/shared/discovery.ts'
 import type { ProviderRegistrationView } from '../../providers/shared/registration.ts'
 import type { EndpointOwner } from '../endpoint-ownership.ts'
 import type { JsonRpcPeer } from '../json-rpc-peer.ts'
 import { listAgentHostWorkspaces } from './workspaces.ts'
+import { createManagementActions } from './actions.ts'
+import { providerManagementInfo, type ProviderOperationSource } from './provider-operations.ts'
 
-interface PreviewSource {
-  nodeId: string
+interface PreviewSource extends Pick<ProviderOperationSource, 'nodeId' | 'stateDir' | 'runningCount'> {
   hostname: string
   platform: string
   arch: string
   agentHostVersion: string
-  stateDir: string
-  runningCount(): number
   probeGit(): Promise<NodeGitStatus>
   registrations(): ProviderRegistrationView[]
   status(id: string): ProviderRuntimeStatus | undefined
 }
-export type BindManagementPreview = (peer: JsonRpcPeer, transport: RemoteTransport, scope: {
+export interface ManagementScope {
   kind: 'project' | 'hub'
   allows(owner: EndpointOwner): boolean
   current(): boolean
-}) => void
+  policy?: ManagementGrant & { actor: string }
+}
+export type BindManagementPreview = (peer: JsonRpcPeer, transport: RemoteTransport, scope: ManagementScope) => void
+
+export function withManagementAccess(bind: BindManagementPreview, policy: NonNullable<ManagementScope['policy']>): BindManagementPreview | undefined {
+  if (policy.access === 'none') return undefined
+  return (peer, transport, scope) => bind(peer, transport, { ...scope, policy })
+}
 
 /** A cursor can only be consumed once, on the connection which created the snapshot. */
 function nextPage(snapshot: ManagementPreviewPage, pending: Map<string, ManagementPreviewPage>): ManagementPreviewPage {
@@ -43,10 +49,16 @@ function nextPage(snapshot: ManagementPreviewPage, pending: Map<string, Manageme
   return { resource: snapshot.resource, items, cursor }
 }
 
-export function createManagementPreview(source: PreviewSource): BindManagementPreview {
-  // One disk scan at a time across all connections; never spawn a CLI, install or rewrite managed homes.
+export function createManagementPreview(source: PreviewSource | (PreviewSource & ProviderOperationSource)): BindManagementPreview {
+  // Reading a snapshot never launches an agent. Mutations require an explicit per-connection grant.
   let scanning = false
+  const bindActions = 'nodeAgentConfig' in source ? createManagementActions(source) : undefined
   return (peer, transport, scope) => {
+    const { access: requested = 'read', secure = false, defaults = true, modelTest = true } = scope.policy ?? {}
+    if (requested === 'none') return
+    const access = bindActions ? requested : 'read'
+    const writable = access === 'agents' || access === 'full'
+    if (writable) bindActions?.(peer, transport, scope)
     const pending = new Map<string, ManagementPreviewPage>()
     transport.onClose(() => pending.clear())
     async function read(resource: ManagementPreviewResource, signal: AbortSignal): Promise<ManagementPreviewPage> {
@@ -62,14 +74,18 @@ export function createManagementPreview(source: PreviewSource): BindManagementPr
         const providers = source.registrations().flatMap(({ id, title, capabilities }) => {
           const status = source.status(id)
           if (!status) return []
+          const info = writable ? providerManagementInfo(source.stateDir, id, status) : undefined
           return [{ id, title, capabilities, available: status.state === 'available' && !!status.binaryPath,
-            version: status.binaryVersion, authentication: status.authentication, defaultModel: status.defaultModel, checkedAt: status.checkedAt }]
+            version: status.binaryVersion, authentication: status.authentication, defaultModel: status.defaultModel, checkedAt: status.checkedAt,
+            ...info, configurable: defaults ? info?.configurable : undefined, modelTestSupported: modelTest ? info?.modelTestSupported : undefined,
+            authSupported: secure ? info?.authSupported : undefined, providerConfig: secure ? info?.providerConfig : undefined }]
         })
         return { resource, items: projectPreviewItems(resource, providers) }
       }
       const { nodeId, hostname, agentHostVersion, platform, arch } = source
       const { git, lfs, checkedAt } = await source.probeGit()
       return { resource, items: projectPreviewItems(resource, [{ nodeId, hostname, agentHostVersion, platform, arch,
+        access, ...(writable ? { secure, defaults, modelTest } : {}),
         scope: scope.kind, runningCount: source.runningCount(), git, lfs, checkedAt }]) }
     }
     peer.onRequest<unknown, ManagementPreviewPage>('node.management.read', async (params, signal) => {

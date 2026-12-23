@@ -13,6 +13,7 @@ const runtime = vi.hoisted(() => {
     calls: [] as { command: string; args: string[]; operation?: string; transaction?: string }[],
     failCommit: 'none' as 'none' | 'keep-committing' | 'after-delete',
     checkFailures: 0,
+    failPrepareBeforeJournal: false,
   }
 
   const readJournal = () => state.journalText === null ? null : JSON.parse(state.journalText)
@@ -34,6 +35,7 @@ const runtime = vi.hoisted(() => {
     state.calls.push({ command, args: [...args], operation, transaction })
 
     if (operation === 'prepare') {
+      if (state.failPrepareBeforeJournal) throw new Error('请先停止运行中或已启用自动恢复的 Profile：fixture-project')
       writeJournal({
         schema: 1,
         id: transaction,
@@ -141,6 +143,7 @@ beforeEach(() => {
   runtime.state.calls.length = 0
   runtime.state.failCommit = 'none'
   runtime.state.checkFailures = 0
+  runtime.state.failPrepareBeforeJournal = false
   vi.clearAllMocks()
 })
 
@@ -251,6 +254,19 @@ describe('startup recovery of the bundled runtime', () => {
 
     expect(operations()).toEqual(['check', 'prepare', 'activate', 'check', 'commit', 'check'])
     expect(runtime.state.calls.some(call => call.operation === 'rollback')).toBe(false)
+    expect(runtime.state.journalText).toBeNull()
+  })
+
+  it('reports the Profile guard instead of rechecking the old bundle before a transaction exists', () => {
+    const f = fixture()
+    runtime.state.checkFailures = 1
+    runtime.state.failPrepareBeforeJournal = true
+
+    expect(() => ensureStudioBundle(f.context)).toThrow(
+      '请先停止运行中或已启用自动恢复的 Profile：fixture-project',
+    )
+
+    expect(operations()).toEqual(['check', 'prepare'])
     expect(runtime.state.journalText).toBeNull()
   })
 

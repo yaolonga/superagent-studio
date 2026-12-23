@@ -119,6 +119,38 @@ afterEach(async () => {
   vi.restoreAllMocks()
 })
 
+describe('Studio 启动失败的操作提示', () => {
+  it('列出受影响的项目，保留自定义运行目录和 WSL 发行版，避免误停其他项目', async () => {
+    const f = fixture()
+    mkdirSync(join(f.launcher, 'src', 'server'), { recursive: true })
+    writeFileSync(join(f.launcher, 'src', 'server', 'cli.ts'), '')
+    const stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const reason = 'Studio 内置 SuperAgent prepare 失败：请先停止运行中或已启用自动恢复的 Profile：alpha, beta-2'
+    const { promise } = launch(f.context, { bundleOperations: { ensureStudioBundle: () => { throw new Error(reason) } } })
+    expect(await promise).toBe(1)
+    const message = stderr.mock.calls.flat().join('\n')
+    const target = "--root '/isolated/custom runtime' --wsl-distro test-distro"
+    expect(message).toContain(`node packages/studio/dist/server/cli.mjs project list ${target}`)
+    for (const name of ['alpha', 'beta-2']) expect(message).toContain(`project stop ${name} ${target}`)
+    expect(message).toContain('pnpm studio:build:start')
+    expect(message).toContain(reason)
+    expect(message).not.toMatch(/--all|fixture-only-token/)
+    expect(existsSync(join(f.launcher, 'started'))).toBe(false)
+  })
+
+  it.each(['运行包缺失、损坏或不匹配', '请先停止运行中或已启用自动恢复的 Profile：--all'])(
+    '不为未知故障或非法项目名生成停服命令：%s', async (reason) => {
+      const f = fixture()
+      const stderr = vi.spyOn(console, 'error').mockImplementation(() => {})
+      const { promise } = launch(f.context, { bundleOperations: { ensureStudioBundle: () => { throw new Error(reason) } } })
+      expect(await promise).toBe(1)
+      const message = stderr.mock.calls.flat().join('\n')
+      expect(message).toContain(reason)
+      expect(message).not.toMatch(/cli\.mjs project stop/)
+    },
+  )
+})
+
 describe('原生子进程中的 Studio Release 切换', () => {
   it('新版本 ready 后才提交 active，保留启动环境并停止旧进程', async () => {
     const f = fixture()

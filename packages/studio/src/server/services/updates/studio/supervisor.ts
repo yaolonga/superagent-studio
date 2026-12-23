@@ -1,8 +1,11 @@
 import { type ChildProcess, spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
-import { isAbsolute, join, relative, resolve } from 'node:path'
-import { type StudioContext, selectStudioActive } from './context.js'
+import { isAbsolute, join, posix, relative, resolve } from 'node:path'
+import { ROOT_DIR_NAME } from '../../../infra/config.js'
+import { RUNTIME_HOME } from '../../../infra/runtime.js'
+import { type StudioContext, describeStudioInstallation, formatShellArg, selectStudioActive } from './context.js'
+import { STUDIO_CLI_NAME } from './identity.js'
 import { compareSemver } from '../semver.js'
 import { createStudioStore, isStudioProcessAlive, type InternalStudioJob } from './store.js'
 import {
@@ -25,6 +28,35 @@ interface SupervisorOptions {
     recoverBundleTransaction: typeof recoverBundleTransaction
     runBundleOperation: typeof runBundleOperation
   }>
+}
+
+function startupFailure(context: StudioContext, detail: string): string {
+  const blocked = /请先停止运行中或已启用自动恢复的 Profile：([^；\r\n]+)/.exec(detail)
+  if (!blocked) return `Studio 启动失败：${detail}`
+  const projects = blocked[1].split(',').map(name => name.trim())
+  const { kind } = describeStudioInstallation(context)
+  const cli = kind === 'source' ? ['node', 'packages/studio/dist/server/cli.mjs']
+    : kind === 'npm' ? [STUDIO_CLI_NAME] : ['node', join(context.launcherRoot, 'dist', 'server', 'cli.mjs')]
+  const target: string[] = []
+  if (context.runtimeRoot && context.runtimeRoot !== posix.join(RUNTIME_HOME, ROOT_DIR_NAME))
+    target.push('--root', context.runtimeRoot)
+  if (context.wslDistro) target.push('--wsl-distro', context.wslDistro)
+  const project = (...args: string[]) => [...cli, 'project', ...args, ...target].map(formatShellArg).join(' ')
+  // 只为有效项目名生成可复制的命令，避免把错误文本或 --all 当作参数。
+  const valid = projects.every(name => /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(name) && !name.includes('..'))
+  return [
+    'Studio 启动失败：项目尚未确认停止，无法切换内置 SuperAgent 运行包。',
+    `受影响的项目：${projects.join('、')}`,
+    kind === 'source' ? '处理方法（在仓库根目录执行）：' : '处理方法：',
+    '1. 查看项目状态（STATE）和期望状态（DESIRED）：',
+    `   ${project('list')}`,
+    '2. 确认任务可以中断后，手动停止上述项目：',
+    ...(valid ? projects.map(name => `   ${project('stop', name)}`) : ['   请核对列表中的项目 ID，再使用 project stop 停止对应项目。']),
+    '3. 停止成功后，重新执行原来的 Studio 启动命令，保留原启动参数。',
+    ...(kind === 'source' ? ['   例如：pnpm studio:build:start'] : []),
+    '4. Studio 启动后，如需恢复项目，请在「项目」页面手动启动。',
+    `诊断信息：${detail}`,
+  ].join('\n')
 }
 
 /** CLI 是稳定启动入口；仅替换它管理的 HTTP 子进程，不操作 DSH/Profile 进程。 */
@@ -483,7 +515,7 @@ export async function runManagerSupervisor(
     }
     return await finished
   } catch (error: any) {
-    console.error(`Studio启动失败：${error?.message ?? error}`)
+    console.error(startupFailure(context, String(error?.message ?? error)))
     await shutdown(1)
     return 1
   } finally {

@@ -30,6 +30,19 @@ superagent-studio --version
 
 `--help`、`version` 和 `--version` 在运行环境探测前返回，可在没有 WSL 的机器上执行。版本命令显示当前 CLI 安装包的版本；网页显示实际运行的 Studio 版本，二者可能在 CLI 已准备更新、而新版本尚未通过同入口 `start` 切换时不同。
 
+## 启动时提示项目尚未停止
+
+Studio 只在需要切换或恢复内置 SuperAgent 运行包时要求项目停止。如果项目仍在运行、期望状态为 `running` 或上次停止未获确认，启动器会列出受影响的项目和处理命令。仅停止 Studio 不会停止项目。
+
+即使网页无法打开，也可以在仓库根目录使用已构建的 CLI。先查看项目，在确认任务可以中断后，只停止提示中的项目（将 `example-project` 换为实际 ID）：
+
+```sh
+node packages/studio/dist/server/cli.mjs project list
+node packages/studio/dist/server/cli.mjs project stop example-project
+```
+
+如果启动时指定了 `--root` 或 `--wsl-distro`，请使用提示中带有对应参数的命令。确认停止成功后再重试原启动命令，例如 `pnpm studio:build:start`。手动停止的项目不会自动恢复，可在 Studio 的「项目」页面重新启动。无需删除运行包或项目数据。
+
 ## 更改监听地址和端口
 
 在「系统 → 服务器配置」编辑 SuperAgent Studio 与执行器 Hub 共用的地址和端口。配置保存在当前运行根的 `config/server.json`，Windows 宿主机模式下位于所选 WSL 发行版中。仅本机访问可用 `127.0.0.1`，局域网可用本机网卡 IP 或 `0.0.0.0`。IPv6 地址直接填写 `::1` 等地址，浏览器访问时使用 `http://[::1]:3090` 形式。端口须为 1024 至 65535 之间的整数。

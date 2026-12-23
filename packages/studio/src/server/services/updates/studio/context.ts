@@ -95,7 +95,7 @@ function quote(value: string): string {
     : "'" + value.replace(/'/g, "'\\''") + "'"
 }
 
-function formatShellArg(value: string): string {
+export function formatShellArg(value: string): string {
   return /^[a-zA-Z0-9_./:@%+=,-]+$/.test(value) ? value : quote(value)
 }
 

@@ -13,6 +13,7 @@ import {
   rtRemoveTree,
   rtSymlink,
   rtWriteText,
+  stripWslProxyNotice,
   toHostPath,
 } from '../src/server/infra/runtime'
 
@@ -39,6 +40,14 @@ describe('RuntimeAdapter', () => {
   it('leaves already-Windows paths untouched', () => {
     const winPath = 'H:\\workspace\\superagent-studio'
     expect(toHostPath(winPath)).toBe(winPath)
+  })
+
+  it('removes only the UTF-16LE WSL proxy notice, preserving the UTF-8 installer failure', () => {
+    const warning = Buffer.from('wsl: 检测到 localhost 代理。NAT 模式下的 WSL 不支持 localhost 代理。\r\n', 'utf16le')
+    const failure = '请先停止运行中或已启用自动恢复的 Profile：alpha\n'
+    const raw = Buffer.concat([warning, Buffer.from(failure)]).toString('utf8')
+    expect(stripWslProxyNotice(raw)).toBe(failure)
+    expect(stripWslProxyNotice('wsl: distro not found\n')).toBe('wsl: distro not found\n')
   })
 
   it('removes nested directories created via 9P/host even when WSL ownership differs', async () => {

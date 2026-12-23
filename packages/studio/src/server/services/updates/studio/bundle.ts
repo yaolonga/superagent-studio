@@ -135,14 +135,18 @@ export function ensureStudioBundle(
     // 没有未决事务时，缺失或不匹配的受管运行包进入安全的事务路径；非受管旧目录会被拒绝覆盖。
   }
   const transaction = `startup-${randomUUID()}`
+  let commitStarted = false
   try {
     runBundleOperation(context, packageRoot, transaction, 'prepare', toolRoot)
     runBundleOperation(context, packageRoot, transaction, 'activate', toolRoot)
     runBundleOperation(context, packageRoot, transaction, 'check', toolRoot)
+    commitStarted = true
     runBundleOperation(context, packageRoot, transaction, 'commit', toolRoot)
   } catch (error: any) {
     const pending = readBundleTransaction(context)
     if (!pending) {
+      // prepare 可在写入事务前被项目状态拦截；此时复核旧包只会掩盖真正的失败原因。
+      if (!commitStarted) throw error
       // commit 的 journal 已删除时只允许验证新运行包，不能再回滚到旧版本。
       runBundleOperation(context, packageRoot, undefined, 'check', toolRoot)
       return

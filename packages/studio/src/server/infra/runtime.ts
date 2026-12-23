@@ -486,6 +486,14 @@ function sanitizeWslText(raw: string): string {
     .trim()
 }
 
+/** wsl.exe 的代理提示是 UTF-16LE，紧接着的 Linux 错误是 UTF-8。只移除代理提示，保留其他 WSL 错误。 */
+export function stripWslProxyNotice(raw: string): string {
+  return raw.replace(/^w\0s\0l\0:\0[^\n]*?\r?\0?\n\0?/gim, (line) => {
+    const text = line.replace(/\0/g, '')
+    return /localhost/i.test(text) && /NAT/i.test(text) ? '' : line
+  })
+}
+
 export function rtExec(cmd: string, args: string[], opts: RtExecOptions = {}): Promise<RtExecResult> {
   if (IS_WIN_HOST && !WSL_INFO.available) {
     return Promise.resolve({ ok: false, code: -1, stdout: '', stderr: 'WSL 未安装或不可用' })
@@ -516,14 +524,22 @@ export function rtExec(cmd: string, args: string[], opts: RtExecOptions = {}): P
 export function rtExecSync(cmd: string, args: string[], opts: RtExecOptions = {}): string {
   if (IS_WIN_HOST && !WSL_INFO.available) throw new Error('WSL 未安装或不可用')
   const { bin, argv } = buildWslCommand(cmd, args, opts)
-  return execFileSync(bin, argv, {
-    cwd: IS_WIN_HOST ? undefined : opts.cwd,
-    env: IS_WIN_HOST ? process.env : { ...process.env, ...opts.env },
-    encoding: 'utf8',
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: opts.timeout ?? 15_000,
-    maxBuffer: opts.maxBuffer ?? 4 * 1024 * 1024,
-  })
+  try {
+    return execFileSync(bin, argv, {
+      cwd: IS_WIN_HOST ? undefined : opts.cwd,
+      env: IS_WIN_HOST ? process.env : { ...process.env, ...opts.env },
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'pipe'],
+      timeout: opts.timeout ?? 15_000,
+      maxBuffer: opts.maxBuffer ?? 4 * 1024 * 1024,
+    })
+  } catch (error: any) {
+    if (IS_WIN_HOST && error instanceof Error) {
+      if ('stderr' in error && typeof error.stderr === 'string') error.stderr = stripWslProxyNotice(error.stderr)
+      error.message = stripWslProxyNotice(error.message)
+    }
+    throw error
+  }
 }
 
 export function rtExecWithInput(

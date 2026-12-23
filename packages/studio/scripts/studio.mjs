@@ -49,7 +49,7 @@ async function supervise() {
     })
   })
 
-  let failure = 'Studio 启动失败，请用 npm start 检查启动参数和运行环境'
+  let failure
   const timeout = setTimeout(() => {
     failure = 'Studio 启动超时'
     if (child.connected) child.send({ type: 'manager-stop' }, () => {})
@@ -58,18 +58,16 @@ async function supervise() {
   child.once('close', (code, signal) => {
     clearTimeout(timeout)
     control.close()
-    if (failure === 'Studio 启动失败，请用 npm start 检查启动参数和运行环境') {
-      failure = `Studio 启动进程已退出（退出码 ${code ?? '未知'}${signal ? `，信号 ${signal}` : ''}）`
-    }
+    failure ??= `Studio 启动进程已退出（退出码 ${code ?? '未知'}${signal ? `，信号 ${signal}` : ''}）`
     if (process.connected) process.send({ error: failure, details: startupStderr.trim() || undefined })
   })
   child.once('error', (error) => {
     failure = `Studio 启动进程无法创建：${error.message}`
     startupStderr = (startupStderr + error.message).slice(-12_000)
   })
-  child.stderr.on('data', (chunk) => {
+  child.stderr.setEncoding('utf8').on('data', (chunk) => {
     if (chunk.includes('EADDRINUSE')) failure = 'Studio 监听端口被占用，请确认原实例是否由 npm start 启动'
-    startupStderr = (startupStderr + chunk.toString()).slice(-12_000)
+    startupStderr = (startupStderr + chunk).slice(-12_000)
   })
   const output = createInterface({ input: child.stdout })
   output.on('line', async (line) => {
@@ -102,13 +100,8 @@ async function start() {
   if (worker.connected) worker.disconnect()
   worker.unref()
   if (!result?.address) {
-    let message = result?.error ?? '无法启动后台 Studio'
-    const blockedProfiles = /请先停止运行中或已启用自动恢复的 Profile：([^\r\n]*)/.exec(result?.details ?? '')
-    if (blockedProfiles) {
-      const profiles = blockedProfiles[1].trim()
-      message = `Studio 启动被项目状态阻止：以下项目仍处于运行/自动恢复状态，或保留未处理的自动恢复错误。\n请先手动停止或处理这些项目，再重试启动。${profiles ? `\n项目：${profiles}` : ''}`
-    }
-    throw new Error(result?.details ? `${message}\n\n子进程诊断信息：\n${result.details}` : message)
+    const message = result?.error ?? '无法启动后台 Studio'
+    throw new Error(result?.details ? `${result.details}\n${message}` : message)
   }
   console.log(`SuperAgent Studio 已启动 ${result.address}`)
 }

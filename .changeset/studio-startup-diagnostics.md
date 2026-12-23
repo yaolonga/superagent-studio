@@ -2,4 +2,4 @@
 "@superagent-studio/studio": patch
 ---
 
-源码模式后台启动失败时，在终端显示 Studio 子进程退出原因和截断后的标准错误诊断信息。
+Studio 启动时如因项目未停止而无法切换内置 SuperAgent 运行包，会列出受影响的项目并给出查看、停止和重试步骤。保留原始失败原因，过滤 Windows 上 WSL 代理警告产生的乱码。

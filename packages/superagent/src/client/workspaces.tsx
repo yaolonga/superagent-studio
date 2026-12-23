@@ -1,39 +1,16 @@
 /** Workspaces tab: browse execution workspaces categorized by driver, inspect worker sessions, and view conversational transcripts. */
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { usePoll, type TranscriptEntry, type WorkspaceItem, type WorkspaceSessionItem } from './api.ts'
 import { Button, Icon, Pill, StateDot, Tag } from './controls.tsx'
-import { usePanel } from './provider.tsx'
+import { usePanel, usePanelData } from './provider.tsx'
 import { ticketMark } from './marks.ts'
-import { valueLabel } from './text.ts'
 import { ClampText, Hint, LoadState, MarkdownLite, Section, SessionButton, StageMark, StatusHead, When } from './widgets.tsx'
-import { directoryHint, SessionMetadata, TranscriptIssue } from './workspaces/session.tsx'
+import { SessionMetadata, TranscriptIssue } from './workspaces/session.tsx'
+import { WorkspaceTree } from './workspaces/tree.tsx'
+import { executorLabel, sessionDisplayName, sessionStateLabel, sessionTone } from './workspaces/labels.ts'
 
 type T = ReturnType<typeof usePanel>['t']
-
-function executorLabel(t: T, executor: { kind: string; providerId: string; placement: string }): string {
-  if (executor.kind === 'embedded-dsh') return t('driverDsh')
-  return t('workspaceExecutorOther', {
-    provider: cliTitle(executor.providerId),
-    placement: valueLabel(t, 'placement', executor.placement),
-  })
-}
-
-function sessionDisplayName(t: T, session: WorkspaceSessionItem): string {
-  if (session.kind === 'dsh-session') return t('workspaceDshSession')
-  return t('workspaceAttemptSession', { number: session.attemptNumber })
-}
-
-function sessionStateLabel(t: T, state: string): string {
-  const key = `workspaceSessionState.${state}` as Parameters<T>[0]
-  const translated = t(key)
-  return translated === key ? state : translated
-}
-
-function sessionTone(state: string): 'info' | 'neutral' | 'danger' | 'success' {
-  if (state === 'running' || state === 'starting') return 'info'
-  return 'neutral'
-}
+const EMPTY_TRANSCRIPT: TranscriptEntry[] = []
 
 interface ToolNormalized {
   category: 'command' | 'mcp' | 'file' | 'search' | 'tool'
@@ -293,6 +270,7 @@ function TurnBlock({
     </>}
   </div>
 }
+const MemoTurnBlock = memo(TurnBlock)
 
 function TranscriptViewer({
   workspace,
@@ -352,11 +330,13 @@ function TranscriptViewer({
     }
   }
 
-  const baseEntries = data?.entries ?? []
-  const seenBase = new Set(baseEntries.map(e => e.id))
-  const entries = [...earlierEntries.filter(e => !seenBase.has(e.id)), ...baseEntries]
+  const baseEntries = data?.entries ?? EMPTY_TRANSCRIPT
+  const entries = useMemo(() => {
+    const seenBase = new Set(baseEntries.map(entry => entry.id))
+    return [...earlierEntries.filter(entry => !seenBase.has(entry.id)), ...baseEntries]
+  }, [baseEntries, earlierEntries])
   const sessionActive = session?.state === 'running' || session?.state === 'starting'
-  const turns = groupTranscriptTurns(entries, sessionActive)
+  const turns = useMemo(() => groupTranscriptTurns(entries, sessionActive), [entries, sessionActive])
   const hasData = Boolean(data)
   const lastEntryId = entries.at(-1)?.id
 
@@ -400,11 +380,7 @@ function TranscriptViewer({
   return <div className="dt-ws-detail">
     <div className="dt-ws-detail-head">
       <div className="dt-ws-title-row">
-        <div className="dt-row-title">
-          <button type="button" className="dt-textlink" onClick={() => navigate({ page: 'execution', id: workspace.ticketId })}>
-            {workspace.ticketTitle}
-          </button>
-        </div>
+        <div className="dt-row-title">{workspace.ticketTitle}</div>
         <div className="dt-ws-title-actions">
           {executor.kind === 'embedded-dsh' && session?.nativeThreadId && (
             <SessionButton variant="outline" sessionId={session.nativeThreadId} label={t('openBuiltinSession')} />
@@ -438,7 +414,7 @@ function TranscriptViewer({
               </div>}
               <div className="dt-ws-chat">
                 {turns.map((turn, index) => (
-                  <TurnBlock
+                  <MemoTurnBlock
                     key={turn.key}
                     turn={turn}
                     defaultOpen={index === turns.length - 1}
@@ -468,10 +444,10 @@ export function WorkspacesPage({
   attemptId?: string
 }) {
   const { t, call, navigate } = usePanel()
+  const { state } = usePanelData()
   const { data, error } = usePoll(() => call('GET workspaces'), [])
   const [selectedTicket, setSelectedTicket] = useState<string | undefined>(ticketId)
   const [selectedSession, setSelectedSession] = useState<string | undefined>(attemptId)
-  const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({})
   const category = driverFilter || 'all'
 
   useEffect(() => {
@@ -490,6 +466,16 @@ export function WorkspacesPage({
   const activeSession = activeWorkspace
     ? (selectedSession ? activeWorkspace.sessions.find(s => s.id === selectedSession) : undefined) ?? activeWorkspace.sessions[0]
     : undefined
+
+  const selectWorkspace = (workspace: WorkspaceItem, sessionId?: string) => {
+    const selected = sessionId ?? workspace.sessions[0]?.id
+    setSelectedTicket(workspace.ticketId)
+    setSelectedSession(selected)
+    navigate({ page: 'workspaces', id: workspace.ticketId, query: {
+      ...(category === 'all' ? {} : { driver: category }),
+      ...(selected ? { attempt: selected } : {}),
+    } }, true)
+  }
 
   return <>
     <StatusHead title={t('tab.workspaces')} hint={t('workspacesIntro')} settings="execution" />
@@ -513,70 +499,17 @@ export function WorkspacesPage({
         </Pill>)}
       </div>
 
-      {filtered.length === 0 ? <Hint>{t('workspacesEmpty')}</Hint> : (
-        <div className="dt-ws-layout">
-          <div className="dt-ws-list">
-            {filtered.map(ws => {
-              const isSelectedWs = activeWorkspace?.ticketId === ws.ticketId
-              const summarySession = isSelectedWs ? activeSession : ws.sessions[0]
-              const { executor, directory } = summarySession?.location ?? ws
-              const status = ticketMark(t, { ...ws, ended: ws.ended })
-              return <div key={ws.ticketId} className={`dt-ws-card${isSelectedWs ? ' dt-ws-card-active' : ''}`}>
-                <button type="button" className="dt-ws-card-btn" onClick={() => {
-                  setSelectedTicket(ws.ticketId)
-                  setSelectedSession(ws.sessions[0]?.id)
-                }}>
-                  <div className="dt-row-title">{ws.ticketTitle}</div>
-                  <div className="dt-row-meta">
-                    <StageMark state={status.dot} icon={status.icon} label={status.label} />
-                    <Tag tone="neutral">{executorLabel(t, executor)}</Tag>
-                    <When at={ws.updatedAt} />
-                  </div>
-                  <div className="dt-hint dt-mono dt-ellipsis" title={directory}>{directory || directoryHint(t, summarySession)}</div>
-                </button>
-                <div className="dt-ws-sessions">
-                  {!summarySession ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : (() => {
-                    const sessionsOpen = Boolean(expandedSessions[ws.ticketId])
-                    const summaryLabel = ws.sessions.length === 1
-                      ? sessionDisplayName(t, summarySession)
-                      : t('workspaceSessionsToggle', { count: ws.sessions.length })
-                    const summaryState = ws.sessions.length === 1
-                      ? sessionStateLabel(t, summarySession.state)
-                      : `${sessionDisplayName(t, summarySession)} · ${sessionStateLabel(t, summarySession.state)}`
-                    return <>
-                      <button type="button" className="dt-ws-sessions-toggle" aria-expanded={sessionsOpen}
-                        onClick={() => setExpandedSessions(prev => ({ ...prev, [ws.ticketId]: !prev[ws.ticketId] }))}>
-                        <span className="dt-ws-sessions-lead">
-                          <Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} size={12} />
-                          <span>{summaryLabel}</span>
-                        </span>
-                        <span className="dt-hint">{summaryState}</span>
-                      </button>
-                      {sessionsOpen && ws.sessions.map(sess => {
-                        const isSelectedSess = isSelectedWs && activeSession?.id === sess.id
-                        return <button key={sess.id} type="button"
-                          className={`dt-ws-session${isSelectedSess ? ' dt-ws-session-active' : ''}`}
-                          onClick={() => {
-                            setSelectedTicket(ws.ticketId)
-                            setSelectedSession(sess.id)
-                          }}>
-                          <span>{sessionDisplayName(t, sess)}</span>
-                          <span className="dt-hint">{sessionStateLabel(t, sess.state)}</span>
-                        </button>
-                      })}
-                    </>
-                  })()}
-                </div>
-              </div>
-            })}
-          </div>
-          <div>
-            {activeWorkspace
-              ? <TranscriptViewer key={JSON.stringify([activeWorkspace.ticketId, activeSession?.id])} workspace={activeWorkspace} session={activeSession} />
-              : <Hint>{t('workspaceSelectHint')}</Hint>}
-          </div>
+      <div className="dt-ws-layout">
+        <div className="dt-ws-list">
+          <WorkspaceTree items={filtered} masterSessionId={state?.masterId} activeWorkspace={activeWorkspace}
+            activeSession={activeSession} onSelect={selectWorkspace} />
         </div>
-      )}
+        <div className="dt-ws-detail-pane">
+          {activeWorkspace
+            ? <TranscriptViewer key={JSON.stringify([activeWorkspace.ticketId, activeSession?.id])} workspace={activeWorkspace} session={activeSession} />
+            : <Hint>{t('workspaceSelectHint')}</Hint>}
+        </div>
+      </div>
     </>}
   </>
 }

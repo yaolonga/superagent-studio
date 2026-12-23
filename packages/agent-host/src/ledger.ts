@@ -283,6 +283,22 @@ export class ExecutionLedgerStore {
     return rows.map(row => this.rowToRun(row))
   }
 
+  /** Reads execution runs for a workspace list without one SQLite round-trip per Ticket. */
+  listRunsForTickets(ticketIds: readonly string[]): Map<string, ExecutionRun[]> {
+    const result = new Map<string, ExecutionRun[]>([...new Set(ticketIds)].map(id => [id, []] as const))
+    const ids = [...result.keys()]
+    for (let offset = 0; offset < ids.length; offset += 400) {
+      const batch = ids.slice(offset, offset + 400)
+      const rows = this.db.prepare(`SELECT * FROM execution_run WHERE ticket_id IN (${batch.map(() => '?').join(',')})
+        ORDER BY ticket_id ASC, created_at ASC`).all(...batch) as Record<string, unknown>[]
+      for (const row of rows) {
+        const run = this.rowToRun(row)
+        result.get(run.scope.ticketId)?.push(run)
+      }
+    }
+    return result
+  }
+
   updateRunConversation(runId: string, conversation: ConversationRef): void {
     this.db.prepare('UPDATE execution_run SET conversation_json = ? WHERE run_id = ?').run(JSON.stringify(conversation), runId)
   }
@@ -412,6 +428,24 @@ export class ExecutionLedgerStore {
   listAttemptsForTicket(ticketId: string): Array<ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }> {
     const rows = this.db.prepare('SELECT * FROM execution_attempt WHERE ticket_id = ? ORDER BY fence ASC').all(ticketId) as Record<string, unknown>[]
     return rows.map(row => this.rowToAttempt(row))
+  }
+
+  /** Reads attempt history for a workspace list without one SQLite round-trip per Ticket. */
+  listAttemptsForTickets(ticketIds: readonly string[]): Map<string, Array<ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }>> {
+    const result = new Map<string, Array<ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }>>([
+      ...new Set(ticketIds),
+    ].map(id => [id, []] as const))
+    const ids = [...result.keys()]
+    for (let offset = 0; offset < ids.length; offset += 400) {
+      const batch = ids.slice(offset, offset + 400)
+      const rows = this.db.prepare(`SELECT * FROM execution_attempt WHERE ticket_id IN (${batch.map(() => '?').join(',')})
+        ORDER BY ticket_id ASC, fence ASC`).all(...batch) as Record<string, unknown>[]
+      for (const row of rows) {
+        const attempt = this.rowToAttempt(row)
+        result.get(attempt.scope.ticketId)?.push(attempt)
+      }
+    }
+    return result
   }
 
   updateAttemptObservation(attemptId: string, observation: AttemptObservation): void {

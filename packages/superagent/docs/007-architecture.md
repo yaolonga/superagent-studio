@@ -569,7 +569,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/env.tsx` | Skill environment variable editor and execution variable display page |
 | `src/client/execution-monitor.tsx` | Interactive live execution map with worker, route, event and health inspection |
 | `src/client/execution-monitor.css` | Layout and visual styles for the live execution monitor |
-| `src/client/workspaces.tsx` | Workspaces tab displaying worktrees, driver-categorized sessions, and paginated transcripts |
+| `src/client/workspaces.tsx` | Workspaces tab: filter and select worktrees and execution attempts, then read the selected transcript |
+| `src/client/workspaces/tree.tsx` | Main DSH session entry and its child Ticket workspaces, with each worker Session or hosted Attempt kept distinct |
+| `src/client/workspaces/labels.ts` | Executor and Session labels shared by the workspace tree and transcript header |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/ticket/questions.tsx` | Pending interaction questions panel section on Ticket detail page |

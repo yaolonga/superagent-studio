@@ -51,6 +51,31 @@ function saveAttempt(number: number, options: { nodeId?: string; providerId?: st
 }
 
 describe('remote workspace history', () => {
+  it('builds workspace metadata through batched ledger reads', () => {
+    saveAttempt(1, { directory: remotePath })
+    const ticket: Ticket = {
+      id: 'task', title: 'Task', decisionId: 'decision', createdAt: at, updatedAt: at, channels: [],
+      origin: { triggerId: 'origin', triggerIds: ['origin'] }, inputs: [], undelivered: [],
+      mandate: { scope: 'repo', strength: 'explicit', policyVersion: '1', actor: { source: 'dingtalk', id: 'user' },
+        basis: { via: 'addressed', sender: 'user', addressed: 'mention' } },
+      assignments: [{ id: 'assignment-1', state: 'running', createdAt: at, startedAt: at }],
+      execution: { name: 'task', assignment: 'Update layout', directory: localPath },
+    }
+    const tickets = { list: () => [ticket], get: vi.fn(), save: vi.fn(), open: vi.fn(), active: vi.fn() }
+    const runs = vi.spyOn(ledger, 'listRunsForTickets')
+    const attempts = vi.spyOn(ledger, 'listAttemptsForTickets')
+    const runByTicket = vi.spyOn(ledger, 'listRunsForTicket')
+    const attemptsByTicket = vi.spyOn(ledger, 'listAttemptsForTicket')
+
+    const view = workspacesView({ execution: ledger, tickets }, () => '')
+
+    expect(view.items).toHaveLength(1)
+    expect(runs).toHaveBeenCalledExactlyOnceWith(['task'])
+    expect(attempts).toHaveBeenCalledExactlyOnceWith(['task'])
+    expect(runByTicket).not.toHaveBeenCalled()
+    expect(attemptsByTicket).not.toHaveBeenCalled()
+  })
+
   it('allows the original profile to read a stopped attempt after cancellation but rejects other or missing owners before RPC', async () => {
     const ref = saveAttempt(1, { directory: remotePath })
     ledger.markAttemptCancelled(ref, 'Cancelled all active workers')

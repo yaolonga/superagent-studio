@@ -14,6 +14,10 @@
 - [发版指南](releasing.md)
 - [贡献指南](../CONTRIBUTING.md)
 
+## 验收记录
+
+- [Studio 执行工作区与界面性能优化](acceptance/studio-workspaces-ui-performance.md)
+
 ## 包文档
 
 - [contracts](../packages/contracts/README.md)

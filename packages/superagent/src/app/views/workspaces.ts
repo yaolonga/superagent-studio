@@ -66,19 +66,25 @@ export function workspacesView(
   const tickets = store.tickets.list()
     .filter(ticket => !!ticket.execution?.directory)
     .sort(newestFirst)
+  const ticketIds = tickets.map(ticket => ticket.id)
+  const runsByTicket = store.execution.listRunsForTickets(ticketIds)
+  const hostedTicketIds = tickets.filter(ticket =>
+    executorMeta(runsByTicket.get(ticket.id)?.at(-1)?.target).kind === 'hosted-agent',
+  ).map(ticket => ticket.id)
+  const attemptsByTicket = store.execution.listAttemptsForTickets(hostedTicketIds)
 
   const items: WorkspaceItem[] = []
   const counts = new Map<string, WorkspaceCategory>()
 
   for (const ticket of tickets) {
     const stage = ticketStage(ticket)
-    const runs = store.execution.listRunsForTicket(ticket.id)
+    const runs = runsByTicket.get(ticket.id) ?? []
     const latestRun = runs.at(-1)
     const executor = executorMeta(latestRun?.target)
     const sessions: WorkspaceSessionItem[] = []
 
     if (executor.kind === 'hosted-agent') {
-      const attempts = store.execution.listAttemptsForTicket(ticket.id).slice().reverse()
+      const attempts = (attemptsByTicket.get(ticket.id) ?? []).slice().reverse()
       const newestAttemptId = attempts[0]?.attemptId
       const targets = new Map(runs.map(run => [run.runId, run.target]))
       const assignmentsById = new Map(ticket.assignments.map(a => [a.id, a]))

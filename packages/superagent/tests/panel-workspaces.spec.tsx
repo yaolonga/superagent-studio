@@ -56,6 +56,27 @@ it('isolates the selected attempt, hides confirmed shutdown noise and keeps the 
   expect(text()).not.toContain(diagnostic)
 })
 
+it('keeps the real main Session as the parent entry and preserves the selected Attempt in the workspace route', async () => {
+  workspaces(current, stopped)
+  server.transcriptPages = query => ({
+    total: 1,
+    entries: [{ id: `message-${query.attemptId ?? 'latest'}`, role: 'assistant', at: createdAt, text: '执行记录' }],
+  })
+  await mount()
+
+  expect(text()).toContain(zh.workspaceMainSessionTitle)
+  expect(text()).toContain(zh.workspaceAgentWorkspaces)
+  await click(zh.openMaster)
+  expect(server.opened).toEqual(['master'])
+
+  await click(all('.dt-ws-sessions-toggle')[0]!)
+  await click(all('.dt-ws-session')[1]!)
+  const stored = JSON.parse(sessionStorage.getItem('dsh-superagent/route') ?? '{}') as { route?: unknown }
+  expect(stored.route).toEqual({ page: 'workspaces', id: 't1', query: { attempt: stopped.id } })
+  expect(server.requests.filter(request => request.path.includes('/transcript')).at(-1)?.path)
+    .toBe(`tickets/t1/transcript?attemptId=${stopped.id}`)
+})
+
 it('keeps unconfirmed stops visible and reloads only the selected transcript after a node reconnects', async () => {
   workspaces({ ...stopped, hostStop: 'unconfirmed' })
   server.transcriptPages = () => refuse(503, 'The node is offline', { executionCode: 'NODE_UNAVAILABLE' })

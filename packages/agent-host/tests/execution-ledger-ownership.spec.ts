@@ -22,8 +22,8 @@ function makeRun(scope = makeScope()): ExecutionRun {
   return { runId: 'run-a', scope, target, configDigest: 'digest-a', createdAt: now }
 }
 
-function makeAttempt(run: ExecutionRun, scope = run.scope): ExecutionAttempt {
-  const attemptId = 'attempt-a'
+function makeAttempt(run: ExecutionRun, scope = run.scope, suffix = 'a'): ExecutionAttempt {
+  const attemptId = `attempt-${suffix}`
   return {
     scope,
     runId: run.runId,
@@ -83,6 +83,52 @@ function makeLegacyLedgerDb(): DatabaseSync {
 }
 
 describe('execution ledger identity persistence', () => {
+  it('groups batched run and attempt reads while preserving order and empty Tickets', () => {
+    const db = new DatabaseSync(':memory:')
+    const ledger = new ExecutionLedgerStore(db)
+    const first = makeRun()
+    const secondScope = makeScope({ ticketId: 'ticket-b', assignmentId: 'assignment-b' })
+    const second = { ...makeRun(secondScope), runId: 'run-b' }
+    ledger.saveRun(first)
+    ledger.saveRun(second)
+    ledger.saveAttempt(makeAttempt(first), startSpec)
+    ledger.saveAttempt(makeAttempt(second, second.scope, 'b'), startSpec)
+
+    const runs = ledger.listRunsForTickets(['ticket-b', 'ticket-a', 'ticket-empty', 'ticket-a'])
+    const attempts = ledger.listAttemptsForTickets(['ticket-a', 'ticket-b', 'ticket-empty'])
+    expect([...runs.keys()]).toEqual(['ticket-b', 'ticket-a', 'ticket-empty'])
+    expect(runs.get('ticket-a')?.map(run => run.runId)).toEqual(['run-a'])
+    expect(runs.get('ticket-b')?.map(run => run.runId)).toEqual(['run-b'])
+    expect(runs.get('ticket-empty')).toEqual([])
+    expect(attempts.get('ticket-a')?.map(attempt => attempt.attemptId)).toEqual(['attempt-a'])
+    expect(attempts.get('ticket-b')?.map(attempt => attempt.attemptId)).toEqual(['attempt-b'])
+    expect(attempts.get('ticket-empty')).toEqual([])
+    db.close()
+  })
+
+  it('reads workspace history across multiple SQLite parameter batches', () => {
+    const db = new DatabaseSync(':memory:')
+    const ledger = new ExecutionLedgerStore(db)
+    const ticketIds = Array.from({ length: 1001 }, (_, index) => `ticket-${index}`)
+    for (const index of [0, 400, 1000]) {
+      const scope = makeScope({ ticketId: ticketIds[index]!, assignmentId: `assignment-${index}` })
+      const run: ExecutionRun = { ...makeRun(scope), runId: `run-${index}` }
+      ledger.saveRun(run)
+      ledger.saveAttempt({ ...makeAttempt(run, scope, String(index)), attemptNumber: index + 1, fence: index + 1 }, startSpec)
+    }
+
+    const runs = ledger.listRunsForTickets(ticketIds)
+    const attempts = ledger.listAttemptsForTickets(ticketIds)
+
+    expect(runs.size).toBe(ticketIds.length)
+    expect(attempts.size).toBe(ticketIds.length)
+    for (const index of [0, 400, 1000]) {
+      expect(runs.get(ticketIds[index]!)?.[0]?.runId).toBe(`run-${index}`)
+      expect(attempts.get(ticketIds[index]!)?.[0]?.attemptId).toBe(`attempt-${index}`)
+    }
+    db.close()
+  })
+
   it('round-trips profile, controller, and node identities for runs and attempts', () => {
     const db = new DatabaseSync(':memory:')
     const ledger = new ExecutionLedgerStore(db)

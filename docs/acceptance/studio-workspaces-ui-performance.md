@@ -1,0 +1,62 @@
+# Studio 执行工作区与界面性能优化验收记录
+
+## 目标与边界
+
+本轮把 SuperAgent 的工作区浏览整理为“主会话 → 工单工作区／worktree → 执行轮次”的连续视图，并处理工作区列表和执行记录页面中可以从源码确认的性能热点。Studio 主导航和项目导航由 Gemini 同步调整；我保留了那组文件的现有改动，只做了只读检查和定向类型／测试验证。没有启动、停止或部署 Studio／项目实例。
+
+主会话仍是 DSH 实际管理的协调 Session。内置 DSH worker Session 和外部 Agent 的 attempt 继续按各自身份读取、打开和审计；外部 attempt 不会被伪装成 DSH 原生子 Session。树形关系用于帮助用户浏览工作区，不改变 Ticket、Assignment、Run 或 Attempt 的领域关系。
+
+## 完成内容
+
+- 工作区左栏以真实主会话作为入口，下面按工单展示工作区、执行器、状态、worktree 名称和目录；历史轮次在工作区内展开。主会话仍调用 DSH 原生会话导航，执行记录仍打开其对应 transcript。
+- 点击工单或轮次会把工单 ID 和 attempt ID 写入页面路由，刷新或复制页面链接后仍能回到同一执行上下文。详情区保留查看工单入口；移除标题和按钮重复执行同一导航的操作。
+- 将工作区树、标签映射拆到 packages/superagent/src/client/workspaces/，主页面约 471 行，树组件约 87 行，标签映射约 25 行。主会话和执行工作区说明采用中英文词条，树结构使用可访问的 group 标签。
+- 把原先“每张工单逐条查询 runs，并对 hosted 工单再逐条查询 attempts”的 N+1 读取改为 AgentHost ledger 的批量读取；每批最多 400 个 Ticket ID，避开 SQLite 参数数量限制。attempt 查询只覆盖最新执行目标为 hosted agent 的工单。以 N 张有目录的工单和 H 张 hosted 工单计，读取次数从最多 N + H 次降为 ceil(N/400) + ceil(H/400) 次。
+- Transcript entries 与 turn 分组使用 memoization；滚动状态、展开按钮等局部交互不再重复分组整段已加载历史。轮次组件在 props 不变时跳过 Markdown 等内容的重渲染。新增事件到达时仍会重建当前已加载历史；目前没有引入虚拟列表。
+- 项目面板的 DSH manifest 401 已有代理修复：只为 DSH shell 自己的相对 manifest link 加 crossorigin="use-credentials"，让 scoped panel cookie 随请求发送；不会改写页面中其他来源的 manifest。
+
+## 三轮自检结果
+
+1. **全局与项目上下文**：检查从全局工作台回到项目时是否丢失用户的工作位置。当前协作工作树用项目自己的最近页面状态恢复项目工作区；工作区页则把真正的 DSH 主 Session 作为父入口，下面列出各 Ticket 的 worktree。全局面板与项目内导航仍是不同上下文，避免把项目页面伪装成全局设置。
+2. **操作路径与会话身份**：检查点击入口后能否回到同一 Ticket 和 Attempt。工作区／执行轮次选择继续同步到 URL；刷新后恢复同一 transcript。工单标题和“查看工单”原本重复导航，现在只保留一个详情操作。外部 Agent Attempt 仍使用自己的 attempt ID，不冒充 DSH 子 Session。
+3. **信息层级、性能与可访问性**：工作区左栏改为主会话节点加缩进 worktree 列表，减少重复卡片边框；项目首页当前采用摘要、服务操作、少量快捷入口和一块近期流转，不再并排铺开每项诊断资料。工作区数据库查询从逐 Ticket 读取改成分批读取，轻交互复用 transcript 分组结果。仍需在真人运行环境确认小屏滚动、项目导航回跳和加载态是否自然；这轮没有启动 Studio 做目视验收。
+
+## 面板 manifest 401 的原因与限制
+
+DSH 面板的 manifest 也受 panel scoped cookie 保护。MDN 对需要凭据的 manifest 明确要求 crossorigin="use-credentials"，即使 manifest 与页面同源；省略该属性可能让 manifest 请求不带所需凭据并返回 401。Studio 测试覆盖了代理对目标 manifest link 的改写。MDN 来源：
+
+- [crossorigin HTML 属性](https://developer.mozilla.org/en-US/docs/Web/HTML/Reference/Attributes/crossorigin)
+- [Web application manifest](https://developer.mozilla.org/docs/Web/Manifest)
+
+manifest 的 401 通常表示 PWA manifest 未加载，单凭它不能认定 iframe 主页面也加载失败。若浏览器仍报 401，首先确认正在运行的 Studio 包是否包含这版代理改动；本轮没有重启运行中的实例，也没有在真实浏览器中验证运行包。iframe 面板本身通过 ready 握手确认显示状态，并有 15 秒超时诊断。
+
+## 已执行验证
+
+| 检查 | 结果 |
+|---|---|
+| pnpm --filter @superagent-studio/agent-host typecheck | 通过 |
+| pnpm --filter @superagent-studio/agent-host build | 通过 |
+| pnpm --filter @superagent-studio/agent-host exec vitest run tests/execution-ledger-ownership.spec.ts | 7 项通过（含跨多个 SQLite 参数批次的历史读取） |
+| pnpm --filter dsh-superagent typecheck | 通过 |
+| pnpm --filter dsh-superagent exec vitest run tests/execution-workspace-history.spec.ts tests/studio-bridge.spec.ts | 14 项通过 |
+| pnpm --filter dsh-superagent exec vitest run tests/panel-workspaces.spec.tsx | 4 项通过（含主会话父入口与 Attempt 路由保留） |
+| pnpm superagent:build | 通过 |
+| pnpm --filter @superagent-studio/studio typecheck | 通过 |
+| pnpm --filter @superagent-studio/studio exec vitest run tests/panel-proxy.test.ts tests/panel-token.test.ts tests/workbench/navigation.test.ts | 23 项通过 |
+| git diff --check | 通过；输出只有既有 CRLF 转换提示 |
+
+没有运行 SuperAgent 全量测试，也没有做真实浏览器截图或跨平台 UI 验证。Gemini 同步修改的全局导航、项目导航和主区样式还需要在运行中的 Studio 做最终目视验收；我没有在那些文件上覆盖其修改。SuperAgent 的完整测试夹具含 POSIX 依赖，应按仓库说明在 Linux／WSL 跑；本轮 Windows 定向测试不替代该验证。
+
+## 明日验收清单
+
+1. 在手动启动的 Studio 项目中打开“工作区”，确认主会话按钮进入 DSH 的真实主会话，树下显示的是 Ticket 工作区，而非伪造的子会话。
+2. 选中 DSH 内置 worker 和一个外部执行器的工单，检查执行器图标、状态、worktree／目录、轮次 transcript；展开旧轮次后确认右侧内容随选择变化。
+3. 刷新页面或复制带工单与 attempt 参数的地址，确认选择保持；点“查看工单”确认只产生一次工单导航。
+4. 缩窄窗口检查列表与 transcript 的纵向布局、滚动和操作按钮是否易于点击；检查列表多时左栏单独滚动。
+5. 在 Studio 项目面板 DevTools 检查 manifest.webmanifest 是否成功；如果仍为 401，记录实际运行 Studio 版本及 Network 中该请求的 Cookie／响应状态，再判断是否是运行包旧版本或代理路径问题。
+6. 若页面仍长时间停在连接提示，记录最终诊断类型（timeout、unavailable 等）、项目服务状态和项目日志；manifest 请求状态不能单独证明 iframe 握手失败。
+
+## 尚未验证的边界
+
+- 本轮未测量真实项目数量下的毫秒级性能；已验证的是查询调用次数从逐 Ticket 变为分批查询。工作区响应仍是全量列表，大型历史数据量下仍可能需要后续分页或 transcript 虚拟列表，需先用实际规模基准验证。
+- Studio 的全局／项目导航布局仍应以正在合并的导航改动做用户现场视觉验收；本轮没有覆盖其最终截图，也未替用户重启开发环境。

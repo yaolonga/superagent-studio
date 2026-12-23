@@ -27,6 +27,45 @@ export function projectActivityScopeKey(profiles: ProfileSummary[], project?: st
     .join('\0')
 }
 
+const ACTIVITY_REFRESH_MS = 30_000
+
+export function startProjectActivityPolling(
+  names: readonly string[],
+  read: (name: string, signal: AbortSignal) => Promise<ProjectActivity | null>,
+  onResult: (name: string, data: ProjectActivity | null) => void,
+  isVisible: () => boolean = () => typeof document === 'undefined' || !document.hidden,
+) {
+  const controller = new AbortController()
+  const { signal } = controller
+  let refreshing = false
+  const refresh = async () => {
+    if (refreshing || signal.aborted) return
+    refreshing = true
+    try {
+      const pending = [...names]
+      const worker = async () => {
+        while (!signal.aborted) {
+          const name = pending.shift()
+          if (!name) return
+          const data = await read(name, signal).catch(() => null)
+          if (!signal.aborted) onResult(name, data)
+        }
+      }
+      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()))
+    } finally {
+      refreshing = false
+    }
+  }
+  void refresh()
+  const interval = setInterval(() => {
+    if (isVisible()) void refresh()
+  }, ACTIVITY_REFRESH_MS)
+  return () => {
+    clearInterval(interval)
+    controller.abort()
+  }
+}
+
 /** Only dashboards use the heavier overview view. A slow profile cannot hold up the other results. */
 export function useProjectActivity(profiles: ProfileSummary[], enabled: boolean, project?: string) {
   const [activity, setActivity] = useState<Activity>(new Map())
@@ -34,20 +73,12 @@ export function useProjectActivity(profiles: ProfileSummary[], enabled: boolean,
   useEffect(() => {
     if (!enabled) return
     const scope = new Set(scopeKey ? scopeKey.split('\0') : [])
-    const pending = [...scope]
-    const controller = new AbortController()
-    const { signal } = controller
     setActivity(previous => new Map([...previous].filter(([name]) => scope.has(name))))
-    const worker = async () => {
-      while (!signal.aborted) {
-        const name = pending.shift()
-        if (!name) return
-        const data = await client.projectActivity(name, signal).catch(() => null)
-        if (!signal.aborted) setActivity(previous => new Map(previous).set(name, data))
-      }
-    }
-    for (let n = 0, count = Math.min(4, pending.length); n < count; n++) void worker()
-    return () => controller.abort()
+    return startProjectActivityPolling(
+      [...scope],
+      (name, signal) => client.projectActivity(name, signal),
+      (name, data) => setActivity(previous => new Map(previous).set(name, data)),
+    )
   }, [scopeKey, enabled])
   return activity
 }

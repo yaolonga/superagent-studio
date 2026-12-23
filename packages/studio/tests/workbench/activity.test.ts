@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { ProfileSummary } from '@shared/types'
-import { activityCoverage, collectTodos, projectActivityScopeKey, readable } from '@web/app/activity'
+import { activityCoverage, collectTodos, projectActivityScopeKey, readable, startProjectActivityPolling } from '@web/app/activity'
 import { projectActivity, readProjectActivity, readProjectEvents } from '@server/services/profile/activity'
 import { management, readOverlay } from '@server/infra/dsh-client'
 
@@ -55,6 +55,29 @@ it('周期刷新替换 Profile 对象时保留相同的活动读取范围', () =
   expect(projectActivityScopeKey(first)).toBe(projectActivityScopeKey(refreshed))
   expect(projectActivityScopeKey(refreshed, 'alpha')).toBe(projectActivityScopeKey([refreshed[0]], 'alpha'))
   expect(projectActivityScopeKey([refreshed[0], profile('beta', 'down')])).not.toBe(projectActivityScopeKey(refreshed))
+})
+
+it('项目活动按 30 秒刷新且不会重叠尚未完成的读取批次', async () => {
+  vi.useFakeTimers()
+  let resolveRead: ((value: ReturnType<typeof projectActivity>) => void) | undefined
+  const read = vi.fn(() => new Promise<ReturnType<typeof projectActivity>>((resolve) => {
+    resolveRead = resolve
+  }))
+  const onResult = vi.fn()
+  const stop = startProjectActivityPolling(['alpha'], read, onResult, () => true)
+
+  try {
+    expect(read).toHaveBeenCalledTimes(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(read).toHaveBeenCalledTimes(1)
+    resolveRead?.(projectActivity(snapshot))
+    await vi.advanceTimersByTimeAsync(0)
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(read).toHaveBeenCalledTimes(2)
+  } finally {
+    stop()
+    vi.useRealTimers()
+  }
 })
 
 it.each(['running', 'http 401', 'http 403'])('服务在监听但面板不可读时，不展示缓存工单并提供诊断入口：%s', state => {

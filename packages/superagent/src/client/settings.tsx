@@ -6,20 +6,20 @@ import { EvalSettings } from './eval.tsx'
 import { ExecutionSettings } from './execution.tsx'
 import { PromptsPage } from './prompts.tsx'
 import { usePanel } from './provider.tsx'
-import { SETTINGS_GROUPS, settingsRoute, type SettingsGroup } from './route.ts'
+import { SETTINGS_GROUPS, settingsRoute, type SettingsGroup, type SettingsQuery } from './route.ts'
 import { SettingsProvider } from './settings-kit.tsx'
 import { SourceSettings } from './source.tsx'
 
 const STAGE_GROUPS: readonly SettingsGroup[] = ['source', 'eval', 'execution']
 export function SettingsPage({ group, query, state, deploymentForm }: {
-  group: SettingsGroup; query: { source?: string; version?: string }; state: StateView; deploymentForm: DeploymentForm
+  group: SettingsGroup; query: SettingsQuery; state: StateView; deploymentForm: DeploymentForm
 }) {
   const { t, navigate } = usePanel()
   const content = (() => {
     switch (group) {
       case 'source': return <SettingsProvider><SourceSettings {...query.source ? { focus: query.source } : {}} /></SettingsProvider>
       case 'eval': return <SettingsProvider><EvalSettings version={query.version} /></SettingsProvider>
-      case 'execution': return <SettingsProvider><ExecutionSettings /></SettingsProvider>
+      case 'execution': return <SettingsProvider><ExecutionSettings tab={query.tab} /></SettingsProvider>
       case 'prompts': return <PromptsPage />
       case 'env': return <EnvPage />
       case 'deployment': return <DeploymentPage setup={state.setup} form={deploymentForm} />

@@ -9,8 +9,9 @@ import type {
   ProfileSourceSaveResponse,
   ProfileSummary,
 } from '@shared/types'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { client } from '../api/client'
+import { projectHref } from '../app/navigation'
 import { Dropdown } from '../components/Dropdown'
 import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
 import { ProfileAgentDefaults } from '../components/profile-config/ProfileAgentDefaults'
@@ -22,12 +23,24 @@ import {
   type ProfileSourceState,
 } from '../sources/strategies'
 
+const configSections = [
+  ['basic','基本信息'], ['repository','代码库'], ['messages','消息来源'], ['models','模型'],
+  ['execution','执行默认值'], ['environment','环境与资源'], ['release','发布流程'], ['policy','状态与策略'],
+] as const
+
+/** Defer resource requests until the first visit, then keep unsaved forms mounted. */
+function ConfigGroup({ active, children }: { active: boolean; children: ReactNode }) {
+  const [visited, setVisited] = useState(active)
+  useEffect(() => { if (active) setVisited(true) }, [active])
+  return active || visited ? <div hidden={!active}>{children}</div> : null
+}
+
 interface ProfileConfigPageProps {
   profile: ProfileSummary
   overview: OverviewResponse | null
   catalog: CatalogResponse | null
   identities: IdentityResponse | null
-  openPolicyByDefault?: boolean
+  sectionId?: string
   onToast: (msg: string, err?: boolean) => void
   onReload: () => Promise<void>
   onSetBusy: (name: string, label: string | null) => void
@@ -41,7 +54,7 @@ export function ProfileConfigPage({
   overview,
   catalog,
   identities,
-  openPolicyByDefault = false,
+  sectionId,
   onToast,
   onReload,
   onSetBusy,
@@ -49,6 +62,9 @@ export function ProfileConfigPage({
   onRestarted,
   readyRevision,
 }: ProfileConfigPageProps) {
+  const section = configSections.find(([id]) => sectionId === id)?.[0] ?? 'basic'
+  const selectedTab = useRef<HTMLButtonElement>(null)
+  useEffect(() => { selectedTab.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }, [section])
   const [alias, setAlias] = useState(profile.alias ?? '')
   const [repo, setRepo] = useState(profile.repository?.repo ?? '')
   const [repositoryProvider, setRepositoryProvider] = useState<'github' | 'gitea' | ''>(
@@ -489,8 +505,16 @@ export function ProfileConfigPage({
   const blocks = detail?.settings?.blocks ?? {}
 
   return (
-    <>
-      <div className="card">
+    <section className="studio-config">
+      <nav className="studio-segments" aria-label="项目配置分类">
+        {configSections.map(([id, title]) => (
+          <button type="button" aria-pressed={section === id} key={id} ref={section === id ? selectedTab : undefined}
+            onClick={() => { location.hash = projectHref(profile.name, 'config', id === 'basic' ? undefined : id) }}>
+            {title}
+          </button>
+        ))}
+      </nav>
+      <div className="card" hidden={section !== 'basic'}>
         <h2>基本信息</h2>
         <div className="row">
           <input
@@ -504,7 +528,7 @@ export function ProfileConfigPage({
           </button>
         </div>
       </div>
-      {repositoryChanged && repositoryProvider ? (
+      {section === 'repository' && repositoryChanged && repositoryProvider ? (
         <RepositoryMigrationPanel
           profile={profile}
           provider={repositoryProvider}
@@ -518,7 +542,7 @@ export function ProfileConfigPage({
         />
       ) : null}
 
-      <div className="card">
+      <div className="card" hidden={section !== 'repository'}>
         <h2>代码库来源</h2>
         {profile.repository?.repo && (
           <div className="hint" style={{ marginBottom: 10 }}>
@@ -665,7 +689,7 @@ export function ProfileConfigPage({
         </div>
       </div>
 
-      <div className="card">
+      <div className="card" hidden={section !== 'messages'}>
         <h2>消息来源（可选）</h2>
         <div className="tabs">
           {PROFILE_SOURCE_STRATEGIES.map((s) => {
@@ -1061,27 +1085,29 @@ export function ProfileConfigPage({
         </div>
       </div>
 
-      <ProfileReleaseWorkflow
-        key={`release:${profile.name}`}
-        profileName={profile.name}
-        developmentBranch={profile.repository?.branch}
-        refreshKey={releaseRefreshKey}
-        onToast={onToast}
-      />
-
-      <ProfileAgentDefaults key={`agent-defaults:${profile.name}`} name={profile.name} onToast={onToast} />
-      <ProfileEnvironmentSettings
-        key={`environment:${profile.name}`}
-        profileName={profile.name}
-        cloneDir={detail?.clone || undefined}
-        onToast={onToast}
-        onReload={onReload}
-        onSetBusy={onSetBusy}
-        onMarkPendingRestart={onMarkPendingRestart}
-        onTemplateApplied={() => setReleaseRefreshKey((value) => value + 1)}
-      />
-
-      <div className="card">
+      <ConfigGroup active={section === 'release'}>
+        <ProfileReleaseWorkflow
+          profileName={profile.name}
+          developmentBranch={profile.repository?.branch}
+          refreshKey={releaseRefreshKey}
+          onToast={onToast}
+        />
+      </ConfigGroup>
+      <ConfigGroup active={section === 'execution'}>
+        <ProfileAgentDefaults name={profile.name} onToast={onToast} />
+      </ConfigGroup>
+      <ConfigGroup active={section === 'environment'}>
+        <ProfileEnvironmentSettings
+          profileName={profile.name}
+          cloneDir={detail?.clone || undefined}
+          onToast={onToast}
+          onReload={onReload}
+          onSetBusy={onSetBusy}
+          onMarkPendingRestart={onMarkPendingRestart}
+          onTemplateApplied={() => setReleaseRefreshKey((value) => value + 1)}
+        />
+      </ConfigGroup>
+      <div className="card" hidden={section !== 'models'}>
         <h2>模型设置</h2>
         <div className="row" style={{ marginBottom: 12 }}>
           <div className="seg">
@@ -1230,7 +1256,7 @@ export function ProfileConfigPage({
         </div>
       ) : null}
 
-      <div className="card">
+      <div className="card" hidden={section !== 'policy'}>
         <h2>来源状态与运行策略</h2>
         {states.length ? (
           <dl className="kv">
@@ -1273,7 +1299,7 @@ export function ProfileConfigPage({
           </div>
         ) : null}
 
-        <details style={{ marginTop: 14 }} open={openPolicyByDefault}>
+        <details style={{ marginTop: 14 }} open>
           <summary className="muted" style={{ cursor: 'pointer', fontSize: 12.5 }}>
             展开运行状态与策略详情（只读）
           </summary>
@@ -1302,6 +1328,6 @@ export function ProfileConfigPage({
           )}
         </details>
       </div>
-    </>
+    </section>
   )
 }

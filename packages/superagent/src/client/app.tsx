@@ -13,6 +13,7 @@ import { OverviewPage } from './overview.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { HOME, TABS, initialLocation, lastSettingsGroup, remember, routeLabel, settingsRoute, type Location, type Route,
   type Tab } from './route.ts'
+import type { StudioPage } from './studio-bridge.ts'
 import { SettingsPage } from './settings.tsx'
 import { SourceStatus } from './source.tsx'
 import { actorName, errorText, reasonLabel, valueLabel, type T, readableMarkers } from './text.ts'
@@ -24,6 +25,7 @@ import { When } from './widgets.tsx'
 export interface AppProps {
   t: T; openSession: (sessionId: string) => Promise<void>
   deploymentForm: DeploymentForm
+  studio?: StudioPage
 }
 
 function Glossary({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -140,7 +142,7 @@ function Header({ masterId }: { masterId: string | undefined }) {
   </header>
 }
 
-function Pages({ route, openTab, deploymentForm }: { route: Route; openTab: (tab: Tab) => void; deploymentForm: DeploymentForm }) {
+function Pages({ route, openTab, deploymentForm, embedded }: { route: Route; openTab: (tab: Tab) => void; deploymentForm: DeploymentForm; embedded: boolean }) {
   const { t } = usePanel()
   const { state, error, reload } = usePanelData()
   // Keep the active tab scrolled into view on narrow screens when routes change via links.
@@ -166,27 +168,33 @@ function Pages({ route, openTab, deploymentForm }: { route: Route; openTab: (tab
     <div className={`dt-column${route.page === 'monitor' ? ' dt-column-monitor' : ''}`}>
       <Header masterId={state?.masterId} />
       {error && state && <p className="dt-error" role="status">{error.message}</p>}
-      <SegmentedTabs className="dt-tabs" label={t('pagesLabel')} value={route.page} onChange={openTab}
-        items={TABS.map(value => ({ value, label: t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />
-      <main id="dt-page" role="tabpanel" aria-labelledby={`dt-tab-${route.page}`} className="dt-main">{page}</main>
+      {!embedded && <SegmentedTabs className="dt-tabs" label={t('pagesLabel')} value={route.page} onChange={openTab}
+        items={TABS.map(value => ({ value, label: t(`tab.${value}`), id: `dt-tab-${value}`, panelId: 'dt-page' }))} />}
+      <main id="dt-page" role={embedded ? undefined : 'tabpanel'} aria-labelledby={embedded ? undefined : `dt-tab-${route.page}`} className="dt-main">{page}</main>
     </div>
   </div>
 }
 
-/** Root panel component managing route history and shared panel state. */
-export function App({ t, openSession, deploymentForm }: AppProps) {
-  const [location, setLocation] = useState(initialLocation)
-  useEffect(() => { remember(location) }, [location])
-  // Preserve the last opened settings group across navigation so the Settings tab reopens at it.
+/** Embedded pages delegate history to Studio; a standalone DSH panel keeps its own stack. */
+export function App({ t, openSession, deploymentForm, studio }: AppProps) {
+  const scope = typeof window === 'undefined' ? undefined : window.location.pathname.match(/^\/panel\/([^/]+)\//)?.[1]
+  const [location, setLocation] = useState(() => initialLocation(scope))
+  useEffect(() => { if (!studio) remember(location, scope) }, [location, scope, studio])
   const move = useCallback((next: (current: Location) => Pick<Location, 'route' | 'stack'>) =>
     setLocation(current => ({ ...next(current), group: lastSettingsGroup(current) })), [])
-  /** Navigates to `route`; `replace` swaps the current entry (filters, paging) instead of pushing a back step. */
-  const navigate = useCallback((route: Route, replace = false) => move(current => ({ route,
-    stack: replace ? current.stack : [...current.stack, current.route].slice(-20) })), [move])
-  const back = useCallback(() => move(current => ({ route: current.stack.at(-1) ?? HOME, stack: current.stack.slice(0, -1) })), [move])
+  const navigate = useCallback((route: Route, replace = false) => {
+    if (studio) { studio.send({ type: 'navigate', route, replace }); return }
+    move(current => ({ route, stack: replace ? current.stack : [...current.stack, current.route].slice(-20) }))
+  }, [move, studio])
+  const back = useCallback(() => {
+    if (studio) { studio.send({ type: 'back' }); return }
+    move(current => ({ route: current.stack.at(-1) ?? HOME, stack: current.stack.slice(0, -1) }))
+  }, [move, studio])
   const openTab = useCallback((tab: Tab) => move(current => ({ stack: [], route: tab === 'settings'
     ? settingsRoute(lastSettingsGroup(current)) : { page: tab, id: undefined } })), [move])
-  return <PanelProvider t={t} openSession={openSession} navigate={navigate} back={back} backLabel={routeLabel(t, location.stack.at(-1) ?? HOME)}>
-    <Pages route={location.route} openTab={openTab} deploymentForm={deploymentForm} />
+  const route = studio?.route ?? location.route
+  const previous = studio ? route.page === 'trigger' ? { page: 'trigger' } as const : { page: 'execution' } as const : location.stack.at(-1) ?? HOME
+  return <PanelProvider t={t} openSession={openSession} navigate={navigate} back={back} backLabel={routeLabel(t, previous)}>
+    <Pages route={route} openTab={openTab} deploymentForm={deploymentForm} embedded={!!studio} />
   </PanelProvider>
 }

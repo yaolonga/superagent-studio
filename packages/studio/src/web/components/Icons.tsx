@@ -1,6 +1,12 @@
 const PATHS = {
   menu: <path d="M3 5.5h18M3 12h18M3 18.5h18" />,
   close: <path d="M5 5l14 14M19 5 5 19" />,
+  inbox: <path d="M4 13 7 5h10l3 8v6H4zm0 0h5l1.5 3h3l1.5-3h5" />,
+  activity: <path d="M3 12h4l3-7 4 14 3-7h4" />,
+  messages: <path d="M4 6h16v11h-9l-5 3v-3H4zM8 10h8M8 13h5" />,
+  radio: <><circle cx="12" cy="12" r="2" /><path d="M7.5 7.5a6.4 6.4 0 0 0 0 9m9-9a6.4 6.4 0 0 1 0 9M4.5 4.5a10.6 10.6 0 0 0 0 15m15-15a10.6 10.6 0 0 1 0 15" /></>,
+  terminal: <path d="M3 5h18v14H3zm4 4 3 3-3 3m6 0h4" />,
+  palette: <><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.3A1.1 1.1 0 0 1 15.3 16H17a4 4 0 0 0 4-4 9 9 0 0 0-9-9Z" /><path d="M6.8 10.5h.01M9 6.8h.01M13.3 6.6h.01M17.1 9.2h.01" strokeWidth="3" /></>,
   overview: (
     <>
       <circle cx="12" cy="12" r="8" />

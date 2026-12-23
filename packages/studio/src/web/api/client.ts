@@ -1,4 +1,5 @@
 import type { ReleaseWorkflow, ReleaseWorkflowView } from '@shared/release-workflow'
+import type { ProjectActivity, ProjectEvent } from '@shared/project-activity'
 import type { PortForwardSettings, PortForwardSettingsResponse } from '@shared/port-forward'
 import type { AgentDefaultsForm, AgentDefaultsSnapshot, AgentDefaultValues, ProfileAgentDefaultsPreview } from '@shared/agent-defaults'
 import type { NodeAgentConfigApply, NodeAgentConfigForm, NodeAgentConfigOperation, NodeAgentConfigReceipt } from '@shared/node-agent-config'
@@ -83,6 +84,10 @@ function nodeAgentConfigPath(nodeId: string, providerId: string) {
 
 export const client = {
   overview: () => api<OverviewResponse>('/api/overview'),
+  projectActivity: (name: string, signal: AbortSignal) =>
+    api<ProjectActivity>('/api/profile/' + encodeURIComponent(name) + '/activity', { signal }),
+  projectEvents: (name: string, signal: AbortSignal) =>
+    api<ProjectEvent[]>('/api/profile/' + encodeURIComponent(name) + '/events', { signal }),
   setPanelProxy: (enabled: boolean) =>
     api<{ ok: boolean; enabled: boolean }>('/api/panel-proxy', {
       method: 'POST',

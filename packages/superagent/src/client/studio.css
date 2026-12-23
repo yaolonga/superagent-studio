@@ -1,0 +1,46 @@
+/* The full DSH panel retains all three columns. Embedded pages own the center column only.
+   Match the public rightbar marker, never the layout build's generated CSS module names. */
+body:is([data-studio-view='page'], [data-studio-view='conversation']) [style*='grid-template-columns']:has(> [data-rightbar-col]) {
+  grid-template-columns: 0 minmax(0, 1fr) auto !important;
+}
+body:is([data-studio-view='page'], [data-studio-view='conversation']) [style*='grid-template-columns']:has(> [data-rightbar-col]) > :is(:first-child, [data-side='sidebar']) {
+  visibility: hidden;
+  pointer-events: none;
+}
+body[data-studio-view='page'] .dt-page { padding: 18px clamp(12px, 2vw, 28px) 0; }
+body[data-studio-view='page'] .dt-page > .dt-column { gap: 16px; }
+body[data-studio-view='page'] .dt-settings { grid-template-columns: minmax(0, 1fr); }
+body[data-studio-view='page'] .dt-settings > .dt-settings-nav { display: none; }
+body[data-studio-view='page'] .dt-settings-body { width: 100%; min-width: 0; }
+body[data-studio-view='page'] .dt-head-title { display: none; }
+body[data-studio-view='page'] .dt-head { justify-content: flex-end; }
+body[data-studio-view='page'] .dt-toolbar { min-width: 0; max-width: 100%; }
+body[data-studio-view='page'] .dt-search { flex: 1 1 160px; }
+body[data-studio-view='page'] .dt-search-results { left: 0; right: auto; max-width: 86cqw; }
+@media (min-width: 900px) {
+  body[data-studio-view='page'] .dt-search-results { left: auto; right: 0; }
+}
+body[data-studio-accent='ink'] { --studio-accent: light-dark(#202226, #e4e8ed); }
+body[data-studio-accent='blue'] { --studio-accent: light-dark(#205bab, #94c3ff); }
+body[data-studio-accent='green'] { --studio-accent: light-dark(#087653, #78dbbc); }
+body[data-studio-accent='purple'] { --studio-accent: light-dark(#6942b7, #c8acff); }
+body[data-studio-accent] .dt-page {
+  --dsw-alias-brand-primary: var(--studio-accent);
+  --dsw-alias-state-business-primary: var(--studio-accent);
+  --dsw-alias-button-primary-fill: var(--studio-accent);
+  --dsw-alias-button-primary-hover: color-mix(in srgb,var(--studio-accent) 88%,var(--dsw-alias-bg-base));
+}
+body[data-studio-accent] .dt-main :is(.dt-segmented, .dt-tabs) [aria-selected='true'] { color: var(--studio-accent); }
+body[data-studio-accent] .dt-subtab[aria-selected='true'] {
+  color: var(--studio-accent);
+  box-shadow: inset 0 -1.5px 0 currentColor;
+}
+body[data-studio-inactive] .dt-page * { animation-play-state: paused !important; }
+@container (max-width: 520px) {
+  body[data-studio-view='page'] .dt-monitor-graph .dt-monitor-reply {
+    position: static;
+    transform: none;
+    align-self: end;
+    margin-bottom: -20px;
+  }
+}

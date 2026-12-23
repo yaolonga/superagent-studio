@@ -1,5 +1,5 @@
 /** Execution status view (active Tickets and pause control) and Execution settings group (Executor capacity and workspace environment). */
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { TICKET_FILTERS, type TicketFilter } from '../app/api.ts'
 import { LIMITS } from '../limits.ts'
 import { remoteClientEndpoints, remoteConnectionFlags } from '@superagent-studio/contracts/connection-config'
@@ -9,6 +9,7 @@ import { usePoll, type SettingsView, type SourceView, type StateView } from './a
 import { DisclosureRow, Icon, InfoTip, Input, Pill, SegmentedControl, Switch, Tag } from './controls.tsx'
 import { SaveBar } from './draft.tsx'
 import { usePanel } from './provider.tsx'
+import { settingsRoute, type ExecutionTab } from './route.ts'
 import { TicketLine } from './rows.tsx'
 import { ConfigHistory, Field, Fields, ModelField, numberOf, useBlockDraft, useSettings } from './settings-kit.tsx'
 import { RemoteNodesSection, type RemoteServerFormConfig } from './settings/remote-nodes.tsx'
@@ -90,12 +91,10 @@ function routingTargetId(nodeId: string, providerId: string): string {
   return `remote-${hash.toString(16).padStart(16, '0')}`
 }
 
-type ExecutionTab = 'routing' | 'nodes' | 'governance' | 'environment'
-
 const sameJson = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
 
-export function ExecutionSettings() {
-  const { t, call } = usePanel()
+export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
+  const { t, call, navigate } = usePanel()
   const { blocks, environment, sources, executionProviders } = useSettings().settings
   const registrations = new Map(executionProviders.map(provider => [provider.id, provider]))
   const definitions = executionProviders.flatMap(provider => provider.configuration ? [provider.configuration] : [])
@@ -216,7 +215,12 @@ export function ExecutionSettings() {
   }
   const editRemoteServer = (next: Partial<RemoteServerFormConfig>) => edit({ remoteServer: { ...value.remoteServer, ...next } })
   // Browsing the inventory never changes the routing draft.
-  const [activeTab, setActiveTab] = useState<ExecutionTab>('routing')
+  const [activeTab, selectTab] = useState<ExecutionTab>(tab)
+  useEffect(() => selectTab(tab), [tab])
+  const setActiveTab = (next: ExecutionTab) => {
+    selectTab(next)
+    navigate(settingsRoute('execution', { tab: next }), true)
+  }
   const [activePlacement, selectPlacement] = useState<'embedded' | 'local' | 'remote'>('embedded')
   const [localPreview, setLocalPreview] = useState<string>()
   const localProvider = localPreview ?? availableLocal[0]?.id ?? ''

@@ -1,4 +1,22 @@
-export type RouteState = { kind: 'g'; page: string } | { kind: 'p'; name: string; page: string }
+import type { IconName } from '../components/Icons'
+
+export type RouteState = { kind: 'g'; page: string } | { kind: 'p'; name: string; page: string; tail?: string; search?: string }
+export type GlobalSection = 'workspace' | 'projects' | 'resources' | 'management' | 'help'
+
+interface MenuItem {
+  page: string
+  label: string
+  icon: IconName
+  aliases?: readonly string[]
+  groupLabel?: string
+}
+
+interface Section {
+  id: string
+  label: string
+  icon: IconName
+  items: readonly MenuItem[]
+}
 
 export const executionTabs = [
   { page: 'agents', label: '本机智能体' },
@@ -7,32 +25,120 @@ export const executionTabs = [
 ] as const
 
 export type ExecutionPage = (typeof executionTabs)[number]['page']
-
 export function isExecutionPage(page: string): page is ExecutionPage {
   return executionTabs.some((tab) => tab.page === page)
 }
 
-export const globalPageTitles: Record<string, string> = {
-  overview: '总览',
-  models: '模型',
-  plugins: '插件',
-  skills: '技能',
-  mcps: 'MCP 服务',
-  templates: '工作流模板',
-  doctor: '环境与更新',
-  bootstrap: '环境与更新',
-  updates: '环境与更新',
-  ...Object.fromEntries(executionTabs.map(({ page }) => [page, '执行器'])),
-  'server-settings': '服务器配置',
-  identity: '身份与渠道',
-  faq: '帮助中心',
-  new: '新建项目',
+export const globalSections: readonly (Section & { id: GlobalSection })[] = [
+  { id: 'workspace', label: '工作台', icon: 'overview', items: [
+    { page: 'overview', label: '总览', icon: 'overview' },
+    { page: 'todos', label: '全部待办', icon: 'inbox' },
+  ] },
+  { id: 'projects', label: '项目', icon: 'folder', items: [
+    { page: 'projects', label: '全部项目', icon: 'folder' },
+    { page: 'project-monitor', label: '跨项目监控', icon: 'activity' },
+    { page: 'new', label: '新建项目', icon: 'newInstance' },
+  ] },
+  { id: 'resources', label: '资源', icon: 'models', items: [
+    { page: 'agents', label: '执行器', icon: 'server', aliases: ['execution-hub', 'superagent-clients'] },
+    { page: 'models', label: '模型', icon: 'models' },
+    { page: 'plugins', label: '插件', icon: 'plugins' },
+    { page: 'skills', label: '技能', icon: 'skills' },
+    { page: 'mcps', label: 'MCP 服务', icon: 'mcps' },
+    { page: 'templates', label: '工作流模板', icon: 'templates' },
+  ] },
+  { id: 'management', label: '管理', icon: 'config', items: [
+    { page: 'server-settings', label: '服务器配置', icon: 'server' },
+    { page: 'identity', label: '身份与渠道', icon: 'identity' },
+    { page: 'doctor', label: '环境与更新', icon: 'doctor', aliases: ['bootstrap', 'updates'] },
+  ] },
+  { id: 'help', label: '帮助', icon: 'faq', items: [
+    { page: 'faq', label: '帮助中心', icon: 'faq' },
+  ] },
+]
+
+export const projectSections: readonly Section[] = [
+  { id: 'home', label: '概览', icon: 'overview', items: [
+    { page: 'overview', label: '项目概览', icon: 'overview' },
+    { page: 'session', label: '主会话', icon: 'messages' },
+    { page: 'panel', label: '运行面板', icon: 'panel' },
+  ] },
+  { id: 'watch', label: '监控', icon: 'activity', items: [
+    { page: 'monitor', label: '全局流转', icon: 'activity' },
+    { page: 'operations', label: '编排概况', icon: 'overview' },
+    { page: 'health', label: '运行诊断', icon: 'doctor' },
+    { page: 'logs', label: '运行日志', icon: 'logs' },
+  ] },
+  { id: 'messages', label: '消息', icon: 'messages', items: [
+    { page: 'sources', label: '来源状态', icon: 'radio' },
+    { page: 'threads', label: '触发与线程', icon: 'messages' },
+    { page: 'evaluations', label: '评估记录', icon: 'logs' },
+  ] },
+  { id: 'orders', label: '工单', icon: 'inbox', items: [
+    { page: 'tickets', label: '工单列表', icon: 'inbox' },
+  ] },
+  { id: 'work', label: '工作区', icon: 'terminal', items: [
+    { page: 'workspaces', label: '工作区', icon: 'terminal' },
+  ] },
+  { id: 'prefs', label: '设置', icon: 'config', items: [
+    { page: 'source-settings', label: '来源设置', icon: 'radio', groupLabel: '接入与研判' },
+    { page: 'eval-settings', label: '接单与评估', icon: 'inbox' },
+    { page: 'execution-settings', label: '执行设置', icon: 'server', groupLabel: '执行与协作' },
+    { page: 'prompt-settings', label: '提示词', icon: 'messages' },
+    { page: 'environment-settings', label: '技能与环境', icon: 'skills', groupLabel: '运行环境' },
+    { page: 'deployment', label: '部署信息', icon: 'panel' },
+    { page: 'config', label: '项目配置', icon: 'folder', aliases: ['source'] },
+  ] },
+]
+
+export function itemMatches(page: string, item: MenuItem) {
+  return item.page === page || item.aliases?.includes(page) === true
 }
 
-export function parseHash(): RouteState {
-  const parts = location.hash.replace(/^#\/?/, '').split('/')
-  if (parts[0] === 'p' && parts[1]) return { kind: 'p', name: parts[1], page: parts[2] || 'overview' }
-  return { kind: 'g', page: parts[1] || 'overview' }
+export function menuForRoute(route: RouteState) {
+  const sections = route.kind === 'g' ? globalSections : projectSections
+  return {
+    sections,
+    section: sections.find((group) => group.items.some((item) => itemMatches(route.page, item))) ?? sections[0]!,
+  }
+}
+
+export function routeTitle(route: RouteState) {
+  if (route.kind === 'p' && route.tail) {
+    if (route.page === 'tickets') return '工单详情'
+    if (route.page === 'threads') return '线程详情'
+    if (route.page === 'session') return '会话详情'
+  }
+  return menuForRoute(route).section.items.find((item) => itemMatches(route.page, item))?.label ?? '总览'
+}
+
+function decode(value: string): string | undefined {
+  try { return decodeURIComponent(value) } catch { return undefined }
+}
+
+export function parseHash(hash = location.hash): RouteState {
+  const [path = '', search] = hash.replace(/^#\/?/, '').split(/\?(.*)/s, 2)
+  const [scope, identity, page, tail] = path.split('/')
+  if (scope === 'p' && identity) {
+    const name = decode(identity)
+    if (name) {
+      const safePage = projectSections.some((s) => s.items.some((item) => itemMatches(page ?? '', item))) ? page! : 'overview'
+      const detail = tail ? decode(tail) : undefined
+      return { kind: 'p', name, page: safePage, ...(detail ? { tail: detail } : {}), ...(search ? { search } : {}) }
+    }
+  }
+  const globalPage = scope === 'g' && identity && globalSections.some((s) => s.items.some((item) => itemMatches(identity, item)))
+  return { kind: 'g', page: globalPage ? identity : 'overview' }
+}
+
+export function projectHref(name: string, page = 'overview', tail?: string, query?: Record<string, string>) {
+  const detail = tail ? '/' + encodeURIComponent(tail) : ''
+  const search = new URLSearchParams(query).toString()
+  return '#/p/' + encodeURIComponent(name) + '/' + page + detail + (search ? '?' + search : '')
+}
+
+export function sectionHref(route: RouteState, page: string) {
+  return route.kind === 'p' ? projectHref(route.name, page) : '#/g/' + page
 }
 
 export function resolvePanelUrl(rawUrl: string | null | undefined): string | null {
@@ -40,16 +146,9 @@ export function resolvePanelUrl(rawUrl: string | null | undefined): string | nul
   try {
     const u = new URL(rawUrl)
     const curHost = window.location.hostname
-    if (
-      curHost &&
-      curHost !== '127.0.0.1' &&
-      curHost !== 'localhost' &&
-      (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
-    ) {
+    if (curHost && curHost !== '127.0.0.1' && curHost !== 'localhost' && (u.hostname === '127.0.0.1' || u.hostname === 'localhost')) {
       u.hostname = curHost
     }
     return u.toString()
-  } catch {
-    return rawUrl
-  }
+  } catch { return rawUrl }
 }

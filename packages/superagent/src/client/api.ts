@@ -74,6 +74,7 @@ export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], int
   useEffect(() => {
     let active = true
     let timer: ReturnType<typeof setTimeout> | undefined
+    const inactive = () => document.body?.hasAttribute('data-studio-inactive')
     // Serialize requests so a manual reload after a mutation runs after the current poll finishes.
     let queue = Promise.resolve()
     const once = async () => {
@@ -89,14 +90,22 @@ export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], int
         }
         if (active) setState(previous => ({ ...previous, error: failure instanceof Error ? failure : new Error(String(failure)) }))
       }
-      if (active) timer = setTimeout(run, document.hidden ? intervalMs * HIDDEN_FACTOR : intervalMs)
+      if (active && !inactive()) timer = setTimeout(run, document.hidden ? intervalMs * HIDDEN_FACTOR : intervalMs)
     }
     const run = () => (queue = queue.then(once))
-    const shown = () => { if (!document.hidden) void run() }
+    const shown = () => {
+      if (inactive()) clearTimeout(timer)
+      else if (!document.hidden) void run()
+    }
     refresh.current = run
-    void run()
+    if (!inactive()) void run()
     document.addEventListener('visibilitychange', shown)
-    return () => { active = false; clearTimeout(timer); document.removeEventListener('visibilitychange', shown) }
+    document.addEventListener('studio-visibility', shown)
+    return () => {
+      active = false; clearTimeout(timer)
+      document.removeEventListener('visibilitychange', shown)
+      document.removeEventListener('studio-visibility', shown)
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, intervalMs])
   const reload = useCallback(() => refresh.current(), [])

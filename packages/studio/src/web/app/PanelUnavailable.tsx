@@ -1,5 +1,7 @@
 import type { ProfileSummary } from '@shared/types'
 import { Icon } from '../components/Icons'
+import { panelAccessIssue } from './activity'
+import { projectHref } from './navigation'
 
 interface PanelUnavailableProps {
   profile: ProfileSummary
@@ -19,21 +21,14 @@ function isRecovering(profile: ProfileSummary): boolean {
 export function PanelUnavailable({ profile, busy, onStart, onRefresh, onViewLogs }: PanelUnavailableProps) {
   const recovering = isRecovering(profile)
   const starting = profile.health.state === 'starting'
-  const checking = profile.health.state === 'unknown' || profile.health.state === 'unavailable'
-  const title = recovering
-    ? '服务正在恢复'
-    : starting
-      ? '服务正在启动'
-      : checking
-        ? '正在确认服务状态'
-        : '项目服务尚未启动'
-  const description = recovering
-    ? 'Studio 正在检查并恢复这个项目。面板就绪后会自动显示。'
-    : starting
-      ? '服务进程正在响应检查。面板准备好后会自动显示，请稍候。'
-      : checking
-        ? '暂时无法确认面板是否可用。刷新状态或查看日志，稍后再试。'
-        : '启动项目服务后，运行面板会在这里打开。项目文件和运行记录仍然保留。'
+  const access = panelAccessIssue(profile)
+  const checking = !!access || profile.health.state === 'unknown' || profile.health.state === 'unavailable'
+  const [title, description] = recovering
+    ? ['服务正在恢复', 'Studio 正在检查并恢复这个项目。面板就绪后会自动显示。']
+    : starting ? ['服务正在启动', '服务进程正在响应检查。面板准备好后会自动显示，请稍候。']
+    : access ? [access, '服务端口正在监听，但 Studio 无法访问面板。请查看运行诊断，恢复访问后刷新状态。']
+    : checking ? ['正在确认服务状态', '暂时无法确认面板是否可用。刷新状态或查看日志，稍后再试。']
+    : ['项目服务尚未启动', '启动项目服务后，运行面板会在这里打开。项目文件和运行记录仍然保留。']
   const address = profile.port ? ['127.0.0.1', profile.port].join(':') : '尚未分配端口'
   const actionLabel =
     busy || (recovering ? '自动恢复中…' : starting ? '启动中…' : checking ? '刷新服务状态' : '启动项目服务')
@@ -57,6 +52,7 @@ export function PanelUnavailable({ profile, busy, onStart, onRefresh, onViewLogs
         </div>
 
         <div className="panel-status-actions">
+          {access && <a className="btn" href={projectHref(profile.name, 'health')}>运行诊断</a>}
           <button
             type="button"
             className="panel-start-button"

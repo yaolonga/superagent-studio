@@ -8,6 +8,9 @@ export const TABS = ['monitor', 'overview', 'source', 'trigger', 'eval', 'execut
 export type Tab = typeof TABS[number]
 export const SETTINGS_GROUPS = ['source', 'eval', 'execution', 'prompts', 'env', 'deployment'] as const
 export type SettingsGroup = typeof SETTINGS_GROUPS[number]
+const EXECUTION_TABS = ['routing', 'nodes', 'governance', 'environment'] as const
+export type ExecutionTab = typeof EXECUTION_TABS[number]
+export type SettingsQuery = { group: SettingsGroup; source?: string; version?: string; tab?: ExecutionTab }
 export type Route = { page: 'overview' | 'source' | 'monitor'; id?: undefined; query?: undefined }
   | { page: 'trigger'; id?: undefined; query?: { filter?: ThreadFilter } }
   | { page: 'trigger'; id: string; query?: { trigger?: string } }
@@ -15,9 +18,9 @@ export type Route = { page: 'overview' | 'source' | 'monitor'; id?: undefined; q
   | { page: 'execution'; id?: undefined; query?: { filter?: TicketFilter } }
   | { page: 'execution'; id: string; query?: undefined }
   | { page: 'workspaces'; id?: string; query?: { driver?: string; attempt?: string } }
-  | { page: 'settings'; id?: undefined; query: { group: SettingsGroup; source?: string; version?: string } }
+  | { page: 'settings'; id?: undefined; query: SettingsQuery }
 export const HOME: Route = { page: 'monitor' }
-export const settingsRoute = (group: SettingsGroup, query: { source?: string; version?: string } = {}): Route =>
+export const settingsRoute = (group: SettingsGroup, query: Omit<SettingsQuery, 'group'> = {}): Route =>
   ({ page: 'settings', query: { group, ...query } })
 export const setupPage = (place: SetupPlace): Route =>
   place === 'deployment' ? settingsRoute('deployment') : settingsRoute('source', { source: place })
@@ -47,18 +50,20 @@ export function parseRoute(value: unknown): Route | undefined {
       window: query?.window === '24h' ? '24h' as const : undefined }) }
     case 'execution': return record ? { page, id: record } : { page, query: compact({ filter: pick(TICKET_FILTERS, query?.filter) }) }
     case 'settings': return { page, query: { group: pick(SETTINGS_GROUPS, query?.group) ?? 'source',
-      ...compact({ source: text('source'), version: text('version') }) } }
+      ...compact({ source: text('source'), version: text('version'),
+        tab: query?.group === 'execution' ? pick(EXECUTION_TABS, query.tab) : undefined }) } }
     default: return undefined
   }
 }
 
 const ROUTE_KEY = 'dsh-superagent/route'
+const routeKey = (scope?: string) => scope ? ROUTE_KEY + ':' + encodeURIComponent(scope) : ROUTE_KEY
 export interface Location { route: Route; stack: Route[]; group?: SettingsGroup | undefined }
 export const lastSettingsGroup = ({ route, group }: Location): SettingsGroup => route.page === 'settings' ? route.query.group
   : group ?? 'source'
-export function initialLocation(): Location {
+export function initialLocation(scope?: string): Location {
   try {
-    const stored = JSON.parse(sessionStorage.getItem(ROUTE_KEY) ?? 'null') as { route?: unknown; stack?: unknown; group?: unknown } | null
+    const stored = JSON.parse(sessionStorage.getItem(routeKey(scope)) ?? 'null') as { route?: unknown; stack?: unknown; group?: unknown } | null
     const route = parseRoute(stored?.route)
     const stack = Array.isArray(stored?.stack) ? stored.stack as unknown[] : []
     if (route) return { route, stack: stack.flatMap(item => parseRoute(item) ?? []), group: pick(SETTINGS_GROUPS, stored?.group) }
@@ -68,6 +73,6 @@ export function initialLocation(): Location {
   }
   return { route: HOME, stack: [] }
 }
-export function remember(location: Location): void {
-  try { sessionStorage.setItem(ROUTE_KEY, JSON.stringify(location)) } catch (failure) { void failure /* Route memory is a convenience. */ }
+export function remember(location: Location, scope?: string): void {
+  try { sessionStorage.setItem(routeKey(scope), JSON.stringify(location)) } catch (failure) { void failure /* Route memory is a convenience. */ }
 }

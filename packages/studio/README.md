@@ -44,8 +44,8 @@
   - 支持 `npm` 包名、本地 `link:` 目录以及直接上传 `.zip` / `.tar.gz` 压缩包（纯 Node 解压，内置路径穿越拦截与体积上限保护）。
   - 公共库一次下载维护，创建 profile 时可直接勾选预装，也可随时**同步到多个已有 profile**（不静默重启服务，按需重启生效）。
 - **执行器与本机智能体目录**
-  - 在「执行器」页面管理内置 DSH Worker、Codex、Claude Code 与 24 个 ACP CLI。未安装的 CLI 展示官方安装来源，用户可逐项安装到当前运行根的 `toolchain/agents/`。
-  - 初次初始化内置 Node.js 24.24.0 LTS。已有运行根可在「环境与更新 → 安装引导」单独升级。
+  - 在「资源 → 执行器」管理内置 DSH Worker、Codex、Claude Code 与 24 个 ACP CLI。未安装的 CLI 展示官方安装来源，用户可逐项安装到当前运行根的 `toolchain/agents/`。
+  - 初次初始化内置 Node.js 24.24.0 LTS。已有运行根可在「管理 → 环境与更新 → 安装引导」单独升级。
 - **共享模型与 Provider 管理（多 Profile 同步）**
   - 在 `models.patch.yml` 统一维护 `openai-completions`、`openai-responses`、`anthropic-messages` 三类 provider，API Key 独立保存在 `env.local`（`0600` 权限）。
   - 支持携带密钥拉取远端 `/models` 模型列表；**一次配置即在多 profile 间共享同步**，同时也支持为单个 profile 单独覆盖指定模型。
@@ -58,14 +58,19 @@
 
 ---
 
-## 界面预览
+## 工作台与项目
 
-### 多项目 Profile 总览
-一屏查看所有已创建的 SuperAgent 项目 profile、端口、代码仓库、飞书状态与服务健康，支持一键重启、停止或内嵌打开真实 DSH 面板。
+- **工作台**汇总各项目的运行状态和需要人工处理的工单。打开**项目 → 全部项目**可以搜索、按状态筛选、启停或归档项目；**跨项目监控**汇总可连接项目最近 24 小时的流转。
+- 进入项目后，在**项目概览**的常用入口打开全局流转、工作区、派单与路由、节点接入或运行诊断。**主会话**打开当前项目在 DSH 中的原生对话；要使用其他 DSH 功能，可以打开**运行面板**。
+- 顶栏的**主题与外观**可切换强调色，以及浅色、深色或跟随系统；偏好保存在当前浏览器。
 
-![多项目 Profile 总览](./assets/screenshots/overview.png)
+![全部项目（示例数据）](./assets/screenshots/project-list.png)
 
-### 一键新建 Profile
+![项目概览及常用入口（示例数据）](./assets/screenshots/project-workspace.png)
+
+## 功能预览
+
+### 新建项目
 填写项目信息、勾选公共插件库插件并选择共享默认模型或独立模型，自动完成 profile 派生、目录初始化与服务拉起。
 
 ![一键新建 Profile](./assets/screenshots/new-profile.png)
@@ -133,7 +138,7 @@ SuperAgent 运行包随 Studio 正式包一起构建、发布与更新，不提�
 | `gh`（GitHub CLI） | 使用 GitHub 来源时必需 | 置于或软链至 `<运行根>/toolchain/gh/bin/gh`，登录态隔离于 `state/gh-agent-config` |
 | `@larksuite/cli` | 可选（启用飞书时需要） | 安装于 `<运行根>/toolchain/lark`，配置隔离于 `~/.lark-cli-dsh-superagent` |
 
-已有环境会保留当前的内置 Node。可在「环境与更新 → 安装引导」点击「升级内置 Node」，或在 Linux、WSL2、macOS 终端运行 `bash scripts/init.sh --upgrade-node`。自定义运行根时追加 `--root <目录>`。升级会校验安装包并备份旧版到 `<运行根>/_archive/`，只更新内置 Node 和 npm。已运行的服务下次启动时使用新版本。
+已有环境会保留当前的内置 Node。可在「管理 → 环境与更新 → 安装引导」点击「升级内置 Node」，或在 Linux、WSL2、macOS 终端运行 `bash scripts/init.sh --upgrade-node`。自定义运行根时追加 `--root <目录>`。升级会校验安装包并备份旧版到 `<运行根>/_archive/`，只更新内置 Node 和 npm。已运行的服务下次启动时使用新版本。
 
 ---
 
@@ -182,7 +187,7 @@ pnpm studio:stop
 
 ### 2. 在 Web 界面一键初始化环境
 
-打开浏览器链接，进入 **「环境 → 安装引导」**，点击 **「一键初始化运行环境」**（可勾选同时安装飞书 CLI）：
+打开浏览器链接，进入 **「管理 → 环境与更新 → 安装引导」**，点击 **「一键初始化运行环境」**（可勾选同时安装飞书 CLI）：
 
 - 自动创建 `~/.superagent-studio` 运行目录骨架
 - 自动安装内置 Node、`DSH CLI`、`GitHub CLI`（若系统已有则自动复用）与可选的飞书 CLI
@@ -191,14 +196,14 @@ pnpm studio:stop
 
 > 若 Linux / WSL 精简镜像缺少基础命令 `python3` / `curl` / `xz`，初始化日志会给出提示，可在终端运行 `sudo apt-get update && sudo apt-get install -y python3 curl xz-utils` 后重试。项目 clone、工作区与版本控制操作另需 Git，但安装或更新 Studio 软件本身不依赖 Git。
 
-### 3. 配置身份与模型，创建项目 Profile
+### 3. 配置身份与模型，创建项目
 
 按「安装引导」页清单依次完成：
-1. 在 **「共享模型」** 添加 Provider 并填写 API Key；
-2. 在 **「机器人身份」** 授权登录 GitHub 机器人（如需飞书再配置飞书机器人）；
-3. 点击左侧 **「+ 新建 profile」** 为你的项目一键创建并启动 SuperAgent。
+1. 在 **「资源 → 模型」** 添加 Provider 并填写 API Key；
+2. 在 **「管理 → 身份与渠道」** 授权登录 GitHub 机器人（如需飞书再配置飞书机器人）；
+3. 在 **「项目 → 新建项目」** 填写项目信息并启动 SuperAgent。
 
-新建 Profile 默认使用内置 DSH。选择本机 Codex 或 Claude Code 时，SuperAgent Studio 会在创建时将其设为 `executor.routing` 的默认目标。本机指插件运行所在的环境，例如 WSL。创建后，在插件的「工单执行智能体」中配置远程节点、默认目标和路由规则。SuperAgent Studio 中的技能与 MCP 挂载方式、工作流模板和服务重启都不会改写派工路由。
+新建项目默认使用内置 DSH Worker。选择本机 Codex 或 Claude Code 时，SuperAgent Studio 会在创建时将其设为 `executor.routing` 的默认目标。本机指运行组件所在的环境，例如 WSL。创建后，在项目内的「设置 → 执行设置」配置远程节点、默认目标和路由规则。Studio 中的技能与 MCP 挂载方式、工作流模板和服务重启都不会改写派工路由。
 
 沿用已有 Profile 时，请检查 `data/projects/<profile>/project.json`。仓库信息保存在 `repository` 对象中，包含 `provider`、`baseUrl`、`repo`（`owner/name`）和 `branch`。飞书和钉钉的指定群分别保存在 `feishu.chats` 和 `dingtalk.chats` 数组中，每项包含 `chatId`，可选填 `name` 和 `listen`。SuperAgent Studio 不会自动迁移旧版顶层 `repo`、`branch` 或来源下的 `chatId`、`chatIds`。
 

@@ -44,8 +44,8 @@ When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each
   - Supports `npm` specs, local `link:` paths, and direct `.zip` / `.tar.gz` uploads extracted in pure Node.js with path-traversal and size-cap protection.
   - Download once into the shared library, select during profile creation, or **sync across multiple existing profiles** without auto-restarting running services.
 - **Executors & Local Agent Catalog**
-  - Manage the built-in DSH worker, Codex, Claude Code, and 24 ACP CLIs on the **Executors** page. Uninstalled CLIs show their installation source and can be installed individually under the active runtime root at `toolchain/agents/`.
-  - New runtime roots bundle Node.js 24.24.0 LTS. Existing roots can upgrade Node separately from **Environment → Setup Guide**.
+  - Manage the built-in DSH worker, Codex, Claude Code, and 24 ACP CLIs under **Resources → Executors**. Uninstalled CLIs show their installation source and can be installed individually under the active runtime root at `toolchain/agents/`.
+  - New runtime roots bundle Node.js 24.24.0 LTS. Existing roots can upgrade Node separately from **Administration → Environment & Updates → Setup Guide**.
 - **Shared Model & Provider Management (Multi-Profile Sync)**
   - Centrally configure `openai-completions`, `openai-responses`, and `anthropic-messages` providers in `models.patch.yml`, with API keys stored separately in `env.local` (`0600`).
   - Fetch remote model lists directly from provider `/models` endpoints; **configure once and sync across profiles**, while still allowing per-profile model overrides.
@@ -58,14 +58,19 @@ When running the SuperAgent prototype plugin in DeepSeek Harness (`dsh`), **each
 
 ---
 
-## Screenshots
+## Workbench and Projects
 
-### Multi-Project Profile Overview
-Monitor all SuperAgent project profiles, ports, repositories, Feishu status, and service health at a glance, with one-click restart, stop, and embedded live DSH panels.
+- **Workbench** summarizes activity and tickets that need attention. Go to **Projects → All Projects** to search, filter, start, stop, or archive projects. **Cross-Project Monitoring** shows activity from reachable projects over the last 24 hours.
+- Inside a project, **Project Overview** has shortcuts to the activity flow, workspaces, dispatch and routing, node connections, and diagnostics. **Main Session** opens the current project's native DSH conversation. **Runtime Panel** opens the full DSH interface.
+- **Theme & Appearance** in the toolbar changes the accent color and switches between light, dark, and system modes. The browser remembers your preferences.
 
-![Multi-Project Profile Overview](./assets/screenshots/overview.png)
+![All Projects (sample data)](./assets/screenshots/project-list.png)
 
-### Create New Profile
+![Project Overview and shortcuts (sample data)](./assets/screenshots/project-workspace.png)
+
+## Feature Screenshots
+
+### Create a Project
 Create an isolated per-project profile with a single form—picking plugins from the shared library and inheriting or overriding the model configuration.
 
 ![Create New Profile](./assets/screenshots/new-profile.png)
@@ -133,7 +138,7 @@ The SuperAgent runtime ships, releases, and updates with the Studio package. Stu
 | `gh` (GitHub CLI) | For GitHub source | Binary placed/linked at `<root>/toolchain/gh/bin/gh`; auth isolated in `state/gh-agent-config` |
 | `@larksuite/cli` | Optional (Feishu) | Installed in `<root>/toolchain/lark`; config isolated in `~/.lark-cli-dsh-superagent` |
 
-Existing environments keep their current bundled Node version. Choose **环境与更新 → 安装引导 → 升级内置 Node** or run `bash scripts/init.sh --upgrade-node` on Linux, WSL2, or macOS. Append `--root <directory>` for a custom runtime root. The upgrade verifies the archive, backs up the old version under `<root>/_archive/`, and updates only the bundled Node and npm. Running services pick up the new version on their next start.
+Existing environments keep their current bundled Node version. Choose **Administration → Environment & Updates → Setup Guide → Upgrade Bundled Node** or run `bash scripts/init.sh --upgrade-node` on Linux, WSL2, or macOS. Append `--root <directory>` for a custom runtime root. The upgrade verifies the archive, backs up the old version under `<root>/_archive/`, and updates only the bundled Node and npm. Running services pick up the new version on their next start.
 
 ---
 
@@ -166,7 +171,7 @@ The server prints an authenticated local URL (`http://127.0.0.1:3090/?token=...`
 
 ### 2. One-Click Environment Initialization in the Web UI
 
-Open the URL in your browser, go to **Environment -> Setup Guide**, and click **Initialize Runtime Environment** (optionally check Feishu CLI):
+Open the URL in your browser, go to **Administration → Environment & Updates → Setup Guide**, and click **Initialize Runtime Environment** (optionally check Feishu CLI):
 
 - Automatically creates the `~/.superagent-studio` runtime layout
 - Installs isolated Node, `DSH CLI`, `GitHub CLI` (reusing system `gh` if present), and optional Feishu CLI
@@ -175,9 +180,9 @@ Open the URL in your browser, go to **Environment -> Setup Guide**, and click **
 
 > If a minimal Linux/WSL image lacks `python3` / `curl` / `xz`, run `sudo apt-get update && sudo apt-get install -y python3 curl xz-utils` once and retry. Project cloning, workspaces, and version control additionally require Git; Studio software installation and updates do not.
 
-### 3. Configure Models & Bot Identities, Then Create Profiles
+### 3. Configure Models and Bot Identities, Then Create a Project
 
-Follow the Setup Guide checklist to configure your shared model provider, authenticate the GitHub / Feishu bot identities, and click **+ New profile** to spin up your first project.
+Follow the Setup Guide checklist: add a provider under **Resources → Models**, connect the GitHub or Feishu bot under **Administration → Identity & Channels**, then open **Projects → New Project**. To set a default worker or routing rules later, open **Settings → Execution Settings** inside the project.
 
 For existing profiles, check `data/projects/<profile>/project.json`. The `repository` object holds `provider`, `baseUrl`, `repo` (`owner/name`), and `branch`. Each entry in `feishu.chats` or `dingtalk.chats` includes `chatId` and optionally `name` and `listen`. SuperAgent Studio does not automatically migrate the old top-level `repo` and `branch` fields or the old `chatId` and `chatIds` fields on each source.
 

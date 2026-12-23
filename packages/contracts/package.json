@@ -66,6 +66,10 @@
     "./transcript-page": {
       "types": "./dist/transcript-page.d.ts",
       "default": "./dist/transcript-page.js"
+    },
+    "./studio-panel": {
+      "types": "./dist/studio-panel.d.ts",
+      "default": "./dist/studio-panel.js"
     }
   },
   "files": [

@@ -7,15 +7,22 @@ import type {
   ScopeConflict,
   UpdatesResponse,
 } from '@shared/types'
-import { isProfileUp } from '@shared/types'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
 import { MenuButton, NavigationDrawer, useNavigationDrawer } from './app/NavigationDrawer'
 import { PanelControls } from './app/PanelControls'
 import { PanelUnavailable } from './app/PanelUnavailable'
-import { type RouteState, globalPageTitles, isExecutionPage, parseHash } from './app/navigation'
+import { type RouteState, routeTitle, isExecutionPage, parseHash } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
-import { Sidebar, type ThemeMode, profileLabel } from './components/Sidebar'
+import { Appearance, useAppearance } from './app/appearance'
+import { ProjectFrames, canOpenFrame } from './app/ProjectFrame'
+import { ProjectDock } from './app/ProjectDock'
+import { ProjectTabs, useProjectTabs } from './app/ProjectTabs'
+import { panelView } from './app/panel-navigation'
+import { activityCoverage, collectTodos, useProjectActivity } from './app/activity'
+import { ProjectMonitorPage } from './pages/ProjectMonitorPage'
+import { Icon } from './components/Icons'
+import { Sidebar, profileLabel } from './components/Sidebar'
 import { StudioUpdateNotice } from './components/studio-updates/StudioUpdateNotice'
 import { EnvPage } from './pages/EnvPage'
 import { ExecutionHubPage } from './pages/ExecutionHubPage'
@@ -28,8 +35,10 @@ import { PluginsPage } from './pages/PluginsPage'
 import { ProfileConfigPage } from './pages/ProfileConfigPage'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
+import { ProjectsPage } from './pages/ProjectsPage'
 import { ServerSettingsPage } from './pages/ServerSettingsPage'
 import { TemplatesPage } from './pages/TemplatesPage'
+import { TodoPage } from './pages/TodoPage'
 import { McpsPage } from './pages/mcps/McpsPage'
 import { SkillsPage } from './pages/skills/SkillsPage'
 
@@ -45,16 +54,7 @@ export function App() {
   const [updates, setUpdates] = useState<UpdatesResponse | null>(null)
   const [togglingPanelProxy, setTogglingPanelProxy] = useState(false)
 
-  const [expanded, setExpanded] = useState<Set<string>>(() => {
-    try {
-      return new Set(JSON.parse(localStorage.getItem('pm-expanded') || '[]'))
-    } catch {
-      return new Set()
-    }
-  })
-  const [theme, setTheme] = useState<ThemeMode>(
-    () => (localStorage.getItem('pm-theme') as ThemeMode) || 'system',
-  )
+  const appearance = useAppearance()
   const [sidebarCollapsed, setSidebarCollapsed] = useState<boolean>(() => {
     try {
       return localStorage.getItem('pm-sidebar-collapsed') === '1'
@@ -116,16 +116,6 @@ export function App() {
     [dialog],
   )
 
-  const applyTheme = useCallback((mode: ThemeMode) => {
-    setTheme(mode)
-    localStorage.setItem('pm-theme', mode)
-    const dark =
-      mode === 'dark' || (mode === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches)
-    if (dark) document.body.setAttribute('data-ds-dark-theme', '')
-    else document.body.removeAttribute('data-ds-dark-theme')
-    document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
-  }, [])
-
   const load = useCallback(
     async (silent = false) => {
       try {
@@ -157,23 +147,17 @@ export function App() {
   useEffect(() => {
     const onHash = () => setRoute(parseHash())
     window.addEventListener('hashchange', onHash)
-    const mq = window.matchMedia('(prefers-color-scheme: dark)')
-    const onMedia = () => {
-      if ((localStorage.getItem('pm-theme') || 'system') === 'system') applyTheme('system')
-    }
-    mq.addEventListener('change', onMedia)
     load()
     const interval = window.setInterval(() => {
       if (!document.hidden) load(true)
     }, 30_000)
     return () => {
       window.removeEventListener('hashchange', onHash)
-      mq.removeEventListener('change', onMedia)
       clearInterval(interval)
     }
-  }, [applyTheme, load])
+  }, [load])
 
-  const routeKey = route.kind === 'p' ? `p:${route.name}:${route.page}` : `g:${route.page}`
+  const routeKey = route.kind === 'p' ? `p:${route.name}:${route.page}:${route.tail ?? ''}` : `g:${route.page}`
   useEffect(() => {
     if (routeKey && mainBodyRef.current) mainBodyRef.current.scrollTop = 0
   }, [routeKey])
@@ -181,7 +165,7 @@ export function App() {
   useEffect(() => {
     const needFull = route.kind === 'g' && route.page === 'identity'
     const needSummary =
-      (route.kind === 'g' && route.page === 'new') || (route.kind === 'p' && route.page === 'config')
+      (route.kind === 'g' && route.page === 'new') || (route.kind === 'p' && ['source', 'config'].includes(route.page))
 
     if ((needFull || needSummary) && !identities) {
       client
@@ -200,9 +184,14 @@ export function App() {
     }
   }, [route, identities, handleIdentityUpdated])
 
-  const navigate = (hash: string) => {
-    location.hash = hash
-  }
+  const navigate = useCallback((hash: string, replace = false, fromPanel = false) => {
+    if (hash === location.hash) return
+    if (replace || fromPanel) {
+      if (replace) window.history.replaceState(window.history.state, '', hash)
+      else window.history.pushState({ studioFrom: location.hash }, '', hash)
+      setRoute(parseHash(hash))
+    } else location.hash = hash
+  }, [])
 
   const toggleSidebarCollapsed = useCallback((collapsed: boolean) => {
     setSidebarCollapsed(collapsed)
@@ -212,16 +201,6 @@ export function App() {
       /* ignore storage errors */
     }
   }, [])
-
-  const toggleExpand = (name: string) => {
-    setExpanded((prev) => {
-      const next = new Set(prev)
-      if (next.has(name)) next.delete(name)
-      else next.add(name)
-      localStorage.setItem('pm-expanded', JSON.stringify([...next]))
-      return next
-    })
-  }
 
   const setProfileBusy = (name: string, label: string | null) => {
     setBusyProfiles((prev) => {
@@ -347,7 +326,7 @@ export function App() {
       clearPendingRestart(name)
       showToast(`已归档：${res.archived}`)
       await load(true)
-      navigate('#/g/overview')
+      navigate('#/g/projects')
     } catch (error: any) {
       showToast(`删除失败：${error.message}`, true)
     } finally {
@@ -378,74 +357,60 @@ export function App() {
   }
 
   const instanceName = route.kind === 'p' ? profileLabel(activeProfile) || route.name : ''
-  const pageTitle =
-    route.kind === 'g'
-      ? (globalPageTitles[route.page] ?? '总览')
-      : ({ source: '配置', config: '配置', panel: '面板', logs: '日志' }[route.page] ?? '概览')
-
-  const pageSubtitle =
-    route.kind === 'p'
-      ? isPanel
-        ? activeProfile?.alias
-          ? route.name
-          : ''
-        : [
-            activeProfile?.alias ? route.name : '',
-            activeProfile?.port ? `http://127.0.0.1:${activeProfile.port}` : '',
-          ]
-            .filter(Boolean)
-            .join(' · ')
-      : ''
+  const pageTitle = routeTitle(route)
+  const showWorkspace = !!panelView(route)
+  const dashboard = route.kind === 'g' && ['overview', 'todos', 'project-monitor'].includes(route.page)
+  const projectHome = route.kind === 'p' && route.page === 'overview' ? route.name : undefined
+  const activity = useProjectActivity(overview?.profiles ?? [], !!overview && (dashboard || !!projectHome), projectHome)
+  const todos = collectTodos(overview?.profiles ?? [], activity, conflicts, pendingRestart, doctor)
+  const coverage = activityCoverage(overview?.profiles ?? [], activity)
 
   const desktopCollapsed = !drawer.mobile && sidebarCollapsed
+  const tabs = useProjectTabs(route, overview?.profiles, navigate)
 
   return (
     <div className={`app${desktopCollapsed ? ' sidebar-collapsed' : ''}`}>
       <NavigationDrawer drawer={drawer}>
         <Sidebar
+          key={drawer.open ? 'drawer' : 'sidebar'}
           route={route}
           overview={overview}
           collapsed={desktopCollapsed}
-          doctor={doctor}
-          identities={identities}
-          expanded={expanded}
-          busyProfiles={busyProfiles}
-          theme={theme}
           onDismiss={drawer.mobile ? drawer.close : undefined}
           onToggleCollapse={!drawer.mobile ? () => toggleSidebarCollapsed(!sidebarCollapsed) : undefined}
-          onToggleExpand={toggleExpand}
           onNavigate={navigate}
-          onRefresh={() => load()}
-          onRemoveProfile={handleRemoveProfile}
-          onThemeChange={applyTheme}
+          resumeProject={tabs.resume}
         />
       </NavigationDrawer>
 
       <main className="main">
-        <div className="main-head">
-          <MenuButton drawer={drawer} />
-          <h1>
-            {instanceName && <span title={instanceName}>{instanceName}</span>}
-            {instanceName ? ` · ${pageTitle}` : pageTitle}
-          </h1>
-          {pageSubtitle ? <span className="sub">{pageSubtitle}</span> : null}
-          {isPanel && activeProfile ? (
-            <PanelControls
-              profile={activeProfile}
-              proxyEnabled={panelProxyEnabled}
-              toggling={togglingPanelProxy}
-              busy={activeBusy}
-              onToggleProxy={handleTogglePanelProxy}
-              onRestart={() => handleServiceAction(activeProfile.name, 'restart')}
-            />
-          ) : (
-            <span className="spacer" />
-          )}
-          <button type="button" title="重新读取状态" onClick={() => load()}>
-            刷新
-          </button>
-        </div>
+        <header className="studio-page-head">
+          <div className="main-head">
+            <MenuButton drawer={drawer} />
+            <h1>
+              {instanceName && <span title={instanceName}>{instanceName}</span>}
+              {instanceName ? ` · ${pageTitle}` : pageTitle}
+            </h1>
+            {route.kind === 'p' && !isPanel && <a className="studio-back-global" href="#/g/overview"><Icon name="overview" size={15} />工作台</a>}
+            {isPanel && activeProfile ? (
+              <PanelControls
+                profile={activeProfile}
+                proxyEnabled={panelProxyEnabled}
+                toggling={togglingPanelProxy}
+                busy={activeBusy}
+                onToggleProxy={handleTogglePanelProxy}
+                onRestart={() => handleServiceAction(activeProfile.name, 'restart')}
+              />
+            ) : (
+              <span className="spacer" />
+            )}
+            {route.kind === 'p' && !isPanel && <a className="studio-icon-action" title="全部待办" aria-label="全部待办" href="#/g/todos"><Icon name="inbox" size={18} /></a>}
+            <Appearance value={appearance} />
+            <button type="button" className="studio-icon-action" title="重新读取状态" aria-label="重新读取状态" onClick={() => load()}><Icon name="refresh" size={18} /></button>
+          </div>
 
+          <ProjectTabs history={tabs.history} close={tabs.close} />
+        </header>
         {activeBusy ? (
           <div className="busy-overlay" role="status">
             <span className="spinner lg" />
@@ -455,8 +420,9 @@ export function App() {
           </div>
         ) : null}
 
-        <div ref={mainBodyRef} className={`main-body${isPanel ? ' plain' : ''}`} aria-busy={!!activeBusy}>
-          {!isPanel && pendingRestart.size ? (
+        <div ref={mainBodyRef} className={`main-body${showWorkspace ? ' plain' : ''}`} aria-busy={!!activeBusy}>
+          {overview && <ProjectFrames profiles={overview.profiles} route={route} proxy={panelProxyEnabled} revisions={readyRevision} appearance={appearance} navigate={navigate} />}
+          {!showWorkspace && pendingRestart.size ? (
             <div className="banner">
               <span>
                 <b>待重启生效：</b>
@@ -480,7 +446,7 @@ export function App() {
             </div>
           ) : null}
 
-          <div>
+          <div className="studio-page-host" hidden={showWorkspace && !!activeProfile && canOpenFrame(activeProfile) && !!activePanelHref}>
             {!overview ? (
               <div className="skeleton">加载中…</div>
             ) : route.kind === 'g' ? (
@@ -558,21 +524,31 @@ export function App() {
                   onToast={showToast}
                   onReload={() => load(true)}
                 />
-              ) : (
-                <OverviewPage
+              ) : route.page === 'projects' ? (
+                <ProjectsPage
                   overview={overview}
-                  catalog={catalog}
                   conflicts={conflicts}
+                  resumeProject={tabs.resume}
                   busyProfiles={busyProfiles}
                   onNavigate={navigate}
                   onServiceAction={handleServiceAction}
                   onRemoveProfile={handleRemoveProfile}
                 />
+              ) : route.page === 'project-monitor' ? (
+                <ProjectMonitorPage profiles={overview.profiles} activity={activity} coverage={coverage} />
+              ) : route.page === 'todos' ? (
+                <TodoPage items={todos} coverage={coverage} />
+              ) : (
+                <OverviewPage overview={overview} activity={activity} items={todos} coverage={coverage} />
               )
             ) : !activeProfile ? (
               <div className="card">这个项目不存在了，请刷新试试。</div>
-            ) : route.page === 'panel' ? (
-              !isProfileUp(activeProfile.health?.state) || activeProfile.health?.state === 'starting' ? (
+            ) : activeProfile.orphan ? (
+              <div className="studio-empty"><strong>项目记录不完整</strong>
+                <span>请在项目列表中检查并清理残留记录。</span><a className="btn" href="#/g/projects">返回全部项目</a>
+              </div>
+            ) : showWorkspace ? (
+              !canOpenFrame(activeProfile) ? (
                 <PanelUnavailable
                   profile={activeProfile}
                   busy={activeBusy}
@@ -582,27 +558,21 @@ export function App() {
                     navigate(['#/p/', encodeURIComponent(activeProfile.name), '/logs'].join(''))
                   }
                 />
-              ) : activePanelHref ? (
-                <iframe
-                  key={`${activeProfile.name}:${panelProxyEnabled ? 'proxy' : 'direct'}:${activePanelHref}`}
-                  className="frame"
-                  src={activePanelHref}
-                  title={`${profileLabel(activeProfile)} 面板`}
-                />
-              ) : (
-                <div className="card">没有可用的面板 token：先启动一次服务。</div>
+              ) : activePanelHref ? null : (
+                <div className="card">无法连接运行面板，请检查项目服务和登录状态。</div>
               )
             ) : route.page === 'logs' ? (
-              <ProfileLogsPage profileName={activeProfile.name} onToast={showToast} />
+              <ProfileLogsPage key={activeProfile.name} profileName={activeProfile.name} onToast={showToast} />
             ) : route.page === 'source' || route.page === 'config' ? (
               <ProfileConfigPage
+                key={activeProfile.name}
                 profile={activeProfile}
                 onRestarted={clearPendingRestart}
                 readyRevision={readyRevision[activeProfile.name] ?? 0}
                 overview={overview}
                 catalog={catalog}
                 identities={identities}
-                openPolicyByDefault={route.page === 'config'}
+                sectionId={route.page === 'source' ? 'messages' : route.tail}
                 onToast={showToast}
                 onReload={() => load(true)}
                 onSetBusy={setProfileBusy}
@@ -610,6 +580,8 @@ export function App() {
               />
             ) : (
               <ProfileOverviewPage
+                diagnostics={route.page === 'health'}
+                activity={activity.get(activeProfile.name)}
                 profile={activeProfile}
                 onServiceAction={handleServiceAction}
                 onSyncPlugins={handleSyncPlugins}
@@ -617,6 +589,7 @@ export function App() {
             )}
           </div>
         </div>
+        {activeProfile && !activeProfile.orphan && !isPanel && <ProjectDock key={activeProfile.name} profile={activeProfile} onToast={showToast} />}
       </main>
 
       <div className={`toast${toastState.show ? ' show' : ''}${toastState.err ? ' err' : ''}`}>

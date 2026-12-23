@@ -129,7 +129,7 @@ export function SkillCatalog({ state }: { state: SkillsState }) {
                       {item.hasAssets ? <span className="tag">assets/</span> : null}
                       {item.env.length ? <span className="tag">{item.env.length} 环境变量</span> : null}
                       {item.usedBy.map((p) => (
-                        <a key={p} className="tag" href={`#/p/${encodeURIComponent(p)}/source`}>
+                        <a key={p} className="tag" href={`#/p/${encodeURIComponent(p)}/config/environment`}>
                           引用：{p}
                         </a>
                       ))}

@@ -9,7 +9,11 @@
 <body>
   <script>
     (function () {
-      var saved = localStorage.getItem('pm-theme') || 'system';
+      var saved = 'system';
+      try {
+        saved = localStorage.getItem('pm-theme') || 'system';
+        document.documentElement.dataset.studioAccent = localStorage.getItem('studio-accent') || 'ink';
+      } catch (_) { /* Storage can be unavailable in a private browser context. */ }
       var dark = saved === 'dark' || (saved === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
       if (dark) document.body.setAttribute('data-ds-dark-theme', '');
       document.documentElement.style.colorScheme = dark ? 'dark' : 'light';

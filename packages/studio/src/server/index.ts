@@ -115,6 +115,7 @@ import {
   writeDefaultModel,
 } from './services/profile.js'
 import { saveProfileSource } from './services/profile/source-save.js'
+import { readProjectActivity, readProjectEvents } from './services/profile/activity.js'
 import { detectRepositoryCapabilities } from './services/repositories/capabilities.js'
 import { describeServerSettings, readServerSettings, saveServerSettings } from './services/server-settings.js'
 import { ReleaseWorkflowConflict, getProfileReleaseWorkflow, saveProfileReleaseWorkflow } from './services/release/service.js'
@@ -829,6 +830,13 @@ const server = createServer(async (req, res) => {
     const job = /^\/api\/profile\/jobs\/([a-f0-9]+)$/.exec(url.pathname)
     if (job && req.method === 'GET') {
       json(res, 200, readCreateJob(job[1]))
+      return
+    }
+    const activity = /^\/api\/profile\/([^/]+)\/(activity|events)$/.exec(url.pathname)
+    if (activity && req.method === 'GET') {
+      const name = assertProfileName(activity[1])
+      const result = activity[2] === 'events' ? await readProjectEvents(name) : await readProjectActivity(name)
+      json(res, result ? 200 : 503, result ?? { error: '暂时无法读取项目运行信息' })
       return
     }
     const syncChat = /^\/api\/profile\/([^/]+)\/feishu-sync$/.exec(url.pathname)

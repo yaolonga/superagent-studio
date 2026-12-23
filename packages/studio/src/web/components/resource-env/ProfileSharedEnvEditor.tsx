@@ -1,5 +1,6 @@
 import type { EnvFieldType, ProfileSharedVar } from '@shared/types'
-import { nextEnvRowUid } from './EnvSchemaEditor'
+import { Dropdown } from '../Dropdown'
+import { envTypeOptions, nextEnvRowUid } from './EnvSchemaEditor'
 
 export interface ProfileSharedVarRow extends ProfileSharedVar {
   uid: string
@@ -128,11 +129,13 @@ export function ProfileSharedEnvEditor({
                     onChange(next)
                   }}
                 />
-                <select
+                <Dropdown
+                  aria-label={`${row.key || idx + 1} 共享变量类型`}
                   style={{ width: 92 }}
                   value={row.type}
-                  onChange={(e) => {
-                    const nextType = e.target.value as EnvFieldType
+                  options={envTypeOptions}
+                  onChange={(value) => {
+                    const nextType = value as EnvFieldType
                     const next = [...vars]
                     let nextVal = next[idx].value ?? ''
                     if (nextType === 'boolean' && nextVal !== 'true' && nextVal !== 'false') {
@@ -152,27 +155,24 @@ export function ProfileSharedEnvEditor({
                     }
                     onChange(next)
                   }}
-                >
-                  <option value="text">文本</option>
-                  <option value="secret">秘钥</option>
-                  <option value="number">数字</option>
-                  <option value="boolean">布尔</option>
-                </select>
+                />
 
                 {row.type === 'boolean' ? (
-                  <select
+                  <Dropdown
+                    aria-label={`${row.key || idx + 1} 共享变量值`}
                     style={{ flex: 1, minWidth: 120 }}
                     value={row.value ?? ''}
-                    onChange={(e) => {
+                    options={[
+                      { value: '', label: '未设置' },
+                      { value: 'true', label: 'true' },
+                      { value: 'false', label: 'false' },
+                    ]}
+                    onChange={(value) => {
                       const next = [...vars]
-                      next[idx] = { ...next[idx], value: e.target.value }
+                      next[idx] = { ...next[idx], value }
                       onChange(next)
                     }}
-                  >
-                    <option value="">未设置</option>
-                    <option value="true">true</option>
-                    <option value="false">false</option>
-                  </select>
+                  />
                 ) : (
                   <input
                     style={{ flex: 1, minWidth: 140 }}

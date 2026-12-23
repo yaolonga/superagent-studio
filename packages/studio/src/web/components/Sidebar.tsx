@@ -1,7 +1,8 @@
-import type { OverviewResponse, ProfileSummary } from '@shared/types'
+import { isProfileUp, type OverviewResponse, type ProfileSummary } from '@shared/types'
 import { Fragment, useState } from 'react'
 import { itemMatches, menuForRoute, projectHref, sectionHref, type RouteState } from '../app/navigation'
 import { Icon } from './Icons'
+import { Dropdown } from './Dropdown'
 
 export const dotClass = (state?: string) => String(state ?? 'unknown').replace(/[^a-z]/g, '')
 export const profileLabel = (profile?: Pick<ProfileSummary, 'name' | 'alias'> | null) => profile?.alias || profile?.name || ''
@@ -54,13 +55,19 @@ export function Sidebar({ route, overview, collapsed, onDismiss, onToggleCollaps
           <a href="#/g/projects" onClick={onDismiss} className="studio-scope-back" title="返回全部项目" aria-label="返回全部项目">
             <Icon name="caret" size={16} />
           </a>
-          <label>
-            <span className="sr-only">切换项目</span>
-            <select value={project} onChange={(event) => { select(resumeProject(event.target.value), false); onDismiss?.() }}>
-              {!profiles.some((profile) => profile.name === project) && <option value={project}>{project}</option>}
-              {profiles.map((profile) => <option key={profile.name} value={profile.name}>{profileLabel(profile)}</option>)}
-            </select>
-          </label>
+          <Dropdown
+            aria-label="切换项目" variant="project" value={project} placeholder={project}
+            searchable={profiles.length > 4} searchPlaceholder="搜索项目名称或 ID"
+            options={profiles.map(profile => ({
+              value: profile.name,
+              label: profileLabel(profile),
+              sub: [profile.alias && profile.name, profile.port && '端口 ' + profile.port].filter(Boolean).join(' · '),
+              icon: <span className="studio-project-mark" data-online={isProfileUp(profile.health.state)}>
+                <Icon name="folder" size={18} />
+              </span>,
+            }))}
+            onChange={name => { select(resumeProject(name), false); onDismiss?.() }}
+          />
         </div>
       )}
       <div className="studio-nav-grid">

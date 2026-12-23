@@ -1,7 +1,8 @@
 /** 资源界面的独立展示职责。 */
 import type { McpsState } from './use-mcps'
+import { Dropdown } from '../../components/Dropdown'
 import { EnvSchemaEditor } from '../../components/resource-env/EnvSchemaEditor'
-import { nextUid } from './model'
+import { type McpFormState, nextUid } from './model'
 export function McpEditor({ state }: { state: McpsState }) {
   const { editing, setEditing, isNew, saving, setTestingTarget, buildPayloadFromForm, handleSave } = state
   return (
@@ -67,19 +68,15 @@ export function McpEditor({ state }: { state: McpsState }) {
                 </div>
                 <div className="field">
                   <label htmlFor="mcp-transport">传输方式</label>
-                  <select
+                  <Dropdown
                     id="mcp-transport"
                     value={editing.transport}
-                    onChange={(e) =>
-                      setEditing({
-                        ...editing,
-                        transport: e.target.value as 'stdio' | 'streamable-http',
-                      })
-                    }
-                  >
-                    <option value="stdio">stdio（本地子进程）</option>
-                    <option value="streamable-http">streamable-http（远端 HTTP 服务）</option>
-                  </select>
+                    options={[
+                      { value: 'stdio', label: 'stdio', sub: '本地子进程' },
+                      { value: 'streamable-http', label: 'streamable-http', sub: '远端 HTTP 服务' },
+                    ]}
+                    onChange={(value) => setEditing({ ...editing, transport: value as McpFormState['transport'] })}
+                  />
                 </div>
                 <div className="field span-2">
                   <label htmlFor="mcp-desc">描述</label>

@@ -53,6 +53,7 @@ export function ProfileLogsPage({ profileName, onToast }: ProfileLogsPageProps) 
         <h2 style={{ margin: 0 }}>启动日志</h2>
         <div style={{ width: 280, maxWidth: '100%' }}>
           <Dropdown
+            aria-label="日志文件"
             value={file}
             options={files.map((f) => ({ value: f, label: f }))}
             placeholder="最新日志"

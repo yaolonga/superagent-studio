@@ -6,6 +6,7 @@ import './styles/app.css'
 import './styles/navigation.css'
 import './styles/hub-agents.css'
 import './styles/appearance.css'
+import './styles/dropdown.css'
 import './styles/workbench.css'
 import './styles/project-workspace.css'
 

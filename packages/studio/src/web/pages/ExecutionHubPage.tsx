@@ -288,6 +288,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
             {connectionAddresses.length && activeAddress ? (
               <>
                 <Dropdown
+                  aria-label="连接地址"
                   className="hub-address-select"
                   value={activeAddress.url}
                   searchable={connectionAddresses.length > 8}
@@ -422,14 +423,15 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                 </div>
                 <div className="field">
                   <label htmlFor="hub-client-type">客户端类型</label>
-                  <select
+                  <Dropdown
                     id="hub-client-type"
                     value={draft.type}
-                    onChange={(event) => setDraft({ ...draft, type: event.target.value as ClientType })}
-                  >
-                    <option value="executor">远程执行器</option>
-                    <option value="superagent">SuperAgent</option>
-                  </select>
+                    options={[
+                      { value: 'executor', label: '远程执行器' },
+                      { value: 'superagent', label: 'SuperAgent' },
+                    ]}
+                    onChange={(value) => setDraft({ ...draft, type: value as ClientType })}
+                  />
                 </div>
                 <div className="field span-2">
                   <label htmlFor="hub-client-token">Token</label>
@@ -497,6 +499,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                   <section className="hub-address-config">
                     <div className="card-head hub-config-head">
                       <Dropdown
+                        aria-label="节点连接地址"
                         className="hub-address-select"
                         value={activeConfig.url}
                         searchable={allConfigs.length > 8}

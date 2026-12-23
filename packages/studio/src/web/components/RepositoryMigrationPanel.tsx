@@ -2,6 +2,7 @@ import type { RepositoryProvider } from '@shared/repositories'
 import type { IdentityResponse, ProfileSummary } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
+import { Dropdown } from './Dropdown'
 
 interface Props {
   profile: ProfileSummary
@@ -179,21 +180,19 @@ export function RepositoryMigrationPanel({
         {provider === 'gitea' ? (
           <div className="field span-2">
             <label htmlFor="migration-gitea-identity">Gitea 身份</label>
-            <select
+            <Dropdown
               id="migration-gitea-identity"
               value={identity}
-              onChange={(event) => {
-                setIdentity(event.target.value)
+              searchable={identitiesForHost.length > 8}
+              options={[
+                { value: '', label: '按站点使用默认身份' },
+                ...identitiesForHost.map((item) => ({ value: item.id, label: item.login ?? item.id })),
+              ]}
+              onChange={(value) => {
+                setIdentity(value)
                 setPreview(null)
               }}
-            >
-              <option value="">按站点使用默认身份</option>
-              {identitiesForHost.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.login ?? item.id}
-                </option>
-              ))}
-            </select>
+            />
           </div>
         ) : null}
         <div className="field span-2">

@@ -1,5 +1,13 @@
 import type { EnvFieldType, SkillEnvField } from '@shared/types'
 import type { ReactNode } from 'react'
+import { Dropdown } from '../Dropdown'
+
+export const envTypeOptions: { value: EnvFieldType; label: string }[] = [
+  { value: 'text', label: '文本' },
+  { value: 'secret', label: '秘钥' },
+  { value: 'number', label: '数字' },
+  { value: 'boolean', label: '布尔' },
+]
 
 export interface EnvSchemaRow extends SkillEnvField {
   uid: string
@@ -121,11 +129,13 @@ export function EnvSchemaEditor({
                   onChange(next)
                 }}
               />
-              <select
+              <Dropdown
+                aria-label={`${field.key || idx + 1} 变量类型`}
                 style={{ width: 100 }}
                 value={field.type}
-                onChange={(e) => {
-                  const nextType = e.target.value as EnvFieldType
+                options={envTypeOptions}
+                onChange={(value) => {
+                  const nextType = value as EnvFieldType
                   const next = [...fields]
                   let nextDefault = next[idx].defaultValue
                   if (nextType === 'boolean' && nextDefault !== 'true' && nextDefault !== 'false') {
@@ -144,30 +154,24 @@ export function EnvSchemaEditor({
                   }
                   onChange(next)
                 }}
-              >
-                <option value="text">文本</option>
-                <option value="secret">秘钥</option>
-                <option value="number">数字</option>
-                <option value="boolean">布尔</option>
-              </select>
+              />
 
               {field.type === 'boolean' ? (
-                <select
-                  style={{ flex: 1, minWidth: 110 }}
+                <Dropdown
+                  aria-label={`${field.key || idx + 1} 变量默认值`}
+                  style={{ flex: 1, minWidth: 120 }}
                   value={field.defaultValue ?? ''}
-                  onChange={(e) => {
+                  options={[
+                    { value: '', label: '无默认值' },
+                    { value: 'true', label: '默认: true' },
+                    { value: 'false', label: '默认: false' },
+                  ]}
+                  onChange={(value) => {
                     const next = [...fields]
-                    next[idx] = {
-                      ...next[idx],
-                      defaultValue: e.target.value ? e.target.value : undefined,
-                    }
+                    next[idx] = { ...next[idx], defaultValue: value || undefined }
                     onChange(next)
                   }}
-                >
-                  <option value="">无默认值</option>
-                  <option value="true">默认: true</option>
-                  <option value="false">默认: false</option>
-                </select>
+                />
               ) : (
                 <input
                   style={{ flex: 1, minWidth: 110 }}

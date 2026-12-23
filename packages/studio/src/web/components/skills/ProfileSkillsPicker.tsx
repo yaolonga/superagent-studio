@@ -1,6 +1,7 @@
 import type { ExecutorKind, ProfileExecutorOption, ProfileSharedVar, SkillBindingConflict, SkillSummary } from '@shared/types'
 import { useEffect, useState } from 'react'
 import { client } from '../../api/client'
+import { Dropdown, type DropdownOption } from '../Dropdown'
 import { AgentStrategyIcon } from '../agent-icons'
 import { EnvFieldInput } from '../resource-env/EnvFieldInput'
 
@@ -114,6 +115,20 @@ export function ProfileSkillsPicker({
   }
 
   const pickerPrefix = profileName ? `p-${profileName}` : 'new'
+  const executorOptions: DropdownOption[] = executors.map(({ id, name, skillDirectory }) => ({
+    value: id,
+    label: name,
+    sub: `${skillDirectory}/`,
+    icon: <AgentStrategyIcon id={id} size={18} />,
+  }))
+  if (!executorOptions.some((option) => option.value === executorType)) {
+    executorOptions.unshift({
+      value: executorType,
+      label: executorType === 'dsh' ? '内置 DSH' : executorType,
+      icon: <AgentStrategyIcon id={executorType} size={18} />,
+      disabled: true,
+    })
+  }
 
   return (
     <div>
@@ -122,22 +137,15 @@ export function ProfileSkillsPicker({
           <label htmlFor={`${pickerPrefix}-executor-type`}>
             {profileName ? '技能与 MCP 挂载方式' : '初始默认执行器'}
           </label>
-          <div className="agent-select">
-            <AgentStrategyIcon id={executorType} size={18} />
-            <select
-              id={`${pickerPrefix}-executor-type`}
-              value={executorType}
-              disabled={!executors.length}
-              onChange={(e) => onChangeExecutorType(e.target.value)}
-            >
-              {!executors.some(option => option.id === executorType) && <option value={executorType} disabled>
-                {executorType === 'dsh' ? '内置 DSH' : executorType}
-              </option>}
-              {executors.map(({ id, name, skillDirectory }) => <option key={id} value={id}>
-                {name}（{skillDirectory}/）
-              </option>)}
-            </select>
-          </div>
+          <Dropdown
+            id={`${pickerPrefix}-executor-type`}
+            value={executorType}
+            options={executorOptions}
+            disabled={!executors.length}
+            searchable={executors.length > 6}
+            searchPlaceholder="搜索执行器或技能目录…"
+            onChange={onChangeExecutorType}
+          />
           {executorError && <span className="hint">执行器选项读取失败，请刷新重试。</span>}
           <span className="hint">
             {profileName

@@ -12,7 +12,7 @@ import type {
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { client } from '../api/client'
 import { projectHref } from '../app/navigation'
-import { Dropdown } from '../components/Dropdown'
+import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
 import { ProfileAgentDefaults } from '../components/profile-config/ProfileAgentDefaults'
 import { RepositoryMigrationPanel } from '../components/RepositoryMigrationPanel'
@@ -27,6 +27,12 @@ const configSections = [
   ['basic','基本信息'], ['repository','代码库'], ['messages','消息来源'], ['models','模型'],
   ['execution','执行默认值'], ['environment','环境与资源'], ['release','发布流程'], ['policy','状态与策略'],
 ] as const
+
+function withCurrentIdentity(options: DropdownOption[], value: string, defaultLabel: string): DropdownOption[] {
+  if (options.some((item) => item.value === value)) return options
+  const label = value === 'default' ? defaultLabel : value
+  return [{ value, label, sub: options.length ? '未匹配' : undefined }, ...options]
+}
 
 /** Defer resource requests until the first visit, then keep unsaved forms mounted. */
 function ConfigGroup({ active, children }: { active: boolean; children: ReactNode }) {
@@ -320,6 +326,26 @@ export function ProfileConfigPage({
 
   const activeStrategy = PROFILE_SOURCE_BY_ID[sourceTab] ?? PROFILE_SOURCE_STRATEGIES[0]
   const activeSourceState = sourceStates[activeStrategy.descriptor.id] ?? activeStrategy.defaultState(false)
+  const githubOptions = withCurrentIdentity(
+    (identities?.githubList ?? []).map((item) => ({
+      value: item.id,
+      label: item.label,
+      sub: item.login ? '@' + item.login : item.loggedIn ? '已登录' : '未登录',
+    })),
+    repositoryIdentityRef,
+    '默认 GitHub 机器人',
+  )
+  const sourceIdentityRef = activeSourceState.identityRef || 'default'
+  const sourceIdentities = activeStrategy.descriptor.id === 'feishu' ? identities?.feishuList : identities?.dingtalkList
+  const sourceOptions = withCurrentIdentity(
+    (sourceIdentities ?? []).map((item) => ({
+      value: item.id,
+      label: item.label,
+      sub: ('appId' in item ? item.appId : item.clientId) || '未配置',
+    })),
+    sourceIdentityRef,
+    '默认' + activeStrategy.descriptor.label + '机器人',
+  )
 
   const patchActiveSource = (patch: Partial<ProfileSourceState>) => {
     const id = activeStrategy.descriptor.id
@@ -470,6 +496,8 @@ export function ProfileConfigPage({
       if (allowEmpty) options.unshift({ value: '', label: '不同步', sub: '' })
       return (
         <Dropdown
+          aria-label={allowEmpty ? '名单同步群' : '机器人已加入的群'}
+          searchable={list.length > 8}
           value={value}
           options={options}
           placeholder={allowEmpty ? '不同步' : '选择机器人已加入的群'}
@@ -602,27 +630,19 @@ export function ProfileConfigPage({
             <input value={allow} onChange={(e) => setAllow(e.target.value)} placeholder="github-username" />
           </div>
           <div className="field">
-            <label>{!repositoryProvider ? '代码库身份' : repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}</label>
+            <label htmlFor="project-repository-identity">
+              {!repositoryProvider ? '代码库身份' : repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}
+            </label>
             {!repositoryProvider ? (
               <span className="muted">请先选择代码库平台</span>
             ) : repositoryProvider === 'github' ? (
-              <select
+              <Dropdown
+                id="project-repository-identity"
                 value={repositoryIdentityRef}
-                onChange={(e) => setRepositoryIdentityRef(e.target.value)}
-              >
-                {(identities?.githubList?.length ?? 0) > 0 ? (
-                  (identities?.githubList ?? []).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                      {item.login ? ` (@${item.login})` : item.loggedIn ? ' (已登录)' : ' [未登录]'}
-                    </option>
-                  ))
-                ) : (
-                  <option value={repositoryIdentityRef}>
-                    {repositoryIdentityRef === 'default' ? '默认 GitHub 机器人' : repositoryIdentityRef}
-                  </option>
-                )}
-              </select>
+                searchable={githubOptions.length > 8}
+                options={githubOptions}
+                onChange={setRepositoryIdentityRef}
+              />
             ) : (
               (() => {
                 const giteaList = (identities?.repositories ?? []).filter(
@@ -632,29 +652,29 @@ export function ProfileConfigPage({
                   giteaList.find((item) => item.id === repositoryIdentityRef) ??
                   giteaList.find((item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl))
                 return (
-                  <select
+                  <Dropdown
+                    id="project-repository-identity"
                     value={matched?.id ?? repositoryBaseUrl}
-                    onChange={(e) => {
-                      const picked = giteaList.find((item) => item.id === e.target.value)
+                    searchable={giteaList.length > 8}
+                    placeholder={giteaList.length ? '请选择已配置的 Gitea 身份' : '请先在「机器人身份」页配置 Gitea'}
+                    options={[
+                      ...(!matched && repositoryBaseUrl
+                        ? [{ value: repositoryBaseUrl, label: repositoryBaseUrl, sub: '当前未匹配到已配置凭据' }]
+                        : []),
+                      ...giteaList.map((item) => ({
+                        value: item.id,
+                        label: item.baseUrl,
+                        sub: item.login ? '@' + item.login : item.id,
+                      })),
+                    ]}
+                    onChange={(value) => {
+                      const picked = giteaList.find((item) => item.id === value)
                       if (picked) {
                         setRepositoryBaseUrl(picked.baseUrl)
                         setRepositoryIdentityRef(picked.id)
                       }
                     }}
-                  >
-                    {!matched && repositoryBaseUrl ? (
-                      <option value={repositoryBaseUrl}>{repositoryBaseUrl}（当前未匹配到已配置凭据）</option>
-                    ) : null}
-                    {giteaList.map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.baseUrl}
-                        {item.login ? ` (@${item.login})` : ''}
-                      </option>
-                    ))}
-                    {!giteaList.length && !repositoryBaseUrl ? (
-                      <option value="">请先在「机器人身份」页配置 Gitea</option>
-                    ) : null}
-                  </select>
+                  />
                 )
               })()
             )}
@@ -744,11 +764,13 @@ export function ProfileConfigPage({
           <div className="form-2col">
             {activeStrategy.descriptor.id === 'feishu' || activeStrategy.descriptor.id === 'dingtalk' ? (
               <div className="field">
-                <label>{activeStrategy.descriptor.label}机器人身份</label>
-                <select
-                  value={activeSourceState.identityRef || 'default'}
-                  onChange={(e) => {
-                    const nextRef = e.target.value
+                <label htmlFor="project-source-identity">{activeStrategy.descriptor.label}机器人身份</label>
+                <Dropdown
+                  id="project-source-identity"
+                  value={sourceIdentityRef}
+                  options={sourceOptions}
+                  searchable={sourceOptions.length > 8}
+                  onChange={(nextRef) => {
                     patchActiveSource({ identityRef: nextRef })
                     const id = activeStrategy.descriptor.id
                     if (activeStrategy.supportsChatPicker && activeStrategy.fetchChats) {
@@ -756,42 +778,13 @@ export function ProfileConfigPage({
                       loadChatsFor(id, activeStrategy.fetchChats, nextRef)
                     }
                   }}
-                >
-                  {activeStrategy.descriptor.id === 'feishu' ? (
-                    (identities?.feishuList?.length ?? 0) > 0 ? (
-                      (identities?.feishuList ?? []).map((item) => (
-                        <option key={item.id} value={item.id}>
-                          {item.label}
-                          {item.appId ? ` (${item.appId})` : ' [未配置]'}
-                        </option>
-                      ))
-                    ) : (
-                      <option value={activeSourceState.identityRef || 'default'}>
-                        {activeSourceState.identityRef && activeSourceState.identityRef !== 'default'
-                          ? activeSourceState.identityRef
-                          : '默认飞书机器人'}
-                      </option>
-                    )
-                  ) : (identities?.dingtalkList?.length ?? 0) > 0 ? (
-                    (identities?.dingtalkList ?? []).map((item) => (
-                      <option key={item.id} value={item.id}>
-                        {item.label}
-                        {item.clientId ? ` (${item.clientId})` : ''}
-                      </option>
-                    ))
-                  ) : (
-                    <option value={activeSourceState.identityRef || 'default'}>
-                      {activeSourceState.identityRef && activeSourceState.identityRef !== 'default'
-                        ? activeSourceState.identityRef
-                        : '默认钉钉机器人'}
-                    </option>
-                  )}
-                </select>
+                />
               </div>
             ) : null}
             <div className="field">
-              <label>接收方式</label>
+              <label htmlFor="project-source-listen">接收方式</label>
               <Dropdown
+                id="project-source-listen"
                 value={activeSourceState.listen}
                 options={[
                   { value: 'mentions', label: '仅 @' },
@@ -1135,11 +1128,13 @@ export function ProfileConfigPage({
         {modelMode === 'custom' ? (
           <div className="form-grid" style={{ marginBottom: 12 }}>
             <div className="field">
-              <label>provider</label>
+              <label>模型提供商</label>
               <Dropdown
+                aria-label="模型提供商"
+                searchable={providers.length > 8}
                 value={modelProvider}
                 options={providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))}
-                placeholder="选择 provider"
+                placeholder="选择模型提供商"
                 onChange={(v) => {
                   setModelProvider(v)
                   setModelName('')
@@ -1147,9 +1142,11 @@ export function ProfileConfigPage({
               />
             </div>
             <div className="field">
-              <label>model</label>
+              <label>模型</label>
               {selectedProvider?.models.length ? (
                 <Dropdown
+                  aria-label="模型"
+                  searchable={selectedProvider.models.length > 8}
                   value={modelName}
                   options={selectedProvider.models.map((m) => ({ value: m, label: m }))}
                   placeholder="选择模型"

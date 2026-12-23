@@ -20,7 +20,7 @@ export function DefaultField({ field, value, models, disabled, onChange, inherit
   const isSegmented = field.kind === 'select' && field.control === 'segmented'
   return (
     <div className={`field${isSegmented ? ' span-2' : ''}`} role="group" aria-labelledby={`${id}-label`}>
-      <label id={`${id}-label`} htmlFor={field.kind === 'integer' || field.kind === 'model' ? id : undefined}>{field.label}</label>
+      <label id={`${id}-label`} htmlFor={isSegmented ? undefined : id}>{field.label}</label>
       {isSegmented ? (
         <div className="seg agent-seg-switch" role="radiogroup" aria-labelledby={`${id}-label`}>
           {[{ value: '', label: '沿用默认' }, ...options].map((option) => {
@@ -42,17 +42,15 @@ export function DefaultField({ field, value, models, disabled, onChange, inherit
           })}
         </div>
       ) : field.kind === 'select' || field.kind === 'boolean' ? (
-        <Dropdown value={formatted} disabled={disabled} searchable={options.length > 8}
+        <Dropdown id={id} value={formatted} disabled={disabled} searchable={options.length > 8}
           placeholder={formatted ? `${formatted}（已不可选）` : undefined} options={[
           ...(inheritedLabel ? [{ value: '', label: inheritedLabel }] : selectOptions), ...options,
         ]}
           onChange={next => onChange(next === '' ? undefined : field.kind === 'boolean' ? next === 'true' : next)} />
       ) : field.kind === 'model' ? (
-        <>
-          <input id={id} list={`${id}-models`} placeholder={inheritedLabel ?? '沿用执行环境默认值'} value={formatted} disabled={disabled} maxLength={200}
-            onChange={event => onChange(event.target.value || undefined)} />
-          <datalist id={`${id}-models`}>{models.map(model => <option key={model} value={model} />)}</datalist>
-        </>
+        <Dropdown editable id={id} placeholder={inheritedLabel ?? '沿用执行环境默认值'} value={formatted}
+          disabled={disabled} maxLength={200} options={models.map(model => ({ value: model, label: model }))}
+          onChange={model => onChange(model || undefined)} />
       ) : (
         <input id={id} type="number" min={field.min} max={field.max} step={1} placeholder={inheritedLabel ?? '沿用执行环境默认值'}
           value={formatted} disabled={disabled} onChange={event => onChange(event.target.value === '' ? undefined : event.target.valueAsNumber)} />

@@ -4,6 +4,7 @@ import {
   renderReleaseWorkflow,
 } from '@shared/release-workflow'
 import { useId } from 'react'
+import { Dropdown } from '../Dropdown'
 
 interface ReleaseWorkflowEditorProps {
   value: ReleaseWorkflow
@@ -80,27 +81,27 @@ export function ReleaseWorkflowEditor({
           </div>
           <div className="field">
             <label htmlFor={`${id}-version`}>版本号来源</label>
-            <select
+            <Dropdown
               id={`${id}-version`}
               value={value.versionStrategy}
-              onChange={(event) =>
-                update('versionStrategy', event.target.value as ReleaseWorkflow['versionStrategy'])
-              }
-            >
-              <option value="explicit">由发布请求明确指定</option>
-              <option value="patch">未指定时提出补丁版本候选</option>
-            </select>
+              options={[
+                { value: 'explicit', label: '由发布请求明确指定' },
+                { value: 'patch', label: '未指定时提出补丁版本候选' },
+              ]}
+              onChange={(next) => update('versionStrategy', next as ReleaseWorkflow['versionStrategy'])}
+            />
           </div>
           <div className="field">
             <label htmlFor={`${id}-merge`}>发布合并方式</label>
-            <select
+            <Dropdown
               id={`${id}-merge`}
               value={value.mergeMode}
-              onChange={(event) => update('mergeMode', event.target.value as ReleaseWorkflow['mergeMode'])}
-            >
-              <option value="pull-request">创建独立发布 PR</option>
-              <option value="manual">准备说明，由人类手工合并</option>
-            </select>
+              options={[
+                { value: 'pull-request', label: '创建独立发布 PR' },
+                { value: 'manual', label: '准备说明，由人类手工合并' },
+              ]}
+              onChange={(next) => update('mergeMode', next as ReleaseWorkflow['mergeMode'])}
+            />
           </div>
           <div className="field">
             <label htmlFor={`${id}-tag`}>Tag 格式</label>

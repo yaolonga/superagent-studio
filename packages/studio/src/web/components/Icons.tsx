@@ -1,6 +1,10 @@
 const PATHS = {
   menu: <path d="M3 5.5h18M3 12h18M3 18.5h18" />,
   close: <path d="M5 5l14 14M19 5 5 19" />,
+  check: <path d="m4 12 5 5L20 6" />,
+  search: <><circle cx="10.5" cy="10.5" r="7" /><path d="m16 16 5 5" /></>,
+  switch: <path d="m7 9 5-5 5 5m-10 6 5 5 5-5" />,
+  branch: <><circle cx="6" cy="18" r="2.5" /><circle cx="18" cy="6" r="2.5" /><path d="M6 3v12.5M18 8.5c0 7-10 3.5-12 7" /></>,
   inbox: <path d="M4 13 7 5h10l3 8v6H4zm0 0h5l1.5 3h3l1.5-3h5" />,
   activity: <path d="M3 12h4l3-7 4 14 3-7h4" />,
   messages: <path d="M4 6h16v11h-9l-5 3v-3H4zM8 10h8M8 13h5" />,
@@ -9,8 +13,10 @@ const PATHS = {
   palette: <><path d="M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1.5-3.3A1.1 1.1 0 0 1 15.3 16H17a4 4 0 0 0 4-4 9 9 0 0 0-9-9Z" /><path d="M6.8 10.5h.01M9 6.8h.01M13.3 6.6h.01M17.1 9.2h.01" strokeWidth="3" /></>,
   overview: (
     <>
-      <circle cx="12" cy="12" r="8" />
-      <path d="M12 4v16M4 12h16" />
+      <rect x="3" y="3" width="7" height="10" rx="1.6" />
+      <rect x="14" y="3" width="7" height="6" rx="1.6" />
+      <rect x="3" y="17" width="7" height="4" rx="1.6" />
+      <rect x="14" y="13" width="7" height="8" rx="1.6" />
     </>
   ),
   models: <path d="M12 3 4 7.5v9L12 21l8-4.5v-9L12 3zM12 12l8-4.5M12 12v9M12 12 4 7.5" />,
@@ -35,7 +41,7 @@ const PATHS = {
     </>
   ),
   folder: (
-    <path d="M3 7.5A1.5 1.5 0 0 1 4.5 6h4l2 2.5h7A1.5 1.5 0 0 1 19 10v7.5A1.5 1.5 0 0 1 17.5 19h-13A1.5 1.5 0 0 1 3 17.5v-10z" />
+    <path d="M3 6a2 2 0 0 1 2-2h4l2.5 3H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
   ),
   panel: (
     <>
@@ -159,7 +165,7 @@ export function Icon({ name, size = 16 }: { name: IconName; size?: number }) {
       height={size}
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.6"
+      strokeWidth="1.75"
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

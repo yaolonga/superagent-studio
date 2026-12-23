@@ -5,7 +5,7 @@
   gap: 3px;
   overflow: auto hidden;
   scrollbar-width: thin;
-  background: var(--studio-tint);
+  background: var(--studio-side);
   box-shadow: inset 0 -1px var(--dsw-alias-border-l2);
 }
 .studio-recent-tab, .studio-recent-tab a, .studio-dock-bar, .studio-dock header, .studio-dock header a {
@@ -21,7 +21,7 @@
   padding-inline: 9px 4px;
   color: var(--dsw-alias-label-secondary);
 }
-.studio-recent-tab a { color: inherit; font-size: 12px; height: 32px; text-decoration: none; }
+.studio-recent-tab a { color: inherit; font-size: 13px; height: 35px; text-decoration: none; }
 .studio-recent-tab span, .studio-recent-events a {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -33,7 +33,7 @@
   color: var(--studio-accent);
   border-color: var(--dsw-alias-border-l2);
 }
-.studio-recent-tab:has([aria-current]) { font-weight: 600; }
+.studio-recent-tab:has([aria-current]) { font-weight: 550; }
 .studio-recent-tab button, .studio-dock-bar button {
   color: inherit;
   font-size: 12px;
@@ -52,7 +52,7 @@
 .studio-dock-bar {
   padding: 3px 14px calc(3px + env(safe-area-inset-bottom));
   color: var(--dsw-alias-label-secondary);
-  background: var(--studio-tint);
+  background: var(--studio-side);
 }
 .studio-dock-bar .studio-status { margin-right: auto; }
 .studio-dock-bar button[aria-expanded=true] { background: var(--studio-soft); color: var(--studio-accent); }

@@ -253,9 +253,10 @@ export function ModelsPage({
           </span>
           <div style={{ width: 200 }}>
             <Dropdown
+              aria-label="默认模型提供商"
               value={selProvider}
               options={providerOptions}
-              placeholder="选择 provider"
+              placeholder="选择模型提供商"
               onChange={(v) => {
                 setSelProvider(v)
                 setSelModel('')
@@ -265,6 +266,7 @@ export function ModelsPage({
           <div style={{ flex: 1, minWidth: 200, maxWidth: 360 }}>
             {activeProvider?.models.length ? (
               <Dropdown
+                aria-label="默认模型"
                 value={selModel}
                 options={activeProvider.models.map((m) => ({ value: m, label: m }))}
                 placeholder="选择模型"
@@ -343,8 +345,9 @@ export function ModelsPage({
                   />
                 </div>
                 <div className="field">
-                  <label>API 类型</label>
+                  <label htmlFor="provider-api-type">API 类型</label>
                   <Dropdown
+                    id="provider-api-type"
                     value={draft.api}
                     options={API_TYPES}
                     onChange={(api) => setDraft({ ...draft, api })}

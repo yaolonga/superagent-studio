@@ -1,4 +1,5 @@
 import type { EnvFieldType, ProfileSharedVar, SkillEnvField } from '@shared/types'
+import { Dropdown } from '../Dropdown'
 
 interface EnvFieldInputProps {
   id: string
@@ -52,44 +53,36 @@ export function EnvFieldInput({
 
   return (
     <div className="field">
-      <label htmlFor={id} style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-        <span>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginBottom: 6 }}>
+        <label htmlFor={id} style={{ margin: 0 }}>
           {field.label} (<span className="mono">{field.key}</span>){field.required ? ' *' : ''}
-        </span>
+        </label>
         {typeTag ? (
           <span className="tag" style={{ fontSize: 10.5, padding: '1px 6px' }}>
             {typeTag}
           </span>
         ) : null}
         {canUseShared && onChangeSharedRef ? (
-          <select
+          <Dropdown
             aria-label={`${field.key} 变量来源`}
-            style={{
-              width: 'auto',
-              marginLeft: 'auto',
-              fontSize: 11.5,
-              padding: '2px 6px',
-              height: 24,
-            }}
+            style={{ marginLeft: 'auto', maxWidth: '100%' }}
             value={sharedRef ?? ''}
-            onChange={(e) => onChangeSharedRef(e.target.value || undefined)}
-          >
-            <option value="">独立填写</option>
-            {validSharedVars.map((sv) => {
-              const sk = sv.key.trim()
-              const title = sv.label && sv.label !== sk ? `${sv.label} (${sk})` : sk
-              return (
-                <option key={sk} value={sk}>
-                  共享: {title}
-                </option>
-              )
-            })}
-            {sharedRef && !activeSharedVar ? (
-              <option value={sharedRef}>共享: {sharedRef}（缺失）</option>
-            ) : null}
-          </select>
+            searchable={validSharedVars.length > 6}
+            options={[
+              { value: '', label: '独立填写' },
+              ...validSharedVars.map((sv) => {
+                const key = sv.key.trim()
+                const title = sv.label && sv.label !== key ? `${sv.label} (${key})` : key
+                return { value: key, label: `共享: ${title}` }
+              }),
+              ...(sharedRef && !activeSharedVar
+                ? [{ value: sharedRef, label: `共享: ${sharedRef}（缺失）` }]
+                : []),
+            ]}
+            onChange={(next) => onChangeSharedRef(next || undefined)}
+          />
         ) : null}
-      </label>
+      </div>
 
       {sharedRef ? (
         <div

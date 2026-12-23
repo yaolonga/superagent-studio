@@ -3,6 +3,7 @@ import type { StudioServerSettingsResponse } from '@shared/types'
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 import { PortForwardSettingsCard } from './server-settings/PortForwardSettingsCard'
+import { Dropdown } from '../components/Dropdown'
 
 interface Props {
   onToast(message: string, error?: boolean): void
@@ -150,21 +151,20 @@ export function ServerSettingsPage({ onToast }: Props) {
             <div className="form-2col">
               <div className="field">
                 <label htmlFor="server-host">监听地址</label>
-                <input
+                <Dropdown editable
                   id="server-host"
-                  list="server-host-options"
                   value={host}
                   required
                   disabled={busy}
                   placeholder="127.0.0.1"
-                  onChange={(event) => setHost(event.target.value)}
+                  onChange={setHost}
+                  options={[
+                    { value: '127.0.0.1', label: '127.0.0.1', sub: '仅本机' },
+                    { value: '0.0.0.0', label: '0.0.0.0', sub: '所有 IPv4 网卡' },
+                    { value: '::1', label: '::1', sub: '仅本机 IPv6' },
+                    { value: '::', label: '::', sub: '所有 IPv6 网卡' },
+                  ]}
                 />
-                <datalist id="server-host-options">
-                  <option value="127.0.0.1">仅本机</option>
-                  <option value="0.0.0.0">所有 IPv4 网卡</option>
-                  <option value="::1">仅本机 IPv6</option>
-                  <option value="::">所有 IPv6 网卡</option>
-                </datalist>
                 <div className="hint">
                   仅本机访问用 127.0.0.1；局域网或 WSL 跨主机连接可填本机网卡 IP 或 0.0.0.0。
                 </div>

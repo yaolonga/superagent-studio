@@ -1,6 +1,7 @@
 import { DEFAULT_RELEASE_WORKFLOW, type ReleaseWorkflow } from '@shared/release-workflow'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { ApiError, type ReleaseWorkflowView, client } from '../../api/client'
+import { Dropdown } from '../Dropdown'
 import { ReleaseWorkflowEditor, normalizeReleaseWorkflowDraft } from './ReleaseWorkflowEditor'
 
 interface ProfileReleaseWorkflowProps {
@@ -214,21 +215,22 @@ export function ProfileReleaseWorkflow({
 
           <div className="field" style={{ marginBottom: 14 }}>
             <label htmlFor={`${id}-source`}>配置来源</label>
-            <select
+            <Dropdown
               id={`${id}-source`}
               value={draft ? 'override' : 'inherit'}
               disabled={loading || saving}
-              onChange={(event) =>
+              options={[
+                { value: 'inherit', label: '继承模板的发布流程' },
+                { value: 'override', label: '使用项目独立配置' },
+              ]}
+              onChange={(source) =>
                 setDraft(
-                  event.target.value === 'inherit'
+                  source === 'inherit'
                     ? null
                     : { ...view.effective, checkCommands: [...view.effective.checkCommands] },
                 )
               }
-            >
-              <option value="inherit">继承模板的发布流程</option>
-              <option value="override">使用项目独立配置</option>
-            </select>
+            />
             {!draft ? (
               <div className="hint">
                 {view.templateError

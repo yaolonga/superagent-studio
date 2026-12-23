@@ -691,6 +691,7 @@ export function EnvLocalAgents({
                         <div className="field">
                           <label>选择公共 Provider</label>
                           <Dropdown
+                            aria-label="公共模型提供商"
                             value={draft.providerName}
                             options={providerOptions}
                             placeholder="选择兼容的公共 Provider"
@@ -742,6 +743,7 @@ export function EnvLocalAgents({
                                 : (selectedProvider?.models ?? [])
                               return effectiveModels.length && !draft.customModel ? (
                                 <Dropdown
+                                  id={`agent-model-input-${agent.id}`}
                                   value={draft.model}
                                   options={effectiveModels.map((m) => ({ value: m, label: m }))}
                                   placeholder="选择默认模型"
@@ -846,6 +848,7 @@ export function EnvLocalAgents({
                               {mergedCatalog.length > 0 ? (
                                 <div className="agent-catalog-picker">
                                   <Dropdown
+                                    aria-label="从目录选择默认模型"
                                     value={draft.model.trim()}
                                     options={mergedCatalog.map((m) => ({
                                       value: m,

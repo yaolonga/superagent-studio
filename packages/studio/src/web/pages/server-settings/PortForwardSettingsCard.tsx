@@ -1,6 +1,7 @@
 import type { PortForwardSettings, PortForwardSettingsResponse } from '@shared/port-forward'
 import { type FormEvent, useEffect, useState } from 'react'
 import { client } from '../../api/client'
+import { Dropdown } from '../../components/Dropdown'
 
 export function PortForwardSettingsCard({ onToast }: { onToast(message: string, error?: boolean): void }) {
   const [settings, setSettings] = useState<PortForwardSettingsResponse | null>(null)
@@ -183,25 +184,21 @@ export function PortForwardSettingsCard({ onToast }: { onToast(message: string, 
       <div className="form-2col">
         <div className="field">
           <label htmlFor="forward-host">监听网卡地址</label>
-          <select
+          <Dropdown
             id="forward-host"
             value={draft.listenHost}
             required={draft.enabled}
             disabled={busy || !draft.enabled}
-            onChange={(event) => set('listenHost', event.target.value)}
-          >
-            <option value="">请选择本机网卡</option>
-            {draft.listenHost && !hasInterface && (
-              <option value={draft.listenHost} disabled>
-                {draft.listenHost}（当前不可用）
-              </option>
-            )}
-            {settings.interfaces.map((item) => (
-              <option key={`${item.name}:${item.address}`} value={item.address}>
-                {item.name} · {item.address}
-              </option>
-            ))}
-          </select>
+            searchable={settings.interfaces.length > 8}
+            options={[
+              { value: '', label: '请选择本机网卡' },
+              ...(draft.listenHost && !hasInterface
+                ? [{ value: draft.listenHost, label: draft.listenHost, sub: '当前不可用', disabled: true }]
+                : []),
+              ...settings.interfaces.map((item) => ({ value: item.address, label: item.name, sub: item.address })),
+            ]}
+            onChange={(value) => set('listenHost', value)}
+          />
           <div className="hint">
             选择需要使用的私网网卡 IP，不接受 0.0.0.0、:: 或回环地址。网卡地址变化后需重新保存并重启。
           </div>

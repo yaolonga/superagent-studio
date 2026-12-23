@@ -4,6 +4,19 @@ body, .studio-swatch[data-color='ink'] { --studio-accent: light-dark(#202226,#e4
 [data-studio-accent='green'] body, .studio-swatch[data-color='green'] { --studio-accent: light-dark(#087653,#78dbbc); }
 [data-studio-accent='purple'] body, .studio-swatch[data-color='purple'] { --studio-accent: light-dark(#6942b7,#c8acff); }
 body[data-ds-dark-theme], body {
+  --dsw-font-family: -apple-system, BlinkMacSystemFont, "Segoe UI Variable Text", "Segoe UI", "PingFang SC", "Noto Sans SC", "Noto Sans CJK SC", "Microsoft YaHei UI", "Microsoft YaHei", system-ui, sans-serif;
+  --dsw-alias-label-primary: light-dark(#1b1d22, #ebeef2);
+  --dsw-alias-label-secondary: light-dark(#525966, #bec5d0);
+  --dsw-alias-label-tertiary: light-dark(#69717f, #a1aab8);
+  --dsw-alias-border-l2: light-dark(#e3e6eb, #383c43);
+  --dsw-alias-border-l3: light-dark(#d7dbe1, #464b54);
+  --studio-top: light-dark(#f6f7f8, #262a30);
+  --studio-rail: light-dark(#f2f4f6, #25282e);
+  --studio-side: light-dark(#fafbfc, #1f2227);
+  --studio-success: light-dark(#156345,#83deb6);
+  --studio-warning: light-dark(#925214,#f5c286);
+  --studio-danger: light-dark(#b4232d,#ff999e);
+  --studio-focus: color-mix(in srgb, var(--studio-accent) 66%, var(--dsw-alias-border-l2));
   --studio-soft: color-mix(in srgb, var(--studio-accent) 8%, transparent);
   --studio-tint: color-mix(in srgb, var(--studio-accent) 2.2%, var(--dsw-alias-bg-base));
   --studio-line: var(--dsw-alias-border-l2);
@@ -15,8 +28,13 @@ button.primary:hover:not(:disabled), .btn.primary:hover {
 }
 .tabs button.active { color: var(--studio-accent); border-bottom-color: var(--studio-accent); }
 .seg button.active { color: var(--studio-accent); }
-.studio-segments button[aria-pressed='true'] { color: var(--studio-accent); background: var(--studio-soft); }
+.studio-segments button[aria-pressed='true'] {
+  color: var(--studio-accent);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 1px 3px rgb(12 22 38 / 10%), 0 0 0 1px rgb(12 22 38 / 4%);
+}
 :where(button,a,input,textarea,select):focus-visible { outline: 2px solid var(--studio-accent); outline-offset: 2px; }
+:is(input, textarea)::placeholder { color: var(--dsw-alias-label-tertiary); opacity: 1; }
 input[type='checkbox'],input[type='radio'] { accent-color: var(--studio-accent); }
 .studio-appearance {
   width: min(450px, calc(100vw - 28px));

@@ -35,14 +35,14 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins, d
   return (
     <section className="studio-page studio-project-home">
       {!diagnostics ? <>
-        <div className="studio-heading">
+        <div className="studio-heading studio-project-title">
           <h2>{profile.alias || profile.name}</h2><Status profile={profile} />
           <a className="studio-flow-detail" href={projectHref(profile.name, 'config')}>项目配置 <Icon name="caret" size={14} /></a>
         </div>
         <div className="studio-project-summary">
-          <span>{[profile.repo, profile.branch].filter(Boolean).join(' · ') || '尚未登记代码库'}</span>
-          <span>{health.running !== undefined ? health.running + ' 张工单运行中' : '暂无运行数据'}</span>
-          {profile.port && <span>端口 {profile.port}</span>}
+          <span><Icon name="branch" size={15} />{[profile.repo, profile.branch].filter(Boolean).join(' · ') || '尚未登记代码库'}</span>
+          <span><Icon name="inbox" size={15} />{health.running !== undefined ? health.running + ' 张工单运行中' : '暂无运行数据'}</span>
+          {profile.port && <span><Icon name="server" size={15} />端口 {profile.port}</span>}
         </div>
         <div className="studio-heading"><h2>常用入口</h2></div>
         <nav aria-label="常用入口" className="studio-shortcuts">
@@ -86,7 +86,7 @@ export function ProfileOverviewPage({ profile, onServiceAction, onSyncPlugins, d
         </div>
       </div>}
 
-      <div className="card">
+      <div className={diagnostics ? 'card' : 'studio-services'}>
         <div className="studio-heading"><h2>服务与插件</h2>
           {!diagnostics && <a href={projectHref(profile.name, 'health')}>运行诊断 <Icon name="caret" size={14} /></a>}
         </div>

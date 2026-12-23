@@ -32,7 +32,10 @@ export function ProjectsPage({ overview, conflicts = [], busyProfiles, resumePro
           {([['all','全部'], ['up','在线'], ['down','离线']] as const).map(([id,label]) =>
             <button key={id} type="button" aria-pressed={filter === id} onClick={() => setFilter(id)}>{label}{id === 'all' && <span>{overview.profiles.length}</span>}</button>)}
         </div>
-        <input type="search" placeholder="搜索项目、仓库或端口" aria-label="搜索项目" value={query} onChange={e => setQuery(e.target.value)} />
+        <label className="studio-project-search">
+          <Icon name="search" size={17} />
+          <input type="search" placeholder="搜索项目、仓库或端口" aria-label="搜索项目" value={query} onChange={e => setQuery(e.target.value)} />
+        </label>
         <a className="btn primary" href="#/g/new"><Icon name="plus" size={16} />新建项目</a>
       </div>
       {conflicts.length > 0 && <div className="studio-surface studio-conflicts">
@@ -43,6 +46,9 @@ export function ProjectsPage({ overview, conflicts = [], busyProfiles, resumePro
         </div>)}
       </div>}
       <div className="studio-surface studio-project-list">
+        {projects.length > 0 && <div className="studio-project-columns" aria-hidden="true">
+          <span>项目名称</span><span>仓库与来源</span><span>运行状态</span><span>操作</span>
+        </div>}
         {projects.map(profile => {
           const busy = busyProfiles.get(profile.name)
           const up = isProfileUp(profile.health.state)
@@ -51,7 +57,7 @@ export function ProjectsPage({ overview, conflicts = [], busyProfiles, resumePro
             <article className="studio-project-row" key={profile.name}>
               <a className="studio-project-link" href={resumeProject(profile.name)}>
                 <span className="studio-folder-icon"><Icon name="folder" size={21} /></span>
-                <div><strong>{profileLabel(profile)}</strong><small>{profile.name} {profile.port ? ' · :' + profile.port : ''}</small></div>
+                <div><strong>{profileLabel(profile)}</strong><small>{[profile.alias && profile.name, profile.port && '端口 ' + profile.port].filter(Boolean).join(' · ')}</small></div>
               </a>
               <div className="studio-repo"><span>{profile.repo || '未登记仓库'}</span>
                 <small>{[profile.branch, ...sources.map(source => source.label)].filter(Boolean).join(' · ') || '未启用消息来源'}</small>

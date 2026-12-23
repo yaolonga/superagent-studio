@@ -1,6 +1,4 @@
-/* Component layer for the profile manager. Every colour, radius, shadow and font
-   comes from DSH's own tokens (see tokens.css, generated from the theme plugin),
-   so light/dark follow exactly what DSH uses. */
+/* Studio layout and shared controls use the base theme plus appearance.css. */
 
 * {
   box-sizing: border-box;
@@ -15,6 +13,7 @@ body {
   color: var(--dsw-alias-label-primary);
   font-family: var(--dsw-font-family);
   font-size: var(--superagent-content-font-size, 14px);
+  font-synthesis: none;
   line-height: 1.55;
   -webkit-font-smoothing: antialiased;
 }
@@ -185,14 +184,13 @@ a:hover {
   padding: 0 24px;
   height: 56px;
   border-bottom: 1px solid var(--dsw-alias-border-l2);
-  background: color-mix(in srgb, var(--dsw-alias-bg-base) 92%, transparent);
-  backdrop-filter: blur(8px);
+  background: var(--studio-top);
 }
 .main-head h1 {
   margin: 0;
   font-size: 16px;
   font-weight: 600;
-  letter-spacing: -.01em;
+  line-height: 1.4;
 }
 .main-head .sub {
   font: 12px var(--ds-font-family-code);
@@ -252,7 +250,7 @@ button,
   color: var(--dsw-alias-label-primary);
   font: inherit;
   font-size: 13px;
-  font-weight: 450;
+  font-weight: 500;
   cursor: pointer;
   text-decoration: none;
   white-space: nowrap;
@@ -294,8 +292,7 @@ button.danger:hover:not(:disabled) {
   background: color-mix(in srgb, var(--dsw-alias-state-error-primary) 9%, var(--dsw-alias-bg-layer-1));
   border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 60%, transparent);
 }
-input:not([type="checkbox"]):not([type="radio"]),
-select {
+input:not([type="checkbox"]):not([type="radio"]) {
   height: 32px;
   padding: 0 11px;
   width: 100%;
@@ -308,11 +305,10 @@ select {
   transition: border-color var(--ds-transition-duration-fast) var(--ds-ease-in-out), box-shadow
     var(--ds-transition-duration-fast) var(--ds-ease-in-out);
 }
-input:not([type="checkbox"]):not([type="radio"]):focus,
-select:focus {
+input:not([type="checkbox"]):not([type="radio"]):focus {
   outline: none;
-  border-color: var(--dsw-alias-label-primary);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent);
+  border-color: var(--studio-focus);
+  box-shadow: 0 0 0 3px var(--studio-soft);
 }
 input[type="checkbox"] {
   appearance: none;
@@ -357,7 +353,7 @@ input[type="checkbox"]:disabled {
 }
 .field label {
   display: block;
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 500;
   color: var(--dsw-alias-label-secondary);
   margin-bottom: 6px;
@@ -393,10 +389,11 @@ input[type="checkbox"]:disabled {
 }
 .card > h2 {
   margin: 0 0 14px;
-  font-size: 12px;
+}
+.card > h2, .card-head h2 {
+  font-size: 15px;
   font-weight: 600;
-  letter-spacing: .03em;
-  color: var(--dsw-alias-label-secondary);
+  color: var(--dsw-alias-label-primary);
 }
 .card > h2 .count {
   color: var(--dsw-alias-label-tertiary);
@@ -413,10 +410,6 @@ input[type="checkbox"]:disabled {
 }
 .card-head h2 {
   margin: 0;
-  font-size: 12px;
-  font-weight: 600;
-  letter-spacing: .03em;
-  color: var(--dsw-alias-label-secondary);
 }
 .card-head .spacer {
   flex: 1;
@@ -634,16 +627,19 @@ pre {
   white-space: nowrap;
 }
 .tag.ok {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 45%, transparent);
-  color: var(--dsw-alias-state-success-primary);
+  color: var(--studio-success);
 }
 .tag.warn {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary) 45%, transparent);
-  color: var(--dsw-alias-state-warn-label);
+  color: var(--studio-warning);
 }
 .tag.fail {
-  border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 45%, transparent);
-  color: var(--dsw-alias-state-error-primary);
+  color: var(--studio-danger);
+}
+.tag:is(.ok,.warn,.fail) {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+  border-color: transparent;
+  border-radius: 6px;
+  font-size: 12px;
 }
 
 .frame {
@@ -948,124 +944,6 @@ pre {
   margin-bottom: 0 !important;
 }
 
-/* custom dropdown (native selects look out of place here) */
-.dd {
-  position: relative;
-  min-width: 0;
-}
-.dd-btn {
-  width: 100%;
-  height: 32px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  text-align: left;
-  gap: 6px;
-  padding: 0 10px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 8px;
-  background: var(--dsw-alias-bg-layer-1);
-  color: var(--dsw-alias-label-primary);
-  font: inherit;
-  font-size: 13px;
-  cursor: pointer;
-  text-align: left;
-}
-.dd-btn:hover {
-  border-color: var(--dsw-alias-state-business-primary);
-}
-.dd-btn .dd-value {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dd-btn .dd-btn-sub {
-  flex: none;
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-.dd-btn .dd-caret {
-  color: var(--dsw-alias-label-tertiary);
-  flex: none;
-}
-.dd-menu {
-  position: absolute;
-  z-index: 40;
-  left: 0;
-  right: 0;
-  top: calc(100% + 4px);
-  max-height: 310px;
-  display: none;
-  flex-direction: column;
-  padding: 4px;
-  border: 1px solid var(--dsw-alias-border-l3);
-  border-radius: 10px;
-  background: var(--dsw-alias-bg-layer-2);
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 18%, transparent);
-}
-.dd.open .dd-menu {
-  display: flex;
-}
-.dd-search {
-  flex: none;
-  padding: 2px 2px 6px;
-}
-.dd-search input {
-  width: 100%;
-  height: 28px;
-  font-size: 12px;
-  padding: 0 8px;
-}
-.dd-list {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-}
-.dd-item {
-  width: 100%;
-  min-height: 30px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  text-align: left;
-  gap: 8px;
-  padding: 4px 8px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--dsw-alias-label-secondary);
-  font: inherit;
-  font-size: 12.5px;
-  cursor: pointer;
-}
-.dd-item:hover {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 7%, transparent);
-}
-.dd-item.selected {
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 10%, transparent);
-  color: var(--dsw-alias-label-primary);
-  font-weight: 500;
-}
-.dd-item-label {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.dd-item .dd-sub {
-  flex: none;
-  margin-left: auto;
-  font-size: 11px;
-  color: var(--dsw-alias-label-tertiary);
-}
-.dd-empty {
-  padding: 8px 10px;
-  font-size: 12px;
-  color: var(--dsw-alias-label-tertiary);
-}
 
 /* selectable plugin rows */
 .plugin-list {
@@ -1166,11 +1044,11 @@ pre {
 }
 @media (max-width: 720px) {
   .form-2col {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 .hint {
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--dsw-alias-label-tertiary);
   margin-top: 5px;
 }
@@ -1310,8 +1188,7 @@ pre {
   color: var(--dsw-alias-label-primary);
   overflow-wrap: anywhere;
 }
-.server-settings .field input,
-.server-settings .field select {
+.server-settings .field input {
   width: 100%;
 }
 .forward-enable-row {
@@ -1338,7 +1215,7 @@ pre {
 }
 .forward-switch.on,
 .forward-switch.on:hover:not(:disabled) {
-  background: var(--dsw-alias-label-primary);
+  background: var(--studio-accent);
 }
 .forward-switch span {
   width: 18px;
@@ -2540,17 +2417,4 @@ tr.row-busy {
 }
 body[data-ds-dark-theme] .agent-icon.dark-ink {
   filter: invert(1) hue-rotate(180deg);
-}
-.agent-select {
-  position: relative;
-  display: flex;
-  align-items: center;
-}
-.agent-select .agent-icon {
-  position: absolute;
-  left: 10px;
-  pointer-events: none;
-}
-.agent-select select {
-  padding-left: 34px;
 }

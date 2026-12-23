@@ -1,6 +1,7 @@
 import type { AgentModelTestRequest, AgentModelTestResult } from '@shared/agent-model-test'
 import { type FormEvent, useEffect, useId, useRef, useState } from 'react'
 import { AgentStrategyIcon } from '../../components/agent-icons'
+import { Dropdown } from '../../components/Dropdown'
 import '../../styles/agent-model-test.css'
 
 const samples = [
@@ -103,14 +104,9 @@ export function AgentModelTestDialog({
         {modelOverride ? (
           <div className="field">
             <label htmlFor={`${id}-model`}>测试模型</label>
-            <input id={`${id}-model`} value={model} placeholder={defaultLabel} maxLength={200} disabled={busy}
-              list={modelOptions.length ? `${id}-models` : undefined} autoComplete="off" spellCheck={false}
-              onChange={event => { setModel(event.target.value); setState({ kind: 'ready' }) }} />
-            {!!modelOptions.length && (
-              <datalist id={`${id}-models`}>
-                {modelOptions.map(value => <option key={value} value={value} />)}
-              </datalist>
-            )}
+            <Dropdown editable id={`${id}-model`} value={model} placeholder={defaultLabel} maxLength={200} disabled={busy}
+              options={modelOptions.map(value => ({ value, label: value }))}
+              onChange={value => { setModel(value); setState({ kind: 'ready' }) }} />
             <small className="muted">可选择推荐模型或输入模型 ID，仅用于本次测试。</small>
           </div>
         ) : <p className="muted">{defaultLabel}</p>}

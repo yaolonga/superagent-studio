@@ -1,6 +1,7 @@
 import type { WorkflowTemplate } from '@shared/types'
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState } from 'react'
 import { client } from '../../api/client'
+import { Dropdown } from '../Dropdown'
 import { ProfileMcpsPicker } from '../mcps/ProfileMcpsPicker'
 import { ProfileSharedEnvEditor, fromSharedVarRows } from '../resource-env/ProfileSharedEnvEditor'
 import { ProfileSkillsPicker } from '../skills/ProfileSkillsPicker'
@@ -89,6 +90,7 @@ export function ProfileEnvironmentSettings({
   const [templateSelection, setTemplateSelection] = useState<string | null>(null)
   const [applySkills, setApplySkills] = useState(true)
   const [applyMcps, setApplyMcps] = useState(true)
+  const templateFieldId = useId()
   const templateId = templateSelection ?? skills.value.templateId ?? ''
   const executorPending = skills.loaded && skills.value.executorType !== skills.saved?.executorType
   const sharedReady = stores.shared.canSave && !shared.dirty
@@ -239,17 +241,22 @@ export function ProfileEnvironmentSettings({
       <fieldset disabled={editBlocked} style={{ border: 0, padding: 0, margin: '0 0 14px', minWidth: 0 }}>
         <div className="form-2col">
           <div className="field">
-            <label>应用工作流模板（可选）</label>
-            <select value={templateId} onChange={(event) => setTemplateSelection(event.target.value)}>
-              <option value="">选择模板…</option>
-              {templates.map((template) => (
-                <option key={template.id} value={template.id}>
-                  {template.name} ({template.workflow.baseBranch || '默认分支'} /{' '}
-                  {template.workflow.branchPrefix}
-                  {template.executorDefaults.reviewGate ? ' · Review Gate' : ''})
-                </option>
-              ))}
-            </select>
+            <label htmlFor={templateFieldId}>应用工作流模板（可选）</label>
+            <Dropdown
+              id={templateFieldId}
+              value={templateId}
+              options={[
+                { value: '', label: '选择模板…' },
+                ...templates.map(({ id, name, workflow, executorDefaults }) => ({
+                  value: id,
+                  label: name,
+                  sub: `${workflow.baseBranch || '默认分支'} / ${workflow.branchPrefix}${executorDefaults.reviewGate ? ' · Review Gate' : ''}`,
+                })),
+              ]}
+              placeholder={templateId || '选择模板…'}
+              searchable={templates.length > 6}
+              onChange={setTemplateSelection}
+            />
             {templateError ? (
               <div className="hint" role="alert">
                 读取模板失败：{templateError}

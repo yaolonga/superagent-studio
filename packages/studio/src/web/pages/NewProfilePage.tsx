@@ -383,12 +383,22 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             <label>端口</label>
             <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
           </div>
-          <div className="field span-2">
-            <label>工作流模板（可选，自动装配分支规则、Review Gate、提示词与推荐技能）</label>
-            <select
+          <div className="field">
+            <label htmlFor="new-project-template">工作流模板（可选）</label>
+            <Dropdown
+              id="new-project-template"
               value={templateId}
-              onChange={(e) => {
-                const nextId = e.target.value
+              searchable={templates.length > 8}
+              options={[
+                { value: '', label: '不使用模板', sub: '默认标准配置' },
+                ...templates.map((t) => ({
+                  value: t.id,
+                  label: t.name,
+                  sub: [t.workflow.baseBranch || '默认分支', t.workflow.branchPrefix,
+                    t.executorDefaults.reviewGate && '含 Review Gate'].filter(Boolean).join(' · '),
+                })),
+              ]}
+              onChange={(nextId) => {
                 setTemplateId(nextId)
                 const tpl = templates.find((t) => t.id === nextId)
                 if (tpl) {
@@ -398,15 +408,8 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
                   }
                 }
               }}
-            >
-              <option value="">不使用模板（默认标准配置）</option>
-              {templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.name} ({t.workflow.baseBranch || '默认分支'} / {t.workflow.branchPrefix}
-                  {t.executorDefaults.reviewGate ? ' · 含 Review Gate' : ''})
-                </option>
-              ))}
-            </select>
+            />
+            {!selectedTemplate && <div className="hint">选择模板后自动装配分支规则、Review Gate、提示词与推荐技能。</div>}
             {selectedTemplate && (
               <div className="hint">
                 {selectedTemplate.description}
@@ -415,7 +418,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
               </div>
             )}
           </div>
-          <div className="field span-2">
+          <div className="field">
             <label>代码库平台</label>
             <div className="seg">
               <button
@@ -450,48 +453,45 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             </div>
           </div>
           {repositoryProvider === 'github' && githubIdentities.length > 0 ? (
-            <div className="field span-2">
-              <label>GitHub 机器人身份</label>
-              <select
+            <div className="field">
+              <label htmlFor="new-github-identity">GitHub 机器人身份</label>
+              <Dropdown
+                id="new-github-identity"
                 value={repositoryIdentityRef || 'default'}
-                onChange={(e) => setRepositoryIdentityRef(e.target.value)}
-              >
-                {githubIdentities.map((item) => (
-                  <option key={item.id} value={item.id}>
-                    {item.label}
-                    {item.login ? ` (@${item.login})` : item.loggedIn ? '' : ' [未登录]'}
-                  </option>
-                ))}
-              </select>
+                searchable={githubIdentities.length > 8}
+                options={githubIdentities.map((item) => ({
+                  value: item.id,
+                  label: item.label,
+                  sub: item.login ? '@' + item.login : item.loggedIn ? '已登录' : '未登录',
+                }))}
+                onChange={setRepositoryIdentityRef}
+              />
             </div>
           ) : null}
           {repositoryProvider === 'gitea' ? (
-            <div className="field span-2">
-              <label>Gitea 身份</label>
+            <div className="field">
+              <label htmlFor="new-gitea-identity">Gitea 身份</label>
               {giteaIdentities.length > 0 ? (
-                <select
+                <Dropdown
+                  id="new-gitea-identity"
                   value={
                     giteaIdentities.find((i) => i.id === repositoryIdentityRef)?.id ??
                     matchedGiteaIdentities[0]?.id ??
                     ''
                   }
-                  onChange={(e) => {
-                    const picked = giteaIdentities.find((i) => i.id === e.target.value)
-                    setRepositoryIdentityRef(e.target.value)
+                  placeholder="请选择已配置的 Gitea 身份"
+                  searchable={giteaIdentities.length > 8}
+                  options={giteaIdentities.map((item) => ({
+                    value: item.id,
+                    label: item.baseUrl,
+                    sub: item.login ? '@' + item.login : item.id,
+                  }))}
+                  onChange={(value) => {
+                    const picked = giteaIdentities.find((i) => i.id === value)
+                    setRepositoryIdentityRef(value)
                     if (picked) setRepositoryBaseUrl(picked.baseUrl)
                   }}
-                >
-                  {!giteaIdentities.some((i) => i.id === repositoryIdentityRef) &&
-                  !matchedGiteaIdentities.length ? (
-                    <option value="">请选择已配置的 Gitea 身份</option>
-                  ) : null}
-                  {giteaIdentities.map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.baseUrl}
-                      {item.login ? ` (@${item.login})` : ''}
-                    </option>
-                  ))}
-                </select>
+                />
               ) : (
                 <div className="hint" style={{ marginTop: 4 }}>
                   尚未配置 Gitea 身份，请先前往「机器人身份 → Gitea 身份」添加站点与 PAT。
@@ -543,7 +543,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       </div>
 
       <div className="card">
-        <div className="card-head">
+        <div className="card-head studio-plugin-filter">
           <h2>2 · 插件</h2>
           <span className="tag" style={{ marginLeft: 8 }}>
             已选 {picked.size} / {downloaded.length}
@@ -553,7 +553,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             value={pluginFilter}
             onChange={(e) => setPluginFilter(e.target.value)}
             placeholder="筛选"
-            style={{ width: 160 }}
+            aria-label="筛选插件"
           />
           <button type="button" onClick={() => setPicked(new Set(downloaded.map((i) => i.spec)))}>
             全选
@@ -636,11 +636,13 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         {modelMode === 'custom' ? (
           <div className="form-2col">
             <div className="field">
-              <label>provider</label>
+              <label>模型提供商</label>
               <Dropdown
+                aria-label="模型提供商"
+                searchable={providers.length > 8}
                 value={provider}
                 options={providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))}
-                placeholder="选择 provider"
+                placeholder="选择模型提供商"
                 onChange={(v) => {
                   setProvider(v)
                   setModel('')
@@ -648,9 +650,11 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
               />
             </div>
             <div className="field">
-              <label>model</label>
+              <label>模型</label>
               {selectedProvider?.models.length ? (
                 <Dropdown
+                  aria-label="模型"
+                  searchable={selectedProvider.models.length > 8}
                   value={model}
                   options={selectedProvider.models.map((m) => ({ value: m, label: m }))}
                   placeholder="选择模型"
@@ -708,36 +712,28 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
                 <>
                   <div className="form-2col">
                     <div className="field">
-                      <label>{strategy.descriptor.label}机器人身份</label>
-                      <select
+                      <label htmlFor="new-source-identity">{strategy.descriptor.label}机器人身份</label>
+                      <Dropdown
+                        id="new-source-identity"
                         value={sourceState.identityRef || 'default'}
-                        onChange={(e) => {
-                          const nextRef = e.target.value
+                        searchable={identityOptions.length > 8}
+                        options={identityOptions.length
+                          ? identityOptions.map((item) => ({
+                              value: item.id,
+                              label: item.label,
+                              sub: ('appId' in item ? item.appId : item.clientId) || '未配置',
+                            }))
+                          : [{ value: sourceState.identityRef || 'default', label: '默认' + strategy.descriptor.label + '机器人' }]}
+                        onChange={(nextRef) => {
                           setSourceState((prev) => ({ ...prev, identityRef: nextRef }))
                           if (strategy.supportsChatPicker) void loadSourceChats(sourceId, nextRef)
                         }}
-                      >
-                        {identityOptions.length > 0 ? (
-                          identityOptions.map((item) => (
-                            <option key={item.id} value={item.id}>
-                              {item.label}
-                              {'appId' in item && item.appId
-                                ? ` (${item.appId})`
-                                : 'clientId' in item && item.clientId
-                                  ? ` (${item.clientId})`
-                                  : ''}
-                            </option>
-                          ))
-                        ) : (
-                          <option value={sourceState.identityRef || 'default'}>
-                            默认{strategy.descriptor.label}机器人
-                          </option>
-                        )}
-                      </select>
+                      />
                     </div>
                     <div className="field">
-                      <label>接收方式</label>
+                      <label htmlFor="new-source-listen">接收方式</label>
                       <Dropdown
+                        id="new-source-listen"
                         value={sourceState.listen}
                         options={[
                           { value: 'mentions', label: '仅 @' },
@@ -755,6 +751,8 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
                               <input value={sourceState.chatId} disabled placeholder="正在读取群列表…" />
                             ) : sourceChats.length > 0 ? (
                               <Dropdown
+                                aria-label={strategy.chatIdLabel}
+                                searchable={sourceChats.length > 8}
                                 value={sourceState.chatId}
                                 options={[
                                   { value: '', label: '不指定群' },

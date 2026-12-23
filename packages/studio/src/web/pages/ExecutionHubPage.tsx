@@ -17,7 +17,7 @@ import { EnvLocalAgents } from './environment/EnvLocalAgents'
 import { AgentModelTestDialog } from './execution-hub/AgentModelTestDialog'
 import { AgentPreview, HubNode, nodeModelTestUnavailable } from './execution-hub/HubNode'
 import { RemoteAgentConfig } from './execution-hub/RemoteAgentConfig'
-import { LocalAgentAuthTerminalDialog } from './environment/LocalAgentAuthTerminalDialog'
+import { LazyLocalAgentAuthTerminalDialog } from './environment/LazyLocalAgentAuthTerminalDialog'
 
 type Props = ComponentProps<typeof EnvLocalAgents> & { page: ExecutionPage }
 type HubProps = Pick<Props, 'onToast' | 'onConfirm'> & { page: Exclude<ExecutionPage, 'agents'> }
@@ -571,7 +571,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
         />
       )}
       {agentLogin && (
-        <LocalAgentAuthTerminalDialog
+        <LazyLocalAgentAuthTerminalDialog
           agentId={agentLogin.providerId}
           agentName={agentName(agentLogin.providerId)}
           location={`远程执行器 · ${agentLogin.node.node.ip || agentLogin.node.node.hostname}`}

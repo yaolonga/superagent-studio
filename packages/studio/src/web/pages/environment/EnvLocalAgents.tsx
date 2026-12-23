@@ -14,7 +14,7 @@ import { Dropdown } from '../../components/Dropdown'
 import { installed, LocalAgentCatalog } from '../execution-hub/LocalAgentCatalog'
 import { AgentExecutionDefaults } from '../execution-hub/AgentExecutionDefaults'
 import { AgentModelTestDialog } from '../execution-hub/AgentModelTestDialog'
-import { LocalAgentAuthTerminalDialog } from './LocalAgentAuthTerminalDialog'
+import { LazyLocalAgentAuthTerminalDialog } from './LazyLocalAgentAuthTerminalDialog'
 
 interface Props {
   onToast: (message: string, error?: boolean) => void
@@ -1171,7 +1171,7 @@ export function EnvLocalAgents({
         />
       )}
       {authAgent && (
-        <LocalAgentAuthTerminalDialog
+        <LazyLocalAgentAuthTerminalDialog
           key={authAgent.id}
           agentId={authAgent.id}
           agentName={authAgent.name}

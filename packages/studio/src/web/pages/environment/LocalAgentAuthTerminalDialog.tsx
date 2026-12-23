@@ -5,7 +5,7 @@ import { AgentStrategyIcon } from '../../components/agent-icons'
 import '@xterm/xterm/css/xterm.css'
 import '../../styles/local-agent-auth-terminal.css'
 
-interface Props {
+export interface LocalAgentAuthTerminalDialogProps {
   agentId: string
   agentName: string
   location: string
@@ -22,7 +22,7 @@ type ControlMessage =
 
 export function LocalAgentAuthTerminalDialog({
   agentId, agentName, location, socketUrl, credentialLocation = location, onClose,
-}: Props) {
+}: LocalAgentAuthTerminalDialogProps) {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const terminalHostRef = useRef<HTMLDivElement>(null)
   const socketRef = useRef<WebSocket | null>(null)

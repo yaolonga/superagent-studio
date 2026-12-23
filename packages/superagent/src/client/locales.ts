@@ -277,6 +277,8 @@ const TEXT = {
   workspaceNativeThread: ['会话标识', 'Session ref'],
   workspaceSessionEmpty: ['尚未创建会话', 'No sessions yet'],
   workspaceSelectHint: ['请选择左侧工作区或会话查看详情。', 'Select a workspace or session on the left to inspect its transcript.'],
+  workspaceTicketMissing: ['这个工作区已不存在或已被筛选，请从左侧重新选择。', 'This workspace is unavailable or filtered out. Select another workspace on the left.'],
+  workspaceAttemptMissing: ['这个执行轮次已不存在或不可读取，请从左侧重新选择。', 'This execution attempt is unavailable. Select another attempt on the left.'],
   workspaceOpenTicket: ['查看工单', 'View ticket'],
   workspaceSessionsToggle: ['执行轮次 · {count}', 'Sessions · {count}'],
   workspaceLoadEarlier: ['加载更早记录', 'Load earlier'],

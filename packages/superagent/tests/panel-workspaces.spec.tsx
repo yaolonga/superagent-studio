@@ -58,7 +58,7 @@ it('isolates the selected attempt, hides confirmed shutdown noise and keeps the 
 
 it('keeps the real main Session as the parent entry and preserves the selected Attempt in the workspace route', async () => {
   workspaces(current, stopped)
-  server.transcriptPages = query => ({
+  server.transcriptPages = (_ticketId, query) => ({
     total: 1,
     entries: [{ id: `message-${query.attemptId ?? 'latest'}`, role: 'assistant', at: createdAt, text: '执行记录' }],
   })
@@ -75,6 +75,23 @@ it('keeps the real main Session as the parent entry and preserves the selected A
   expect(stored.route).toEqual({ page: 'workspaces', id: 't1', query: { attempt: stopped.id } })
   expect(server.requests.filter(request => request.path.includes('/transcript')).at(-1)?.path)
     .toBe(`tickets/t1/transcript?attemptId=${stopped.id}`)
+})
+
+it('does not silently replace a bookmarked workspace or attempt with a different execution transcript', async () => {
+  workspaces(current, stopped)
+  server.transcriptPages = () => ({ entries: [{ id: 'wrong', role: 'assistant', at: createdAt, text: '不应显示的记录' }] })
+
+  at({ page: 'workspaces', id: 'removed-ticket' })
+  await mount()
+  expect(text()).toContain(zh.workspaceTicketMissing)
+  expect(text()).not.toContain('不应显示的记录')
+  expect(server.requests.filter(request => request.path.includes('/transcript'))).toHaveLength(0)
+
+  at({ page: 'workspaces', id: 't1', query: { attempt: 'removed-attempt' } })
+  await remount()
+  expect(text()).toContain(zh.workspaceAttemptMissing)
+  expect(text()).not.toContain('不应显示的记录')
+  expect(server.requests.filter(request => request.path.includes('/transcript'))).toHaveLength(0)
 })
 
 it('keeps unconfirmed stops visible and reloads only the selected transcript after a node reconnects', async () => {

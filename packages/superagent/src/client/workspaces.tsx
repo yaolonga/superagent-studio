@@ -460,11 +460,14 @@ export function WorkspacesPage({
     ? allItems
     : allItems.filter(item => `${item.executor.kind}:${item.executor.placement}:${item.executor.providerId}` === category)
 
-  const activeWorkspace = (selectedTicket ? filtered.find(item => item.ticketId === selectedTicket) : undefined)
-    ?? filtered[0]
+  // Never silently show another ticket's transcript when a bookmarked workspace was removed
+  // or filtered out. The route is an execution identity, so an unresolved ID must stay explicit.
+  const activeWorkspace = selectedTicket
+    ? filtered.find(item => item.ticketId === selectedTicket)
+    : filtered[0]
 
   const activeSession = activeWorkspace
-    ? (selectedSession ? activeWorkspace.sessions.find(s => s.id === selectedSession) : undefined) ?? activeWorkspace.sessions[0]
+    ? selectedSession ? activeWorkspace.sessions.find(s => s.id === selectedSession) : activeWorkspace.sessions[0]
     : undefined
 
   const selectWorkspace = (workspace: WorkspaceItem, sessionId?: string) => {
@@ -506,8 +509,10 @@ export function WorkspacesPage({
         </div>
         <div className="dt-ws-detail-pane">
           {activeWorkspace
-            ? <TranscriptViewer key={JSON.stringify([activeWorkspace.ticketId, activeSession?.id])} workspace={activeWorkspace} session={activeSession} />
-            : <Hint>{t('workspaceSelectHint')}</Hint>}
+            ? selectedSession && !activeSession
+              ? <Hint>{t('workspaceAttemptMissing')}</Hint>
+              : <TranscriptViewer key={JSON.stringify([activeWorkspace.ticketId, activeSession?.id])} workspace={activeWorkspace} session={activeSession} />
+            : <Hint>{selectedTicket ? t('workspaceTicketMissing') : t('workspaceSelectHint')}</Hint>}
         </div>
       </div>
     </>}

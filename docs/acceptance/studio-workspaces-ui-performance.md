@@ -45,6 +45,10 @@ manifest 的 401 通常表示 PWA manifest 未加载，单凭它不能认定 ifr
 | pnpm --filter @superagent-studio/studio exec vitest run tests/panel-proxy.test.ts tests/panel-token.test.ts tests/workbench/navigation.test.ts | 23 项通过 |
 | git diff --check | 通过；输出只有既有 CRLF 转换提示 |
 
+导航、项目列表、监控和面板控件的后续工作树改动已再次验证：`pnpm --filter @superagent-studio/studio typecheck` 通过；Studio 导航、项目生命周期、面板代理与 token 定向测试共 33 项通过；SuperAgent 工作区、执行历史和 Studio bridge 测试共 18 项通过。`pnpm studio:build` 全流程通过，包含 AgentHost、SuperAgent、Studio 前后端与随包运行包；没有启动或重启服务。
+
+本次生产网页构建的主 JS 约 990 KB 未压缩、287 KB gzip，Vite 因默认 500 KB 阈值发出 chunk 提示。当前没有真实网络冷启动或浏览器性能剖析数据证明需要进一步拆分；明日验收时应记录首次打开项目首页的 Network 耗时，若确有瓶颈再按路由延迟加载较重设置页。
+
 没有运行 SuperAgent 全量测试，也没有做真实浏览器截图或跨平台 UI 验证。Gemini 同步修改的全局导航、项目导航和主区样式还需要在运行中的 Studio 做最终目视验收；我没有在那些文件上覆盖其修改。SuperAgent 的完整测试夹具含 POSIX 依赖，应按仓库说明在 Linux／WSL 跑；本轮 Windows 定向测试不替代该验证。
 
 ## 明日验收清单

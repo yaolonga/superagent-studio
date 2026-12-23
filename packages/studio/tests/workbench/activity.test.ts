@@ -1,6 +1,6 @@
 import { expect, it, vi } from 'vitest'
 import type { ProfileSummary } from '@shared/types'
-import { activityCoverage, collectTodos, readable } from '@web/app/activity'
+import { activityCoverage, collectTodos, projectActivityScopeKey, readable } from '@web/app/activity'
 import { projectActivity, readProjectActivity, readProjectEvents } from '@server/services/profile/activity'
 import { management, readOverlay } from '@server/infra/dsh-client'
 
@@ -47,6 +47,14 @@ it('相同工单号跳到各自项目，服务停止后不再显示缓存的待�
   expect(tasks.some(task => task.project === 'gamma')).toBe(false)
   expect(tasks.find(task => task.project === 'unknown')?.label).toBe('读取失败')
   expect(activityCoverage(profiles, summary)).toBe('1 个项目读取中 · 1 个项目读取失败 · 1 个项目未就绪')
+})
+
+it('周期刷新替换 Profile 对象时保留相同的活动读取范围', () => {
+  const first = [profile('alpha'), profile('beta')]
+  const refreshed = first.map((item) => ({ ...item, health: { ...item.health, running: 2 } }))
+  expect(projectActivityScopeKey(first)).toBe(projectActivityScopeKey(refreshed))
+  expect(projectActivityScopeKey(refreshed, 'alpha')).toBe(projectActivityScopeKey([refreshed[0]], 'alpha'))
+  expect(projectActivityScopeKey([refreshed[0], profile('beta', 'down')])).not.toBe(projectActivityScopeKey(refreshed))
 })
 
 it.each(['running', 'http 401', 'http 403'])('服务在监听但面板不可读时，不展示缓存工单并提供诊断入口：%s', state => {

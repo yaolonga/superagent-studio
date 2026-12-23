@@ -18,12 +18,22 @@ export function readable(profile: ProfileSummary) {
   return !profile.orphan && !panelAccessIssue(profile) && ['ready', 'paused', 'running'].includes(state)
 }
 
+/** Keep activity requests alive across overview polls that only replace profile objects. */
+export function projectActivityScopeKey(profiles: ProfileSummary[], project?: string) {
+  return profiles
+    .filter((profile) => (!project || profile.name === project) && readable(profile))
+    .map((profile) => profile.name)
+    .sort()
+    .join('\0')
+}
+
 /** Only dashboards use the heavier overview view. A slow profile cannot hold up the other results. */
 export function useProjectActivity(profiles: ProfileSummary[], enabled: boolean, project?: string) {
   const [activity, setActivity] = useState<Activity>(new Map())
+  const scopeKey = projectActivityScopeKey(profiles, project)
   useEffect(() => {
     if (!enabled) return
-    const scope = new Set(profiles.filter(profile => (!project || profile.name === project) && readable(profile)).map(profile => profile.name))
+    const scope = new Set(scopeKey ? scopeKey.split('\0') : [])
     const pending = [...scope]
     const controller = new AbortController()
     const { signal } = controller
@@ -38,7 +48,7 @@ export function useProjectActivity(profiles: ProfileSummary[], enabled: boolean,
     }
     for (let n = 0, count = Math.min(4, pending.length); n < count; n++) void worker()
     return () => controller.abort()
-  }, [profiles, enabled, project])
+  }, [scopeKey, enabled])
   return activity
 }
 

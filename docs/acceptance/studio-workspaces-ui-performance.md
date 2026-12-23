@@ -13,6 +13,7 @@
 - 将工作区树、标签映射拆到 packages/superagent/src/client/workspaces/，主页面约 471 行，树组件约 87 行，标签映射约 25 行。主会话和执行工作区说明采用中英文词条，树结构使用可访问的 group 标签。
 - 把原先“每张工单逐条查询 runs，并对 hosted 工单再逐条查询 attempts”的 N+1 读取改为 AgentHost ledger 的批量读取；每批最多 400 个 Ticket ID，避开 SQLite 参数数量限制。attempt 查询只覆盖最新执行目标为 hosted agent 的工单。以 N 张有目录的工单和 H 张 hosted 工单计，读取次数从最多 N + H 次降为 ceil(N/400) + ceil(H/400) 次。
 - Transcript entries 与 turn 分组使用 memoization；滚动状态、展开按钮等局部交互不再重复分组整段已加载历史。轮次组件在 props 不变时跳过 Markdown 等内容的重渲染。新增事件到达时仍会重建当前已加载历史；目前没有引入虚拟列表。
+- 全局概况每 30 秒刷新会生成新的 Profile 对象；活动读取 hook 现在按可读项目名称集合判断是否需要重启请求，普通状态轮询不会取消仍在进行的慢项目读取。仅项目集合或可读性真正变化时才调整请求范围。
 - 项目面板的 DSH manifest 401 已有代理修复：只为 DSH shell 自己的相对 manifest link 加 crossorigin="use-credentials"，让 scoped panel cookie 随请求发送；不会改写页面中其他来源的 manifest。
 
 ## 三轮自检结果
@@ -43,6 +44,7 @@ manifest 的 401 通常表示 PWA manifest 未加载，单凭它不能认定 ifr
 | pnpm superagent:build | 通过 |
 | pnpm --filter @superagent-studio/studio typecheck | 通过 |
 | pnpm --filter @superagent-studio/studio exec vitest run tests/panel-proxy.test.ts tests/panel-token.test.ts tests/workbench/navigation.test.ts | 23 项通过 |
+| pnpm --filter @superagent-studio/studio exec vitest run tests/workbench/activity.test.ts | 7 项通过，含轮询替换 Profile 对象时保持读取范围的回归用例 |
 | git diff --check | 通过；输出只有既有 CRLF 转换提示 |
 
 导航、项目列表、监控和面板控件的后续工作树改动已再次验证：`pnpm --filter @superagent-studio/studio typecheck` 通过；Studio 导航、项目生命周期、面板代理与 token 定向测试共 33 项通过；SuperAgent 工作区、执行历史和 Studio bridge 测试共 18 项通过。`pnpm studio:build` 全流程通过，包含 AgentHost、SuperAgent、Studio 前后端与随包运行包；没有启动或重启服务。

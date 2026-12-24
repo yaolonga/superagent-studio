@@ -71,7 +71,10 @@ manifest 的 401 通常表示 PWA manifest 未加载，单凭它不能认定 ifr
 
 - CLI 登录终端采用按需加载：本机智能体和远程执行器登录共用同一 lazy wrapper；终端模块和 xterm 样式只在打开登录终端时请求。加载中的对话框保留操作反馈和无障碍状态。
 - 失效工作区深链接现在明确提示，不再把用户导向另一张工单或另一轮执行的 transcript。测试覆盖已清理工单和已清理 attempt 两种情形，并确认不会发错 transcript 请求。
+- 工作区目录的全量 inventory 从每 5 秒轮询改为每 10 秒轮询；右侧选中 transcript 仍独立按原频率刷新，页面从隐藏恢复时仍即时刷新清单。这样减半的是昂贵的整份工单/执行历史投影请求，不延迟当前对话记录更新。
+- npm pack 校验现在从首页入口递归检查本地 JS/CSS 引用，包括动态导入的懒加载 chunk；缺少终端异步 chunk 或配套样式会在隔离安装验证时明确失败。
 - 最新网页构建的首屏入口为 654.18 KB（201.19 KB gzip）；登录终端另为 337.76 KB（86.42 KB gzip），其 CSS 为 6.30 KB（2.27 KB gzip）。与终端仍静态导入的上一构建 990.28 KB（287.22 KB gzip）相比，首屏入口减少 336.10 KB、gzip 减少 86.03 KB，约为 34% 和 30%。Vite 的 500 KB 警告仍存在，因为其他 Studio 页面还由 App 静态导入。
+- 重新通过 `pnpm pack` 构建 AgentHost 与 Studio tgz，并运行 `node packages/studio/tests/verify-pack.mjs <studio.tgz> 0.4.0 <agent-host.tgz>`；隔离 npm 安装、AgentHost CLI 能力探测、Studio `--help`／`--version` 和运行包匹配校验均通过。递归 web 资源校验确认首页入口、登录终端懒加载 JS 以及两份 CSS 共 4 个引用均已打包。
 - 最新执行的 Studio 类型检查通过；定向测试 41 项通过；网页构建通过。SuperAgent 类型检查通过，工作区、执行历史和 bridge 定向测试 19 项通过。git diff --check 通过，只有既有换行符转换提示。
 - 更进一步按全局／项目路由拆分页面可以再减首屏脚本，但需要调整 App 对所有页面的装载方式；导航与项目页正由 Gemini 并行改动，本轮保留其工作树，不在 App 上叠加重构。没有冷启动网络瀑布、浏览器 CPU 或内存剖析数据；是否继续拆分应在导航改动稳定后测量。
 - 明日视觉验收仍需在实际运行的 Studio 中检查 Gemini 改动后的全局／项目导航、主内容区留白与卡片层级、项目列表操作，以及 Orca 式工作区在窄屏下的滚动和 transcript 切换。本轮没有启动或重启 Studio，也没有把构建产物部署到用户环境。

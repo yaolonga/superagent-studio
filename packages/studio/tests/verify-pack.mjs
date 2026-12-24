@@ -33,6 +33,45 @@ function run(command, args, options) {
   return result
 }
 
+function referencedWebAssets(source) {
+  return [...source.matchAll(/[\"'`](?:\.\/|\/)?assets\/([A-Za-z0-9._-]+\.(?:js|css))/g)]
+    .map((match) => match[1])
+}
+
+function verifyWebAssets(installedRoot) {
+  const webRoot = join(installedRoot, 'dist', 'web')
+  let html
+  try {
+    html = readFileSync(join(webRoot, 'index.html'), 'utf8')
+  } catch (error) {
+    fail('Installed Studio package is missing dist/web/index.html.', String(error))
+  }
+
+  const pending = referencedWebAssets(html)
+  if (pending.length === 0) fail('Installed Studio web entry does not reference any local JavaScript or CSS assets.')
+
+  const assetsRoot = join(webRoot, 'assets')
+  const seen = new Set()
+  let checkedScripts = 0
+  while (pending.length > 0) {
+    const name = pending.pop()
+    if (!name || seen.has(name)) continue
+    seen.add(name)
+    const path = join(assetsRoot, name)
+    let source
+    try {
+      source = readFileSync(path, 'utf8')
+    } catch (error) {
+      fail('Installed Studio web asset is missing: ' + name, String(error))
+    }
+    if (name.endsWith('.js')) {
+      checkedScripts++
+      pending.push(...referencedWebAssets(source))
+    }
+  }
+  if (checkedScripts === 0) fail('Installed Studio web entry does not reference a JavaScript bundle.')
+}
+
 function main() {
   const [tarballArgument, expectedVersion, agentHostTarballArgument] = process.argv.slice(2)
   if (!tarballArgument || !expectedVersion) {
@@ -87,6 +126,7 @@ function main() {
     if (pkg.name !== '@superagent-studio/studio' || pkg.version !== expectedVersion) {
       fail('Installed package identity/version mismatch: ' + pkg.name + '@' + pkg.version)
     }
+    verifyWebAssets(installedRoot)
     const cliRelative = pkg.bin?.['superagent-studio']
     if (typeof cliRelative !== 'string') fail('Installed package does not declare the superagent-studio CLI.')
     const cliPath = resolve(installedRoot, cliRelative)

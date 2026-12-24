@@ -445,7 +445,10 @@ export function WorkspacesPage({
 }) {
   const { t, call, navigate } = usePanel()
   const { state } = usePanelData()
-  const { data, error } = usePoll(() => call('GET workspaces'), [])
+  // The inventory can span many Tickets and attempts. Transcript polling remains independent and
+  // more frequent, so refreshing the full tree every five seconds adds work without improving the
+  // live conversation view. Visibility changes still trigger an immediate refresh in usePoll.
+  const { data, error } = usePoll(() => call('GET workspaces'), [], 10_000)
   const [selectedTicket, setSelectedTicket] = useState<string | undefined>(ticketId)
   const [selectedSession, setSelectedSession] = useState<string | undefined>(attemptId)
   const category = driverFilter || 'all'

@@ -34,6 +34,14 @@ interface NewProfilePageProps {
   onReload: () => Promise<void>
 }
 
+const NEW_PROJECT_STEPS = [
+  ['基本信息', '项目名称、仓库与工作流'],
+  ['插件', '选择随项目启用的插件'],
+  ['模型', '继承或覆盖项目模型'],
+  ['消息来源', '接入飞书或钉钉（可选）'],
+  ['技能与环境', '技能、MCP 与共享变量'],
+] as const
+
 export function NewProfilePage({ overview, catalog, identities, onToast, onReload }: NewProfilePageProps) {
   const downloaded = catalog?.downloaded ?? []
   const providers = catalog?.providers?.providers ?? []
@@ -83,6 +91,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [mcpEnv, setMcpEnv] = useState<Record<string, Record<string, string>>>({})
   const [mcpEnvRefs, setMcpEnvRefs] = useState<Record<string, Record<string, string>>>({})
   const [sharedEnvRows, setSharedEnvRows] = useState<ProfileSharedVarRow[]>([])
+  const [activeStep, setActiveStep] = useState(0)
   const [job, setJob] = useState<CreateJobState | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const timer = useRef<number | null>(null)
@@ -237,7 +246,15 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     const seconds = Math.max(0, Math.round((ended - started) / 1000))
     const icons: Record<string, string> = { done: '✓', active: '●', failed: '✕', pending: '·' }
     return (
-      <div className="card">
+      <section className="studio-config new-project-shell">
+        <header className="new-project-header">
+          <div>
+            <a className="new-project-back" href="#/g/projects"><span aria-hidden="true">←</span> 返回项目列表</a>
+            <h2>创建项目</h2>
+            <p>按阶段完成项目初始化，随时可以返回上一步修改。</p>
+          </div>
+        </header>
+        <div className="card new-project-job">
         <div className="card-head">
           <h2>正在创建 {job.name}</h2>
           <span className="spacer" />
@@ -322,7 +339,8 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             </button>
           ) : null}
         </div>
-      </div>
+        </div>
+      </section>
     )
   }
 
@@ -342,8 +360,31 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const selectedProvider = providers.find((p) => p.name === provider)
 
   return (
-    <>
-      <div className="banner info">
+    <section className="studio-config new-project-shell">
+      <header className="new-project-header">
+        <div>
+          <a className="new-project-back" href="#/g/projects"><span aria-hidden="true">←</span> 返回项目列表</a>
+          <h2>创建项目</h2>
+          <p>先完成项目和仓库信息，再按需接入消息来源与执行能力。</p>
+        </div>
+      </header>
+
+      <nav className="new-project-stepper" aria-label="创建项目步骤">
+        {NEW_PROJECT_STEPS.map(([label, hint], index) => (
+          <button
+            key={label}
+            type="button"
+            className={index === activeStep ? 'active' : index < activeStep ? 'done' : undefined}
+            aria-current={index === activeStep ? 'step' : undefined}
+            onClick={() => setActiveStep(index)}
+          >
+            <span className="new-project-step-number">{index < activeStep ? '✓' : index + 1}</span>
+            <span className="new-project-step-copy"><strong>{label}</strong><small>{hint}</small></span>
+          </button>
+        ))}
+      </nav>
+
+      <div className="banner info new-project-checks">
         <span>前置检查：</span>
         <span
           className={`tag ${identities ? (repositoryReady ? 'ok' : hasOtherGitea ? 'warn' : 'fail') : ''}`}
@@ -366,7 +407,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         ) : null}
       </div>
 
-      <div className="card">
+      <div className="card new-project-section" hidden={activeStep !== 0}>
         <div className="card-head">
           <h2>1 · 基本信息</h2>
         </div>
@@ -542,7 +583,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         </div>
       </div>
 
-      <div className="card">
+      <div className="card new-project-section" hidden={activeStep !== 1}>
         <div className="card-head studio-plugin-filter">
           <h2>2 · 插件</h2>
           <span className="tag" style={{ marginLeft: 8 }}>
@@ -606,7 +647,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         </div>
       </div>
 
-      <div className="card">
+      <div className="card new-project-section" hidden={activeStep !== 2}>
         <div className="card-head">
           <h2>3 · 模型</h2>
         </div>
@@ -672,7 +713,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         ) : null}
       </div>
 
-      <div className="card">
+      <div className="card new-project-section" hidden={activeStep !== 3}>
         <div className="card-head">
           <h2>4 · 消息来源（可选）</h2>
         </div>
@@ -836,7 +877,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         </div>
       </div>
 
-      <div className="card">
+      <div className="card new-project-section" hidden={activeStep !== 4}>
         <div className="card-head">
           <h2>5 · 技能、MCP 与环境变量（可选）</h2>
         </div>
@@ -891,13 +932,18 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           />
         </div>
 
-        <div className="row" style={{ marginTop: 16 }}>
-          <button type="button" className="primary" disabled={submitting} onClick={submit}>
-            {submitting ? '提交中…' : '创建项目'}
-          </button>
-          <span className="muted">约 1–3 分钟；期间不要重复提交</span>
-        </div>
+        <div className="new-project-inline-note">约 1–3 分钟；创建期间不要重复提交</div>
       </div>
-    </>
+
+      <div className="new-project-footer">
+        <button type="button" disabled={activeStep === 0} onClick={() => setActiveStep((step) => Math.max(0, step - 1))}>上一步</button>
+        <span>步骤 {activeStep + 1} / {NEW_PROJECT_STEPS.length}</span>
+        {activeStep < NEW_PROJECT_STEPS.length - 1 ? (
+          <button type="button" className="primary" onClick={() => setActiveStep((step) => Math.min(NEW_PROJECT_STEPS.length - 1, step + 1))}>下一步 <span aria-hidden="true">→</span></button>
+        ) : (
+          <button type="button" className="primary" disabled={submitting} onClick={submit}>{submitting ? '提交中…' : '创建项目'}</button>
+        )}
+      </div>
+    </section>
   )
 }

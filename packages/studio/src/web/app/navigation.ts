@@ -37,7 +37,6 @@ export const globalSections: readonly (Section & { id: GlobalSection })[] = [
   { id: 'projects', label: '项目', icon: 'folder', items: [
     { page: 'projects', label: '全部项目', icon: 'folder' },
     { page: 'project-monitor', label: '跨项目监控', icon: 'activity' },
-    { page: 'new', label: '新建项目', icon: 'newInstance' },
   ] },
   { id: 'resources', label: '资源', icon: 'models', items: [
     { page: 'agents', label: '执行器', icon: 'server', aliases: ['execution-hub', 'superagent-clients'] },
@@ -101,10 +100,12 @@ export function menuForRoute(route: RouteState) {
 
 export function activeGlobalSection(route: RouteState): (typeof globalSections)[number] {
   if (route.kind === 'p') return globalSections.find((group) => group.id === 'projects')!
+  if (route.page === 'new') return globalSections.find((group) => group.id === 'projects')!
   return globalSections.find((group) => group.items.some((item) => itemMatches(route.page, item))) ?? globalSections[0]!
 }
 
 export function routeTitle(route: RouteState) {
+  if (route.kind === 'g' && route.page === 'new') return '新建项目'
   if (route.kind === 'p' && route.tail) {
     if (route.page === 'tickets') return '工单详情'
     if (route.page === 'threads') return '线程详情'
@@ -128,7 +129,7 @@ export function parseHash(hash = location.hash): RouteState {
       return { kind: 'p', name, page: safePage, ...(detail ? { tail: detail } : {}), ...(search ? { search } : {}) }
     }
   }
-  const globalPage = scope === 'g' && identity && globalSections.some((s) => s.items.some((item) => itemMatches(identity, item)))
+  const globalPage = scope === 'g' && identity && (identity === 'new' || globalSections.some((s) => s.items.some((item) => itemMatches(identity, item))))
   return { kind: 'g', page: globalPage ? identity : 'overview' }
 }
 

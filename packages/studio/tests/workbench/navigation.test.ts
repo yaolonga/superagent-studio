@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '@web/components/Sidebar'
 import { ServiceActions } from '@web/components/ServiceActions'
-import { activeGlobalSection, menuForRoute, parseHash, projectHref } from '@web/app/navigation'
+import { activeGlobalSection, menuForRoute, parseHash, projectHref, routeTitle } from '@web/app/navigation'
 import { hrefFromPanel, isPanelListParent, panelView } from '@web/app/panel-navigation'
 import { panelParent, readStudioPanelEvent, readStudioPanelRequest, STUDIO_PANEL_HASH } from '@superagent-studio/contracts/studio-panel'
 import type { ProfileSummary } from '@shared/types'
@@ -31,6 +31,7 @@ describe('分区导航', () => {
     expect(menu('#/g/projects')).toContain('跨项目监控')
     expect(menu('#/g/projects')).toContain('当前项目')
     expect(menu('#/g/projects')).toContain('aria-pressed="true">全部项目')
+    expect(menu('#/g/projects')).not.toContain('>新建项目<')
     expect(menu('#/g/projects')).not.toContain('全部待办')
     expect(menu('#/g/execution-hub')).toContain('技能')
     expect(menu('#/g/updates')).toContain('服务器配置')
@@ -51,6 +52,9 @@ describe('分区导航', () => {
     expect(menuForRoute(parseHash('#/p/example/source')).section.id).toBe('prefs')
     expect(panelView(parseHash('#/p/example/source'))).toBeUndefined()
     expect(parseHash('#/p/%/session')).toEqual({ kind: 'g', page: 'overview' })
+    expect(parseHash('#/g/new')).toEqual({ kind: 'g', page: 'new' })
+    expect(routeTitle(parseHash('#/g/new'))).toBe('新建项目')
+    expect(activeGlobalSection(parseHash('#/g/new')).id).toBe('projects')
   })
 
   it('工单、线程、工作区和所有设置分组均可往返，筛选参数保留且不传任意参数', () => {

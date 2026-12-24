@@ -7,7 +7,7 @@
   border-color: transparent;
   border-radius: 0;
 }
-.studio-page > .studio-dash-columns { gap: 30px; }
+.studio-page > .studio-dash-columns { gap: 30px; align-items: stretch; }
 .studio-page > .studio-dash-columns > .studio-surface + .studio-surface { border-left: 1px solid var(--dsw-alias-border-l2); padding-left: 30px; }
 .studio-project-monitor { background: transparent; border-color: transparent; border-radius: 0; padding-inline: 0; }
 .studio-project-monitor + .studio-project-monitor { border-top: 1px solid var(--dsw-alias-border-l2); padding-top: 22px; }

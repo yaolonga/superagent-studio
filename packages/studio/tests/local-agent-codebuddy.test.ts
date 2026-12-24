@@ -62,6 +62,18 @@ function harness() {
 }
 
 describe('CodeBuddy configuration adapter', () => {
+  it('injects the managed runtime without opening an ACP session at project startup', async () => {
+    const h = harness()
+    await h.registry.configure('codebuddy', { modelSource: 'provider', providerName: 'relay' })
+    h.acpHomes.length = 0
+    expect(await h.registry.resolveProfileEnv()).toEqual({
+      DSH_SUPERAGENT_CODEBUDDY_BIN: '/usr/bin/codebuddy', [CODEBUDDY_ENV_HOME]: h.home,
+    })
+    expect(h.acpHomes).toEqual([])
+    await h.registry.get('codebuddy')
+    expect(h.acpHomes).toEqual([h.home])
+  })
+
   it('lists and saves execution defaults separately from CodeBuddy authentication and native settings', async () => {
     const h = harness()
     const native = '/home/tester/.codebuddy/settings.json'

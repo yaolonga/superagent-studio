@@ -169,12 +169,19 @@ export function createCodeBuddyAgentAdapter(deps: LocalAgentRuntimeDeps, base: L
     return { changed: apply && changed, ready: Boolean(data?.key && (apply || !changed)), note, data }
   }
 
-  async function probe(): Promise<LocalAgentProbeOutcome> {
+  async function resolveRuntime() {
     const current = await base.probe()
     const saved = readLocalAgentConfig(deps, ID)
-    const result = sync(saved, false)
     const managed = saved.modelSource === 'provider'
     const injectedHome = managed && current.available ? home : null
+    const env = { ...current.env, [CODEBUDDY_ENV_HOME]: injectedHome }
+    return { saved, managed, binding: { ...current, env } }
+  }
+
+  async function probe(): Promise<LocalAgentProbeOutcome> {
+    const { saved, managed, binding: current } = await resolveRuntime()
+    const injectedHome = current.env[CODEBUDDY_ENV_HOME]
+    const result = sync(saved, false)
     const data = result.data
     const configHome = managed ? home : nativeHome
     const acp = current.available && current.binPath
@@ -228,7 +235,6 @@ export function createCodeBuddyAgentAdapter(deps: LocalAgentRuntimeDeps, base: L
       },
       backups: toPublicBackupSummaries(listAgentBackups(deps, ID)),
       envBindings: [...current.envBindings, { key: CODEBUDDY_ENV_HOME, value: injectedHome, description: 'CodeBuddy 独立配置目录；仅传给本机 CodeBuddy 执行进程' }],
-      env: { ...current.env, [CODEBUDDY_ENV_HOME]: injectedHome },
     }
   }
 
@@ -273,6 +279,7 @@ export function createCodeBuddyAgentAdapter(deps: LocalAgentRuntimeDeps, base: L
       },
     },
     probe,
+    probeRuntime: async () => (await resolveRuntime()).binding,
     install: (options) => locked(async () => { await base.install(options); return probe() }),
     upgrade: (options) => locked(async () => { await base.upgrade(options); return probe() }),
     uninstall: () => locked(async () => { await base.uninstall(); return probe() }),

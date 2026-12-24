@@ -363,6 +363,27 @@ it('stores portable Codex defaults separately from existing native settings and 
 })
 
 describe('local-agent discovery', () => {
+  it('uses the first validated CLI per agent at startup and reserves account checks for management', async () => {
+    const { registry, execCalls, deps, paths } = makeHarness({ systemBins: {
+      '/broken/codex': { versionRes: { ok: false, code: 1, stdout: '', stderr: 'broken' } },
+      '/usr/bin/codex': {}, '/usr/bin/claude': {}, '/opt/bin/codex': {}, '/opt/bin/claude': {},
+    } })
+    const overrides = { DSH_SUPERAGENT_CODEX_HOME: '/project/codex', [CLAUDE_ENV_HOME]: '/project/claude' }
+    expect(await registry.resolveProfileEnv(overrides)).toEqual({
+      ...overrides, DSH_SUPERAGENT_CODEX_BIN: '/usr/bin/codex', [CLAUDE_ENV_BIN]: '/usr/bin/claude',
+    })
+    expect(deps.readText!(paths.agentsEnvFile)).not.toContain('/project/')
+    const versions = () => execCalls.filter(c => c.args[0] === '--version').map(c => c.cmd).sort()
+    const statuses = () => execCalls.filter(c => c.args[1] === 'status').map(c => c.cmd).sort()
+    expect(versions()).toEqual(['/broken/codex', '/usr/bin/claude', '/usr/bin/codex'])
+    expect(statuses()).toEqual([])
+
+    execCalls.length = 0
+    await registry.list()
+    expect(versions()).toEqual(expect.arrayContaining(['/opt/bin/claude', '/opt/bin/codex']))
+    expect(statuses()).toEqual(['/usr/bin/claude', '/usr/bin/codex'])
+  })
+
   it('reports update-check capability for dedicated CLI adapters', async () => {
     const { registry } = makeHarness({ systemBins: { '/usr/bin/codex': {}, '/usr/bin/claude': {} } })
     const { agents } = await registry.list()
@@ -449,6 +470,7 @@ describe('local-agent discovery', () => {
         ? Promise.resolve({ ok: false, code: 1, stdout: '', stderr: 'timed out' })
         : run(cmd, args, ...options)
     expect((await registry.get(id)).probeFailed).toBe(true)
+    await expect(registry.resolveProfileEnv()).rejects.toThrow('检测失败')
     await expect(registry.syncAgentsEnvFile()).rejects.toThrow('检测失败')
     expect(deps.readText!(paths.agentsEnvFile)).toBe(previous)
   })

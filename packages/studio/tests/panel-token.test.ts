@@ -1,8 +1,8 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { health, panelToken, removePersistedPanelToken } from '../src/server/infra/dsh-client.js'
+import { health, invalidatePanelToken, panelToken, removePersistedPanelToken } from '../src/server/infra/dsh-client.js'
 import { isProfileUp } from '../src/shared/types.js'
 
 describe('插件工单巡检摘要', () => {
@@ -43,6 +43,23 @@ describe('插件工单巡检摘要', () => {
 })
 
 describe('panelToken persistence and profile state classification', () => {
+  it('refreshes only the restarted port after its banner is appended to the same log', () => {
+    const logs = mkdtempSync(join(tmpdir(), 'studio-banner-'))
+    try {
+      const log = join(logs, 'dsh-superagent-demo.log')
+      writeFileSync(log, 'http://127.0.0.1:3210/?token=first\nhttp://127.0.0.1:3211/?token=other\n')
+      expect(panelToken(3210, logs)?.token).toBe('first')
+      const other = panelToken(3211, logs)
+      expect(other?.token).toBe('other')
+      appendFileSync(log, 'http://127.0.0.1:3210/?token=next\n')
+      invalidatePanelToken(3210)
+      expect(panelToken(3210, logs)?.token).toBe('next')
+      expect(panelToken(3211, logs)).toBe(other)
+    } finally {
+      rmSync(logs, { recursive: true, force: true })
+    }
+  })
+
   it('persists panel tokens outside bundle logs and falls back when logs are removed', () => {
     const root = mkdtempSync(join(tmpdir(), 'dsh-token-test-'))
     const logsDir = join(root, 'artifacts')

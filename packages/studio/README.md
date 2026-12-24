@@ -173,7 +173,7 @@ pnpm studio:start
 SuperAgent Studio: http://127.0.0.1:3090/?token=<你的 token>
 ```
 
-也可在根目录运行 `pnpm build` 构建完整工作区。源码模式使用开发工作树生成的运行包，正式自更新不会替换它。完成上述完整构建后，可在宿主机使用后台构建启动命令，Windows 仍由 SuperAgent Studio 自动检测 WSL；修改运行包后需再次显式执行 `pnpm build` 或 `pnpm studio:build`。
+日常开发可以直接在仓库根目录执行 `pnpm studio:build:start`。它会构建 SuperAgent 及其工作区依赖、Studio 服务端与网页，生成随包运行包后再后台启动 Studio。Windows 下由 Studio 自动检测 WSL。无需预先执行 `pnpm studio:build` 或额外同步插件。
 
 ```bash
 pnpm studio:build:start
@@ -182,6 +182,8 @@ pnpm studio:stop
 ```
 
 每个用户在同一仓库只托管一个后台实例。重复执行 `pnpm studio:build:start` 会先构建，成功后再停止旧实例，等新实例的登录页响应后返回。构建失败不会停止旧进程。重启期间 Hub 会短暂断开。`pnpm studio:stop` 只停止此脚本托管的实例。若端口由前台 `pnpm studio:start` 占用，请先在原终端按 `Ctrl+C`。
+
+仅修改 Studio 界面时，如果运行包版本和文件都没变，后台构建会保留原归档与清单。修改了 SuperAgent、提示词、技能或运行依赖时，请先[停止使用该运行包的项目](docs/cli.md#启动时提示项目尚未停止)，再执行后台构建启动，最后手动启动所需项目。Studio 不会自动停项目。
 
 后台启动不保存 CLI 输出，只显示不含令牌的地址。可用 `--open` 自动登录，也可在 `--` 后指定 `--root`、`--host`、`--port`、`--wsl-distro`。每次启动请传入所需参数。
 

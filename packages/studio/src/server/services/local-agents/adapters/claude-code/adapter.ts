@@ -2,7 +2,6 @@ import { posix } from 'node:path'
 import type {
   LocalAgentAuthInfo,
   LocalAgentAuthStatus,
-  LocalAgentCandidateProbe,
   LocalAgentCapabilities,
   LocalAgentConfigInput,
   LocalAgentConfigPreview,
@@ -513,48 +512,21 @@ export function createClaudeCodeAgentAdapter(deps: LocalAgentRuntimeDeps): Local
     }
   }
 
-  const probe = async (options?: LocalAgentProbeOptions): Promise<LocalAgentProbeOutcome> => {
-    const sysEnv = cli.buildSystemProbeEnv()
-    const candidates = await cli.collectSystemCandidates(options?.extraSystemCandidates)
-    const candidateResults: LocalAgentCandidateProbe[] = []
-    let systemHit: (LocalAgentCandidateProbe & { version?: string }) | null = null
-
-    for (const candidate of candidates) {
-      const result = await cli.probeBinary(candidate, sysEnv)
-      candidateResults.push({
-        path: result.path,
-        ...(result.resolvedPath ? { resolvedPath: result.resolvedPath } : {}),
-        usable: result.usable,
-        ...(result.reason ? { reason: result.reason } : {}),
-      })
-      if (result.usable && !systemHit) {
-        systemHit = result
-      }
-    }
-
-    const managedBin = cli.resolveManagedBin()
-    let managedInstalled = false
-    let managedVersion: string | null = null
-    const managedPresent = deps.exists(managedBin)
-    if (managedPresent) {
-      const managedProbe = await cli.probeBinary(managedBin, cli.buildManagedExecEnv())
-      if (managedProbe.usable && managedProbe.version) {
-        managedInstalled = true
-        managedVersion = managedProbe.version
-      }
-    }
-
-    const source = systemHit ? 'system' : managedInstalled ? 'managed' : 'none'
-    const binPath = systemHit ? systemHit.path : managedInstalled ? managedBin : null
-    const version = systemHit ? (systemHit.version ?? null) : managedInstalled ? managedVersion : null
-    const available = Boolean(binPath && version)
-
+  const resolveRuntime = async (mode: 'runtime' | 'management', options?: LocalAgentProbeOptions) => {
+    const binary = await cli.inspectBinaries(mode, options?.extraSystemCandidates)
     const saved = readLocalAgentConfig(deps, 'claude-code')
-    const providers = deps.listProviders?.() ?? []
-    const syncResult = providerConfig(saved, providers, 'inspect')
     const injectedHome =
       options?.explicitConfigHome?.trim() ||
-      (available && saved.modelSource === 'provider' ? managedConfigDir : null)
+      (binary.available && saved.modelSource === 'provider' ? managedConfigDir : null)
+    const env = { [CLAUDE_ENV_BIN]: binary.binPath, [CLAUDE_ENV_HOME]: injectedHome }
+    return { saved, binding: { ...binary, env } }
+  }
+
+  const probe = async (options?: LocalAgentProbeOptions): Promise<LocalAgentProbeOutcome> => {
+    const { saved, binding } = await resolveRuntime('management', options)
+    const { binPath, version } = binding
+    const providers = deps.listProviders?.() ?? []
+    const syncResult = providerConfig(saved, providers, 'inspect')
 
     const [auth, updateInfo] = await Promise.all([
       probeAuth(binPath, saved, syncResult, options?.explicitConfigHome),
@@ -587,10 +559,6 @@ export function createClaudeCodeAgentAdapter(deps: LocalAgentRuntimeDeps): Local
       compatibilityNote: syncResult.compatibilityNote,
     }
 
-    const env: Record<string, string | null> = {
-      [CLAUDE_ENV_BIN]: binPath,
-      [CLAUDE_ENV_HOME]: injectedHome,
-    }
     const envBindings: LocalAgentEnvBinding[] = [
       {
         key: CLAUDE_ENV_BIN,
@@ -599,7 +567,7 @@ export function createClaudeCodeAgentAdapter(deps: LocalAgentRuntimeDeps): Local
       },
       {
         key: CLAUDE_ENV_HOME,
-        value: injectedHome,
+        value: binding.env[CLAUDE_ENV_HOME],
         description:
           saved.modelSource === 'provider'
             ? 'SuperAgent Studio 托管的独立 CLAUDE_CONFIG_DIR（同步公共 Provider 的 settings.json 与 model_catalog.json）'
@@ -608,32 +576,19 @@ export function createClaudeCodeAgentAdapter(deps: LocalAgentRuntimeDeps): Local
     ]
 
     return {
-      id: 'claude-code',
-      name: 'Claude Code CLI',
+      ...binding,
       description:
         'Anthropic Claude Code CLI（@anthropic-ai/claude-code），供 dsh-superagent 本地 Claude 执行驱动使用。',
       npmPackage: CLAUDE_NPM_PACKAGE,
-      available,
-      source,
-      binPath,
-      version,
-      managedInstalled,
-      managedBinPath: managedInstalled ? managedBin : null,
-      managedVersion,
-      systemCandidatesChecked: candidateResults,
       capabilities: CLAUDE_CAPABILITIES,
       modelConfig,
       auth,
       backups: toPublicBackupSummaries(listAgentBackups(deps, 'claude-code')),
       envBindings,
-      env,
       latestVersion: updateInfo.latestVersion,
       hasUpdate,
       updateError: updateInfo.updateError,
       checkedAt: new Date().toISOString(),
-      ...(managedPresent && !available
-        ? { probeFailed: true, error: '托管 Claude Code CLI 版本检测失败，请重新检测' }
-        : { error: null }),
     }
   }
 
@@ -674,6 +629,7 @@ export function createClaudeCodeAgentAdapter(deps: LocalAgentRuntimeDeps): Local
     profileWorkspace: { skillDirectory: '.claude/skills', mcp: 'workspace-json' },
     profileConfigHome: { profileKey: 'claudeHome', envKey: CLAUDE_ENV_HOME },
     probe,
+    probeRuntime: async () => (await resolveRuntime('runtime')).binding,
     install: (opts) =>
       withLock(async () => {
         const current = await probe({ checkUpdate: false })

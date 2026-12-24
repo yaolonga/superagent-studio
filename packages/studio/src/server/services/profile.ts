@@ -12,12 +12,14 @@ import type {
   PlatformInfoResponse,
   ProfileDetailResponse,
   ProfileSharedVar,
+  ProfileSummary,
   ScopeConflict,
   SharedModelsInfo,
 } from '../../shared/types.js'
 import { isProfileUp } from '../../shared/types.js'
 import {
   health,
+  invalidatePanelToken,
   keyFromEnv,
   listDir,
   management,
@@ -230,6 +232,7 @@ export async function fetchProviderModels(
   }
   return { models: [], errors: attempts, keySource, usedKey: Boolean(token) }
 }
+
 
 /** OS-aware platform facts: reports Windows host + WSL bridge when running on Windows. */
 export async function platformInfo(): Promise<PlatformInfoResponse> {
@@ -684,12 +687,14 @@ export async function waitReady(name: string, timeoutMs = 90_000): Promise<boole
   const deadline = Date.now() + timeoutMs
   while (Date.now() < deadline) {
     try {
-      const state = await detail(name)
-      if (state?.state?.health?.runtime?.state === 'ready') return true
+      const client = await management(readOverlay(name).port)
+      const state = await client?.get('state')
+      if (state?.health?.runtime?.state === 'ready') return true
     } catch {
       /* booting */
     }
-    await new Promise((resolve) => setTimeout(resolve, 2000))
+    const remaining = deadline - Date.now()
+    if (remaining > 0) await new Promise((resolve) => setTimeout(resolve, Math.min(2000, remaining)))
   }
   return false
 }
@@ -793,46 +798,52 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
   return out
 }
 
+async function readProjectSummary(name: string): Promise<ProfileSummary> {
+  const overlay = readOverlay(name)
+  const project = readProject(name)
+  const repository = readRepositoryRef(project)
+  const pkg = readProfilePackage(name)
+  const found = panelToken(overlay.port)
+  const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
+  return {
+    name,
+    alias: project.alias ?? null,
+    orphan,
+    port: overlay.port,
+    panelUrl: found ? `/panel/${encodeURIComponent(name)}/?token=${found.token}` : null,
+    directPanelUrl:
+      found && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
+    feishu: overlay.feishu === true,
+    dingtalk: overlay.dingtalk === true,
+    enabledSources: overlay.sources,
+    repo: repository?.repo ?? null,
+    repository,
+    branch: repository?.branch ?? null,
+    allow: project.allow ?? null,
+    baseClone: project.clone ?? null,
+    model: project.model ?? null,
+    providers: Array.isArray(project.providers) ? project.providers : null,
+    plugins: Object.keys(pkg.dependencies).length,
+    bundles: pkg.bundles.length,
+    ...(!orphan && overlay.port ? profileWatchdogView(name) : {}),
+    health: orphan
+      ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
+      : await health(overlay.port, found),
+  }
+}
+
+export async function projectSummary(name: string): Promise<ProfileSummary | undefined> {
+  // Keep the same directory membership as overview, including orphaned projects.
+  if (!listDir(PROFILES).some(entry => entry.name === name && entry.isDirectory())) return
+  return readProjectSummary(name)
+}
+
 export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewResponse> {
   const names = listDir(PROFILES)
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort()
-  const profiles = await Promise.all(
-    names.map(async (name) => {
-      const overlay = readOverlay(name)
-      const project = readProject(name)
-      const repository = readRepositoryRef(project)
-      const pkg = readProfilePackage(name)
-      const found = panelToken(overlay.port)
-      const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
-      return {
-        name,
-        alias: project.alias ?? null,
-        orphan,
-        port: overlay.port,
-        panelUrl: found ? `/panel/${encodeURIComponent(name)}/?token=${found.token}` : null,
-        directPanelUrl:
-          found && overlay.port ? `http://127.0.0.1:${overlay.port}/?token=${found.token}` : null,
-        feishu: overlay.feishu === true,
-        dingtalk: overlay.dingtalk === true,
-        enabledSources: overlay.sources,
-        repo: repository?.repo ?? null,
-        repository,
-        branch: repository?.branch ?? null,
-        allow: project.allow ?? null,
-        baseClone: project.clone ?? null,
-        model: project.model ?? null,
-        providers: Array.isArray(project.providers) ? project.providers : null,
-        plugins: Object.keys(pkg.dependencies).length,
-        bundles: pkg.bundles.length,
-        ...(!orphan && overlay.port ? profileWatchdogView(name) : {}),
-        health: orphan
-          ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
-          : await health(overlay.port, found),
-      }
-    }),
-  )
+  const profiles = await Promise.all(names.map(readProjectSummary))
   return {
     runtime: RUNTIME,
     port: PORT,
@@ -1543,6 +1554,7 @@ async function runProfileService(name: string, action: string, respectStop = fal
     output = [output, retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
     if (retry.ok) result = retry
   }
+  if (action === 'start' || action === 'restart') invalidatePanelToken(overlay.port)
   if (result.ok) {
     if (action === 'start' || action === 'restart') {
       panelToken(overlay.port)

@@ -30,7 +30,7 @@
   "scripts": {
     "dev": "vite",
     "build": "pnpm run build:server && pnpm run build:web",
-    "build:start": "pnpm run build && node scripts/studio.mjs start",
+    "build:start": "pnpm run build:studio --reuse-unchanged && node scripts/studio.mjs start",
     "studio:stop": "node scripts/studio.mjs stop",
     "build:server": "tsup",
     "build:web": "vite build",

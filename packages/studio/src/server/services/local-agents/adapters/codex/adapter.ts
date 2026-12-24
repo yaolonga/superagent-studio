@@ -2,7 +2,6 @@ import { posix } from 'node:path'
 import type {
   LocalAgentAuthInfo,
   LocalAgentAuthStatus,
-  LocalAgentCandidateProbe,
   LocalAgentCapabilities,
   LocalAgentConfigInput,
   LocalAgentConfigPreview,
@@ -390,47 +389,21 @@ export function createCodexAgentAdapter(deps: LocalAgentRuntimeDeps): LocalAgent
     }
   }
 
-  const probe = async (options?: LocalAgentProbeOptions): Promise<LocalAgentProbeOutcome> => {
-    const sysEnv = cli.buildSystemProbeEnv()
-    const candidates = await cli.collectSystemCandidates(options?.extraSystemCandidates)
-    const candidateResults: LocalAgentCandidateProbe[] = []
-    let systemHit: (LocalAgentCandidateProbe & { version?: string }) | null = null
-
-    for (const candidate of candidates) {
-      const result = await cli.probeBinary(candidate, sysEnv)
-      candidateResults.push({
-        path: result.path,
-        ...(result.resolvedPath ? { resolvedPath: result.resolvedPath } : {}),
-        usable: result.usable,
-        ...(result.reason ? { reason: result.reason } : {}),
-      })
-      if (result.usable && !systemHit) {
-        systemHit = result
-      }
-    }
-
-    let managedInstalled = false
-    let managedVersion: string | null = null
-    const managedPresent = deps.exists(cli.managedBinPath)
-    if (managedPresent) {
-      const managedProbe = await cli.probeBinary(cli.managedBinPath, cli.buildManagedExecEnv())
-      if (managedProbe.usable && managedProbe.version) {
-        managedInstalled = true
-        managedVersion = managedProbe.version
-      }
-    }
-
-    const source = systemHit ? 'system' : managedInstalled ? 'managed' : 'none'
-    const binPath = systemHit ? systemHit.path : managedInstalled ? cli.managedBinPath : null
-    const version = systemHit ? (systemHit.version ?? null) : managedInstalled ? managedVersion : null
-    const available = Boolean(binPath && version)
-
+  const resolveRuntime = async (mode: 'runtime' | 'management', options?: LocalAgentProbeOptions) => {
+    const binary = await cli.inspectBinaries(mode, options?.extraSystemCandidates)
     const saved = readLocalAgentConfig(deps, 'codex')
-    const providers = deps.listProviders?.() ?? []
-    const syncResult = providerConfig(saved, providers, 'inspect')
     const injectedHome =
       options?.explicitConfigHome?.trim() ||
-      (available && saved.modelSource === 'provider' ? managedConfigDir : null)
+      (binary.available && saved.modelSource === 'provider' ? managedConfigDir : null)
+    const env = { [CODEX_ENV_BIN]: binary.binPath, [CODEX_ENV_HOME]: injectedHome }
+    return { saved, binding: { ...binary, env } }
+  }
+
+  const probe = async (options?: LocalAgentProbeOptions): Promise<LocalAgentProbeOutcome> => {
+    const { saved, binding } = await resolveRuntime('management', options)
+    const { binPath, version } = binding
+    const providers = deps.listProviders?.() ?? []
+    const syncResult = providerConfig(saved, providers, 'inspect')
 
     const [auth, updateInfo] = await Promise.all([
       probeAuth(binPath, saved, syncResult, options?.explicitConfigHome),
@@ -463,10 +436,6 @@ export function createCodexAgentAdapter(deps: LocalAgentRuntimeDeps): LocalAgent
       compatibilityNote: syncResult.compatibilityNote,
     }
 
-    const env: Record<string, string | null> = {
-      [CODEX_ENV_BIN]: binPath,
-      [CODEX_ENV_HOME]: injectedHome,
-    }
     const envBindings: LocalAgentEnvBinding[] = [
       {
         key: CODEX_ENV_BIN,
@@ -475,7 +444,7 @@ export function createCodexAgentAdapter(deps: LocalAgentRuntimeDeps): LocalAgent
       },
       {
         key: CODEX_ENV_HOME,
-        value: injectedHome,
+        value: binding.env[CODEX_ENV_HOME],
         description:
           saved.modelSource === 'provider'
             ? 'SuperAgent Studio 托管的独立 CODEX_HOME（同步公共 Provider 配置与 auth.json）'
@@ -484,31 +453,18 @@ export function createCodexAgentAdapter(deps: LocalAgentRuntimeDeps): LocalAgent
     ]
 
     return {
-      id: 'codex',
-      name: 'Codex CLI',
+      ...binding,
       description: 'OpenAI Codex CLI（@openai/codex），供 dsh-superagent 本地 Codex 执行驱动使用。',
       npmPackage: CODEX_NPM_PACKAGE,
-      available,
-      source,
-      binPath,
-      version,
-      managedInstalled,
-      managedBinPath: managedInstalled ? cli.managedBinPath : null,
-      managedVersion,
-      systemCandidatesChecked: candidateResults,
       capabilities: CODEX_CAPABILITIES,
       modelConfig,
       auth,
       backups: toPublicBackupSummaries(listAgentBackups(deps, 'codex')),
       envBindings,
-      env,
       latestVersion: updateInfo.latestVersion,
       hasUpdate,
       updateError: updateInfo.updateError,
       checkedAt: new Date().toISOString(),
-      ...(managedPresent && !available
-        ? { probeFailed: true, error: '托管 Codex CLI 版本检测失败，请重新检测' }
-        : { error: null }),
     }
   }
 
@@ -548,6 +504,7 @@ export function createCodexAgentAdapter(deps: LocalAgentRuntimeDeps): LocalAgent
     profileWorkspace: { skillDirectory: '.agents/skills', mcp: 'workspace-json' },
     profileConfigHome: { profileKey: 'codexHome', envKey: CODEX_ENV_HOME },
     probe,
+    probeRuntime: async () => (await resolveRuntime('runtime')).binding,
     install: (opts) =>
       withLock(async () => {
         const current = await probe({ checkUpdate: false })

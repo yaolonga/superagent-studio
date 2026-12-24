@@ -40,6 +40,7 @@ describe('single-port panel-proxy HTTP and WebSocket forwarding', () => {
       if (req.url === '/?token=tok123') {
         res.writeHead(303, {
           location: '/',
+          'referrer-policy': 'no-referrer',
           'set-cookie': 'dsh-sid=xyz; Path=/; HttpOnly',
         })
         res.end()
@@ -47,7 +48,8 @@ describe('single-port panel-proxy HTTP and WebSocket forwarding', () => {
       }
       if (req.url === '/') {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-        res.end('<!doctype html><html><head><base href="./"></head><body>ok</body></html>')
+        res.end('<!doctype html><html><head><base href="./"><link rel="manifest" href="./manifest.webmanifest" />' +
+          '<link rel="stylesheet" href="./style.css"><link rel="manifest" href="https://other.example.test/manifest.webmanifest"></head><body>ok</body></html>')
         return
       }
       if (req.url === '/orchestrator/api/state') {
@@ -106,6 +108,7 @@ describe('single-port panel-proxy HTTP and WebSocket forwarding', () => {
       const login = await fetch(`http://127.0.0.1:${gwPort}/panel/demo/?token=tok123`, { redirect: 'manual' })
       expect(login.status).toBe(303)
       expect(login.headers.get('location')).toBe('/panel/demo/')
+      expect(login.headers.get('referrer-policy')).toBe('no-referrer')
       const setCookie = login.headers.getSetCookie?.()[0] ?? ''
       expect(setCookie).toContain('Path=/panel/demo')
 
@@ -117,6 +120,8 @@ describe('single-port panel-proxy HTTP and WebSocket forwarding', () => {
       const html = await htmlRes.text()
       expect(html).toContain('const P="/panel/demo"')
       expect(html).toContain('<base href="./">')
+      expect(html).toContain('<link crossorigin="use-credentials" rel="manifest" href="./manifest.webmanifest" />')
+      expect(html.match(/use-credentials/g)).toHaveLength(1)
 
       // 3. API request rewrites Host & Origin to upstream loopback
       const apiRes = await fetch(`http://127.0.0.1:${gwPort}/panel/demo/orchestrator/api/state`, {

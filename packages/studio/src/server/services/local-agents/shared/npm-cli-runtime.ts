@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto'
 import { posix } from 'node:path'
-import type { LocalAgentCandidateProbe } from '../../../../shared/types.js'
+import type { LocalAgentCandidateProbe, LocalAgentSource } from '../../../../shared/types.js'
 import type { LocalAgentRuntimeDeps } from '../types.js'
 
 const SEMVER_RE = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/
@@ -218,6 +218,54 @@ export function createNpmCliRuntime(deps: LocalAgentRuntimeDeps, spec: NpmCliSpe
     return filtered
   }
 
+  /** 启动和管理使用相同的路径优先级和版本校验；只有管理页需要列出备用副本。 */
+  const inspectBinaries = async (mode: 'runtime' | 'management', extraCandidates?: readonly string[]) => {
+    const sysEnv = buildSystemProbeEnv()
+    const systemCandidatesChecked: LocalAgentCandidateProbe[] = []
+    let system: { path: string; version: string } | undefined
+    for (const candidate of await collectSystemCandidates(extraCandidates)) {
+      const { version, ...result } = await probeBinary(candidate, sysEnv)
+      systemCandidatesChecked.push(result)
+      if (result.usable && version && !system) {
+        system = { path: result.path, version }
+        if (mode === 'runtime') break
+      }
+    }
+
+    let managedVersion: string | null = null
+    let managedPath: string | null = null
+    let managedPresent = false
+    if (!system || mode === 'management') {
+      const bin = resolveManagedBin()
+      managedPresent = deps.exists(bin)
+      if (managedPresent) {
+        const managed = await probeBinary(bin, buildManagedExecEnv())
+        if (managed.usable && managed.version) {
+          managedPath = bin
+          managedVersion = managed.version
+        }
+      }
+    }
+
+    const source: LocalAgentSource = system ? 'system' : managedPath ? 'managed' : 'none'
+    const available = source !== 'none'
+    return {
+      id: spec.id,
+      name: spec.displayName,
+      source,
+      available,
+      binPath: system?.path ?? managedPath,
+      version: system?.version ?? managedVersion,
+      managedInstalled: Boolean(managedPath),
+      managedBinPath: managedPath,
+      managedVersion,
+      systemCandidatesChecked,
+      ...(managedPresent && !available
+        ? { probeFailed: true, error: `托管 ${spec.displayName} 版本检测失败，请重新检测` }
+        : { error: null }),
+    }
+  }
+
   const checkLatestVersion = async (): Promise<{
     latestVersion: string | null
     updateError: string | null
@@ -333,6 +381,7 @@ export function createNpmCliRuntime(deps: LocalAgentRuntimeDeps, spec: NpmCliSpe
     buildManagedExecEnv,
     probeBinary,
     collectSystemCandidates,
+    inspectBinaries,
     checkLatestVersion,
     installInto,
     runManagedNpmInstall,

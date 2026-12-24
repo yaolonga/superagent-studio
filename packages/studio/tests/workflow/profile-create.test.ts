@@ -10,10 +10,11 @@ const memory = vi.hoisted(() => ({
   agentDefaults: [] as Array<AgentDefaultsForm & { name: string }>,
   files: new Map<string, string>(), downloaded: [] as any[], running: false,
   settings: {} as any, stream: vi.fn(), remove: vi.fn(), health: vi.fn(),
+  panelToken: vi.fn(), invalidatePanelToken: vi.fn(),
   applyTemplate: vi.fn(), syncSkills: vi.fn(), syncMcps: vi.fn(), syncPrepare: vi.fn(), run: vi.fn(),
 }))
 vi.mock('../../src/server/infra/dsh-client.js', () => ({
-  health: memory.health, keyFromEnv: () => '', panelToken: () => undefined,
+  health: memory.health, keyFromEnv: () => '', panelToken: memory.panelToken, invalidatePanelToken: memory.invalidatePanelToken,
   listDir: () => memory.adjacentSource ? [{ name: 'other', isDirectory: () => true }] : [],
   removePersistedPanelToken: vi.fn(),
   readOverlay: () => ({ host: '127.0.0.1', port: 3456 }),
@@ -403,6 +404,21 @@ describe('Profile 创建装配与下次启动同步', () => {
     expect(patched).toBe(`${header}- id: dsh-superagent\r\n  config:\r\n    profileId: "demo"${oldField.includes('#') ? ' # old' : ''}\r\n${tail}`)
     await serviceAction('demo', 'restart')
     expect(memory.files.get(overlay)).toBe(patched)
+  })
+
+  it('重启后先刷新对应端口的缓存再读取面板信息', async () => {
+    await expect(serviceAction('demo', 'restart')).resolves.toMatchObject({ ok: true })
+    expect(memory.invalidatePanelToken).toHaveBeenCalledWith(3456)
+    expect(memory.panelToken).toHaveBeenCalledWith(3456)
+    expect(memory.run.mock.invocationCallOrder[0]).toBeLessThan(memory.invalidatePanelToken.mock.invocationCallOrder[0])
+    expect(memory.invalidatePanelToken.mock.invocationCallOrder[0]).toBeLessThan(memory.panelToken.mock.invocationCallOrder[0])
+  })
+
+  it('启动控制脚本异常退出时也刷新面板缓存后再复核服务状态', async () => {
+    memory.run.mockResolvedValueOnce({ ok: false, code: 1, stdout: '', stderr: 'timed out' })
+    await expect(serviceAction('demo', 'start')).resolves.toMatchObject({ ok: true, verified: true, state: 'ready' })
+    expect(memory.invalidatePanelToken).toHaveBeenCalledWith(3456)
+    expect(memory.invalidatePanelToken.mock.invocationCallOrder[0]).toBeLessThan(memory.health.mock.invocationCallOrder[0])
   })
 
   it('重启保留自定义远程标识', async () => {

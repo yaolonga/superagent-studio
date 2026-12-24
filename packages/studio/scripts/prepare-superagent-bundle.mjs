@@ -53,7 +53,7 @@ function materializeDependencies(stage, names) {
   return Object.fromEntries(names.map(name => [name, installed.get(name)]))
 }
 
-function prepare(work) {
+async function prepare(work) {
   const stage = join(work, 'package')
   const runtime = join(work, 'runtime')
   mkdirSync(runtime)
@@ -74,9 +74,10 @@ function prepare(work) {
   execFileSync('tar', ['-czf', archive, '-C', stage, '.'], { windowsHide: true, stdio: 'inherit' })
   const bytes = readFileSync(archive)
   if (!bytes.length || bytes.length > 64 * 1024 * 1024) throw new Error('SuperAgent 归档大小不合法')
+  const identity = { schema: 1, studioVersion: readPackage(manager).version, pluginName: pkg.name, pluginVersion: pkg.version }
   const git = spawnSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8', windowsHide: true })
   writeJson(join(runtime, 'dsh-superagent.manifest.json'), {
-    schema: 1, studioVersion: readPackage(manager).version, pluginName: pkg.name, pluginVersion: pkg.version,
+    ...identity,
     commit: git.status === 0 ? git.stdout.trim() : null,
     archiveSha256: createHash('sha256').update(bytes).digest('hex'), archiveBytes: bytes.length,
     createdAt: new Date().toISOString(),
@@ -86,6 +87,14 @@ function prepare(work) {
   if (existsSync(output)) {
     if (lstatSync(output).isSymbolicLink() || readdirSync(output).some(name => !['dsh-superagent.tar.gz', 'dsh-superagent.manifest.json'].includes(name))) {
       throw new Error('runtime 中有非构建文件，拒绝覆盖')
+    }
+    // Only local build-and-start reuses an existing archive. Prepack always publishes a fresh one.
+    if (process.argv.includes('--reuse-unchanged')) {
+      const { canReuseBundle } = await import('./reuse-superagent-bundle.mjs')
+      if (canReuseBundle(output, identity, bytes)) {
+        console.log(`SuperAgent ${pkg.version} 运行包内容未变，复用现有归档和清单`)
+        return
+      }
     }
     rmSync(previous, { recursive: true, force: true })
     renameSync(output, previous)
@@ -101,5 +110,5 @@ function prepare(work) {
 mkdirSync(lock)
 try {
   const work = mkdtempSync(join(manager, '.superagent-deploy-'))
-  try { prepare(work) } finally { rmSync(work, { recursive: true, force: true }) }
+  try { await prepare(work) } finally { rmSync(work, { recursive: true, force: true }) }
 } finally { rmSync(lock, { recursive: true, force: true }) }

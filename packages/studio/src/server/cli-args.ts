@@ -66,6 +66,11 @@ export function parseStudioCliArguments(argv: string[]): StudioCliArguments {
 
   for (let index = 0; index < argv.length; index += 1) {
     const argument = argv[index]
+    // pnpm preserves the separator before options for both the default and explicit start command.
+    if (argument === '--' && (index === 0 || (index === 1 && argv[0] === 'start'))) {
+      explicitCommand = true
+      continue
+    }
     if (argument === '-h' || argument === '--help') {
       mark('help', '--help')
       help = true

@@ -8,6 +8,23 @@ describe('Studio CLI 参数解析', () => {
     expect(parseStudioCliArguments(['start'])).toEqual(defaults)
   })
 
+  it('pnpm 直接启动、后台启动与后台预检均接受转发的参数分隔符', () => {
+    const options = ['--port', '3409', '--open']
+    const expected = parseStudioCliArguments(options)
+    expect(parseStudioCliArguments(['--', ...options])).toEqual(expected)
+    expect(parseStudioCliArguments(['start', '--', ...options])).toEqual(expected)
+    expect(parseStudioCliArguments(['start', '--', ...options, '--help']).command).toBe('help')
+  })
+
+  it.each([
+    ['--', '--'],
+    ['start', '--port', '3409', '--'],
+    ['project', '--', 'status'],
+    ['--', 'project', 'delete', 'example', '--yes'],
+  ])('拒绝重复、错位或改变启动命令的分隔符 %s', (...argv) => {
+    expect(() => parseStudioCliArguments(argv)).toThrow(/未知参数|多余的位置参数/)
+  })
+
   it('启动参数支持短别名及带空格或单引号的值', () => {
     expect(
       parseStudioCliArguments([

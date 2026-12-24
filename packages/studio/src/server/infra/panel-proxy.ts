@@ -143,7 +143,15 @@ export function proxyPanelHttp(
         const chunks: Buffer[] = []
         proxyRes.on('data', chunk => chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)))
         proxyRes.on('end', () => {
-          const raw = Buffer.concat(chunks).toString('utf8')
+          let raw = Buffer.concat(chunks).toString('utf8')
+          // Browsers omit cookies for manifests even on the same origin. Only the
+          // DSH shell's own relative manifest needs the scoped panel session.
+          if (upstreamPath.split('?', 1)[0] === '/') {
+            raw = raw.replace(/<link\b[^>]*>/gi, link => {
+              if (!/\srel=["']manifest["']/i.test(link) || !/\shref=["'](?:\.\/)?manifest\.webmanifest["']/i.test(link)) return link
+              return link.replace(/\scrossorigin(?:=(?:"[^"]*"|'[^']*'|[^\s>]+))?/i, '').replace(/^<link/i, '<link crossorigin="use-credentials"')
+            })
+          }
           const shim = buildClientShim(prefix)
           const injected = /<head\b[^>]*>/i.test(raw)
             ? raw.replace(/<head\b[^>]*>/i, match => `${match}${shim}`)

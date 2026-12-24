@@ -297,7 +297,7 @@ export function removePersistedPanelToken(port?: number, tokensFile = PATHS.pane
     if (!(String(port) in map)) return
     delete map[String(port)]
     rtWriteText(tokensFile, `${JSON.stringify(map, null, 2)}\n`, 0o600)
-    panelTokenCache.byPort.delete(port)
+    invalidatePanelToken(port)
   } catch {
     /* best effort */
   }
@@ -309,6 +309,11 @@ let panelTokenCache: {
 } = {
   key: '',
   byPort: new Map(),
+}
+
+/** DSH can append its new startup banner to an existing log without changing the directory stamp. */
+export function invalidatePanelToken(port: number): void {
+  panelTokenCache.byPort.delete(port)
 }
 
 export function panelToken(

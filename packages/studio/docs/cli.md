@@ -18,7 +18,11 @@ npx --yes --package @superagent-studio/studio@latest -- superagent-studio start 
 npm install -g @superagent-studio/studio@0.4.0
 ```
 
-以上 npm 安装命令需要 registry 已发布对应版本，文档中的 `0.4.0` 为参数示例。GitHub Release 标签采用完整的 `superagent-studio@vX.Y.Z`；下载目标 `job.to` 只传纯版本 `X.Y.Z`。发布包随附预构建的管理台与匹配运行包，无需获取独立 SuperAgent 仓库，也不依赖客户端 Git 或 pnpm。源码开发请在 monorepo 根目录运行 `pnpm install`，再按需显式运行 `pnpm build`（完整工作区）或 `pnpm studio:build`（Studio 与运行包）及 `pnpm studio:start`；后台构建启动和停止分别使用 `pnpm studio:build:start` 与 `pnpm studio:stop`。源码模式下正式自更新不会替换开发运行包。
+以上 npm 安装命令需要 registry 已发布对应版本，文档中的 `0.4.0` 为参数示例。GitHub Release 标签采用完整的 `superagent-studio@vX.Y.Z`；下载目标 `job.to` 只传纯版本 `X.Y.Z`。发布包随附预构建的管理台与匹配运行包，无需获取独立 SuperAgent 仓库，也不依赖客户端 Git 或 pnpm。
+
+源码开发请在 monorepo 根目录运行 `pnpm install`。之后可以直接用 `pnpm studio:build:start` 完整构建 Studio 和 SuperAgent 并后台启动，启动参数放在 `--` 后。后台启动会比对已有归档：清单与归档校验通过，且版本、文件路径、内容与执行权限都一致时复用原包，避免只因重新打包的时间或 Git 提交变化就要求停止项目。`pnpm studio:stop` 只停止托管的后台 Studio。
+
+若只构建，可运行 `pnpm build`（完整工作区）或 `pnpm studio:build`（Studio 与运行包），两者和正式打包都会生成新归档。前台启动已构建版本使用 `pnpm studio:start`。源码模式下正式自更新不会替换开发运行包。
 
 省略 `start` 时默认启动。运行环境、监听地址、端口和 WSL 发行版都可以显式指定：
 

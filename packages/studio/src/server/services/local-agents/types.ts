@@ -88,6 +88,12 @@ export interface AgentConfigAdapter {
 
 export type AgentProfileOverrides = Readonly<Record<string, string | null | undefined>>
 
+/** 项目启动只需要已验证的可执行文件和环境，无需等待登录状态、模型目录或备份。 */
+export type LocalAgentRuntimeBinding = Pick<
+  LocalAgentProbeOutcome,
+  'id' | 'name' | 'available' | 'source' | 'binPath' | 'env' | 'probeFailed' | 'runtimePathDirs'
+>
+
 /** 安装和探测由本机策略管理，各智能体按需提供配置能力。 */
 export interface LocalAgentStrategy {
   readonly id: LocalAgentId
@@ -101,11 +107,12 @@ export interface LocalAgentStrategy {
   readonly configAdapter?: AgentConfigAdapter
   readonly authenticationAdapter?: LocalAgentAuthenticationAdapter
   probe: (options?: LocalAgentProbeOptions) => Promise<LocalAgentProbeOutcome>
+  probeRuntime?: () => Promise<LocalAgentRuntimeBinding>
   install: (options?: { checkUpdate?: boolean }) => Promise<LocalAgentProbeOutcome>
   upgrade: (options?: { checkUpdate?: boolean }) => Promise<LocalAgentProbeOutcome>
   uninstall: () => Promise<LocalAgentProbeOutcome>
   resolveInjectedEnv: (
-    outcome: LocalAgentProbeOutcome,
+    outcome: LocalAgentRuntimeBinding,
     profileOverrides?: AgentProfileOverrides | null,
   ) => Record<string, string>
 }

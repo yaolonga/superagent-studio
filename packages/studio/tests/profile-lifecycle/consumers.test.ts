@@ -5,6 +5,8 @@ const memory = vi.hoisted(() => ({
   execute: vi.fn(),
   state: vi.fn(),
   management: vi.fn(),
+  health: vi.fn(),
+  exists: vi.fn(),
   overlays: {} as Record<string, { host?: string; port?: number }>,
   projects: {} as Record<string, any>,
   listeningPorts: new Set<number>(),
@@ -26,7 +28,7 @@ vi.mock('../../src/server/infra/dsh-client.js', () => ({
   readProject: (name: string) => memory.projects[name] ?? {},
   readModels: () => memory.sharedModel,
   management: (...args: unknown[]) => memory.management(...args),
-  health: vi.fn(),
+  health: memory.health,
   keyFromEnv: () => '',
   panelToken: () => undefined,
   readProfilePackage: () => ({ dependencies: {}, bundles: [] }),
@@ -50,7 +52,7 @@ vi.mock('../../src/server/infra/runtime.js', () => ({
   USES_WSL: false,
   WSL_INFO: {},
   toRuntimePath: (path: string) => path,
-  rtExists: () => false,
+  rtExists: memory.exists,
   rtReadText: () => '',
   rtStat: () => ({ mtimeMs: 0 }),
   rtMkdir: memory.write,
@@ -87,6 +89,7 @@ vi.mock('../../src/server/services/profile/environment.js', () => ({
 }))
 // 保留真实消费者；在生命周期边界返回结果，禁止进入服务脚本、状态库与真实 Profile。
 vi.mock('../../src/server/services/profile/lifecycle/runtime.js', () => ({
+  profileWatchdogView: () => ({ desired: 'running' }),
   isProfileCreationPending: () => false,
   withProfileCreation: (_name: string, action: () => Promise<unknown>) => action(),
   profileLifecycleController: () => ({ execute: memory.execute }),
@@ -99,7 +102,7 @@ vi.mock('../../src/server/services/profile/create-job-store.js', () => ({
   sanitizeCreateJobText: (value: string) => value,
 }))
 
-import { listAffectedRunningProfiles, restartIdleProfiles } from '../../src/server/services/profile.js'
+import { listAffectedRunningProfiles, overview, projectSummary, restartIdleProfiles, waitReady } from '../../src/server/services/profile.js'
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -110,7 +113,37 @@ beforeEach(() => {
   memory.sharedModel = { provider: 'shared-default', model: 'm1' }
   memory.state.mockReset().mockResolvedValue({ load: { running: 0 } })
   memory.management.mockReset().mockResolvedValue({ get: memory.state })
+  memory.exists.mockReset().mockReturnValue(false)
+  memory.health.mockReset().mockResolvedValue({ state: 'ready' })
   memory.execute.mockReset().mockResolvedValue({ action: 'restart', ok: true })
+})
+
+describe('单项目状态查询', () => {
+  it('只探测指定端口，结果与总览中的条目一致；不存在的项目和残留目录不发健康请求', async () => {
+    memory.names = ['beta', 'alpha', 'orphan']
+    memory.overlays = { alpha: { port: 3210 }, beta: { port: 3211 }, orphan: { port: 3212 } }
+    memory.projects = { alpha: { alias: 'Alpha' }, beta: { alias: 'Beta' } }
+    memory.exists.mockImplementation((path: string) => ['/isolated/projects/alpha/project.json', '/isolated/projects/beta/project.json'].includes(path))
+    const summary = await projectSummary('alpha')
+    expect(summary).toMatchObject({ name: 'alpha', alias: 'Alpha', desired: 'running', health: { state: 'ready' } })
+    expect(await projectSummary('missing')).toBeUndefined()
+    expect(await projectSummary('orphan')).toMatchObject({ orphan: true, health: { state: 'orphan' } })
+    expect(memory.health).toHaveBeenCalledOnce()
+    expect(memory.health).toHaveBeenCalledWith(3210, undefined)
+    expect((await overview()).profiles[0]).toEqual(summary)
+  })
+
+  it('等待就绪时只请求 state，等待配置的服务不能当作已经就绪', async () => {
+    vi.useFakeTimers()
+    try {
+      memory.state.mockResolvedValueOnce({ health: { runtime: { state: 'paused' } } })
+        .mockResolvedValueOnce({ health: { runtime: { state: 'ready' } } })
+      const ready = waitReady('alpha', 3_000)
+      await vi.advanceTimersByTimeAsync(2_000)
+      expect(await ready).toBe(true)
+      expect(memory.state.mock.calls).toEqual([['state'], ['state']])
+    } finally { vi.useRealTimers() }
+  })
 })
 
 describe('生命周期跳过结果的消费者契约', () => {

@@ -187,8 +187,24 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
 
   return (
     <>
-      <div className="card mgr-card">
-        <div className="mgr-toolbar">
+      <div className="card mgr-card studio-res-card-shell">
+        <div className="studio-res-head">
+          <div className="studio-res-head-main">
+            <div className="studio-res-title-row">
+              <h2>工作流模板</h2>
+              <span className="studio-res-count">{templates.length}</span>
+            </div>
+            <p className="studio-res-sub">
+              打包分支策略、<code>reviewGate</code>、交付提示词与推荐技能 / MCP，创建或配置项目时可一键装配。
+            </p>
+          </div>
+          <button type="button" className="primary" onClick={startCreate}>
+            <Icon name="plus" size={15} />
+            新增模板
+          </button>
+        </div>
+
+        <div className="studio-res-toolbar">
           <label className="studio-project-search mgr-search">
             <Icon name="search" size={16} />
             <input
@@ -200,13 +216,10 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
             />
           </label>
           {selectableCustom.length > 0 ? (
-            <label
-              style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}
-            >
+            <label className="studio-res-selectall">
               <input
                 type="checkbox"
                 checked={allCustomSelected}
-                style={{ width: 'auto' }}
                 onChange={(e) => {
                   if (e.target.checked) {
                     setSelectedIds(new Set([...selectedIds, ...selectableCustom.map((t) => t.id)]))
@@ -222,25 +235,15 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
           {selectedIds.size > 0 ? (
             <button
               type="button"
-              className="sm"
-              style={{ color: 'var(--dsw-alias-state-error-primary)' }}
+              className="sm studio-res-batch-del"
               disabled={batchDeleting}
               onClick={() => void handleBatchDelete()}
             >
+              <Icon name="trash" size={14} />
               {batchDeleting ? '删除中…' : `批量删除 (${selectedIds.size})`}
             </button>
           ) : null}
-          <span className="spacer" />
-          <button type="button" className="primary" onClick={startCreate}>
-            <Icon name="plus" size={15} />
-            新增模板
-          </button>
         </div>
-
-        <p className="muted mgr-desc" style={{ margin: '0 0 14px', fontSize: 12.5 }}>
-          将分支策略（Gitflow / GitHub Flow）、<code>prepare</code> 规则、<code>reviewGate</code> 默认值、
-          <code>delivery</code> 交付提示词与推荐技能打包；新建或编辑项目时可一键装配。
-        </p>
 
         <div className="scroll-pane">
           {loading ? (
@@ -259,76 +262,92 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
               )}
             />
           ) : (
-            <div className="entity-grid">
+            <div className="studio-res-grid">
               {filteredTemplates.map((tpl) => {
                 const checked = !tpl.builtin && selectedIds.has(tpl.id)
+                const skillCount = tpl.skills.length
+                const mcpCount = tpl.mcps?.length ?? 0
                 return (
-                  <div key={tpl.id} className={`entity-card${checked ? ' selected' : ''}`}>
-                    <div className="entity-card-head">
-                      {!tpl.builtin ? (
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          aria-label={`选择模板 ${tpl.name}`}
-                          style={{ width: 'auto', marginTop: 3 }}
-                          onChange={(e) => {
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev)
-                              if (e.target.checked) next.add(tpl.id)
-                              else next.delete(tpl.id)
-                              return next
-                            })
-                          }}
-                        />
-                      ) : null}
-                      <div className="entity-card-title">
+                  <div key={tpl.id} className={`entity-card studio-res-card${checked ? ' selected' : ''}`}>
+                    <div className="studio-res-card-head">
+                      <span className={`studio-res-badge${tpl.builtin ? ' is-ok' : ''}`}>
+                        <Icon name="templates" size={16} />
+                      </span>
+                      <div className="studio-res-card-title">
                         <h3 title={tpl.name}>{tpl.name}</h3>
-                        <div className="row" style={{ gap: 6 }}>
-                          <span className="tag mono">{tpl.id}</span>
-                          {tpl.builtin ? (
-                            <span className="tag ok">预置</span>
-                          ) : (
-                            <span className="tag">自定义</span>
-                          )}
-                        </div>
+                        <span className="studio-res-id" title={tpl.id}>{tpl.id}</span>
+                      </div>
+                      <div className="studio-res-card-corner">
+                        <span className={`studio-res-pill${tpl.builtin ? ' ok' : ''}`}>
+                          {tpl.builtin ? '预置' : '自定义'}
+                        </span>
+                        {!tpl.builtin ? (
+                          <input
+                            type="checkbox"
+                            className="studio-res-check"
+                            checked={checked}
+                            aria-label={`选择模板 ${tpl.name}`}
+                            onChange={(e) => {
+                              setSelectedIds((prev) => {
+                                const next = new Set(prev)
+                                if (e.target.checked) next.add(tpl.id)
+                                else next.delete(tpl.id)
+                                return next
+                              })
+                            }}
+                          />
+                        ) : null}
                       </div>
                     </div>
 
-                    <p className="entity-card-desc" title={tpl.description}>
+                    <p className="studio-res-desc" title={tpl.description}>
                       {tpl.description || '暂无描述'}
                     </p>
 
-                    <div className="entity-card-meta">
-                      <span className="tag">
-                        分支：{tpl.workflow.baseBranch || '默认'} → {tpl.workflow.branchPrefix}/*
+                    <div className="studio-res-meta">
+                      <span className="studio-res-pill mono">
+                        <Icon name="branch" size={11} />
+                        {tpl.workflow.baseBranch || '默认'} → {tpl.workflow.branchPrefix}/*
                       </span>
-                      {tpl.executorDefaults.reviewGate ? <span className="tag warn">Review Gate</span> : null}
-                      {tpl.workflow.linkNodeModules ? <span className="tag">node_modules</span> : null}
-                      {tpl.promptOverrides.delivery ? <span className="tag">含交付提示词</span> : null}
-                      {tpl.releaseWorkflow?.enabled ? <span className="tag">含发布流程</span> : null}
-                      {tpl.skills.map((s) => (
-                        <span className="tag mono" key={s}>
-                          {s}
-                        </span>
-                      ))}
-                      {(tpl.mcps ?? []).map((m) => (
-                        <span className="tag mono" key={`mcp:${m}`}>
-                          mcp:{m}
-                        </span>
-                      ))}
+                      {tpl.executorDefaults.reviewGate ? (
+                        <span className="studio-res-pill warn">审查闸门</span>
+                      ) : null}
+                      {tpl.releaseWorkflow?.enabled ? (
+                        <span className="studio-res-pill">发布流程</span>
+                      ) : null}
+                      {tpl.promptOverrides.delivery ? (
+                        <span className="studio-res-pill">交付提示词</span>
+                      ) : null}
+                      {tpl.workflow.linkNodeModules ? (
+                        <span className="studio-res-pill">软链依赖</span>
+                      ) : null}
+                      {skillCount > 0 ? (
+                        <span className="studio-res-pill">{skillCount} 技能</span>
+                      ) : null}
+                      {mcpCount > 0 ? (
+                        <span className="studio-res-pill">{mcpCount} MCP</span>
+                      ) : null}
                     </div>
 
                     <div className="entity-card-foot">
-                      <button type="button" className="sm primary" onClick={() => startEdit(tpl)}>
+                      <button type="button" className="sm" onClick={() => startEdit(tpl)}>
+                        <Icon name={tpl.builtin ? 'eye' : 'edit'} size={13} />
                         {tpl.builtin ? '查看默认' : '编辑'}
                       </button>
                       <button type="button" className="sm" onClick={() => startDuplicate(tpl)}>
+                        <Icon name="copy" size={13} />
                         复制
                       </button>
                       <span className="spacer" />
                       {!tpl.builtin ? (
-                        <button type="button" className="sm" onClick={() => void handleDelete(tpl)}>
-                          删除
+                        <button
+                          type="button"
+                          className="studio-icon-action studio-danger-icon"
+                          title={`删除模板 ${tpl.name}`}
+                          aria-label={`删除模板 ${tpl.name}`}
+                          onClick={() => void handleDelete(tpl)}
+                        >
+                          <Icon name="trash" size={14} />
                         </button>
                       ) : null}
                     </div>

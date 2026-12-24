@@ -1,6 +1,8 @@
 import type { DeviceFlowState, FeishuProbeResponse, IdentityResponse, OverviewResponse } from '@shared/types'
 import { useEffect, useRef, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
+import { Icon } from '../components/Icons'
+import { SourceIcon } from '../components/SourceIcon'
 
 interface IdentityPageProps {
   identities: IdentityResponse | null
@@ -419,70 +421,83 @@ export function IdentityPage({
   ]
 
   return (
-    <>
-      <div className="tabs">
-        {identityTabs.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={tab === item.id ? 'active' : ''}
-            onClick={() => setTab(item.id)}
-          >
-            {item.label}
-            <span className={`tag ${item.ok ? 'ok' : 'warn'}`} style={{ marginLeft: 6 }}>
-              {item.statusText}
-            </span>
-          </button>
-        ))}
+    <div className="studio-id-page">
+      <div className="studio-cfg-source-bar">
+        <div className="studio-segments" role="tablist" aria-label="身份渠道">
+          {identityTabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.id}
+              className={tab === item.id ? 'active' : ''}
+              onClick={() => setTab(item.id)}
+            >
+              <SourceIcon id={item.id} size={15} fallback={item.id === 'gitea' ? 'repo' : 'radio'} />
+              <span>{item.label}</span>
+              <span className={`studio-id-tab-dot ${item.ok ? 'is-ok' : 'is-warn'}`} title={item.statusText} />
+            </button>
+          ))}
+        </div>
+        <button type="button" className="sm" disabled={busy === 'refresh'} onClick={refreshIdentity}>
+          <Icon name="refresh" size={13} />
+          {busy === 'refresh' ? '检查中…' : '重新检查'}
+        </button>
       </div>
+
       <div className="scroll-pane">
       {tab === 'github' ? (
-      <div className="card">
-        <div className="card-head">
-          <h2>GitHub 机器人</h2>
-          <span className="spacer" />
-          {activeGh.loggedIn ? (
-            <span className="tag ok">已登录 {activeGh.login ?? ''}</span>
-          ) : (
-            <span className="tag warn">未登录</span>
-          )}
-          <button type="button" className="sm" disabled={busy === 'refresh'} onClick={refreshIdentity}>
-            {busy === 'refresh' ? '检查中…' : '重新检查'}
-          </button>
-          {ghSelectedId !== '__new__' && activeGh.id !== 'default' ? (
-            <button
-              type="button"
-              className="sm"
-              disabled={busy === `gh-del:${activeGh.id}`}
-              onClick={() => deleteGhIdentity(activeGh.id)}
-            >
-              删除此身份
-            </button>
-          ) : null}
+      <div className="card studio-id-card">
+        <div className="studio-id-head">
+          <div className="studio-id-icon-box">
+            <SourceIcon id="github" size={20} fallback="repo" />
+          </div>
+          <div className="studio-id-head-copy">
+            <h2>GitHub 机器人</h2>
+            <p>用于读取代码仓库、创建分支与提交 PR；支持配置多个账号并在新建项目时按需选择。</p>
+          </div>
+          <div className="studio-id-head-actions">
+            <span className={`studio-res-pill ${activeGh.loggedIn ? 'ok' : 'warn'}`}>
+              <span className={`studio-id-tab-dot ${activeGh.loggedIn ? 'is-ok' : 'is-warn'}`} />
+              {activeGh.loggedIn ? `已登录 ${activeGh.login ?? ''}`.trim() : '未登录'}
+            </span>
+            {ghSelectedId !== '__new__' && activeGh.id !== 'default' ? (
+              <button
+                type="button"
+                className="studio-icon-action studio-danger-icon"
+                title="删除此身份"
+                aria-label="删除此 GitHub 身份"
+                disabled={busy === `gh-del:${activeGh.id}`}
+                onClick={() => deleteGhIdentity(activeGh.id)}
+              >
+                <Icon name="trash" size={15} />
+              </button>
+            ) : null}
+          </div>
         </div>
-        <p className="muted" style={{ margin: '0 0 12px' }}>
-          superagent 用对应身份读仓库、提 PR；可配置多个 GitHub 账号，在新建项目时按需选择。
-        </p>
 
-        <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+        <div className="studio-id-accounts">
           {githubList.map((item) => (
             <button
               key={item.id}
               type="button"
-              className={`sm ${ghSelectedId === item.id ? 'primary' : ''}`}
+              className={`studio-id-account${ghSelectedId === item.id ? ' is-active' : ''}`}
               onClick={() => {
                 setGhSelectedId(item.id)
                 setGhLabel(item.label)
                 setGhFlow(null)
               }}
             >
-              {item.label}
-              {item.login ? ` (@${item.login})` : item.loggedIn ? ' (已登录)' : ' (未登录)'}
+              <span className={`studio-id-tab-dot ${item.loggedIn ? 'is-ok' : 'is-warn'}`} />
+              <span>{item.label}</span>
+              <span className="studio-id-account-meta">
+                {item.login ? `@${item.login}` : item.loggedIn ? '已登录' : '未登录'}
+              </span>
             </button>
           ))}
           <button
             type="button"
-            className={`sm ${ghSelectedId === '__new__' ? 'primary' : ''}`}
+            className={`studio-id-account is-add${ghSelectedId === '__new__' ? ' is-active' : ''}`}
             onClick={() => {
               setGhSelectedId('__new__')
               setGhLabel('')
@@ -490,45 +505,48 @@ export function IdentityPage({
               setGhFlow(null)
             }}
           >
-            + 新增身份
+            <Icon name="plus" size={13} />
+            新增身份
           </button>
         </div>
 
-        <div className="field" style={{ marginBottom: 12, maxWidth: 320 }}>
-          <label>身份名称（备注）</label>
-          <input
-            value={ghLabel}
-            onChange={(e) => setGhLabel(e.target.value)}
-            placeholder={ghSelectedId === '__new__' ? '例如：工作号、开源小号' : '默认 GitHub 机器人'}
-          />
-        </div>
-
         {ghFlow ? (
-          <div className="card" style={{ margin: '0 0 12px' }}>
-            <div className="row" style={{ marginBottom: 8 }}>
-              <span className="muted" style={{ fontSize: 12 }}>
-                一次性码
-              </span>
-              <b className="mono" style={{ fontSize: 20, letterSpacing: 2, userSelect: 'all' }}>
-                {ghFlow.code}
-              </b>
-              <span style={{ flex: 1 }} />
+          <div className="studio-id-flow">
+            <div className="row" style={{ gap: 10 }}>
+              <span className="muted" style={{ fontSize: 12 }}>一次性验证码</span>
+              <b className="studio-id-flow-code">{ghFlow.code}</b>
+              <button
+                type="button"
+                className="sm"
+                onClick={async () => {
+                  if (ghFlow.code) {
+                    await copyToClipboard(ghFlow.code)
+                    onToast('已复制一次性验证码')
+                  }
+                }}
+              >
+                <Icon name="copy" size={13} />
+                复制
+              </button>
+              <span className="spacer" />
               <span className="muted" style={{ fontSize: 12 }}>
                 {ghFlow.status === 'done'
                   ? '授权完成'
                   : ghFlow.status === 'error'
-                    ? '失败'
+                    ? '授权失败'
                     : '等待你在浏览器里授权…'}
               </span>
             </div>
-            <div className="row">
+            <div className="studio-id-actions">
               {ghFlow.url ? (
-                <a className="btn primary" href={ghFlow.url} target="_blank" rel="noopener noreferrer">
+                <a className="btn sm primary" href={ghFlow.url} target="_blank" rel="noopener noreferrer">
+                  <Icon name="external" size={13} />
                   打开 GitHub 授权页
                 </a>
               ) : null}
               <button
                 type="button"
+                className="sm"
                 onClick={async () => {
                   if (ghTimer.current) clearTimeout(ghTimer.current)
                   if (ghFlow.id) await client.cancelGithubDevice(ghFlow.id).catch(() => {})
@@ -538,83 +556,106 @@ export function IdentityPage({
                 取消
               </button>
             </div>
-            {ghFlow.output ? <pre style={{ marginTop: 10, maxHeight: 140 }}>{ghFlow.output}</pre> : null}
+            {ghFlow.output ? <pre style={{ maxHeight: 140 }}>{ghFlow.output}</pre> : null}
           </div>
         ) : null}
 
-        <div className="row">
-          <button type="button" className="primary" disabled={busy === 'gh-device'} onClick={startGhDevice}>
-            {busy === 'gh-device' ? '处理中…' : '浏览器授权登录'}
-          </button>
-          <span className="muted">点一下，把验证码填到 github.com/login/device 即可</span>
+        <div className="studio-id-section">
+          <div className="field" style={{ maxWidth: 360 }}>
+            <label>身份名称（备注）</label>
+            <input
+              value={ghLabel}
+              onChange={(e) => setGhLabel(e.target.value)}
+              placeholder={ghSelectedId === '__new__' ? '例如：工作号、开源小号' : '默认 GitHub 机器人'}
+            />
+          </div>
+
+          <div className="studio-id-actions">
+            <button type="button" className="primary" disabled={busy === 'gh-device'} onClick={startGhDevice}>
+              <Icon name="external" size={14} />
+              {busy === 'gh-device' ? '处理中…' : '浏览器授权登录'}
+            </button>
+            <span className="studio-id-note">点击后将验证码填入 <code>github.com/login/device</code> 即可完成绑定。</span>
+          </div>
+
+          <div className="studio-id-or-row">
+            <input
+              type="password"
+              value={ghToken}
+              onChange={(e) => setGhToken(e.target.value)}
+              placeholder="或粘贴 Personal Access Token（需 repo 权限）"
+              style={{ flex: 1, minWidth: 240 }}
+            />
+            <button type="button" disabled={busy === 'gh-pat'} onClick={savePat}>
+              <Icon name="key" size={14} />
+              {busy === 'gh-pat' ? '处理中…' : '用 Token 登录'}
+            </button>
+          </div>
         </div>
 
-        <div className="row" style={{ marginTop: 12 }}>
-          <input
-            type="password"
-            value={ghToken}
-            onChange={(e) => setGhToken(e.target.value)}
-            placeholder="或用 Personal Access Token（repo 权限）"
-            style={{ flex: 1, minWidth: 240 }}
-          />
-          <button type="button" disabled={busy === 'gh-pat'} onClick={savePat}>
-            {busy === 'gh-pat' ? '处理中…' : '用 token 登录'}
-          </button>
-        </div>
-
-        {'detail' in activeGh && activeGh.detail ? <pre style={{ marginTop: 12, maxHeight: 180 }}>{activeGh.detail}</pre> : null}
+        {'detail' in activeGh && activeGh.detail ? (
+          <details className="studio-id-raw">
+            <summary>查看原始诊断输出</summary>
+            <pre>{activeGh.detail}</pre>
+          </details>
+        ) : null}
       </div>
       ) : null}
 
       {tab === 'gitea' ? (
-      <div className="card">
-        <div className="card-head">
-          <h2>Gitea 身份</h2>
-          <span className="spacer" />
-          {activeGitea?.configured ? (
-            <span className="tag ok">已配置 {activeGitea.login ?? ''}</span>
-          ) : (
-            <span className="tag warn">未配置</span>
-          )}
-          {activeGitea ? (
-            <button
-              type="button"
-              className="sm"
-              disabled={busy === `gitea-clear:${activeGitea.id}`}
-              onClick={async () => {
-                setBusy(`gitea-clear:${activeGitea.id}`)
-                try {
-                  const result = await client.saveGiteaIdentity({ baseUrl: activeGitea.baseUrl, id: activeGitea.id, clear: true })
-                  if (result.synced?.length) onMarkPendingRestart(result.synced, 'Gitea 凭据已删除')
-                  const pending = result.unsynced?.length ? `；离线项目待同步：${result.unsynced.join('、')}` : ''
-                  onToast(`已删除 ${activeGitea.baseUrl} 的 Gitea 凭据${pending}`)
-                  const fresh = await client.identity(true)
-                  onIdentityUpdated(fresh)
-                  const next = (fresh.repositories ?? []).find((item) => item.provider === 'gitea')
-                  if (next) {
-                    setGiteaSelectedId(next.id)
-                    setGiteaBaseUrl(next.baseUrl)
-                  } else {
-                    setGiteaSelectedId('__new__')
-                    setGiteaBaseUrl('https://gitea.com')
+      <div className="card studio-id-card">
+        <div className="studio-id-head">
+          <div className="studio-id-icon-box">
+            <SourceIcon id="gitea" size={20} fallback="repo" />
+          </div>
+          <div className="studio-id-head-copy">
+            <h2>Gitea 身份</h2>
+            <p>为每个 Gitea 站点单独保存 PAT；令牌仅在服务端用于认证请求，不会回传浏览器。</p>
+          </div>
+          <div className="studio-id-head-actions">
+            <span className={`studio-res-pill ${activeGitea?.configured ? 'ok' : 'warn'}`}>
+              <span className={`studio-id-tab-dot ${activeGitea?.configured ? 'is-ok' : 'is-warn'}`} />
+              {activeGitea?.configured ? `已配置 ${activeGitea.login ?? ''}`.trim() : '未配置'}
+            </span>
+            {activeGitea ? (
+              <button
+                type="button"
+                className="studio-icon-action studio-danger-icon"
+                title="删除此身份"
+                aria-label="删除此 Gitea 身份"
+                disabled={busy === `gitea-clear:${activeGitea.id}`}
+                onClick={async () => {
+                  setBusy(`gitea-clear:${activeGitea.id}`)
+                  try {
+                    const result = await client.saveGiteaIdentity({ baseUrl: activeGitea.baseUrl, id: activeGitea.id, clear: true })
+                    if (result.synced?.length) onMarkPendingRestart(result.synced, 'Gitea 凭据已删除')
+                    const pending = result.unsynced?.length ? `；离线项目待同步：${result.unsynced.join('、')}` : ''
+                    onToast(`已删除 ${activeGitea.baseUrl} 的 Gitea 凭据${pending}`)
+                    const fresh = await client.identity(true)
+                    onIdentityUpdated(fresh)
+                    const next = (fresh.repositories ?? []).find((item) => item.provider === 'gitea')
+                    if (next) {
+                      setGiteaSelectedId(next.id)
+                      setGiteaBaseUrl(next.baseUrl)
+                    } else {
+                      setGiteaSelectedId('__new__')
+                      setGiteaBaseUrl('https://gitea.com')
+                    }
+                    setGiteaToken('')
+                  } catch (error: any) {
+                    onToast(error.message, true)
+                  } finally {
+                    setBusy(null)
                   }
-                  setGiteaToken('')
-                } catch (error: any) {
-                  onToast(error.message, true)
-                } finally {
-                  setBusy(null)
-                }
-              }}
-            >
-              删除此身份
-            </button>
-          ) : null}
+                }}
+              >
+                <Icon name="trash" size={15} />
+              </button>
+            ) : null}
+          </div>
         </div>
-        <p className="muted" style={{ margin: '0 0 12px' }}>
-          为每个 Gitea 站点单独保存 PAT。令牌只在服务端用于 Authorization 请求，不会回传浏览器。
-        </p>
 
-        <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+        <div className="studio-id-accounts">
           {giteaList.map((item) => {
             let host = item.baseUrl
             try {
@@ -626,123 +667,133 @@ export function IdentityPage({
               <button
                 key={item.id}
                 type="button"
-                className={`sm ${giteaSelectedId === item.id ? 'primary' : ''}`}
+                className={`studio-id-account${giteaSelectedId === item.id ? ' is-active' : ''}`}
                 onClick={() => {
                   setGiteaSelectedId(item.id)
                   setGiteaBaseUrl(item.baseUrl)
                   setGiteaToken('')
                 }}
               >
-                {host}
-                {item.login ? ` (@${item.login})` : item.configured ? ' (已配置)' : ' (未配置)'}
+                <span className={`studio-id-tab-dot ${item.configured ? 'is-ok' : 'is-warn'}`} />
+                <span>{host}</span>
+                <span className="studio-id-account-meta">
+                  {item.login ? `@${item.login}` : item.configured ? '已配置' : '未配置'}
+                </span>
               </button>
             )
           })}
           <button
             type="button"
-            className={`sm ${giteaSelectedId === '__new__' ? 'primary' : ''}`}
+            className={`studio-id-account is-add${giteaSelectedId === '__new__' ? ' is-active' : ''}`}
             onClick={() => {
               setGiteaSelectedId('__new__')
               setGiteaBaseUrl('https://gitea.com')
               setGiteaToken('')
             }}
           >
-            + 新增站点
+            <Icon name="plus" size={13} />
+            新增站点
           </button>
         </div>
 
-        <div className="form-grid">
-          <div className="field">
-            <label>站点地址</label>
-            <input
-              value={giteaBaseUrl}
-              onChange={(e) => setGiteaBaseUrl(e.target.value)}
-              placeholder="https://gitea.example.com/git"
-            />
+        <div className="studio-id-section">
+          <div className="form-grid">
+            <div className="field">
+              <label>站点地址</label>
+              <input
+                value={giteaBaseUrl}
+                onChange={(e) => setGiteaBaseUrl(e.target.value)}
+                placeholder="https://gitea.example.com/git"
+              />
+            </div>
+            <div className="field">
+              <label>PAT（Personal Access Token）</label>
+              <input
+                type="password"
+                value={giteaToken}
+                onChange={(e) => setGiteaToken(e.target.value)}
+                placeholder={activeGitea?.configured ? '已配置，留空则不修改' : '填写 Gitea Personal Access Token'}
+              />
+            </div>
           </div>
-          <div className="field">
-            <label>PAT</label>
-            <input
-              type="password"
-              value={giteaToken}
-              onChange={(e) => setGiteaToken(e.target.value)}
-              placeholder={activeGitea?.configured ? '已配置，留空则不修改' : '填写 Gitea Personal Access Token'}
-            />
+          <div className="studio-id-actions">
+            <button
+              type="button"
+              className="primary"
+              disabled={busy === 'gitea-save'}
+              onClick={async () => {
+                setBusy('gitea-save')
+                try {
+                  const targetUrl = giteaBaseUrl.trim()
+                  const result = await client.saveGiteaIdentity({
+                    baseUrl: targetUrl,
+                    id: activeGitea?.id,
+                    token: giteaToken || undefined,
+                  })
+                  setGiteaToken('')
+                  if (result.synced?.length) onMarkPendingRestart(result.synced, 'Gitea 仓库凭据已更新')
+                  const pending = result.unsynced?.length ? `；离线或未同步项目：${result.unsynced.join('、')}` : ''
+                  onToast(`Gitea 身份已验证并保存${pending}`)
+                  const fresh = await client.identity(true)
+                  onIdentityUpdated(fresh)
+                  const matched = (fresh.repositories ?? []).find((item) => item.id === result.id)
+                    ?? (fresh.repositories ?? []).find(
+                      (item) => item.provider === 'gitea' && item.baseUrl === targetUrl.replace(/\/+$/, ''),
+                    )
+                    ?? (fresh.repositories ?? []).find((item) => item.provider === 'gitea')
+                  if (matched) setGiteaSelectedId(matched.id)
+                } catch (error: any) {
+                  onToast(error.message, true)
+                } finally {
+                  setBusy(null)
+                }
+              }}
+            >
+              <Icon name="check" size={14} />
+              {busy === 'gitea-save' ? '验证中…' : '保存并验证'}
+            </button>
+            <span className="studio-id-note">支持非默认端口和部署子路径。</span>
           </div>
-        </div>
-        <div className="row" style={{ marginTop: 12 }}>
-          <button
-            type="button"
-            className="primary"
-            disabled={busy === 'gitea-save'}
-            onClick={async () => {
-              setBusy('gitea-save')
-              try {
-                const targetUrl = giteaBaseUrl.trim()
-                const result = await client.saveGiteaIdentity({
-                  baseUrl: targetUrl,
-                  id: activeGitea?.id,
-                  token: giteaToken || undefined,
-                })
-                setGiteaToken('')
-                if (result.synced?.length) onMarkPendingRestart(result.synced, 'Gitea 仓库凭据已更新')
-                const pending = result.unsynced?.length ? `；离线或未同步项目：${result.unsynced.join('、')}` : ''
-                onToast(`Gitea 身份已验证并保存${pending}`)
-                const fresh = await client.identity(true)
-                onIdentityUpdated(fresh)
-                const matched = (fresh.repositories ?? []).find((item) => item.id === result.id)
-                  ?? (fresh.repositories ?? []).find(
-                    (item) => item.provider === 'gitea' && item.baseUrl === targetUrl.replace(/\/+$/, ''),
-                  )
-                  ?? (fresh.repositories ?? []).find((item) => item.provider === 'gitea')
-                if (matched) setGiteaSelectedId(matched.id)
-              } catch (error: any) {
-                onToast(error.message, true)
-              } finally {
-                setBusy(null)
-              }
-            }}
-          >
-            {busy === 'gitea-save' ? '验证中…' : '保存并验证'}
-          </button>
-          <span className="muted">支持非默认端口和部署子路径</span>
         </div>
       </div>
       ) : null}
 
       {tab === 'feishu' ? (
-      <div className="card">
-        <div className="card-head">
-          <h2>飞书机器人</h2>
-          <span className="spacer" />
-          {activeFeishu.botReady ? (
-            <span className="tag ok">bot ready</span>
-          ) : activeFeishu.configured ? (
-            <span className="tag warn">已配置 · 未就绪</span>
-          ) : (
-            <span className="tag warn">未配置</span>
-          )}
-          {fsSelectedId !== '__new__' && activeFeishu.id !== 'default' ? (
-            <button
-              type="button"
-              className="sm"
-              disabled={busy === `fs-del:${activeFeishu.id}`}
-              onClick={() => deleteFsIdentity(activeFeishu.id)}
-            >
-              删除此身份
-            </button>
-          ) : null}
+      <div className="card studio-id-card">
+        <div className="studio-id-head">
+          <div className="studio-id-icon-box">
+            <SourceIcon id="feishu" size={20} fallback="radio" />
+          </div>
+          <div className="studio-id-head-copy">
+            <h2>飞书机器人</h2>
+            <p>支持配置多个飞书自建应用并在各项目按需绑定；已有应用填凭证即可，没有应用可通过浏览器授权新建。</p>
+          </div>
+          <div className="studio-id-head-actions">
+            <span className={`studio-res-pill ${activeFeishu.botReady ? 'ok' : 'warn'}`}>
+              <span className={`studio-id-tab-dot ${activeFeishu.botReady ? 'is-ok' : 'is-warn'}`} />
+              {activeFeishu.botReady ? '已就绪' : activeFeishu.configured ? '已配置 · 未就绪' : '未配置'}
+            </span>
+            {fsSelectedId !== '__new__' && activeFeishu.id !== 'default' ? (
+              <button
+                type="button"
+                className="studio-icon-action studio-danger-icon"
+                title="删除此身份"
+                aria-label="删除此飞书身份"
+                disabled={busy === `fs-del:${activeFeishu.id}`}
+                onClick={() => deleteFsIdentity(activeFeishu.id)}
+              >
+                <Icon name="trash" size={15} />
+              </button>
+            ) : null}
+          </div>
         </div>
-        <p className="muted" style={{ margin: '0 0 12px' }}>
-          可配置多个飞书自建应用，在各项目的来源配置里按需选择；<b>已有应用</b> → 填 App ID + App Secret；<b>还没有应用</b> → 点下面的浏览器授权创建并保存凭证。
-        </p>
 
-        <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+        <div className="studio-id-accounts">
           {feishuList.map((item) => (
             <button
               key={item.id}
               type="button"
-              className={`sm ${fsSelectedId === item.id ? 'primary' : ''}`}
+              className={`studio-id-account${fsSelectedId === item.id ? ' is-active' : ''}`}
               onClick={() => {
                 setFsSelectedId(item.id)
                 setFsLabel(item.label)
@@ -752,13 +803,14 @@ export function IdentityPage({
                 setProbe(null)
               }}
             >
-              {item.label}
-              {item.appId ? ` (${item.appId})` : ' (未配置)'}
+              <span className={`studio-id-tab-dot ${item.botReady ? 'is-ok' : 'is-warn'}`} />
+              <span>{item.label}</span>
+              <span className="studio-id-account-meta">{item.appId || '未配置'}</span>
             </button>
           ))}
           <button
             type="button"
-            className={`sm ${fsSelectedId === '__new__' ? 'primary' : ''}`}
+            className={`studio-id-account is-add${fsSelectedId === '__new__' ? ' is-active' : ''}`}
             onClick={() => {
               setFsSelectedId('__new__')
               setFsLabel('')
@@ -768,38 +820,27 @@ export function IdentityPage({
               setProbe(null)
             }}
           >
-            + 新增飞书机器人
+            <Icon name="plus" size={13} />
+            新增飞书机器人
           </button>
         </div>
 
-        <div className="field" style={{ marginBottom: 12, maxWidth: 320 }}>
-          <label>身份名称（备注）</label>
-          <input
-            value={fsLabel}
-            onChange={(e) => setFsLabel(e.target.value)}
-            placeholder={fsSelectedId === '__new__' ? '例如：研发群机器人、测试群机器人' : '默认飞书机器人'}
-          />
-        </div>
-
         {fsFlow ? (
-          <div className="card" style={{ margin: '0 0 12px' }}>
-            <div className="row" style={{ marginBottom: 8 }}>
+          <div className="studio-id-flow">
+            <div className="row" style={{ gap: 10 }}>
               <span className="muted" style={{ fontSize: 12 }}>
                 {fsFlow.status === 'done'
                   ? '授权完成'
                   : fsFlow.status === 'error'
-                    ? '失败'
+                    ? '授权失败'
                     : '等待你在飞书页面完成授权…'}
               </span>
-              {fsFlow.code ? (
-                <span className="muted" style={{ fontSize: 12 }}>
-                  用户码 {fsFlow.code}
-                </span>
-              ) : null}
+              {fsFlow.code ? <span className="studio-res-pill mono">用户码 {fsFlow.code}</span> : null}
             </div>
-            <div className="row" style={{ marginBottom: 8 }}>
+            <div className="studio-id-actions">
               {fsFlow.url ? (
-                <a className="btn primary" href={fsFlow.url} target="_blank" rel="noopener noreferrer">
+                <a className="btn sm primary" href={fsFlow.url} target="_blank" rel="noopener noreferrer">
+                  <Icon name="external" size={13} />
                   打开飞书授权页
                 </a>
               ) : (
@@ -807,6 +848,7 @@ export function IdentityPage({
               )}
               <button
                 type="button"
+                className="sm"
                 onClick={async () => {
                   if (fsTimer.current) clearTimeout(fsTimer.current)
                   if (fsFlow.id) await client.cancelFeishuDevice(fsFlow.id).catch(() => {})
@@ -821,45 +863,61 @@ export function IdentityPage({
                 {fsFlow.qr}
               </pre>
             ) : null}
-            {fsFlow.output ? <pre style={{ marginTop: 8, maxHeight: 120 }}>{fsFlow.output}</pre> : null}
+            {fsFlow.output ? <pre style={{ maxHeight: 120 }}>{fsFlow.output}</pre> : null}
           </div>
         ) : null}
 
-        <div className="form-grid">
-          <div className="field">
-            <label>App ID</label>
-            <input value={fsAppId} onChange={(e) => setFsAppId(e.target.value)} placeholder="cli_…" />
-          </div>
-          <div className="field">
-            <label>App Secret</label>
+        <div className="studio-id-section">
+          <div className="field" style={{ maxWidth: 360 }}>
+            <label>身份名称（备注）</label>
             <input
-              type="password"
-              value={fsSecret}
-              onChange={(e) => setFsSecret(e.target.value)}
-              placeholder="留空则不修改"
+              value={fsLabel}
+              onChange={(e) => setFsLabel(e.target.value)}
+              placeholder={fsSelectedId === '__new__' ? '例如：研发群机器人、测试群机器人' : '默认飞书机器人'}
             />
           </div>
-        </div>
 
-        <div className="row" style={{ marginTop: 12 }}>
-          <button type="button" className="primary" disabled={busy === 'fs-save'} onClick={saveFeishu}>
-            {busy === 'fs-save' ? '处理中…' : '保存并验证'}
-          </button>
-          <button type="button" disabled={busy === 'fs-device'} onClick={startFsDevice}>
-            {busy === 'fs-device' ? '处理中…' : '浏览器授权（新建应用）'}
-          </button>
-          <button type="button" disabled={busy === 'fs-probe'} onClick={runProbe}>
-            {busy === 'fs-probe' ? '检查中…' : '检查能力'}
-          </button>
-          {activeFeishu.strictMode ? <span className="muted">strict-mode: {activeFeishu.strictMode}</span> : null}
-        </div>
+          <div className="form-grid">
+            <div className="field">
+              <label>App ID</label>
+              <input value={fsAppId} onChange={(e) => setFsAppId(e.target.value)} placeholder="cli_…" />
+            </div>
+            <div className="field">
+              <label>App Secret</label>
+              <input
+                type="password"
+                value={fsSecret}
+                onChange={(e) => setFsSecret(e.target.value)}
+                placeholder="留空则不修改"
+              />
+            </div>
+          </div>
 
-        <div className="hint" style={{ marginTop: 8 }}>
-          「浏览器授权」仅创建新应用并写入凭证（<code>lark-cli</code> 不支持静默开通敏感权限），请按下方<b>四步配置指引</b>在飞书开放平台完成权限、长连接、发布与拉群。
+          <div className="studio-id-actions">
+            <button type="button" className="primary" disabled={busy === 'fs-save'} onClick={saveFeishu}>
+              <Icon name="check" size={14} />
+              {busy === 'fs-save' ? '处理中…' : '保存并验证'}
+            </button>
+            <button type="button" disabled={busy === 'fs-device'} onClick={startFsDevice}>
+              <Icon name="external" size={14} />
+              {busy === 'fs-device' ? '处理中…' : '浏览器授权（新建应用）'}
+            </button>
+            <button type="button" disabled={busy === 'fs-probe'} onClick={runProbe}>
+              <Icon name="doctor" size={14} />
+              {busy === 'fs-probe' ? '检查中…' : '检查能力'}
+            </button>
+            {activeFeishu.strictMode ? (
+              <span className="studio-res-pill mono">strict-mode: {activeFeishu.strictMode}</span>
+            ) : null}
+          </div>
+
+          <p className="studio-id-note" style={{ margin: 0 }}>
+            「浏览器授权」仅创建新应用并写入凭证（<code>lark-cli</code> 不支持静默开通敏感权限），请按下方 4 步指引完成权限、长连接、发布与拉群。
+          </p>
         </div>
 
         {probe ? (
-          <div style={{ marginTop: 10 }}>
+          <div className="studio-id-checks">
             <div className={`check ${probe.botOk ? 'ok' : 'fail'}`}>
               <span className={`dot ${probe.botOk ? 'ok' : 'fail'}`} />
               <span className="title">应用凭证</span>
@@ -895,171 +953,163 @@ export function IdentityPage({
                     : `${probe.code ? `错误 ${probe.code}：` : ''}${probe.error ?? '不可用'}`}
               </span>
             </div>
-            {probe.hint ? (
-              <p className="hint" style={{ marginTop: 8 }}>
-                {probe.hint}
-              </p>
-            ) : null}
           </div>
         ) : null}
+        {probe?.hint ? <p className="studio-id-note" style={{ margin: 0 }}>{probe.hint}</p> : null}
 
-        <details open={!probe || probe.historyOk !== true} className="scope-box" style={{ marginTop: 12 }}>
-          <summary style={{ cursor: 'pointer', fontWeight: 600, userSelect: 'none' }}>
-            飞书新建应用必做 4 步配置指引
+        <details open={!probe || probe.historyOk !== true} className="studio-id-guide">
+          <summary>
+            <span>飞书新建应用必做 4 步配置指引</span>
             {activeFeishuAppId ? (
-              <span className="muted" style={{ fontWeight: 400, marginLeft: 8, fontSize: 12 }}>
-                当前应用：<code>{activeFeishuAppId}</code>
-              </span>
+              <span className="studio-res-pill mono">{activeFeishuAppId}</span>
             ) : null}
           </summary>
 
-          <ol style={{ margin: '10px 0 0', paddingLeft: 20, lineHeight: 1.85 }}>
-            <li style={{ marginBottom: 10 }}>
-              <b>第 1 步：批量开通应用权限</b>
-              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
-                <button
-                  type="button"
-                  className="sm primary"
-                  onClick={async () => {
-                    await copyToClipboard(FEISHU_BATCH_SCOPES_JSON)
-                    onToast('已复制批量导入 JSON，去飞书后台点「批量导入/导出权限」粘贴即可')
-                  }}
-                >
-                  复制批量导入权限 JSON
-                </button>
-                <a
-                  className="btn sm"
-                  href={feishuAppUrl('auth')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  打开飞书权限管理页 ↗
-                </a>
-                <button
-                  type="button"
-                  className="sm"
-                  onClick={async () => {
-                    await copyToClipboard(FEISHU_SCOPE_LIST.map((s) => s.scope).join('\n'))
-                    onToast('已复制权限名清单')
-                  }}
-                >
-                  仅复制权限名
-                </button>
-              </div>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                进入「开发配置 → 权限管理」，点击右上角<b>「批量导入/导出权限」</b>，直接粘贴上方复制的 JSON 并确认导入以下 5 个应用身份权限：
-              </div>
-              <ul style={{ margin: '4px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
-                {FEISHU_SCOPE_LIST.map((s) => (
-                  <li key={s.scope}>
-                    <code>{s.scope}</code> — <span className="muted">{s.why}</span>
-                  </li>
-                ))}
-              </ul>
-            </li>
-
-            <li style={{ marginBottom: 10 }}>
-              <b>第 2 步：启用机器人能力并配置长连接事件</b>
-              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
-                <a
-                  className="btn sm"
-                  href={feishuAppUrl('bot')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  打开机器人能力页 ↗
-                </a>
-                <a
-                  className="btn sm"
-                  href={feishuAppUrl('event')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  打开事件与回调页 ↗
-                </a>
-                <button
-                  type="button"
-                  className="sm"
-                  onClick={async () => {
-                    await copyToClipboard('im.message.receive_v1')
-                    onToast('已复制事件名 im.message.receive_v1')
-                  }}
-                >
-                  复制事件名 im.message.receive_v1
-                </button>
-              </div>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                ① 在「应用能力 → 机器人」确认已添加机器人能力；
-                <br />② 在「开发配置 → 事件与回调」将事件配置方式设为<b>「使用长连接接收事件」</b>，并在下方「已添加事件」中添加{' '}
-                <code>im.message.receive_v1</code>（接收消息 v2.0）。
-                <br />
-                <span>
-                  提示：若保存长连接时提示「未检测到应用连接」，先启动一次已开启飞书的项目（让本机发起连接），再回飞书页面点击保存即可。
-                </span>
+          <ol className="studio-id-steps">
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">1</span>
+              <div className="studio-id-step-body">
+                <strong>批量开通应用权限</strong>
+                <div className="studio-id-actions">
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={async () => {
+                      await copyToClipboard(FEISHU_BATCH_SCOPES_JSON)
+                      onToast('已复制批量导入 JSON，去飞书后台点「批量导入/导出权限」粘贴即可')
+                    }}
+                  >
+                    <Icon name="copy" size={13} />
+                    复制批量导入 JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={async () => {
+                      await copyToClipboard(FEISHU_SCOPE_LIST.map((s) => s.scope).join('\n'))
+                      onToast('已复制权限名清单')
+                    }}
+                  >
+                    <Icon name="copy" size={13} />
+                    仅复制权限名
+                  </button>
+                  <a className="btn sm" href={feishuAppUrl('auth')} target="_blank" rel="noopener noreferrer">
+                    <Icon name="external" size={13} />
+                    权限管理页
+                  </a>
+                </div>
+                <div>进入「开发配置 → 权限管理」，点击右上角<b>「批量导入/导出权限」</b>粘贴 JSON 并确认以下 5 项权限：</div>
+                <ul className="studio-id-scope-list">
+                  {FEISHU_SCOPE_LIST.map((s) => (
+                    <li key={s.scope}>
+                      <code>{s.scope}</code> <span className="muted">— {s.why}</span>
+                    </li>
+                  ))}
+                </ul>
               </div>
             </li>
 
-            <li style={{ marginBottom: 10 }}>
-              <b>第 3 步：创建版本并申请发布（权限生效必做）</b>
-              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
-                <a
-                  className="btn sm"
-                  href={feishuAppUrl('version')}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  打开版本管理与发布页 ↗
-                </a>
-              </div>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                权限勾选后<b>不会立即生效</b>，必须点击飞书后台顶部的<b>「创建版本」</b>，填写版本号保存后点击<b>「申请线上发布」</b>，由企业管理员审批通过。
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">2</span>
+              <div className="studio-id-step-body">
+                <strong>启用机器人能力并配置长连接事件</strong>
+                <div className="studio-id-actions">
+                  <a className="btn sm" href={feishuAppUrl('bot')} target="_blank" rel="noopener noreferrer">
+                    <Icon name="external" size={13} />
+                    机器人能力页
+                  </a>
+                  <a className="btn sm" href={feishuAppUrl('event')} target="_blank" rel="noopener noreferrer">
+                    <Icon name="external" size={13} />
+                    事件与回调页
+                  </a>
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={async () => {
+                      await copyToClipboard('im.message.receive_v1')
+                      onToast('已复制事件名 im.message.receive_v1')
+                    }}
+                  >
+                    <Icon name="copy" size={13} />
+                    复制事件名
+                  </button>
+                </div>
+                <div>
+                  在「应用能力 → 机器人」确认已添加能力，并在「事件与回调」选择<b>「使用长连接接收事件」</b>、添加{' '}
+                  <code>im.message.receive_v1</code>。若提示未检测到连接，先启动一次已开启飞书的项目再保存。
+                </div>
               </div>
             </li>
 
-            <li>
-              <b>第 4 步：把机器人拉进目标群并检查能力</b>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                在飞书客户端打开目标群聊 →「群设置 → 群机器人 → 添加机器人」搜索并添加该应用，最后回到上方点击<b>「检查能力」</b>确认三项全部变绿。
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">3</span>
+              <div className="studio-id-step-body">
+                <strong>创建版本并申请发布（权限生效必做）</strong>
+                <div className="studio-id-actions">
+                  <a className="btn sm" href={feishuAppUrl('version')} target="_blank" rel="noopener noreferrer">
+                    <Icon name="external" size={13} />
+                    版本管理与发布页
+                  </a>
+                </div>
+                <div>权限勾选后不会立即生效，需点击「创建版本」并「申请线上发布」，由企业管理员审批通过。</div>
+              </div>
+            </li>
+
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">4</span>
+              <div className="studio-id-step-body">
+                <strong>把机器人拉进目标群并检查能力</strong>
+                <div>在飞书目标群「群设置 → 群机器人 → 添加机器人」添加该应用，最后点击上方「检查能力」确认三项全部变绿。</div>
               </div>
             </li>
           </ol>
         </details>
 
-        {'detail' in activeFeishu && activeFeishu.detail ? <pre style={{ marginTop: 12, maxHeight: 220 }}>{activeFeishu.detail}</pre> : null}
+        {'detail' in activeFeishu && activeFeishu.detail ? (
+          <details className="studio-id-raw">
+            <summary>查看原始诊断输出</summary>
+            <pre>{activeFeishu.detail}</pre>
+          </details>
+        ) : null}
       </div>
       ) : null}
 
       {tab === 'dingtalk' ? (
-      <div className="card">
-        <div className="card-head">
-          <h2>钉钉机器人</h2>
-          <span className="spacer" />
-          {activeDingtalk.configured ? (
-            <span className="tag ok">已配置 {activeDingtalk.clientId ?? ''}</span>
-          ) : (
-            <span className="tag warn">未配置</span>
-          )}
-          {dtSelectedId !== '__new__' && activeDingtalk.id !== 'default' ? (
-            <button
-              type="button"
-              className="sm"
-              disabled={busy === `dt-del:${activeDingtalk.id}`}
-              onClick={() => deleteDtIdentity(activeDingtalk.id)}
-            >
-              删除此身份
-            </button>
-          ) : null}
+      <div className="card studio-id-card">
+        <div className="studio-id-head">
+          <div className="studio-id-icon-box">
+            <SourceIcon id="dingtalk" size={20} fallback="radio" />
+          </div>
+          <div className="studio-id-head-copy">
+            <h2>钉钉机器人</h2>
+            <p>支持配置多个企业内部应用凭证（Stream 长连接模式）；每个项目可选择对应机器人并按群或私聊隔离。</p>
+          </div>
+          <div className="studio-id-head-actions">
+            <span className={`studio-res-pill ${activeDingtalk.configured ? 'ok' : 'warn'}`}>
+              <span className={`studio-id-tab-dot ${activeDingtalk.configured ? 'is-ok' : 'is-warn'}`} />
+              {activeDingtalk.configured ? `已配置 ${activeDingtalk.clientId ?? ''}`.trim() : '未配置'}
+            </span>
+            {dtSelectedId !== '__new__' && activeDingtalk.id !== 'default' ? (
+              <button
+                type="button"
+                className="studio-icon-action studio-danger-icon"
+                title="删除此身份"
+                aria-label="删除此钉钉身份"
+                disabled={busy === `dt-del:${activeDingtalk.id}`}
+                onClick={() => deleteDtIdentity(activeDingtalk.id)}
+              >
+                <Icon name="trash" size={15} />
+              </button>
+            ) : null}
+          </div>
         </div>
-        <p className="muted" style={{ margin: '0 0 12px' }}>
-          可配置多个钉钉企业内部应用凭证（Stream 长连接模式）；每个项目在来源配置页可选择对应机器人并按群或私聊隔离。
-        </p>
 
-        <div className="row" style={{ marginBottom: 12, flexWrap: 'wrap', gap: 8 }}>
+        <div className="studio-id-accounts">
           {dingtalkList.map((item) => (
             <button
               key={item.id}
               type="button"
-              className={`sm ${dtSelectedId === item.id ? 'primary' : ''}`}
+              className={`studio-id-account${dtSelectedId === item.id ? ' is-active' : ''}`}
               onClick={() => {
                 setDtSelectedId(item.id)
                 setDtLabel(item.label)
@@ -1068,13 +1118,14 @@ export function IdentityPage({
                 setDtProbe(null)
               }}
             >
-              {item.label}
-              {item.clientId ? ` (${item.clientId})` : ' (未配置)'}
+              <span className={`studio-id-tab-dot ${item.configured ? 'is-ok' : 'is-warn'}`} />
+              <span>{item.label}</span>
+              <span className="studio-id-account-meta">{item.clientId || '未配置'}</span>
             </button>
           ))}
           <button
             type="button"
-            className={`sm ${dtSelectedId === '__new__' ? 'primary' : ''}`}
+            className={`studio-id-account is-add${dtSelectedId === '__new__' ? ' is-active' : ''}`}
             onClick={() => {
               setDtSelectedId('__new__')
               setDtLabel('')
@@ -1083,62 +1134,68 @@ export function IdentityPage({
               setDtProbe(null)
             }}
           >
-            + 新增钉钉机器人
+            <Icon name="plus" size={13} />
+            新增钉钉机器人
           </button>
         </div>
 
-        <div className="field" style={{ marginBottom: 12, maxWidth: 320 }}>
-          <label>身份名称（备注）</label>
-          <input
-            value={dtLabel}
-            onChange={(e) => setDtLabel(e.target.value)}
-            placeholder={dtSelectedId === '__new__' ? '例如：研发钉钉机器人、客服机器人' : '默认钉钉机器人'}
-          />
-        </div>
-
-        <div className="form-grid">
-          <div className="field">
-            <label>Client ID（AppKey）</label>
+        <div className="studio-id-section">
+          <div className="field" style={{ maxWidth: 360 }}>
+            <label>身份名称（备注）</label>
             <input
-              value={dtClientId}
-              onChange={(e) => setDtClientId(e.target.value)}
-              placeholder="dingxxxxxxxxxxxxxxxx"
+              value={dtLabel}
+              onChange={(e) => setDtLabel(e.target.value)}
+              placeholder={dtSelectedId === '__new__' ? '例如：研发钉钉机器人、客服机器人' : '默认钉钉机器人'}
             />
           </div>
-          <div className="field">
-            <label>Client Secret（AppSecret）</label>
-            <input
-              type="password"
-              value={dtClientSecret}
-              onChange={(e) => setDtClientSecret(e.target.value)}
-              placeholder={activeDingtalk.configured ? '已配置，留空则不修改' : '填写钉钉应用 AppSecret'}
-            />
+
+          <div className="form-grid">
+            <div className="field">
+              <label>Client ID（AppKey）</label>
+              <input
+                value={dtClientId}
+                onChange={(e) => setDtClientId(e.target.value)}
+                placeholder="dingxxxxxxxxxxxxxxxx"
+              />
+            </div>
+            <div className="field">
+              <label>Client Secret（AppSecret）</label>
+              <input
+                type="password"
+                value={dtClientSecret}
+                onChange={(e) => setDtClientSecret(e.target.value)}
+                placeholder={activeDingtalk.configured ? '已配置，留空则不修改' : '填写钉钉应用 AppSecret'}
+              />
+            </div>
           </div>
-        </div>
 
-        <div className="row" style={{ marginTop: 12 }}>
-          <button type="button" className="primary" disabled={busy === 'dt-save'} onClick={saveDingtalk}>
-            {busy === 'dt-save' ? '验证中…' : '保存并验证'}
-          </button>
-          <a
-            className="btn"
-            href="https://open-dev.dingtalk.com/fe/app#/corp/app"
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            打开钉钉开放平台（新建应用）↗
-          </a>
-          <button type="button" disabled={busy === 'dt-probe'} onClick={runDingtalkProbe}>
-            {busy === 'dt-probe' ? '检查中…' : '检查凭证'}
-          </button>
-        </div>
+          <div className="studio-id-actions">
+            <button type="button" className="primary" disabled={busy === 'dt-save'} onClick={saveDingtalk}>
+              <Icon name="check" size={14} />
+              {busy === 'dt-save' ? '验证中…' : '保存并验证'}
+            </button>
+            <a
+              className="btn"
+              href="https://open-dev.dingtalk.com/fe/app#/corp/app"
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              <Icon name="external" size={14} />
+              钉钉开放平台
+            </a>
+            <button type="button" disabled={busy === 'dt-probe'} onClick={runDingtalkProbe}>
+              <Icon name="doctor" size={14} />
+              {busy === 'dt-probe' ? '检查中…' : '检查凭证'}
+            </button>
+          </div>
 
-        <div className="hint" style={{ marginTop: 8 }}>
-          钉钉开放平台暂不提供命令行扫码创建，请点击上方按钮在浏览器创建企业内部应用并添加「机器人」能力，再按下方<b>四步配置指引</b>完成配置。
+          <p className="studio-id-note" style={{ margin: 0 }}>
+            钉钉开放平台暂不支持命令行扫码创建，请前往浏览器创建企业内部应用并添加「机器人」能力，再按下方 4 步指引完成配置。
+          </p>
         </div>
 
         {dtProbe ? (
-          <div style={{ marginTop: 10 }}>
+          <div className="studio-id-checks">
             <div className={`check ${dtProbe.ok ? 'ok' : 'fail'}`}>
               <span className={`dot ${dtProbe.ok ? 'ok' : 'fail'}`} />
               <span className="title">应用凭证</span>
@@ -1147,47 +1204,51 @@ export function IdentityPage({
           </div>
         ) : null}
 
-        <details open={!dingtalk?.configured} style={{ marginTop: 12 }}>
-          <summary style={{ cursor: 'pointer', fontSize: 13, fontWeight: 500 }}>
-            钉钉机器人四步配置指引（创建应用、开启 Stream 模式、发布与拉群）
-          </summary>
-
-          <ol style={{ margin: '10px 0 0', paddingLeft: 20, lineHeight: 1.85 }}>
-            <li style={{ marginBottom: 10 }}>
-              <b>第 1 步：创建企业内部应用并添加机器人能力</b>
-              <div className="row" style={{ margin: '6px 0', gap: 8 }}>
-                <a
-                  className="btn sm primary"
-                  href="https://open-dev.dingtalk.com/fe/app#/corp/app"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                >
-                  打开钉钉企业内部应用列表 ↗
-                </a>
-              </div>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                点击右上角<b>「创建应用」</b>填写名称与描述；进入应用后在左侧<b>「添加应用能力」</b>中选择并添加<b>「机器人」</b>。
-              </div>
-            </li>
-
-            <li style={{ marginBottom: 10 }}>
-              <b>第 2 步：复制凭证并填写到上方「保存并验证」</b>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                在应用左侧<b>「基础信息 → 凭证与基础信息」</b>中复制 <code>Client ID (AppKey)</code> 和 <code>Client Secret (AppSecret)</code>，填入上方输入框并点击<b>「保存并验证」</b>确认绿灯。
+        <details open={!dingtalk?.configured} className="studio-id-guide">
+          <summary>钉钉机器人 4 步配置指引（创建应用、开启 Stream、发布与拉群）</summary>
+          <ol className="studio-id-steps">
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">1</span>
+              <div className="studio-id-step-body">
+                <strong>创建企业内部应用并添加机器人能力</strong>
+                <div className="studio-id-actions">
+                  <a
+                    className="btn sm"
+                    href="https://open-dev.dingtalk.com/fe/app#/corp/app"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                  >
+                    <Icon name="external" size={13} />
+                    打开企业内部应用列表
+                  </a>
+                </div>
+                <div>点击右上角「创建应用」填写名称与描述；进入应用后在「添加应用能力」中添加「机器人」。</div>
               </div>
             </li>
 
-            <li style={{ marginBottom: 10 }}>
-              <b>第 3 步：配置机器人消息接收模式为 Stream 模式</b>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                进入应用左侧<b>「应用能力 → 机器人」</b>，开启「机器人配置」开关，将<b>「消息接收模式」</b>设为<b>「Stream 模式」</b>并保存配置（无需公网回调域名）。
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">2</span>
+              <div className="studio-id-step-body">
+                <strong>复制凭证并填写到上方「保存并验证」</strong>
+                <div>
+                  在「基础信息 → 凭证与基础信息」复制 <code>Client ID (AppKey)</code> 和 <code>Client Secret (AppSecret)</code>，填入上方并保存验证。
+                </div>
               </div>
             </li>
 
-            <li>
-              <b>第 4 步：发布应用并拉入目标群聊</b>
-              <div className="muted" style={{ fontSize: 12.5 }}>
-                在左侧<b>「应用发布 → 版本管理与发布」</b>点击<b>「创建新版本」</b>并确认发布；随后在钉钉客户端目标群聊「群设置 → 机器人 → 添加机器人」中搜索添加该机器人，再到对应项目的配置页开启钉钉来源即可。
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">3</span>
+              <div className="studio-id-step-body">
+                <strong>配置机器人消息接收模式为 Stream 模式</strong>
+                <div>进入「应用能力 → 机器人」，开启开关并将「消息接收模式」设为<b>「Stream 模式」</b>保存（无需公网域名）。</div>
+              </div>
+            </li>
+
+            <li className="studio-id-step">
+              <span className="studio-id-step-num">4</span>
+              <div className="studio-id-step-body">
+                <strong>发布应用并拉入目标群聊</strong>
+                <div>在「应用发布 → 版本管理与发布」创建新版本并发布，再把机器人添加到目标群聊并在对应项目配置页启用钉钉来源。</div>
               </div>
             </li>
           </ol>
@@ -1195,6 +1256,6 @@ export function IdentityPage({
       </div>
       ) : null}
       </div>
-    </>
+    </div>
   )
 }

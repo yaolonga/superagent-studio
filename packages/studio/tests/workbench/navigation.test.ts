@@ -44,10 +44,51 @@ describe('分区导航', () => {
     expect(activeGlobalSection(parseHash('#/p/example/tickets/t1')).id).toBe('projects')
     expect(project.context).toMatch(/aria-pressed="true"[^>]*>当前项目/)
     expect(project.context).toContain('aria-pressed="false">全部项目')
-    expect(project.context).toContain('运行面板')
+    expect(project.context).toContain('DSH运行面板')
+    expect(project.context).not.toContain('>全局流转<')
+    expect(project.context).toContain('编排概况')
     expect(project.context).toContain('运行日志')
     expect(project.context).toContain('运行时设置')
     expect(project.context).toContain('Studio 档案')
+    expect(parseHash('#/p/example/monitor')).toEqual({ kind: 'p', name: 'example', page: 'monitor' })
+    expect(project.context.indexOf('主会话')).toBeLessThan(project.context.indexOf('工作区'))
+    expect(project.context.indexOf('工作区')).toBeLessThan(project.context.indexOf('DSH运行面板'))
+    expect(project.context.match(/\/workspaces"/g)).toHaveLength(1)
+
+    const liveSidebar = renderToStaticMarkup(createElement(Sidebar, {
+      route: parseHash('#/p/example/overview'),
+      overview: {
+        runtime: 'wsl',
+        port: 3091,
+        models: { provider: null, model: null, providers: [] },
+        profiles: [{
+          name: 'example', alias: null, orphan: false, panelUrl: null, feishu: false, dingtalk: false,
+          repo: null, branch: null, allow: null, baseClone: null, model: null, providers: null,
+          plugins: 1, bundles: 1, health: { state: 'ready', running: 2 },
+        }],
+      },
+      collapsed: false,
+      onNavigate: vi.fn(),
+    }))
+    expect(liveSidebar).toContain('studio-nav-live')
+    expect(liveSidebar).toContain('2 个任务正在执行中')
+
+    const idleSidebar = renderToStaticMarkup(createElement(Sidebar, {
+      route: parseHash('#/p/example/overview'),
+      overview: {
+        runtime: 'wsl',
+        port: 3091,
+        models: { provider: null, model: null, providers: [] },
+        profiles: [{
+          name: 'example', alias: null, orphan: false, panelUrl: null, feishu: false, dingtalk: false,
+          repo: null, branch: null, allow: null, baseClone: null, model: null, providers: null,
+          plugins: 1, bundles: 1, health: { state: 'ready', running: 0 },
+        }],
+      },
+      collapsed: false,
+      onNavigate: vi.fn(),
+    }))
+    expect(idleSidebar).not.toContain('studio-nav-live')
 
     expect(menuForRoute(parseHash('#/p/example/source')).section.id).toBe('prefs')
     expect(panelView(parseHash('#/p/example/source'))).toBeUndefined()
@@ -105,6 +146,7 @@ describe('分区导航', () => {
     }
     expect(hrefFromPanel('alpha', { page: 'settings', query: { group: 'bad' } })).toBeUndefined()
     expect(hrefFromPanel('alpha', { page: 'execution', query: { extra: 'ignored' } })).toBe('#/p/alpha/tickets')
+    expect(panelView(parseHash(projectHref('alpha', 'overview')))).toEqual({ kind: 'page', route: { page: 'monitor' } })
     expect(panelView(parseHash(projectHref('alpha', 'session')))).toEqual({ kind: 'conversation' })
     expect(panelView(parseHash(projectHref('alpha', 'session', 'worker/1')))).toEqual({ kind: 'conversation', sessionId: 'worker/1' })
   })

@@ -1,3 +1,4 @@
+import { SOURCE_LIST } from '@shared/sources'
 import type { SourceId } from '@shared/sources'
 import type {
   CatalogResponse,
@@ -10,10 +11,11 @@ import type {
   ProfileSummary,
 } from '@shared/types'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
-import { client } from '../api/client'
+import { client, copyToClipboard } from '../api/client'
 import { projectHref } from '../app/navigation'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
 import { Icon } from '../components/Icons'
+import { SourceIcon } from '../components/SourceIcon'
 import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
 import { ProfileAgentDefaults } from '../components/profile-config/ProfileAgentDefaults'
 import { RepositoryMigrationPanel } from '../components/RepositoryMigrationPanel'
@@ -23,6 +25,41 @@ import {
   PROFILE_SOURCE_STRATEGIES,
   type ProfileSourceState,
 } from '../sources/strategies'
+import { Status } from './OverviewPage'
+import { normalizeDiagnosticSources, type DiagnosticSourceState } from './ProfileDiagnostics'
+
+const CFG_SOURCE_STATE_META: Record<DiagnosticSourceState, { label: string; tone: 'good' | 'attention' | 'bad' | 'quiet' }> = {
+  ready: { label: '已就绪', tone: 'good' },
+  running: { label: '运行中', tone: 'good' },
+  paused: { label: '已暂停', tone: 'attention' },
+  starting: { label: '启动中', tone: 'attention' },
+  setup: { label: '待配置', tone: 'attention' },
+  error: { label: '异常', tone: 'bad' },
+  missing: { label: '未安装', tone: 'bad' },
+  off: { label: '未启用', tone: 'quiet' },
+  unknown: { label: '待检测', tone: 'quiet' },
+}
+
+function ConfigCopyButton({ value, label }: { value: string; label: string }) {
+  const [copied, setCopied] = useState(false)
+  return (
+    <button
+      type="button"
+      className="studio-diag-copy"
+      title={copied ? '已复制' : `复制${label}`}
+      aria-label={copied ? `已复制${label}` : `复制${label}`}
+      onClick={() => {
+        void copyToClipboard(value).then((ok) => {
+          if (!ok) return
+          setCopied(true)
+          window.setTimeout(() => setCopied(false), 1600)
+        })
+      }}
+    >
+      <Icon name={copied ? 'check' : 'copy'} size={13} />
+    </button>
+  )
+}
 
 const configSections = [
   ['basic','基本信息'], ['repository','代码库'], ['messages','消息来源'], ['models','模型'],
@@ -528,40 +565,180 @@ export function ProfileConfigPage({
     )
   }
 
-  const states: any[] = detail?.sources
-    ? Array.isArray(detail.sources)
-      ? detail.sources
-      : (detail.sources.sources ?? [])
-    : []
+  const liveSourceRows = normalizeDiagnosticSources(
+    profile,
+    Array.isArray(detail?.sources) ? detail.sources : null,
+  )
+  const enabledSourceBadges = SOURCE_LIST.filter(
+    (item) => profile.enabledSources?.[item.id] ?? profile[item.id],
+  )
+  const syncedProviderList = Array.isArray(profile.providers) ? profile.providers : null
   const blocks = detail?.settings?.blocks ?? {}
+  const activeSourceEnabled = activeSourceState.enabled
 
   return (
-    <section className="studio-config">
-      <p className="studio-config-note">
-        此处维护 Studio 侧的项目档案、代码库、模型、资源挂载与发布流程；运行时的来源策略、执行路由和提示词请在左侧「运行时设置」分组修改。
-      </p>
-      <nav className="studio-segments" aria-label="项目配置分类">
-        {configSections.map(([id, title]) => (
-          <button type="button" aria-pressed={section === id} key={id} ref={section === id ? selectedTab : undefined}
-            onClick={() => { location.hash = projectHref(profile.name, 'config', id === 'basic' ? undefined : id) }}>
-            {title}
-          </button>
-        ))}
-      </nav>
-      <div className="card" hidden={section !== 'basic'}>
-        <h2>基本信息</h2>
-        <div className="row">
-          <input
-            value={alias}
-            onChange={(e) => setAlias(e.target.value)}
-            placeholder={`设置显示别名（支持中文，留空则显示 ${profile.name}）`}
-            style={{ flex: 1, minWidth: 220 }}
-          />
-          <button type="button" className="primary" disabled={busyBtn === 'alias'} onClick={saveAlias}>
-            {busyBtn === 'alias' ? '处理中…' : '保存别名'}
-          </button>
-        </div>
+    <section className="studio-config studio-cfg-page">
+      <div className="studio-cfg-top">
+        <p className="studio-config-note">
+          此处维护 Studio 侧的项目档案、代码库、模型、资源挂载与发布流程；运行时的来源策略、执行路由和提示词请在左侧「运行时设置」分组修改。
+        </p>
+        <nav className="studio-cfg-tabs" aria-label="项目配置分类">
+          {configSections.map(([id, title]) => (
+            <button
+              type="button"
+              aria-current={section === id ? 'page' : undefined}
+              key={id}
+              ref={section === id ? selectedTab : undefined}
+              onClick={() => {
+                location.hash = projectHref(profile.name, 'config', id === 'basic' ? undefined : id)
+              }}
+            >
+              {title}
+            </button>
+          ))}
+        </nav>
       </div>
+
+      {/* 基本信息：编辑标识 + 完整档案与运行摘要 */}
+      <div className="studio-cfg-basic-grid" hidden={section !== 'basic'}>
+        <form
+          className="studio-cfg-card"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveAlias()
+          }}
+        >
+          <div className="studio-cfg-card-head">
+            <div>
+              <h2>项目标识</h2>
+              <p>为项目设置易识别的中文别名，仅用于 Studio 展示，不会改动项目 ID 或目录路径。</p>
+            </div>
+          </div>
+          <div className="studio-cfg-card-body">
+            <div className="field">
+              <label htmlFor="cfg-profile-alias">显示别名</label>
+              <input
+                id="cfg-profile-alias"
+                value={alias}
+                onChange={(e) => setAlias(e.target.value)}
+                placeholder={`支持中文，留空则显示 ${profile.name}`}
+              />
+              <span className="hint">项目 ID 固定为 <code>{profile.name}</code>，创建后不可变更。</span>
+            </div>
+          </div>
+          <div className="studio-cfg-footer">
+            <span className="muted">保存后立即更新侧栏、面包屑与项目列表。</span>
+            <button type="submit" className="primary" disabled={busyBtn === 'alias'}>
+              {busyBtn === 'alias' ? '保存中…' : '保存别名'}
+            </button>
+          </div>
+        </form>
+
+        <article className="studio-cfg-card">
+          <div className="studio-cfg-card-head">
+            <div>
+              <h2>档案与运行摘要</h2>
+              <p>当前项目的基础登记信息与实时状态概览。</p>
+            </div>
+            <Status profile={profile} />
+          </div>
+          <div className="studio-cfg-card-body">
+            <dl className="studio-diag-kv studio-cfg-kv">
+              <div className="studio-diag-kv-row">
+                <dt>项目 ID</dt>
+                <dd className="studio-diag-copy-row">
+                  <span className="is-mono">{profile.name}</span>
+                  <ConfigCopyButton value={profile.name} label="项目 ID" />
+                </dd>
+              </div>
+              <div className="studio-diag-kv-row">
+                <dt>服务端口</dt>
+                <dd className="is-mono">{profile.port ?? '—'}</dd>
+              </div>
+              <div className="studio-diag-kv-row">
+                <dt>代码仓库</dt>
+                <dd>
+                  {profile.repository ? (
+                    <span className="studio-cfg-inline-chip">
+                      <SourceIcon id={profile.repository.provider} size={14} fallback="repo" />
+                      <span className="is-mono">{profile.repository.repo}</span>
+                      {profile.repository.branch ? (
+                        <span className="studio-diag-tag">{profile.repository.branch}</span>
+                      ) : null}
+                    </span>
+                  ) : (
+                    <span className="muted">尚未登记</span>
+                  )}
+                </dd>
+              </div>
+              <div className="studio-diag-kv-row">
+                <dt>消息来源</dt>
+                <dd>
+                  {enabledSourceBadges.length ? (
+                    <span className="studio-cfg-chip-list">
+                      {enabledSourceBadges.map((src) => (
+                        <span key={src.id} className="studio-cfg-inline-chip">
+                          <SourceIcon id={src.id} size={14} />
+                          <span>{src.label}</span>
+                        </span>
+                      ))}
+                    </span>
+                  ) : (
+                    <span className="muted">未启用消息来源</span>
+                  )}
+                </dd>
+              </div>
+              <div className="studio-diag-kv-row">
+                <dt>当前模型</dt>
+                <dd>
+                  {profile.model?.provider ? (
+                    <span className="is-mono">{profile.model.provider} / {profile.model.model ?? ''}</span>
+                  ) : (
+                    <span className="muted">
+                      继承默认（{shared?.provider ?? '—'} / {shared?.model ?? '—'}）
+                    </span>
+                  )}
+                </dd>
+              </div>
+              <div className="studio-diag-kv-row">
+                <dt>基线 clone</dt>
+                <dd className="studio-diag-copy-row">
+                  <span className={profile.baseClone ? 'is-mono' : 'muted'}>
+                    {profile.baseClone ?? '—'}
+                  </span>
+                  {profile.baseClone ? <ConfigCopyButton value={profile.baseClone} label="路径" /> : null}
+                </dd>
+              </div>
+              <div className="studio-diag-kv-row">
+                <dt>依赖 / bundle</dt>
+                <dd className="is-mono">{profile.plugins} / {profile.bundles}</dd>
+              </div>
+              {profile.health.master ? (
+                <div className="studio-diag-kv-row">
+                  <dt>主会话</dt>
+                  <dd className="studio-diag-copy-row">
+                    <span className="is-mono">{profile.health.master}</span>
+                    <ConfigCopyButton value={profile.health.master} label="主会话 ID" />
+                  </dd>
+                </div>
+              ) : null}
+            </dl>
+          </div>
+          <div className="studio-cfg-footer studio-cfg-links">
+            <a href={projectHref(profile.name, 'health')}>
+              运行诊断 <Icon name="caret" size={13} />
+            </a>
+            <a href={projectHref(profile.name, 'logs')}>
+              运行日志 <Icon name="caret" size={13} />
+            </a>
+            <a href={projectHref(profile.name, 'panel')}>
+              DSH运行面板 <Icon name="caret" size={13} />
+            </a>
+          </div>
+        </article>
+      </div>
+
+      {/* 代码库 */}
       {section === 'repository' && repositoryChanged && repositoryProvider ? (
         <RepositoryMigrationPanel
           profile={profile}
@@ -576,515 +753,538 @@ export function ProfileConfigPage({
         />
       ) : null}
 
-      <div className="card" hidden={section !== 'repository'}>
-        <h2>代码库来源</h2>
-        {profile.repository?.repo && (
-          <div className="hint" style={{ marginBottom: 10 }}>
-            更换平台、站点或仓库时，请新建项目。该项目的仓库身份保持为 {profile.repository.provider} ·{' '}
-            {profile.repository.baseUrl} · {profile.repository.repo}。
+      <div className="studio-cfg-card" hidden={section !== 'repository'}>
+        <div className="studio-cfg-card-head">
+          <div className="studio-cfg-title-row">
+            <span className="studio-cfg-icon-box">
+              <SourceIcon id={repositoryProvider || 'github'} size={18} fallback="repo" />
+            </span>
+            <div>
+              <h2>代码库来源</h2>
+              <p>未完成仓库配置时，项目会停留在 setup 阶段，不会接收或创建工单。</p>
+            </div>
           </div>
-        )}
-        <p className="muted" style={{ margin: '0 0 14px' }}>
-          仓库没配置好时，这个项目不会工作——服务会停在 setup 阶段，工单不会产生。
-        </p>
-        <div className="form-2col">
-          <div className="field">
-            <label>平台</label>
-            <div className="seg">
-              <button
-                type="button"
-                className={repositoryProvider === 'github' ? 'active' : ''}
-                onClick={() => {
-                  setRepositoryProvider('github')
-                  setRepositoryBaseUrl('https://github.com')
-                }}
-              >
-                GitHub
-              </button>
-              <button
-                type="button"
-                className={repositoryProvider === 'gitea' ? 'active' : ''}
-                disabled={giteaCapability?.supported !== true}
-                title={giteaCapability?.detail ?? '正在检查插件能力'}
-                onClick={() => {
-                  setRepositoryProvider('gitea')
+          {profile.repository?.repo ? (
+            <span className="studio-diag-tag">
+              {profile.repository.provider} · {profile.repository.repo}
+            </span>
+          ) : null}
+        </div>
+
+        <div className="studio-cfg-card-body">
+          {profile.repository?.repo ? (
+            <div className="studio-config-note">
+              更换平台、站点或仓库时请新建项目，当前项目的仓库身份固定为{' '}
+              <code>{profile.repository.provider} · {profile.repository.baseUrl} · {profile.repository.repo}</code>。
+            </div>
+          ) : null}
+
+          <div className="form-2col">
+            <div className="field">
+              <label>平台</label>
+              <div className="studio-segments" role="group" aria-label="代码托管平台">
+                <button
+                  type="button"
+                  aria-pressed={repositoryProvider === 'github'}
+                  onClick={() => {
+                    setRepositoryProvider('github')
+                    setRepositoryBaseUrl('https://github.com')
+                  }}
+                >
+                  GitHub
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={repositoryProvider === 'gitea'}
+                  disabled={giteaCapability?.supported !== true}
+                  title={giteaCapability?.detail ?? '正在检查插件能力'}
+                  onClick={() => {
+                    setRepositoryProvider('gitea')
+                    const giteaList = (identities?.repositories ?? []).filter(
+                      (item) => item.provider === 'gitea' && item.configured,
+                    )
+                    const matched =
+                      giteaList.find(
+                        (item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl),
+                      ) ?? giteaList[0]
+                    if (matched) {
+                      setRepositoryBaseUrl(matched.baseUrl)
+                      setRepositoryIdentityRef(matched.id)
+                    } else if (!repositoryBaseUrl || repositoryBaseUrl === 'https://github.com') {
+                      setRepositoryBaseUrl('https://gitea.com')
+                    }
+                  }}
+                >
+                  Gitea
+                </button>
+              </div>
+            </div>
+            <div className="field">
+              <label htmlFor="cfg-repo-name">仓库 owner/name</label>
+              <input id="cfg-repo-name" value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/repo" />
+            </div>
+            <div className="field">
+              <label htmlFor="cfg-repo-allow">允许名单（账号）</label>
+              <input id="cfg-repo-allow" value={allow} onChange={(e) => setAllow(e.target.value)} placeholder="github-username" />
+            </div>
+            <div className="field">
+              <label htmlFor="project-repository-identity">
+                {!repositoryProvider ? '代码库身份' : repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}
+              </label>
+              {!repositoryProvider ? (
+                <span className="muted">请先选择代码库平台</span>
+              ) : repositoryProvider === 'github' ? (
+                <Dropdown
+                  id="project-repository-identity"
+                  value={repositoryIdentityRef}
+                  searchable={githubOptions.length > 8}
+                  options={githubOptions}
+                  onChange={setRepositoryIdentityRef}
+                />
+              ) : (
+                (() => {
                   const giteaList = (identities?.repositories ?? []).filter(
                     (item) => item.provider === 'gitea' && item.configured,
                   )
                   const matched =
-                    giteaList.find(
-                      (item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl),
-                    ) ?? giteaList[0]
-                  if (matched) {
-                    setRepositoryBaseUrl(matched.baseUrl)
-                    setRepositoryIdentityRef(matched.id)
-                  } else if (!repositoryBaseUrl || repositoryBaseUrl === 'https://github.com') {
-                    setRepositoryBaseUrl('https://gitea.com')
-                  }
-                }}
-              >
-                Gitea
-              </button>
+                    giteaList.find((item) => item.id === repositoryIdentityRef) ??
+                    giteaList.find((item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl))
+                  return (
+                    <Dropdown
+                      id="project-repository-identity"
+                      value={matched?.id ?? repositoryBaseUrl}
+                      searchable={giteaList.length > 8}
+                      placeholder={giteaList.length ? '请选择已配置的 Gitea 身份' : '请先在「身份与渠道」页配置 Gitea'}
+                      options={[
+                        ...(!matched && repositoryBaseUrl
+                          ? [{ value: repositoryBaseUrl, label: repositoryBaseUrl, sub: '当前未匹配到已配置凭据' }]
+                          : []),
+                        ...giteaList.map((item) => ({
+                          value: item.id,
+                          label: item.baseUrl,
+                          sub: item.login ? '@' + item.login : item.id,
+                        })),
+                      ]}
+                      onChange={(value) => {
+                        const picked = giteaList.find((item) => item.id === value)
+                        if (picked) {
+                          setRepositoryBaseUrl(picked.baseUrl)
+                          setRepositoryIdentityRef(picked.id)
+                        }
+                      }}
+                    />
+                  )
+                })()
+              )}
             </div>
           </div>
-          <div className="field">
-            <label>仓库 owner/name</label>
-            <input value={repo} onChange={(e) => setRepo(e.target.value)} placeholder="owner/repo" />
-          </div>
-          <div className="field">
-            <label>允许名单（账号）</label>
-            <input value={allow} onChange={(e) => setAllow(e.target.value)} placeholder="github-username" />
-          </div>
-          <div className="field">
-            <label htmlFor="project-repository-identity">
-              {!repositoryProvider ? '代码库身份' : repositoryProvider === 'github' ? 'GitHub 机器人身份' : 'Gitea 身份'}
-            </label>
-            {!repositoryProvider ? (
-              <span className="muted">请先选择代码库平台</span>
-            ) : repositoryProvider === 'github' ? (
-              <Dropdown
-                id="project-repository-identity"
-                value={repositoryIdentityRef}
-                searchable={githubOptions.length > 8}
-                options={githubOptions}
-                onChange={setRepositoryIdentityRef}
-              />
-            ) : (
-              (() => {
-                const giteaList = (identities?.repositories ?? []).filter(
-                  (item) => item.provider === 'gitea' && item.configured,
-                )
-                const matched =
-                  giteaList.find((item) => item.id === repositoryIdentityRef) ??
-                  giteaList.find((item) => normalizeSite(item.baseUrl) === normalizeSite(repositoryBaseUrl))
-                return (
-                  <Dropdown
-                    id="project-repository-identity"
-                    value={matched?.id ?? repositoryBaseUrl}
-                    searchable={giteaList.length > 8}
-                    placeholder={giteaList.length ? '请选择已配置的 Gitea 身份' : '请先在「机器人身份」页配置 Gitea'}
-                    options={[
-                      ...(!matched && repositoryBaseUrl
-                        ? [{ value: repositoryBaseUrl, label: repositoryBaseUrl, sub: '当前未匹配到已配置凭据' }]
-                        : []),
-                      ...giteaList.map((item) => ({
-                        value: item.id,
-                        label: item.baseUrl,
-                        sub: item.login ? '@' + item.login : item.id,
-                      })),
-                    ]}
-                    onChange={(value) => {
-                      const picked = giteaList.find((item) => item.id === value)
-                      if (picked) {
-                        setRepositoryBaseUrl(picked.baseUrl)
-                        setRepositoryIdentityRef(picked.id)
-                      }
-                    }}
-                  />
-                )
-              })()
-            )}
-          </div>
+
+          {repositoryProvider === 'gitea' && giteaCapability && !giteaCapability.supported ? (
+            <div className="banner warn">{giteaCapability.detail}</div>
+          ) : null}
+          {repositoryProvider === 'gitea' &&
+          giteaCapability?.supported &&
+          repositoryHasSubpath &&
+          !giteaCapability.subpathSupported ? (
+            <div className="banner warn">{giteaCapability.detail}</div>
+          ) : null}
         </div>
-        {repositoryProvider === 'gitea' && giteaCapability && !giteaCapability.supported ? (
-          <div className="banner warn" style={{ marginTop: 10 }}>
-            {giteaCapability.detail}
-          </div>
-        ) : null}
-        {repositoryProvider === 'gitea' &&
-        giteaCapability?.supported &&
-        repositoryHasSubpath &&
-        !giteaCapability.subpathSupported ? (
-          <div className="banner warn" style={{ marginTop: 10 }}>
-            {giteaCapability.detail}
-          </div>
-        ) : null}
-        <div className="row" style={{ marginTop: 14 }}>
+
+        <div className="studio-cfg-footer">
+          <span className="muted">保存后会同步运行配置并重启项目服务。</span>
           <button
             type="button"
             className="primary"
             disabled={
-              !repositoryProvider || busyBtn === 'repository' ||
+              !repositoryProvider ||
+              busyBtn === 'repository' ||
               (repositoryProvider === 'gitea' &&
                 (!giteaCapability?.supported || (repositoryHasSubpath && !giteaCapability.subpathSupported)))
             }
             onClick={saveRepository}
           >
-            {busyBtn === 'repository' ? '处理中…' : '保存并重启'}
+            {busyBtn === 'repository' ? '保存中…' : '保存并重启'}
           </button>
         </div>
       </div>
 
-      <div className="card" hidden={section !== 'messages'}>
-        <h2>消息来源（可选）</h2>
-        <div className="tabs">
-          {PROFILE_SOURCE_STRATEGIES.map((s) => {
-            const id = s.descriptor.id
-            const enabled = sourceStates[id]?.enabled ?? false
-            return (
-              <button
-                key={id}
-                type="button"
-                className={sourceTab === id ? 'active' : ''}
-                onClick={() => setSourceTab(id)}
-              >
-                {s.descriptor.label}
-                <span className={`tag ${enabled ? 'ok' : ''}`} style={{ marginLeft: 6 }}>
-                  {enabled ? '已开启' : '未开启'}
-                </span>
-              </button>
-            )
-          })}
+      {/* 消息来源：分层清晰（来源切换 → 开关卡片 → 接入群聊 → 范围与白名单） */}
+      <div className="studio-cfg-stack" hidden={section !== 'messages'}>
+        <div className="studio-cfg-source-bar">
+          <div className="studio-segments" role="tablist" aria-label="消息来源">
+            {PROFILE_SOURCE_STRATEGIES.map((s) => {
+              const id = s.descriptor.id
+              const enabled = sourceStates[id]?.enabled ?? false
+              return (
+                <button
+                  key={id}
+                  type="button"
+                  role="tab"
+                  aria-selected={sourceTab === id}
+                  aria-pressed={sourceTab === id}
+                  onClick={() => setSourceTab(id)}
+                >
+                  <SourceIcon id={id} size={14} />
+                  <span>{s.descriptor.label}</span>
+                  <i className={`studio-cfg-dot${enabled ? ' is-on' : ''}`} aria-hidden="true" />
+                </button>
+              )
+            })}
+          </div>
+          <span className="muted">
+            {activeSourceEnabled ? `${activeStrategy.descriptor.label}来源已启用` : `${activeStrategy.descriptor.label}来源未启用`}
+          </span>
         </div>
 
-        <label style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 13, marginBottom: 12 }}>
-          <input
-            type="checkbox"
-            checked={activeSourceState.enabled}
-            onChange={(e) => patchActiveSource({ enabled: e.target.checked })}
-            style={{ width: 'auto' }}
-          />
-          启用{activeStrategy.descriptor.label}来源
-          <span className="muted" style={{ fontSize: 11.5 }}>
-            {activeStrategy.overlayHint}
-          </span>
-        </label>
-
-        {!activeSourceState.enabled ? (
-          <div className="hint" style={{ marginBottom: 10 }}>
-            当前未勾选「启用{activeStrategy.descriptor.label}
-            来源」；勾选后才可配置并保存生效（未勾选时点保存会关闭该来源）。
-          </div>
-        ) : null}
-
-        <fieldset
-          disabled={!activeSourceState.enabled}
-          style={{
-            border: 0,
-            padding: 0,
-            margin: 0,
-            minWidth: 0,
-            opacity: activeSourceState.enabled ? 1 : 0.55,
-          }}
-        >
-          <div className="form-2col">
-            {activeStrategy.descriptor.id === 'feishu' || activeStrategy.descriptor.id === 'dingtalk' ? (
-              <div className="field">
-                <label htmlFor="project-source-identity">{activeStrategy.descriptor.label}机器人身份</label>
-                <Dropdown
-                  id="project-source-identity"
-                  value={sourceIdentityRef}
-                  options={sourceOptions}
-                  searchable={sourceOptions.length > 8}
-                  onChange={(nextRef) => {
-                    patchActiveSource({ identityRef: nextRef })
-                    const id = activeStrategy.descriptor.id
-                    if (activeStrategy.supportsChatPicker && activeStrategy.fetchChats) {
-                      setChatsBySource((prev) => ({ ...prev, [id]: null }))
-                      loadChatsFor(id, activeStrategy.fetchChats, nextRef)
-                    }
-                  }}
-                />
+        <div className="studio-cfg-card">
+          <div className="studio-cfg-card-head">
+            <div className="studio-cfg-title-row">
+              <span className="studio-cfg-icon-box" data-enabled={activeSourceEnabled}>
+                <SourceIcon id={activeStrategy.descriptor.id} size={18} />
+              </span>
+              <div>
+                <h2>{activeStrategy.descriptor.label}来源</h2>
+                <p>{activeStrategy.overlayHint}</p>
               </div>
-            ) : null}
-            <div className="field">
-              <label htmlFor="project-source-listen">接收方式</label>
-              <Dropdown
-                id="project-source-listen"
-                value={activeSourceState.listen}
-                options={[
-                  { value: 'mentions', label: '仅 @' },
-                  { value: 'all', label: '全部消息' },
-                ]}
-                onChange={(v) => patchActiveSource({ listen: v })}
-              />
             </div>
-            <div className="field">
-              <label>{activeStrategy.chatIdLabel}</label>
-              {activeStrategy.supportsChatPicker ? (
-                <div className="row" style={{ gap: 6 }}>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    {renderChatControl(
-                      activeStrategy.descriptor.id,
-                      activeStrategy.chatEmptyHint,
-                      activeSourceState.chatId,
-                      (v) => patchActiveSource({ chatId: v }),
-                      false,
-                    )}
-                  </div>
-                  {activeStrategy.discoverChat ? (
-                    <button
-                      type="button"
-                      className="sm"
-                      disabled={busyBtn === `discover:${activeStrategy.descriptor.id}`}
-                      title="临时监听 45 秒，在钉钉群里 @机器人 即可自动获取群（不触发工单）"
-                      onClick={async () => {
-                        const id = activeStrategy.descriptor.id
-                        setBusyBtn(`discover:${id}`)
-                        onToast('请在钉钉目标群里 @机器人 发一条消息（最多等待 45 秒）…')
-                        try {
-                          const res = await activeStrategy.discoverChat!(
-                            activeSourceState.identityRef || 'default',
-                          )
-                          if (res.ok && res.chat) {
-                            patchActiveSource({
-                              chatId: res.chat.chatId,
-                              ...(activeSourceState.chatName.trim() ? {} : { chatName: res.chat.name }),
-                            })
-                            if (activeStrategy.fetchChats) {
-                              await loadChatsFor(
-                                id,
-                                activeStrategy.fetchChats,
-                                activeSourceState.identityRef || 'default',
-                              )
-                            }
-                            if (activeStrategy.fetchAllowedUsers) {
-                              await loadAllowedFor(id, activeStrategy.fetchAllowedUsers)
-                            }
-                            if (res.user?.id) {
-                              setSelectedAllowedBySource((prev) => {
-                                const cur = prev[id] ?? []
-                                return cur.includes(res.user!.id)
-                                  ? prev
-                                  : { ...prev, [id]: [...cur, res.user!.id] }
-                              })
-                            }
-                            onToast(
-                              res.user
-                                ? `已捕获群「${res.chat.name}」及成员「${res.user.name}」，请记得点下方保存`
-                                : `已捕获群「${res.chat.name}」，请记得点下方保存`,
-                            )
-                          } else {
-                            onToast(res.error || '未收到群 @ 消息', true)
-                          }
-                        } catch (error: any) {
-                          onToast(error.message, true)
-                        } finally {
-                          setBusyBtn(null)
-                        }
-                      }}
-                    >
-                      {busyBtn === `discover:${activeStrategy.descriptor.id}` ? '监听中…' : '监听 @'}
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    className="icon-btn"
-                    title="刷新群列表"
-                    aria-label="刷新群列表"
-                    onClick={async () => {
-                      const id = activeStrategy.descriptor.id
-                      setChatsBySource((prev) => ({ ...prev, [id]: null }))
-                      setChatErrBySource((prev) => ({ ...prev, [id]: null }))
-                      if (activeStrategy.fetchChats) {
-                        await loadChatsFor(
-                          id,
-                          activeStrategy.fetchChats,
-                          activeSourceState.identityRef || 'default',
-                        )
-                      }
-                    }}
-                  >
-                    <Icon name="refresh" size={14} />
-                  </button>
-                </div>
-              ) : (
-                <input
-                  value={activeSourceState.chatId}
-                  onChange={(e) => patchActiveSource({ chatId: e.target.value })}
-                  placeholder={activeStrategy.chatIdPlaceholder}
-                />
-              )}
-            </div>
-            <div className="field">
-              <label>群名称（可选）</label>
-              <input
-                value={activeSourceState.chatName}
-                onChange={(e) => patchActiveSource({ chatName: e.target.value })}
-                placeholder="项目研发群"
-              />
-            </div>
-            {activeSourceState.chats.length ? (
-              <div className="field span-2">
-                <label>已选群</label>
-                <div className="row" style={{ flexWrap: 'wrap', gap: 8 }}>
-                  {activeSourceState.chats.map((chat) => (
-                    <span className="tag" key={chat.chatId}>
-                      <span title={chat.name || chat.chatId}>{chat.name || chat.chatId}</span>
-                      <button
-                        type="button"
-                        className="icon-btn"
-                        title={`移除 ${chat.name || chat.chatId}`}
-                        aria-label={`移除 ${chat.name || chat.chatId}`}
-                        onClick={() => {
-                          const chats = activeSourceState.chats.filter((item) => item.chatId !== chat.chatId)
-                          const active = chats[0]
-                          patchActiveSource({
-                            chats,
-                            chatId: active?.chatId ?? '',
-                            chatName: active?.name ?? '',
-                            listen: active?.listen ?? 'mentions',
-                          })
-                        }}
-                      >
-                        <Icon name="close" size={12} />
-                      </button>
-                    </span>
-                  ))}
-                </div>
-              </div>
-            ) : null}
-            {activeStrategy.supportsSyncChat ? (
-              <div className="field span-2">
-                <label>名单从群同步（可选）</label>
-                {renderChatControl(
-                  activeStrategy.descriptor.id,
-                  activeStrategy.chatEmptyHint,
-                  activeSourceState.syncChat,
-                  (v) => patchActiveSource({ syncChat: v }),
-                  true,
-                )}
-                <div className="hint">设了就用该群成员作为“能发起工作的账号”，不用再手填名单。</div>
-              </div>
-            ) : null}
+            <button
+              type="button"
+              role="switch"
+              aria-checked={activeSourceEnabled}
+              aria-label={`启用${activeStrategy.descriptor.label}来源`}
+              className="studio-cfg-switch"
+              onClick={() => patchActiveSource({ enabled: !activeSourceEnabled })}
+            >
+              <span />
+            </button>
           </div>
 
-          {activeStrategy.credentialHint ? (
-            <div className="hint" style={{ marginTop: 8 }}>
-              {activeStrategy.credentialHint}
-            </div>
-          ) : null}
-
-          {activeStrategy.supportsAllowedPicker ? (
-            <div style={{ marginTop: 16, paddingTop: 14, borderTop: '1px solid var(--dsw-alias-border-l2)' }}>
-              <div className="row" style={{ marginBottom: 8, justifyContent: 'space-between' }}>
-                <span style={{ fontSize: 12.5, fontWeight: 500 }}>
-                  允许发起工作的成员（通过监听 @ 自动收集，可选）
-                </span>
-                <span className="spacer" />
-                <button
-                  type="button"
-                  className="sm"
-                  disabled={busyBtn === `allowed:${activeStrategy.descriptor.id}`}
-                  onClick={async () => {
-                    const id = activeStrategy.descriptor.id
-                    const selectedIds = selectedAllowedBySource[id] ?? []
-                    const known = allowedUsersBySource[id] ?? []
-                    const payload = selectedIds.map((uid) => {
-                      const found = known.find((u) => u.id === uid)
-                      return found ? { id: found.id, name: found.name } : { id: uid }
-                    })
-                    setBusyBtn(`allowed:${id}`)
-                    try {
-                      await client.saveSourceAllowed(profile.name, id, payload, policyRevision)
-                      onToast(`已保存 ${payload.length} 位允许成员`)
-                      await loadData()
-                    } catch (error: any) {
-                      onToast(error.message, true)
-                    } finally {
-                      setBusyBtn(null)
-                    }
-                  }}
-                >
-                  {busyBtn === `allowed:${activeStrategy.descriptor.id}` ? '保存中…' : '保存允许名单'}
-                </button>
+          {!activeSourceEnabled ? (
+            <div className="studio-cfg-card-body">
+              <div className="studio-config-note">
+                当前未启用{activeStrategy.descriptor.label}来源。开启右上角开关后可配置机器人身份、接收群聊与成员白名单；保持关闭时点击保存会同步停用该来源。
               </div>
-              {(allowedUsersBySource[activeStrategy.descriptor.id] ?? []).length ? (
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '6px 14px' }}>
-                  {(allowedUsersBySource[activeStrategy.descriptor.id] ?? []).map((u) => {
-                    const id = activeStrategy.descriptor.id
-                    const checked = (selectedAllowedBySource[id] ?? []).includes(u.id)
-                    return (
-                      <label
-                        key={u.id}
-                        style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5 }}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          style={{ width: 'auto' }}
-                          onChange={(e) => {
-                            setSelectedAllowedBySource((prev) => {
-                              const cur = prev[id] ?? []
-                              const next = e.target.checked
-                                ? [...new Set([...cur, u.id])]
-                                : cur.filter((x) => x !== u.id)
-                              return { ...prev, [id]: next }
-                            })
+            </div>
+          ) : (
+            <>
+              <fieldset disabled={busyBtn === `src:${activeStrategy.descriptor.id}`} className="studio-cfg-fieldset">
+                <div className="studio-cfg-subsection">
+                  <h3>接入与群聊配置</h3>
+                  <div className="form-2col">
+                    {activeStrategy.descriptor.id === 'feishu' || activeStrategy.descriptor.id === 'dingtalk' ? (
+                      <div className="field">
+                        <label htmlFor="project-source-identity">{activeStrategy.descriptor.label}机器人身份</label>
+                        <Dropdown
+                          id="project-source-identity"
+                          value={sourceIdentityRef}
+                          options={sourceOptions}
+                          searchable={sourceOptions.length > 8}
+                          onChange={(nextRef) => {
+                            patchActiveSource({ identityRef: nextRef })
+                            const id = activeStrategy.descriptor.id
+                            if (activeStrategy.supportsChatPicker && activeStrategy.fetchChats) {
+                              setChatsBySource((prev) => ({ ...prev, [id]: null }))
+                              loadChatsFor(id, activeStrategy.fetchChats, nextRef)
+                            }
                           }}
                         />
-                        <span>{u.name}</span>
-                        <span className="muted mono" style={{ fontSize: 11 }}>
-                          {u.id.slice(0, 12)}
-                        </span>
-                      </label>
-                    )
-                  })}
+                      </div>
+                    ) : null}
+                    <div className="field">
+                      <label htmlFor="project-source-listen">接收方式</label>
+                      <Dropdown
+                        id="project-source-listen"
+                        value={activeSourceState.listen}
+                        options={[
+                          { value: 'mentions', label: '仅 @' },
+                          { value: 'all', label: '全部消息' },
+                        ]}
+                        onChange={(v) => patchActiveSource({ listen: v })}
+                      />
+                    </div>
+                    <div className="field">
+                      <label>{activeStrategy.chatIdLabel}</label>
+                      {activeStrategy.supportsChatPicker ? (
+                        <div className="studio-cfg-input-group">
+                          <div className="studio-cfg-input-grow">
+                            {renderChatControl(
+                              activeStrategy.descriptor.id,
+                              activeStrategy.chatEmptyHint,
+                              activeSourceState.chatId,
+                              (v) => patchActiveSource({ chatId: v }),
+                              false,
+                            )}
+                          </div>
+                          {activeStrategy.discoverChat ? (
+                            <button
+                              type="button"
+                              className="sm"
+                              disabled={busyBtn === `discover:${activeStrategy.descriptor.id}`}
+                              title="临时监听 45 秒，在钉钉群里 @机器人 即可自动获取群（不触发工单）"
+                              onClick={async () => {
+                                const id = activeStrategy.descriptor.id
+                                setBusyBtn(`discover:${id}`)
+                                onToast('请在钉钉目标群里 @机器人 发一条消息（最多等待 45 秒）…')
+                                try {
+                                  const res = await activeStrategy.discoverChat!(
+                                    activeSourceState.identityRef || 'default',
+                                  )
+                                  if (res.ok && res.chat) {
+                                    patchActiveSource({
+                                      chatId: res.chat.chatId,
+                                      ...(activeSourceState.chatName.trim() ? {} : { chatName: res.chat.name }),
+                                    })
+                                    if (activeStrategy.fetchChats) {
+                                      await loadChatsFor(
+                                        id,
+                                        activeStrategy.fetchChats,
+                                        activeSourceState.identityRef || 'default',
+                                      )
+                                    }
+                                    if (activeStrategy.fetchAllowedUsers) {
+                                      await loadAllowedFor(id, activeStrategy.fetchAllowedUsers)
+                                    }
+                                    if (res.user?.id) {
+                                      setSelectedAllowedBySource((prev) => {
+                                        const cur = prev[id] ?? []
+                                        return cur.includes(res.user!.id)
+                                          ? prev
+                                          : { ...prev, [id]: [...cur, res.user!.id] }
+                                      })
+                                    }
+                                    onToast(
+                                      res.user
+                                        ? `已捕获群「${res.chat.name}」及成员「${res.user.name}」，请记得点下方保存`
+                                        : `已捕获群「${res.chat.name}」，请记得点下方保存`,
+                                    )
+                                  } else {
+                                    onToast(res.error || '未收到群 @ 消息', true)
+                                  }
+                                } catch (error: any) {
+                                  onToast(error.message, true)
+                                } finally {
+                                  setBusyBtn(null)
+                                }
+                              }}
+                            >
+                              {busyBtn === `discover:${activeStrategy.descriptor.id}` ? '监听中…' : '监听 @'}
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            className="studio-icon-action"
+                            title="刷新群列表"
+                            aria-label="刷新群列表"
+                            onClick={async () => {
+                              const id = activeStrategy.descriptor.id
+                              setChatsBySource((prev) => ({ ...prev, [id]: null }))
+                              setChatErrBySource((prev) => ({ ...prev, [id]: null }))
+                              if (activeStrategy.fetchChats) {
+                                await loadChatsFor(
+                                  id,
+                                  activeStrategy.fetchChats,
+                                  activeSourceState.identityRef || 'default',
+                                )
+                              }
+                            }}
+                          >
+                            <Icon name="refresh" size={14} />
+                          </button>
+                        </div>
+                      ) : (
+                        <input
+                          value={activeSourceState.chatId}
+                          onChange={(e) => patchActiveSource({ chatId: e.target.value })}
+                          placeholder={activeStrategy.chatIdPlaceholder}
+                        />
+                      )}
+                    </div>
+                    <div className="field">
+                      <label htmlFor="cfg-chat-name">群名称（可选）</label>
+                      <input
+                        id="cfg-chat-name"
+                        value={activeSourceState.chatName}
+                        onChange={(e) => patchActiveSource({ chatName: e.target.value })}
+                        placeholder="项目研发群"
+                      />
+                    </div>
+                    {activeSourceState.chats.length ? (
+                      <div className="field span-2">
+                        <label>已选群（{activeSourceState.chats.length}）</label>
+                        <div className="studio-cfg-chip-list">
+                          {activeSourceState.chats.map((chat) => (
+                            <span className="studio-cfg-inline-chip" key={chat.chatId}>
+                              <span title={chat.name || chat.chatId}>{chat.name || chat.chatId}</span>
+                              <button
+                                type="button"
+                                className="studio-diag-copy"
+                                title={`移除 ${chat.name || chat.chatId}`}
+                                aria-label={`移除 ${chat.name || chat.chatId}`}
+                                onClick={() => {
+                                  const chats = activeSourceState.chats.filter((item) => item.chatId !== chat.chatId)
+                                  const active = chats[0]
+                                  patchActiveSource({
+                                    chats,
+                                    chatId: active?.chatId ?? '',
+                                    chatName: active?.name ?? '',
+                                    listen: active?.listen ?? 'mentions',
+                                  })
+                                }}
+                              >
+                                <Icon name="close" size={12} />
+                              </button>
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+                    {activeStrategy.supportsSyncChat ? (
+                      <div className="field span-2">
+                        <label>名单从群同步（可选）</label>
+                        {renderChatControl(
+                          activeStrategy.descriptor.id,
+                          activeStrategy.chatEmptyHint,
+                          activeSourceState.syncChat,
+                          (v) => patchActiveSource({ syncChat: v }),
+                          true,
+                        )}
+                        <span className="hint">设置后自动使用该群成员作为可发起工作的账号，无需手动维护名单。</span>
+                      </div>
+                    ) : null}
+                  </div>
+                  {activeStrategy.credentialHint ? (
+                    <div className="hint">{activeStrategy.credentialHint}</div>
+                  ) : null}
                 </div>
-              ) : (
-                <div className="hint">
-                  暂无已记录成员；点上方「监听 @」并在群里 @机器人 后会自动收集发消息人。不填时群里 @
-                  机器人均可直接触发。
-                </div>
-              )}
-            </div>
-          ) : null}
 
-          {activeStrategy.supportsDirectMessages ? (
-            <label
-              style={{
-                display: 'flex',
-                gap: 8,
-                alignItems: 'center',
-                fontSize: 12.5,
-                marginTop: 12,
-                color: 'var(--dsw-alias-label-secondary)',
-              }}
+                <div className="studio-cfg-subsection">
+                  <h3>触发范围</h3>
+                  <div className="studio-cfg-toggle-list">
+                    {activeStrategy.supportsDirectMessages ? (
+                      <div className="studio-cfg-toggle-row">
+                        <div>
+                          <strong>接收机器人私聊消息</strong>
+                          <small>允许成员在私聊窗口直接向机器人派发任务。</small>
+                        </div>
+                        <button
+                          type="button"
+                          role="switch"
+                          aria-checked={activeSourceState.directMessages}
+                          aria-label="接收机器人私聊消息"
+                          className="studio-cfg-switch"
+                          onClick={() => patchActiveSource({ directMessages: !activeSourceState.directMessages })}
+                        >
+                          <span />
+                        </button>
+                      </div>
+                    ) : null}
+                    <div className="studio-cfg-toggle-row">
+                      <div>
+                        <strong>其他群响应范围</strong>
+                        <small>{activeStrategy.allGroupsHint}</small>
+                      </div>
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={activeSourceState.allGroups}
+                        aria-label={activeStrategy.allGroupsHint}
+                        className="studio-cfg-switch"
+                        onClick={() => patchActiveSource({ allGroups: !activeSourceState.allGroups })}
+                      >
+                        <span />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+
+                {activeStrategy.supportsAllowedPicker ? (
+                  <div className="studio-cfg-subsection">
+                    <div className="studio-cfg-subhead">
+                      <div>
+                        <h3>允许发起工作的成员</h3>
+                        <small>通过「监听 @」自动收集，留空时群内 @ 机器人均可直接触发。</small>
+                      </div>
+                      <button
+                        type="button"
+                        className="sm"
+                        disabled={busyBtn === `allowed:${activeStrategy.descriptor.id}`}
+                        onClick={async () => {
+                          const id = activeStrategy.descriptor.id
+                          const selectedIds = selectedAllowedBySource[id] ?? []
+                          const known = allowedUsersBySource[id] ?? []
+                          const payload = selectedIds.map((uid) => {
+                            const found = known.find((u) => u.id === uid)
+                            return found ? { id: found.id, name: found.name } : { id: uid }
+                          })
+                          setBusyBtn(`allowed:${id}`)
+                          try {
+                            await client.saveSourceAllowed(profile.name, id, payload, policyRevision)
+                            onToast(`已保存 ${payload.length} 位允许成员`)
+                            await loadData()
+                          } catch (error: any) {
+                            onToast(error.message, true)
+                          } finally {
+                            setBusyBtn(null)
+                          }
+                        }}
+                      >
+                        {busyBtn === `allowed:${activeStrategy.descriptor.id}` ? '保存中…' : '保存名单'}
+                      </button>
+                    </div>
+                    {(allowedUsersBySource[activeStrategy.descriptor.id] ?? []).length ? (
+                      <div className="studio-cfg-member-grid">
+                        {(allowedUsersBySource[activeStrategy.descriptor.id] ?? []).map((u) => {
+                          const id = activeStrategy.descriptor.id
+                          const checked = (selectedAllowedBySource[id] ?? []).includes(u.id)
+                          return (
+                            <label key={u.id} className={`studio-cfg-member-chip${checked ? ' is-checked' : ''}`}>
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setSelectedAllowedBySource((prev) => {
+                                    const cur = prev[id] ?? []
+                                    const next = e.target.checked
+                                      ? [...new Set([...cur, u.id])]
+                                      : cur.filter((x) => x !== u.id)
+                                    return { ...prev, [id]: next }
+                                  })
+                                }}
+                              />
+                              <span>{u.name}</span>
+                              <code className="muted">{u.id.slice(0, 10)}</code>
+                            </label>
+                          )
+                        })}
+                      </div>
+                    ) : (
+                      <div className="studio-config-note">
+                        暂无已记录成员；点击上方「监听 @」并在群里 @ 机器人后会自动收集发消息人。
+                      </div>
+                    )}
+                  </div>
+                ) : null}
+              </fieldset>
+            </>
+          )}
+
+          <div className="studio-cfg-footer">
+            <span className="muted">保存后将同步到项目运行配置并按需重启服务。</span>
+            <button
+              type="button"
+              className="primary"
+              disabled={busyBtn === `src:${activeStrategy.descriptor.id}`}
+              onClick={saveActiveSource}
             >
-              <input
-                type="checkbox"
-                checked={activeSourceState.directMessages}
-                onChange={(e) => patchActiveSource({ directMessages: e.target.checked })}
-                style={{ width: 'auto' }}
-              />
-              <span>接收机器人私聊消息</span>
-            </label>
-          ) : null}
-
-          <label
-            style={{
-              display: 'flex',
-              gap: 8,
-              alignItems: 'flex-start',
-              fontSize: 12.5,
-              marginTop: activeStrategy.supportsDirectMessages ? 8 : 12,
-              color: 'var(--dsw-alias-label-secondary)',
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={activeSourceState.allGroups}
-              onChange={(e) => patchActiveSource({ allGroups: e.target.checked })}
-              style={{ width: 'auto', marginTop: 2 }}
-            />
-            <span>{activeStrategy.allGroupsHint}</span>
-          </label>
-        </fieldset>
-
-        <div className="row" style={{ marginTop: 14 }}>
-          <button
-            type="button"
-            className="primary"
-            disabled={busyBtn === `src:${activeStrategy.descriptor.id}`}
-            onClick={saveActiveSource}
-          >
-            {busyBtn === `src:${activeStrategy.descriptor.id}`
-              ? '处理中…'
-              : `保存${activeStrategy.descriptor.label}配置`}
-          </button>
+              {busyBtn === `src:${activeStrategy.descriptor.id}`
+                ? '保存中…'
+                : `保存${activeStrategy.descriptor.label}配置`}
+            </button>
+          </div>
         </div>
       </div>
 
+      {/* 发布流程 / 执行默认值 / 环境与资源 */}
       <ConfigGroup active={section === 'release'}>
         <ProfileReleaseWorkflow
           profileName={profile.name}
@@ -1098,18 +1298,17 @@ export function ProfileConfigPage({
       </ConfigGroup>
       <ConfigGroup active={section === 'environment'}>
         <div className="studio-config-stack">
-          <div className="card">
-            <div className="card-head">
-              <h2>公共插件同步</h2>
-              <span className="spacer" />
+          <div className="studio-cfg-card">
+            <div className="studio-cfg-card-head">
+              <div>
+                <h2>公共插件同步</h2>
+                <p>将公共插件库中已下载的插件同步到当前项目（当前已安装 {profile.plugins} 个依赖 / {profile.bundles} 个 bundle）。</p>
+              </div>
               <button type="button" className="sm" onClick={() => onSyncPlugins(profile.name)}>
                 <Icon name="plugins" size={14} />
                 同步已下载插件
               </button>
             </div>
-            <p className="muted" style={{ margin: 0 }}>
-              将公共插件库中已下载的插件同步到当前项目（当前已安装 {profile.plugins} 个依赖 / {profile.bundles} 个 bundle）。同步不会静默重启服务。
-            </p>
           </div>
           <ProfileEnvironmentSettings
             profileName={profile.name}
@@ -1122,85 +1321,114 @@ export function ProfileConfigPage({
           />
         </div>
       </ConfigGroup>
-      <div className="card" hidden={section !== 'models'}>
-        <h2>模型设置</h2>
-        <div className="row" style={{ marginBottom: 12 }}>
-          <div className="seg">
-            <button
-              type="button"
-              className={modelMode === 'inherit' ? 'active' : ''}
-              onClick={() => setModelMode('inherit')}
-            >
-              继承公共默认
-            </button>
-            <button
-              type="button"
-              className={modelMode === 'custom' ? 'active' : ''}
-              onClick={() => setModelMode('custom')}
-            >
-              单独指定
+
+      {/* 模型：拆分「默认模型」与「公共提供商同步」两个独立卡片 */}
+      <div className="studio-cfg-stack" hidden={section !== 'models'}>
+        <div className="studio-cfg-card">
+          <div className="studio-cfg-card-head">
+            <div>
+              <h2>项目默认模型</h2>
+              <p>可继承全局默认模型，或仅为当前项目覆盖 <code>machine.patch.yml</code>。</p>
+            </div>
+            <div className="studio-segments" role="group" aria-label="模型模式">
+              <button
+                type="button"
+                aria-pressed={modelMode === 'inherit'}
+                onClick={() => setModelMode('inherit')}
+              >
+                继承公共默认
+              </button>
+              <button
+                type="button"
+                aria-pressed={modelMode === 'custom'}
+                onClick={() => setModelMode('custom')}
+              >
+                单独指定
+              </button>
+            </div>
+          </div>
+          <div className="studio-cfg-card-body">
+            {modelMode === 'inherit' ? (
+              <div className="studio-config-note">
+                当前将继承公共默认模型：<code>{shared?.provider ?? '—'} / {shared?.model ?? '—'}</code>
+              </div>
+            ) : (
+              <div className="form-2col">
+                <div className="field">
+                  <label>模型提供商</label>
+                  <Dropdown
+                    aria-label="模型提供商"
+                    searchable={providers.length > 8}
+                    value={modelProvider}
+                    options={providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))}
+                    placeholder="选择模型提供商"
+                    onChange={(v) => {
+                      setModelProvider(v)
+                      setModelName('')
+                    }}
+                  />
+                </div>
+                <div className="field">
+                  <label>模型</label>
+                  {selectedProvider?.models.length ? (
+                    <Dropdown
+                      aria-label="模型"
+                      searchable={selectedProvider.models.length > 8}
+                      value={modelName}
+                      options={selectedProvider.models.map((m) => ({ value: m, label: m }))}
+                      placeholder="选择模型"
+                      onChange={setModelName}
+                    />
+                  ) : (
+                    <input
+                      value={modelName}
+                      onChange={(e) => setModelName(e.target.value)}
+                      placeholder={modelProvider ? '手动填写模型 ID' : '先选择模型提供商'}
+                    />
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+          <div className="studio-cfg-footer">
+            <span className="muted">保存后需重启项目服务生效。</span>
+            <button type="button" className="primary" disabled={busyBtn === 'model'} onClick={saveModel}>
+              {busyBtn === 'model' ? '保存中…' : '保存模型'}
             </button>
           </div>
-          <span className="muted">
-            {modelMode === 'inherit'
-              ? `将使用公共默认 ${shared?.provider ?? '—'} / ${shared?.model ?? '—'}`
-              : '只覆盖这个项目的 machine.patch.yml'}
-          </span>
         </div>
-        {modelMode === 'custom' ? (
-          <div className="form-grid" style={{ marginBottom: 12 }}>
-            <div className="field">
-              <label>模型提供商</label>
-              <Dropdown
-                aria-label="模型提供商"
-                searchable={providers.length > 8}
-                value={modelProvider}
-                options={providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))}
-                placeholder="选择模型提供商"
-                onChange={(v) => {
-                  setModelProvider(v)
-                  setModelName('')
-                }}
-              />
+
+        <div className="studio-cfg-card">
+          <div className="studio-cfg-card-head">
+            <div>
+              <h2>公共模型提供商同步</h2>
+              <p>选择允许同步到当前项目的公共提供商，同步后会自动重启项目使其生效。</p>
             </div>
-            <div className="field">
-              <label>模型</label>
-              {selectedProvider?.models.length ? (
-                <Dropdown
-                  aria-label="模型"
-                  searchable={selectedProvider.models.length > 8}
-                  value={modelName}
-                  options={selectedProvider.models.map((m) => ({ value: m, label: m }))}
-                  placeholder="选择模型"
-                  onChange={setModelName}
-                />
+            <button
+              type="button"
+              className="sm"
+              disabled={busyBtn === 'model-sync'}
+              onClick={openSyncPicker}
+            >
+              <Icon name="refresh" size={14} />
+              {busyBtn === 'model-sync' ? '同步中…' : '选择并同步'}
+            </button>
+          </div>
+          <div className="studio-cfg-card-body">
+            {syncedProviderList ? (
+              syncedProviderList.length ? (
+                <div className="studio-cfg-chip-list">
+                  {syncedProviderList.map((name) => (
+                    <span key={name} className="studio-diag-tag">{name}</span>
+                  ))}
+                </div>
               ) : (
-                <input
-                  value={modelName}
-                  onChange={(e) => setModelName(e.target.value)}
-                  placeholder={modelProvider ? '手动填写模型 ID' : '先选择 provider'}
-                />
-              )}
-            </div>
+                <span className="muted">当前未同步任何公共模型提供商。</span>
+              )
+            ) : (
+              <div className="studio-config-note">当前设置为「全部同步」，新增的公共模型提供商也会自动纳入该项目。</div>
+            )}
           </div>
-        ) : null}
-        <div className="row">
-          <button type="button" className="primary" disabled={busyBtn === 'model'} onClick={saveModel}>
-            {busyBtn === 'model' ? '处理中…' : '保存模型'}
-          </button>
-          <button
-            type="button"
-            disabled={busyBtn === 'model-sync'}
-            onClick={openSyncPicker}
-            title="选择要同步到当前项目的公共 provider，并重启使其生效"
-          >
-            {busyBtn === 'model-sync' ? '同步中…' : '同步公共 provider'}
-          </button>
-          <span className="muted">保存后需重启服务生效</span>
-        </div>
-        <div className="hint" style={{ marginTop: 8 }}>
-          已同步公共 provider：
-          {Array.isArray(profile.providers) ? profile.providers.join('、') || '无' : '全部'}
         </div>
       </div>
 
@@ -1208,7 +1436,7 @@ export function ProfileConfigPage({
         <div className="modal open">
           <div className="modal-card">
             <div className="modal-head">
-              <h2>同步公共 provider</h2>
+              <h2>同步公共模型提供商</h2>
               <span style={{ flex: 1 }} />
               <span className="muted" style={{ fontSize: 11.5 }}>
                 已选 <b>{syncPicker.all ? providers.length : syncPicker.selected.size}</b> 个
@@ -1231,7 +1459,7 @@ export function ProfileConfigPage({
                   onChange={(e) => setSyncPicker({ ...syncPicker, all: e.target.checked })}
                 />
                 <span className="pname">全部同步</span>
-                <span className="pver">以后新增的公共 provider 也会自动同步</span>
+                <span className="pver">以后新增的公共提供商也会自动同步</span>
               </label>
               <div className="plugin-list">
                 {providers.map((p) => {
@@ -1275,77 +1503,129 @@ export function ProfileConfigPage({
         </div>
       ) : null}
 
-      <div className="card" hidden={section !== 'policy'}>
-        <h2>来源状态与运行策略</h2>
-        {states.length ? (
-          <dl className="kv">
-            {states.map((s) => (
-              <div key={s.id} style={{ display: 'contents' }}>
-                <dt>{s.id === 'github' ? repositoryProvider || '代码库' : s.id}</dt>
-                <dd>{s.state ?? '—'}</dd>
+      {/* 状态与策略：复用动态来源列表与中文状态标签 */}
+      <div className="studio-cfg-stack" hidden={section !== 'policy'}>
+        <div className="studio-cfg-card">
+          <div className="studio-cfg-card-head">
+            <div>
+              <h2>来源状态与体检</h2>
+              <p>展示当前项目已登记的动态来源状态，并支持一键执行配置体检。</p>
+            </div>
+            <div className="studio-cfg-head-actions">
+              <button type="button" className="sm" disabled={busyBtn === 'check'} onClick={runProfileCheck}>
+                <Icon name="doctor" size={14} />
+                {busyBtn === 'check' ? '检查中…' : '检查这个项目'}
+              </button>
+              <a className="studio-cfg-link-btn" href={projectHref(profile.name, 'health')}>
+                打开运行诊断 <Icon name="caret" size={13} />
+              </a>
+            </div>
+          </div>
+
+          <div className="studio-cfg-card-body">
+            {liveSourceRows.length ? (
+              <div className="studio-cfg-source-rows">
+                {liveSourceRows.map((source) => {
+                  const meta = CFG_SOURCE_STATE_META[source.state]
+                  return (
+                    <div key={source.id} className="studio-cfg-source-row">
+                      <span className="studio-cfg-icon-box sm" data-enabled={source.enabled}>
+                        <SourceIcon
+                          id={source.id === 'github' && profile.repository?.provider === 'gitea' ? 'gitea' : source.id}
+                          size={15}
+                          fallback={source.kind === 'repo' ? 'repo' : 'radio'}
+                        />
+                      </span>
+                      <div className="studio-cfg-source-copy">
+                        <strong>{source.label}</strong>
+                        <small className="is-mono">{source.id}</small>
+                      </div>
+                      <span className="studio-status" data-tone={meta.tone}>{meta.label}</span>
+                    </div>
+                  )
+                })}
+                <div className="studio-cfg-source-row">
+                  <span className="studio-cfg-icon-box sm" data-enabled={!detail?.state?.setup?.problem}>
+                    <Icon name="check" size={14} />
+                  </span>
+                  <div className="studio-cfg-source-copy">
+                    <strong>初始化检查（setup）</strong>
+                    <small className="is-mono">{detail?.state?.setup?.problem?.code ?? 'ok'}</small>
+                  </div>
+                  <span
+                    className="studio-status"
+                    data-tone={detail?.state?.setup?.problem ? 'bad' : detail ? 'good' : 'quiet'}
+                  >
+                    {detail?.state?.setup?.problem ? '待修复' : detail ? '正常' : '待检测'}
+                  </span>
+                </div>
               </div>
-            ))}
-            <dt>setup</dt>
-            <dd>{detail?.state?.setup?.problem?.code ?? 'ok'}</dd>
-          </dl>
-        ) : (
-          <span className="muted">读不到来源状态（服务可能没起来）</span>
-        )}
-        <div className="row" style={{ marginTop: 12 }}>
-          <button type="button" disabled={busyBtn === 'check'} onClick={runProfileCheck}>
-            {busyBtn === 'check' ? '检查中…' : '检查这个项目'}
-          </button>
-          <a className="btn" href={projectHref(profile.name, 'health')}>
-            打开运行诊断
-          </a>
+            ) : (
+              <span className="muted">暂未读取到来源状态（项目可能尚未启动）。</span>
+            )}
+          </div>
         </div>
 
         {profileDoctor ? (
-          <div style={{ marginTop: 10 }}>
-            <div className="row" style={{ margin: '10px 0' }}>
-              <span className="tag ok">通过 {profileDoctor.summary.ok}</span>
-              <span className="tag warn">注意 {profileDoctor.summary.warn}</span>
-              <span className="tag fail">失败 {profileDoctor.summary.fail}</span>
-            </div>
-            {profileDoctor.checks.map((check) => (
-              <div key={check.id} className={`check ${check.status}`}>
-                <span className={`dot ${check.status}`} />
-                <span className="title">{check.title}</span>
-                <span className="detail">{check.detail}</span>
-                {check.hint ? <span className="hint">{check.hint}</span> : null}
+          <div className="studio-cfg-card">
+            <div className="studio-cfg-card-head">
+              <h2>体检结果</h2>
+              <div className="studio-cfg-chip-list">
+                <span className="studio-status" data-tone="good">通过 {profileDoctor.summary.ok}</span>
+                <span className="studio-status" data-tone="attention">注意 {profileDoctor.summary.warn}</span>
+                <span className="studio-status" data-tone={profileDoctor.summary.fail ? 'bad' : 'quiet'}>
+                  失败 {profileDoctor.summary.fail}
+                </span>
               </div>
-            ))}
+            </div>
+            <div className="studio-cfg-card-body">
+              {profileDoctor.checks.map((check) => (
+                <div key={check.id} className={`check ${check.status}`}>
+                  <span className={`dot ${check.status}`} />
+                  <span className="title">{check.title}</span>
+                  <span className="detail">{check.detail}</span>
+                  {check.hint ? <span className="hint">{check.hint}</span> : null}
+                </div>
+              ))}
+            </div>
           </div>
         ) : null}
 
-        <details style={{ marginTop: 14 }}>
-          <summary className="muted" style={{ cursor: 'pointer', fontSize: 12.5 }}>
-            展开运行状态与策略详情（只读）
-          </summary>
-          {detail ? (
-            <div style={{ marginTop: 10 }}>
-              <dl className="kv">
-                <dt>负载</dt>
-                <dd>
-                  运行 {detail.state?.load?.running ?? 0} · 排队 {detail.state?.load?.queued ?? 0} · 上限{' '}
-                  {detail.state?.load?.maxWorkers ?? '—'}
-                </dd>
-                <dt>评估</dt>
-                <dd>
-                  mode={blocks.eval?.value?.mode ?? '—'} · timeout={blocks.eval?.value?.timeoutSeconds ?? '—'}
-                  s
-                </dd>
-                <dt>允许名单</dt>
-                <dd>{JSON.stringify(blocks.policy?.value?.sources ?? {})}</dd>
-              </dl>
-              <pre style={{ marginTop: 10 }}>{JSON.stringify(blocks.executor?.value ?? {}, null, 2)}</pre>
+        <div className="studio-cfg-card">
+          <details className="studio-cfg-details">
+            <summary>
+              <span>展开运行状态与策略详情（只读）</span>
+              <Icon name="caret" size={14} />
+            </summary>
+            <div className="studio-cfg-details-body">
+              {detail ? (
+                <>
+                  <dl className="studio-diag-kv studio-cfg-kv">
+                    <div className="studio-diag-kv-row">
+                      <dt>当前负载</dt>
+                      <dd className="is-mono">
+                        运行 {detail.state?.load?.running ?? 0} · 排队 {detail.state?.load?.queued ?? 0} · 上限 {detail.state?.load?.maxWorkers ?? '—'}
+                      </dd>
+                    </div>
+                    <div className="studio-diag-kv-row">
+                      <dt>评估策略</dt>
+                      <dd className="is-mono">
+                        mode={blocks.eval?.value?.mode ?? '—'} · timeout={blocks.eval?.value?.timeoutSeconds ?? '—'}s
+                      </dd>
+                    </div>
+                    <div className="studio-diag-kv-row">
+                      <dt>允许名单</dt>
+                      <dd className="is-mono">{JSON.stringify(blocks.policy?.value?.sources ?? {})}</dd>
+                    </div>
+                  </dl>
+                  <pre>{JSON.stringify(blocks.executor?.value ?? {}, null, 2)}</pre>
+                </>
+              ) : (
+                <div className="muted">暂无详情（项目未启动或尚未读取到运行时状态）。</div>
+              )}
             </div>
-          ) : (
-            <div className="muted" style={{ marginTop: 8 }}>
-              暂无详情
-            </div>
-          )}
-        </details>
+          </details>
+        </div>
       </div>
     </section>
   )

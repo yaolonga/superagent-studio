@@ -93,4 +93,32 @@ describe('StudioUpdateNotice', () => {
     expect(html).toContain('v0.5.0')
     expect(html).toContain('查看更新进度')
   })
+
+  it('更新后存在待恢复项目时展示恢复项目胶囊', () => {
+    mockUseStudioNotice.mockReturnValue({
+      studio: null,
+      status: null,
+      notice: {
+        kind: 'restore-needed',
+        currentVersion: '0.5.0',
+        version: 'v0.5.0',
+        job: {
+          id: 'job-2',
+          from: '0.4.0',
+          to: '0.5.0',
+          phase: 'done',
+          startedAt: '2026-12-24T00:00:00Z',
+          endedAt: '2026-12-24T00:01:00Z',
+          log: '',
+          error: null,
+          restoreProfiles: ['alpha', 'beta'],
+          restoreState: 'partial',
+          restoreFailures: [{ name: 'alpha', error: 'port in use' }],
+        },
+      },
+    })
+    const html = renderToStaticMarkup(createElement(StudioUpdateNotice, { suspended: false, onOpen: vi.fn() }))
+    expect(html).toContain('studio-header-update has-update pending')
+    expect(html).toContain('恢复项目 1')
+  })
 })

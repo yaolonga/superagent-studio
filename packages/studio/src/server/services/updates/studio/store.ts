@@ -21,6 +21,7 @@ export interface InternalStudioJob extends StudioUpdateJob {
   candidateRoot?: string
   rollbackRoot?: string
   ownerPid: number
+  restoreOwnerPid?: number
 }
 
 export interface ActiveStudioRelease {

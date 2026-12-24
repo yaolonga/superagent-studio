@@ -157,6 +157,30 @@ if (options.command === 'project' || options.command === 'shutdown') {
     process.stderr.write(`${error.message}\n`)
     process.exitCode = 1
   }
+} else if (process.env.SUPERAGENT_STUDIO_PREFLIGHT === '1' && !options.printToken) {
+  try {
+    if (!IS_WIN_HOST || WSL_INFO.available) {
+      const { hasBundledRuntime, runBundleOperation } = await import('./services/updates/studio/bundle.js')
+      if (hasBundledRuntime(managerContext.packageRoot)) {
+        let needsSwitch = false
+        try {
+          runBundleOperation(managerContext, managerContext.packageRoot, undefined, 'check', managerContext.packageRoot)
+        } catch {
+          needsSwitch = true
+        }
+        if (needsSwitch) {
+          runBundleOperation(managerContext, managerContext.packageRoot, undefined, 'idle', managerContext.packageRoot)
+        }
+      }
+    }
+    process.exitCode = 0
+  } catch (error: any) {
+    process.stderr.write(
+      `预检未通过，已保留当前运行中的 Studio：${String(error?.message ?? error)}\n` +
+        '提示：当前运行包与源码产物不一致且存在运行中或启用自动恢复的项目；请先停止相关项目再重启，或仅运行 build:web / build 跳过运行包切换。\n',
+    )
+    process.exitCode = 1
+  }
 } else {
   if (IS_WIN_HOST) {
     if (WSL_INFO.available) {
@@ -167,6 +191,7 @@ if (options.command === 'project' || options.command === 'shutdown') {
   }
 
   // Resolve or persist the auth token (in runtime root if available, otherwise host fallback).
+  const explicitEnvToken = Boolean(process.env.PM_TOKEN)
   let token = process.env.PM_TOKEN || ''
   if (!token) {
     if (!IS_WIN_HOST || WSL_INFO.available) {
@@ -210,6 +235,7 @@ if (options.command === 'project' || options.command === 'shutdown') {
   }
 
   process.env.PM_TOKEN = token
+  process.env.SUPERAGENT_MANAGER_TOKEN_OVERRIDE = explicitEnvToken ? '1' : '0'
   if (options.open) openBrowser(url)
   const { runManagerSupervisor } = await import('./services/updates/studio/supervisor.js')
   process.exitCode = await runManagerSupervisor(managerContext)

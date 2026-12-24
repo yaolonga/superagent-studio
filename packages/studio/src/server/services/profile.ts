@@ -99,7 +99,10 @@ import {
 } from './profile/lifecycle/runtime.js'
 import type { ProfileServiceOptions } from './profile/lifecycle/controller.js'
 import { stopProfileService } from './profile/lifecycle/control.js'
+import { createProfileLifecycleTracker, readProfileLifecycleTrace } from './profile/lifecycle/progress.js'
 import type { ProfileServiceResult } from './profile/lifecycle/types.js'
+
+export { readProfileLifecycleTrace }
 import { ensureProfileId } from './profile/machine-overlay.js'
 import { initializeProfileAgentDefaults } from './profile/agent-defaults.js'
 import { editSourcePolicy, normalizeSyncChat, putSetting, saveFeishuSettings } from './profile/source-settings.js'
@@ -1506,25 +1509,53 @@ async function runProfileService(name: string, action: string, respectStop = fal
   if (!['start', 'stop', 'restart', 'status'].includes(action)) throw new Error('unknown action')
   const overlay = readOverlay(name)
   if (!overlay.port) throw new Error('这台设备的 machine 覆盖层里没有端口')
-  if (action === 'stop') return stopProfileService({ profile: name, port: overlay.port })
+  const tracker = action === 'status' ? null : createProfileLifecycleTracker(name, action as 'start' | 'stop' | 'restart')
+  if (action === 'stop') {
+    const stopStep = tracker?.beginStep('stop', `停止项目进程（端口 ${overlay.port}）`)
+    const res = await stopProfileService({ profile: name, port: overlay.port })
+    if (res.output) tracker?.log(res.output)
+    if (res.ok && res.verified !== false) {
+      stopStep?.done('进程已确认停止')
+      tracker?.finish(true)
+    } else {
+      stopStep?.fail(res.error || '停止未确认')
+      tracker?.finish(false, res.error || '停止未确认')
+    }
+    return res
+  }
   if (action === 'start') {
     if (isPortListening(overlay.port)) {
-      throw new Error(`profile ${name} 已在运行中，请使用「重启」或「停止」`)
+      const msg = `profile ${name} 已在运行中，请使用「重启」或「停止」`
+      tracker?.finish(false, msg)
+      throw new Error(msg)
     }
   }
   if (action === 'start' || action === 'restart') {
-    syncMachineOverlay(name)
-    syncTemplateScripts(['dsh', 'prepare-profile-workspace'])
-    ensureProfileServiceLoadsSkillsEnv(name)
+    const cfgStep = tracker?.beginStep('config', '同步项目配置与启动脚本')
+    try {
+      syncMachineOverlay(name)
+      syncTemplateScripts(['dsh', 'prepare-profile-workspace'])
+      ensureProfileServiceLoadsSkillsEnv(name)
+      cfgStep?.done(`端口 ${overlay.port}`)
+    } catch (error: any) {
+      const msg = String(error?.message ?? error)
+      cfgStep?.fail(msg)
+      tracker?.finish(false, msg)
+      throw error
+    }
   }
   const startedAt = Date.now()
   const dshScript = posix.join(PATHS.root, 'bundles', 'dsh-superagent', 'scripts', 'dsh-superagent')
   const baseArgs = ['--profile', name, '--url', `http://127.0.0.1:${overlay.port}`]
   if (respectStop) baseArgs.push('--respect-stop')
+  const envStep = action === 'start' || action === 'restart' ? tracker?.beginStep('agent-env', '解析本机执行器环境') : null
   const agentEnv =
     action === 'start' || action === 'restart'
       ? await resolveProfileAgentRuntimeEnv(name).catch(() => ({}))
       : {}
+  envStep?.done(
+    Object.keys(agentEnv).length ? `注入 ${Object.keys(agentEnv).length} 个变量（${Object.keys(agentEnv).join(', ')}）` : '沿用默认环境',
+  )
   // Never route local loopback health checks (http://127.0.0.1:<port>) through an inherited HTTP proxy.
   const localControlEnv: Record<string, string> = {
     HTTP_PROXY: '',
@@ -1537,8 +1568,39 @@ async function runProfileService(name: string, action: string, respectStop = fal
     no_proxy: '127.0.0.1,localhost,::1',
     ...agentEnv,
   }
-  let result = await run('python3', [dshScript, ...baseArgs, action], 6 * 60_000, localControlEnv)
+  const scriptStep = tracker?.beginStep('script', `执行 dsh-superagent ${action}`)
+  scriptStep?.log(`命令：python3 ${dshScript} ${baseArgs.join(' ')} ${action}`)
+  const port = overlay.port
+  const heartbeatStart = Date.now()
+  let lastListening: boolean | null = null
+  const heartbeat = tracker
+    ? setInterval(() => {
+        const elapsed = Math.round((Date.now() - heartbeatStart) / 1000)
+        const listening = isPortListening(port)
+        if (listening !== lastListening) {
+          lastListening = listening
+          scriptStep?.log(
+            listening
+              ? `端口 ${port} 已开始监听，等待编排接口就绪…（已 ${elapsed}s）`
+              : `正在等待 DSH 服务启动并监听端口 ${port}…（已 ${elapsed}s）`,
+          )
+        } else if (elapsed > 0 && elapsed % 6 === 0) {
+          scriptStep?.log(
+            listening
+              ? `端口 ${port} 监听中，继续等待 /orchestrator/api/state 就绪…（已 ${elapsed}s）`
+              : `DSH 进程启动初始化中…（已 ${elapsed}s）`,
+          )
+        }
+      }, 2_000)
+    : null
+  let result: Awaited<ReturnType<typeof run>>
+  try {
+    result = await run('python3', [dshScript, ...baseArgs, action], 6 * 60_000, localControlEnv)
+  } finally {
+    if (heartbeat) clearInterval(heartbeat)
+  }
   let output = [result.stdout, result.stderr].filter(Boolean).join('\n').slice(-4000)
+  if (output) scriptStep?.log(output)
 
   // Guard against tmux session-teardown race during `restart`: stop() exits the last window,
   // `tmux has-session` returns true right before tmux reaps the session, and `tmux new-window` fails
@@ -1549,43 +1611,62 @@ async function runProfileService(name: string, action: string, respectStop = fal
     !isPortListening(overlay.port) &&
     !readLatestStartupError(name, startedAt)
   ) {
+    scriptStep?.log('检测到 restart 期间 tmux 会话回收竞态，400ms 后改用 start 重试…')
     await new Promise((resolve) => setTimeout(resolve, 400))
     const retry = await run('python3', [dshScript, ...baseArgs, 'start'], 6 * 60_000, localControlEnv)
-    output = [output, retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
+    const retryOut = [retry.stdout, retry.stderr].filter(Boolean).join('\n').slice(-4000)
+    if (retryOut) scriptStep?.log(retryOut)
+    output = [output, retryOut].filter(Boolean).join('\n').slice(-4000)
     if (retry.ok) result = retry
   }
   if (action === 'start' || action === 'restart') invalidatePanelToken(overlay.port)
   if (result.ok) {
+    scriptStep?.done(`退出码 ${result.code ?? 0}`)
     if (action === 'start' || action === 'restart') {
-      panelToken(overlay.port)
+      const finalizeStep = tracker?.beginStep('finalize', '获取面板令牌与收尾检查')
+      const token = panelToken(overlay.port)
+      finalizeStep?.log(token ? '已读取面板访问令牌' : '暂未读取到面板令牌，稍后刷新可重新获取')
       if (readProject(name).pendingExecutorSync) {
+        finalizeStep?.log('检测到待同步执行器脚本，等待服务就绪后同步…')
         await waitReady(name, 30_000).catch(() => {})
         await syncExecutorPrepareRuntime(name, () =>
           syncTemplateScripts(['dsh', 'prepare-profile-workspace']),
         ).catch(() => {})
       }
+      finalizeStep?.done()
     }
+    tracker?.finish(true, '服务已就绪')
     return { action, ok: true, output }
   }
+  scriptStep?.fail(`退出码 ${result.code ?? '未知'}`)
 
   if (action === 'start' || action === 'restart') {
     const fatal = readLatestStartupError(name, startedAt)
     if (fatal) {
+      tracker?.finish(false, fatal)
       return { action, ok: false, error: fatal, output, state: 'down' }
     }
   }
 
+  const probeStep = tracker?.beginStep('health-wait', '脚本未立即返回就绪，继续轮询健康状态（最长 25s）')
   const deadline = Date.now() + 25_000
   let state = await health(overlay.port)
+  probeStep?.log(`当前状态：${state.state}${state.detail ? `（${state.detail}）` : ''}`)
   while (Date.now() < deadline && state.state !== 'ready') {
     if (action === 'start' || action === 'restart') {
       const fatal = readLatestStartupError(name, startedAt)
-      if (fatal) return { action, ok: false, error: fatal, output, state: 'down' }
+      if (fatal) {
+        probeStep?.fail(fatal)
+        tracker?.finish(false, fatal)
+        return { action, ok: false, error: fatal, output, state: 'down' }
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 2000))
     state = await health(overlay.port)
+    probeStep?.log(`当前状态：${state.state}${state.detail ? `（${state.detail}）` : ''}`)
   }
   if (state.state === 'ready') {
+    probeStep?.done('服务已就绪')
     if (action === 'start' || action === 'restart') {
       panelToken(overlay.port)
       if (readProject(name).pendingExecutorSync) {
@@ -1594,11 +1675,14 @@ async function runProfileService(name: string, action: string, respectStop = fal
         ).catch(() => {})
       }
     }
+    tracker?.finish(true, '服务已就绪')
     return { action, ok: true, output, verified: true, state: state.state }
   }
   const latestErr = readLatestStartupError(name, startedAt)
   const error =
     latestErr || output.trim() || state.detail || `${action} 超时未就绪（当前状态：${state.state}）`
+  probeStep?.fail(error)
+  tracker?.finish(false, error)
   return { action, ok: false, error, output, state: state.state }
 }
 

@@ -23,51 +23,48 @@ export function PanelControls({
   const { panelUrl, directPanelUrl, name, port } = profile
   const proxiedAddress = `${window.location.origin}${panelUrl?.split('?')[0] || `/panel/${encodeURIComponent(name)}/`}`
   const directAddress = port ? `http://127.0.0.1:${port}/` : '未分配端口'
+  const currentAddress = proxyEnabled ? proxiedAddress : directAddress
   const activeHref = resolvePanelUrl(proxyEnabled ? panelUrl : directPanelUrl)
 
   return (
     <>
       <div className="panel-head-meta">
-        <div className={`panel-addr${proxyEnabled ? ' active' : ' dim'}`}>
-          <span className="panel-addr-tag">代理</span>
-          {panelUrl && proxyEnabled ? (
-            <a href={panelUrl} target="_blank" rel="noopener noreferrer" title={proxiedAddress}>
-              <code>{proxiedAddress}</code>
+        <div className="panel-addr active">
+          {activeHref ? (
+            <a href={activeHref} target="_blank" rel="noopener noreferrer" title={currentAddress}>
+              <code>{currentAddress}</code>
             </a>
           ) : (
-            <code title={proxiedAddress}>
-              {proxiedAddress}
-              {!proxyEnabled && '（已关）'}
-            </code>
-          )}
-        </div>
-        <div className={`panel-addr${proxyEnabled ? '' : ' active'}`}>
-          <span className="panel-addr-tag">原始</span>
-          {directPanelUrl ? (
-            <a href={directPanelUrl} target="_blank" rel="noopener noreferrer" title={directAddress}>
-              <code>{directAddress}</code>
-            </a>
-          ) : (
-            <code>{directAddress}</code>
+            <code title={currentAddress}>{currentAddress}</code>
           )}
         </div>
       </div>
       <span className="spacer" />
       <span className="head-actions">
-        <button
-          type="button"
-          role="switch"
-          aria-checked={proxyEnabled}
-          disabled={toggling}
-          className={`panel-switch${proxyEnabled ? ' on' : ''}`}
-          onClick={onToggleProxy}
-          title={proxyEnabled ? '点击关闭反代，改为直连 127.0.0.1' : '点击开启反代，统一经由入口端口转发'}
-        >
-          <span className="panel-switch-track">
-            <span className="panel-switch-thumb" />
-          </span>
-          <span className="panel-switch-label">反代</span>
-        </button>
+        <div className="studio-segments panel-proxy-switch" role="group" aria-label="面板连接方式">
+          <button
+            type="button"
+            aria-pressed={proxyEnabled}
+            disabled={toggling}
+            title={`经由入口反代访问：${proxiedAddress}`}
+            onClick={() => {
+              if (!proxyEnabled) onToggleProxy()
+            }}
+          >
+            代理
+          </button>
+          <button
+            type="button"
+            aria-pressed={!proxyEnabled}
+            disabled={toggling}
+            title={`直连项目端口：${directAddress}`}
+            onClick={() => {
+              if (proxyEnabled) onToggleProxy()
+            }}
+          >
+            直连
+          </button>
+        </div>
         {activeHref ? (
           <a
             className="btn sm"

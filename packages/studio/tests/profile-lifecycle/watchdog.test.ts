@@ -491,6 +491,20 @@ describe('Profile 进程外守护', () => {
     expect(io.lifecycle.read(identity)?.desired).toBe('stopped')
   })
 
+  it('容忍小幅 WSL/跨环境时钟超前，明显超前时报告 clockSkew 且不误报 missingHeartbeat 或重启', async () => {
+    const slight = harness({ pids: [123], health: { state: 'ready', lastPassAt: new Date(fixedTime + 1_200).toISOString() } })
+    await watchProfile(record, slight.deps)
+    expect(slight.state()?.status.state).toBe('healthy')
+    expect(slight.state()?.status.lastPassAt).toBe(fixedTime)
+    expect(slight.recover).not.toHaveBeenCalled()
+
+    const skewed = harness({ pids: [123], health: { state: 'ready', lastPassAt: new Date(fixedTime + 10_000).toISOString() } })
+    await watchProfile(record, skewed.deps)
+    expect(skewed.state()?.status.state).toBe('clockSkew')
+    expect(skewed.state()?.status.incident).toMatchObject({ cause: 'clockSkew' })
+    expect(skewed.recover).not.toHaveBeenCalled()
+  })
+
   it('巡检定时器在 Manager 关闭后不再执行', async () => {
     vi.useFakeTimers()
     const abort = new AbortController()

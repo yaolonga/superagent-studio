@@ -1,10 +1,10 @@
-import { timingSafeEqual } from 'node:crypto'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatServerAddress, localServerUrl } from '../shared/server-address.js'
+import { isProfileUp } from '../shared/types.js'
 import { keyFromEnv, listDir, readOverlay, readProfilePackage, readProject } from './infra/dsh-client.js'
 import {
   HOST,
@@ -27,6 +27,7 @@ import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
+import { routeAssistant } from './routes/assistant.js'
 import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
 import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
 import { previewProfileAgentDefaults, syncProfileAgentDefaults } from './services/profile/agent-defaults.js'
@@ -97,6 +98,7 @@ import {
   pruneArchive,
   pruneLogs,
   readCreateJob,
+  readProfileLifecycleTrace,
   refreshProfileProviders,
   removeProfile,
   repositoryMigrationPreview,
@@ -120,6 +122,7 @@ import { saveProfileSource } from './services/profile/source-save.js'
 import { readProjectActivity, readProjectEvents } from './services/profile/activity.js'
 import { detectRepositoryCapabilities } from './services/repositories/capabilities.js'
 import { describeServerSettings, readServerSettings, saveServerSettings } from './services/server-settings.js'
+import { buildAuthCookie, createAccessTokenStore } from './services/access-token.js'
 import { ReleaseWorkflowConflict, getProfileReleaseWorkflow, saveProfileReleaseWorkflow } from './services/release/service.js'
 import {
   applySuperagentSourceUpdate,
@@ -130,7 +133,14 @@ import {
   saveUpdateConfig,
 } from './services/updates.js'
 import { portableStartCommand, readStudioContext } from './services/updates/studio/context.js'
-import { configureStudioUpdateGuard, studioUpdateInProgress } from './services/updates/studio/service.js'
+import { profileLifecycleStore } from './services/profile/lifecycle/runtime.js'
+import { snapshotRunningProfiles } from './services/updates/studio/restore.js'
+import {
+  configureStudioProfileHooks,
+  configureStudioUpdateGuard,
+  runPendingStudioRestore,
+  studioUpdateInProgress,
+} from './services/updates/studio/service.js'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 // In built layout: dist/server/index.mjs -> ../web ; in deployed <root>/web/server/index.mjs -> ../public
@@ -170,19 +180,15 @@ function requestHostname(req: IncomingMessage): string {
   return (colon > 0 ? raw.slice(0, colon) : raw) || '127.0.0.1'
 }
 
-const TOKEN_BUF = Buffer.from(TOKEN)
+const accessToken = createAccessTokenStore({
+  initialToken: TOKEN,
+  tokenFile: PATHS.tokenFile,
+  envOverride:
+    process.env.SUPERAGENT_MANAGER_TOKEN_OVERRIDE === '1' ||
+    (process.env.SUPERAGENT_MANAGER_TOKEN_OVERRIDE === undefined && Boolean(process.env.PM_TOKEN)),
+})
 
-const authed = (req: IncomingMessage): boolean => {
-  const header = req.headers.cookie ?? ''
-  for (const part of header.split(';')) {
-    const eq = part.indexOf('=')
-    if (eq === -1) continue
-    if (part.slice(0, eq).trim() !== 'pm-token') continue
-    const value = Buffer.from(part.slice(eq + 1).trim())
-    if (value.length === TOKEN_BUF.length && timingSafeEqual(value, TOKEN_BUF)) return true
-  }
-  return false
-}
+const authed = (req: IncomingMessage): boolean => accessToken.isAuthenticated(req)
 
 const assertProfileName = (raw: string): string => {
   const name = decodeURIComponent(raw)
@@ -230,8 +236,8 @@ function serveStatic(pathname: string, res: ServerResponse): boolean {
 }
 
 function renderLoginPage(invalidToken: boolean): string {
-  const errHtml = invalidToken ? '<div class="err">Token 不正确，请检查后重试。</div>' : ''
-  const tokenPath = PATHS.tokenFile.replace(/&/g, '&amp;').replace(/</g, '&lt;')
+  const errHtml = invalidToken ? '<div class="err">访问密钥不正确，请检查后重试。</div>' : ''
+  const tokenPath = accessToken.describe().filePath.replace(/&/g, '&amp;').replace(/</g, '&lt;')
   return `<!doctype html>
 <html lang="zh-CN">
 <head>
@@ -262,12 +268,12 @@ function renderLoginPage(invalidToken: boolean): string {
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true"><path fill="currentColor" d="M2.1 7.3c0-.5.5-.8.9-.7 2 .4 3.7 1.2 5 2.6h8.4A6.3 6.3 0 0 1 22.7 15v.9c0 .4-.3.7-.7.7H8a5.9 5.9 0 0 1-5.9-5.9V7.3z"/><path fill="currentColor" d="M14.1 9.2c1.1-1.7 2.8-2.6 5-2.6-.8 1.7-2.2 2.8-4 3.2z" opacity=".85"/><circle cx="17.1" cy="13.4" r="1.05" fill="var(--card)"/></svg>
       <h1>SuperAgent Studio</h1>
     </div>
-    <p>请输入访问 Token 登录管理台（也支持直接粘贴完整带 token 的 URL）</p>
+    <p>请输入访问密钥（Token）登录管理台（也支持直接粘贴完整带 token 的 URL）</p>
     ${errHtml}
-    <input id="tok" name="token" type="password" placeholder="粘贴访问 Token" autocomplete="current-password" autofocus required>
+    <input id="tok" name="token" type="password" placeholder="输入访问密钥" autocomplete="current-password" autofocus required>
     <button type="submit">登录</button>
     <div class="hint">
-      在服务器终端执行 <code>superagent-studio --print-token</code> 或查看 <code>${tokenPath}</code> 即可获取 Token。
+      首次启动默认随机生成访问密钥，在服务器终端执行 <code>superagent-studio --print-token</code> 或查看 <code>${tokenPath}</code> 获取；登录后可在「服务器配置 → 访问密钥」修改或重置。
     </div>
   </form>
   <script>
@@ -288,6 +294,17 @@ configureStudioUpdateGuard(() => {
     throw new Error('管理台仍有配置保存、插件更新、项目创建或登录任务进行中，请完成后再更新管理台')
   }
 })
+configureStudioProfileHooks({
+  listProfiles: async () => {
+    const state = await overview()
+    const activeNames = state.profiles
+      .filter((profile) => !profile.orphan && (profile.desired === 'running' || isProfileUp(profile.health.state)))
+      .map((profile) => profile.name)
+    return snapshotRunningProfiles(profileLifecycleStore().list(), activeNames)
+  },
+  stopProfile: (name) => serviceAction(name, 'stop', { origin: 'maintenance' }),
+  startProfile: (name) => serviceAction(name, 'start', { origin: 'maintenance' }),
+})
 
 const server = createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://127.0.0.1:${PORT}`)
@@ -295,14 +312,10 @@ const server = createServer(async (req, res) => {
   try {
     if (url.pathname === '/') {
       const provided = url.searchParams.get('token')
-      if (
-        provided &&
-        Buffer.byteLength(provided) === TOKEN_BUF.length &&
-        timingSafeEqual(Buffer.from(provided), TOKEN_BUF)
-      ) {
+      if (provided && accessToken.verify(provided)) {
         res.writeHead(303, {
           location: '/',
-          'set-cookie': `pm-token=${TOKEN}; Path=/; HttpOnly; SameSite=Strict`,
+          'set-cookie': buildAuthCookie(accessToken.get()),
         })
         res.end()
         return
@@ -382,7 +395,8 @@ const server = createServer(async (req, res) => {
     }
 
     const managerRoute = url.pathname === '/api/updates/studio' || url.pathname.startsWith('/api/updates/studio/')
-    if (req.method !== 'GET' && req.method !== 'HEAD' && !managerRoute) {
+    const assistantChatRoute = /^\/api\/assistant\/conversations\/[^/]+\/(chat|stop)$/.test(url.pathname)
+    if (req.method !== 'GET' && req.method !== 'HEAD' && !managerRoute && !assistantChatRoute) {
       if (studioUpdateInProgress()) {
         json(res, 409, { error: '管理台正在更新，暂不能修改配置或启动其他操作，请等待更新完成' })
         return
@@ -393,6 +407,7 @@ const server = createServer(async (req, res) => {
     if (await routeStudioUpdates(req, res, url, { json, readBody })) return
     if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true })) return
     if (await routeLocalAgents(req, res, url, { json, readBody })) return
+    if (await routeAssistant(req, res, url, { json, readBody, hub: executionHub })) return
 
     /* ---------- System & Overview ---------- */
     if (url.pathname === '/api/port-forward-settings' && (req.method === 'GET' || req.method === 'PUT')) {
@@ -424,6 +439,23 @@ const server = createServer(async (req, res) => {
       json(res, 200, describeServerSettings(
         { host: HOST, port: PORT }, settings, startCommand, process.env.SUPERAGENT_MANAGER_LISTEN_OVERRIDES,
       ))
+      return
+    }
+    if (url.pathname === '/api/access-token' && req.method === 'GET') {
+      json(res, 200, accessToken.describe())
+      return
+    }
+    if (url.pathname === '/api/access-token' && req.method === 'PUT') {
+      const input = await readBody(req)
+      const next = accessToken.setCustom(input?.token)
+      res.setHeader('set-cookie', buildAuthCookie(next.token))
+      json(res, 200, next)
+      return
+    }
+    if (url.pathname === '/api/access-token/reset' && req.method === 'POST') {
+      const next = accessToken.reset()
+      res.setHeader('set-cookie', buildAuthCookie(next.token))
+      json(res, 200, next)
       return
     }
     if (req.method === 'POST' && url.pathname === '/api/panel-proxy') {
@@ -980,7 +1012,12 @@ const server = createServer(async (req, res) => {
         const tail = chosen
           ? rtReadText(posix.join(LOGS, chosen.name)).split('\n').slice(-lines).join('\n')
           : '（没有日志）'
-        json(res, 200, { file: chosen?.name ?? null, files: files.map((f) => f.name), tail })
+        json(res, 200, {
+          file: chosen?.name ?? null,
+          files: files.map((f) => f.name),
+          tail,
+          lifecycle: readProfileLifecycleTrace(name),
+        })
         return
       }
     }
@@ -1073,7 +1110,7 @@ const listenError = (error: Error) => {
 server.once('error', listenError)
 server.listen(PORT, HOST, async () => {
   server.off('error', listenError)
-  const encodedToken = encodeURIComponent(TOKEN)
+  const encodedToken = encodeURIComponent(accessToken.get())
   console.log(`SuperAgent Studio: ${localServerUrl(listener)}/?token=${encodedToken}`)
   if (HOST === '0.0.0.0' || HOST === '::') {
     const lanAddrs = Object.values(networkInterfaces())
@@ -1135,6 +1172,9 @@ server.listen(PORT, HOST, async () => {
     setImmediate(() => {
       try { superviseRunningProfiles(profileRecovery.signal) }
       catch { console.error('[profile-watchdog] 启动巡检失败，请检查运行目录及权限') }
+      void runPendingStudioRestore().catch((error) => {
+        console.error('[studio-update] 自动恢复项目失败：', error instanceof Error ? error.message : error)
+      })
     })
   }
 })

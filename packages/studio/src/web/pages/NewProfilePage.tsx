@@ -1,3 +1,4 @@
+import { ASSISTANT_NEW_PROJECT_DRAFT_KEY } from '@shared/assistant'
 import type { SourceId } from '@shared/sources'
 import type {
   CatalogResponse,
@@ -98,6 +99,22 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [mcpEnv, setMcpEnv] = useState<Record<string, Record<string, string>>>({})
   const [mcpEnvRefs, setMcpEnvRefs] = useState<Record<string, Record<string, string>>>({})
   const [sharedEnvRows, setSharedEnvRows] = useState<ProfileSharedVarRow[]>([])
+
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(ASSISTANT_NEW_PROJECT_DRAFT_KEY)
+      if (!raw) return
+      sessionStorage.removeItem(ASSISTANT_NEW_PROJECT_DRAFT_KEY)
+      const draft = JSON.parse(raw) as { name?: string; alias?: string; repo?: string; branch?: string; allow?: string }
+      if (draft.name) setName(draft.name)
+      if (draft.alias) setAlias(draft.alias)
+      if (draft.repo) setRepo(draft.repo)
+      if (draft.branch) setBranch(draft.branch)
+      if (draft.allow) setAllow(draft.allow)
+    } catch {
+      /* ignore invalid assistant draft */
+    }
+  }, [])
   const [activeStep, setActiveStep] = useState(0)
   const [maxUnlockedStep, setMaxUnlockedStep] = useState(0)
   const [errors, setErrors] = useState<NewProjectErrors>({})

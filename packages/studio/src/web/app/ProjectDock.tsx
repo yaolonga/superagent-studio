@@ -49,26 +49,74 @@ const tools = [
   ['events', '执行事件', 'activity', 'monitor'], ['logs', '运行日志', 'logs', 'logs'], ['health', '运行诊断', 'doctor', 'health'],
 ] as const
 
-export function ProjectDock({ profile, onToast }: { profile: ProfileSummary; onToast(message: string, error?: boolean): void }) {
-  const [active, setActive] = useState<typeof tools[number]>()
+export function ProjectDock({
+  profile,
+  onToast,
+  requestedTool,
+  onRequestedToolHandled,
+}: {
+  profile: ProfileSummary
+  onToast(message: string, error?: boolean): void
+  requestedTool?: (typeof tools)[number][0] | null
+  onRequestedToolHandled?: () => void
+}) {
+  const [active, setActive] = useState<(typeof tools)[number]>()
   const trigger = useRef<HTMLButtonElement>()
-  const close = () => { setActive(undefined); trigger.current?.focus() }
-  return <footer className="studio-dock" onKeyDown={event => { if (event.key === 'Escape' && active) close() }}>
-    {active && <section id="project-tray" aria-label={active[1]}>
-      <header><strong>{active[1]} <small>快捷预览</small></strong><a href={projectHref(profile.name, active[3])} onClick={close}>打开完整页面 <Icon name="caret" size={13} /></a>
-        <button className="studio-icon-action" type="button" aria-label="收起运行信息" onClick={close}><Icon name="close" size={16} /></button></header>
-      <div className="studio-tray-body">
-        {active[0] === 'events' ? readable(profile) ? <ProjectEvents name={profile.name} /> : <p className="muted">项目就绪后可查看执行事件</p>
-          : active[0] === 'logs' ? <ProfileLogsPage profileName={profile.name} onToast={onToast} /> : <HealthSummary profile={profile} />}
+  useEffect(() => {
+    if (!requestedTool) return
+    const matched = tools.find((item) => item[0] === requestedTool)
+    if (matched) setActive(matched)
+    onRequestedToolHandled?.()
+  }, [requestedTool, onRequestedToolHandled])
+  const close = () => {
+    setActive(undefined)
+    trigger.current?.focus()
+  }
+  return (
+    <footer className="studio-dock" onKeyDown={(event) => { if (event.key === 'Escape' && active) close() }}>
+      {active && (
+        <section id="project-tray" aria-label={active[1]}>
+          <header>
+            <strong>
+              {active[1]} <small>快捷预览</small>
+            </strong>
+            <a href={projectHref(profile.name, active[3])} onClick={close}>
+              打开完整页面 <Icon name="caret" size={13} />
+            </a>
+            <button className="studio-icon-action" type="button" aria-label="收起运行信息" onClick={close}>
+              <Icon name="close" size={16} />
+            </button>
+          </header>
+          <div className="studio-tray-body">
+            {active[0] === 'events' ? (
+              readable(profile) ? <ProjectEvents name={profile.name} /> : <p className="muted">项目就绪后可查看执行事件</p>
+            ) : active[0] === 'logs' ? (
+              <ProfileLogsPage compact profileName={profile.name} onToast={onToast} />
+            ) : (
+              <HealthSummary profile={profile} />
+            )}
+          </div>
+        </section>
+      )}
+      <div className="studio-dock-bar">
+        <Status profile={profile} />
+        {tools.map((tool) => (
+          <button
+            key={tool[0]}
+            type="button"
+            aria-expanded={active === tool}
+            aria-controls={active === tool ? 'project-tray' : undefined}
+            title={`快速预览${tool[1]}`}
+            onClick={(event) => {
+              trigger.current = event.currentTarget
+              setActive(active === tool ? undefined : tool)
+            }}
+          >
+            <Icon name={tool[2]} size={14} />
+            {tool[1]}
+          </button>
+        ))}
       </div>
-    </section>}
-    <div className="studio-dock-bar">
-      <Status profile={profile} />
-      {tools.map(tool => <button key={tool[0]} type="button" aria-expanded={active === tool} aria-controls={active === tool ? 'project-tray' : undefined}
-        title={`快速预览${tool[1]}`}
-        onClick={event => { trigger.current = event.currentTarget; setActive(active === tool ? undefined : tool) }}>
-        <Icon name={tool[2]} size={14} />{tool[1]}
-      </button>)}
-    </div>
-  </footer>
+    </footer>
+  )
 }

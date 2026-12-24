@@ -1,0 +1,181 @@
+import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { AssistantSseEvent, AssistantThinkingLevel } from '../../shared/assistant.js'
+import type { ExecutionHub } from '../services/execution-hub/hub.js'
+import {
+  compactAssistantConversation,
+  decideAssistantApproval,
+  getActiveRun,
+  listAssistantModels,
+  runAssistantChat,
+  stopAssistantRun,
+} from '../services/assistant/runner.js'
+import { createAssistantStore } from '../services/assistant/store.js'
+
+interface RouteHelpers {
+  json(res: ServerResponse, status: number, body: unknown): void
+  readBody(req: IncomingMessage, limit?: number): Promise<any>
+  hub: ExecutionHub | null
+}
+
+const defaultStore = createAssistantStore()
+
+function sendSse(res: ServerResponse, event: AssistantSseEvent): void {
+  if (res.writableEnded || res.destroyed) return
+  try {
+    res.write(`data: ${JSON.stringify(event)}\n\n`)
+  } catch {
+    /* client detached; keep background run alive */
+  }
+}
+
+export async function routeAssistant(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  helpers: RouteHelpers,
+): Promise<boolean> {
+  if (!url.pathname.startsWith('/api/assistant/')) return false
+
+  if (url.pathname === '/api/assistant/models' && req.method === 'GET') {
+    helpers.json(res, 200, listAssistantModels())
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/audit' && req.method === 'GET') {
+    const limit = Number(url.searchParams.get('limit') || 60) || 60
+    helpers.json(res, 200, { entries: defaultStore.listAudit(limit) })
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/conversations' && req.method === 'GET') {
+    const conversations = defaultStore.listConversations().map((item) => {
+      const activeRun = getActiveRun(item.id)
+      return activeRun ? { ...item, activeRun } : item
+    })
+    helpers.json(res, 200, { conversations })
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/conversations' && req.method === 'POST') {
+    const body = await helpers.readBody(req)
+    const conv = defaultStore.createConversation(
+      typeof body?.title === 'string' ? body.title : '新对话',
+      typeof body?.modelKey === 'string' ? body.modelKey : undefined,
+    )
+    helpers.json(res, 200, conv)
+    return true
+  }
+
+  const stopMatch = /^\/api\/assistant\/conversations\/([^/]+)\/stop$/.exec(url.pathname)
+  if (stopMatch && req.method === 'POST') {
+    const conversationId = decodeURIComponent(stopMatch[1]!)
+    helpers.json(res, 200, { ok: stopAssistantRun(conversationId) })
+    return true
+  }
+
+  const compactMatch = /^\/api\/assistant\/conversations\/([^/]+)\/compact$/.exec(url.pathname)
+  if (compactMatch && req.method === 'POST') {
+    const conversationId = decodeURIComponent(compactMatch[1]!)
+    const body = await helpers.readBody(req)
+    const conv = await compactAssistantConversation(
+      defaultStore,
+      conversationId,
+      typeof body?.modelKey === 'string' ? body.modelKey : undefined,
+    )
+    helpers.json(res, 200, conv)
+    return true
+  }
+
+  const chatMatch = /^\/api\/assistant\/conversations\/([^/]+)\/chat$/.exec(url.pathname)
+  if (chatMatch && req.method === 'POST') {
+    const conversationId = decodeURIComponent(chatMatch[1]!)
+    const body = await helpers.readBody(req, 10 * 1024 * 1024)
+    let detached = false
+    const onClose = () => {
+      detached = true
+    }
+    req.once('close', onClose)
+
+    res.writeHead(200, {
+      'content-type': 'text/event-stream; charset=utf-8',
+      'cache-control': 'no-store',
+      connection: 'keep-alive',
+      'x-accel-buffering': 'no',
+    })
+    res.flushHeaders?.()
+
+    try {
+      // 客户端断开连接（收起面板或刷新页面）不会中止后台 run；仅显式调用 /stop 才会停止。
+      await runAssistantChat({
+        conversationId,
+        userText: String(body?.message ?? ''),
+        modelKey: typeof body?.modelKey === 'string' ? body.modelKey : undefined,
+        thinkingLevel: typeof body?.thinkingLevel === 'string' ? (body.thinkingLevel as AssistantThinkingLevel) : undefined,
+        contextWindow: typeof body?.contextWindow === 'number' ? body.contextWindow : undefined,
+        autoCompact: typeof body?.autoCompact === 'boolean' ? body.autoCompact : undefined,
+        attachments: body?.attachments,
+        truncateFromMessageId:
+          typeof body?.truncateFromMessageId === 'string' ? body.truncateFromMessageId : undefined,
+        currentRoute: typeof body?.currentRoute === 'string' ? body.currentRoute : undefined,
+        store: defaultStore,
+        hub: helpers.hub,
+        emit: (event) => {
+          if (!detached) sendSse(res, event)
+        },
+      })
+    } catch (error) {
+      if (!detached) {
+        sendSse(res, {
+          type: 'error',
+          message: error instanceof Error ? error.message : String(error),
+        })
+      }
+    } finally {
+      req.off('close', onClose)
+      if (!res.writableEnded) res.end()
+    }
+    return true
+  }
+
+  const convMatch = /^\/api\/assistant\/conversations\/([^/]+)$/.exec(url.pathname)
+  if (convMatch) {
+    const conversationId = decodeURIComponent(convMatch[1]!)
+    if (req.method === 'GET') {
+      const conv = defaultStore.getConversation(conversationId)
+      if (!conv) {
+        helpers.json(res, 404, { error: '会话不存在' })
+        return true
+      }
+      const activeRun = getActiveRun(conv.id)
+      helpers.json(res, 200, activeRun ? { ...conv, activeRun } : conv)
+      return true
+    }
+    if (req.method === 'DELETE') {
+      stopAssistantRun(conversationId)
+      const deleted = defaultStore.deleteConversation(conversationId)
+      if (!deleted) {
+        helpers.json(res, 404, { error: '会话不存在' })
+        return true
+      }
+      helpers.json(res, 200, { ok: true })
+      return true
+    }
+  }
+
+  const approvalMatch = /^\/api\/assistant\/approvals\/([^/]+)\/decide$/.exec(url.pathname)
+  if (approvalMatch && req.method === 'POST') {
+    const approvalId = decodeURIComponent(approvalMatch[1]!)
+    const body = await helpers.readBody(req)
+    const decision = body?.decision === 'approve' ? 'approve' : body?.decision === 'reject' ? 'reject' : null
+    if (!decision) {
+      helpers.json(res, 400, { error: 'decision 必须为 approve 或 reject' })
+      return true
+    }
+    const result = await decideAssistantApproval(defaultStore, approvalId, decision)
+    helpers.json(res, 200, result)
+    return true
+  }
+
+  helpers.json(res, 404, { error: 'assistant route not found' })
+  return true
+}

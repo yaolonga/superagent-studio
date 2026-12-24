@@ -40,6 +40,7 @@ export const PROFILE_WATCHDOG_LABELS = {
   component: '组件异常，请检查插件状态',
   unavailable: '无法确认进程或插件状态',
   missingHeartbeat: '未收到调度心跳，请检查插件版本和启动日志',
+  clockSkew: '心跳时间超前于本机时钟，请检查系统/WSL 时间同步',
   stalled: '主循环心跳停滞，请检查运行日志',
   patrolStalled: '主循环有心跳，工单巡检已超期，请检查插件日志',
   conflict: '存在多个进程或端口已被占用',
@@ -405,10 +406,33 @@ export interface ProfileSourceResponse {
   reachable: boolean
 }
 
+export interface ProfileLifecycleStep {
+  key: string
+  label: string
+  state: 'running' | 'done' | 'failed'
+  startedAt: string
+  endedAt?: string
+  durationMs?: number
+  detail?: string
+}
+
+export interface ProfileLifecycleTrace {
+  action: 'start' | 'stop' | 'restart'
+  status: 'running' | 'done' | 'failed'
+  startedAt: string
+  endedAt?: string
+  durationMs?: number
+  currentStep?: string
+  error?: string
+  steps: ProfileLifecycleStep[]
+  lines: string[]
+}
+
 export interface ProfileLogsResponse {
   file: string | null
   files: string[]
   tail: string
+  lifecycle?: ProfileLifecycleTrace | null
 }
 
 export interface RestartSummary {
@@ -979,6 +1003,15 @@ export interface StudioServerSettingsResponse {
   pendingRestart: boolean
   overrides: string[]
   startCommand: string
+  warning?: string
+}
+
+export interface StudioAccessTokenResponse {
+  token: string
+  source: 'file' | 'env' | 'ephemeral'
+  filePath: string
+  envOverride: boolean
+  persisted: boolean
   warning?: string
 }
 

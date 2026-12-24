@@ -47,13 +47,19 @@
     "upgrade": "bash scripts/init.sh --upgrade"
   },
   "dependencies": {
+    "@assistant-ui/react": "0.16.0",
+    "@assistant-ui/react-markdown": "0.14.31",
+    "@earendil-works/pi-agent-core": "1.11.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@superagent-studio/agent-host": "workspace:*",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "node-pty": "^1.1.0",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "ws": "^8.23.2"
+    "remark-gfm": "^4.0.1",
+    "ws": "^8.23.2",
+    "zod": "4.4.3"
   },
   "devDependencies": {
     "@biomejs/biome": "^1.9.4",

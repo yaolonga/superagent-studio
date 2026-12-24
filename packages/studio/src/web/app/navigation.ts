@@ -9,6 +9,7 @@ interface MenuItem {
   icon: IconName
   aliases?: readonly string[]
   groupLabel?: string
+  hidden?: boolean
 }
 
 interface Section {
@@ -57,10 +58,11 @@ export const projectSections: readonly Section[] = [
   { id: 'home', label: '概览', icon: 'overview', items: [
     { page: 'overview', label: '项目概览', icon: 'overview' },
     { page: 'session', label: '主会话', icon: 'messages' },
-    { page: 'panel', label: '运行面板', icon: 'panel' },
+    { page: 'workspaces', label: '工作区', icon: 'terminal' },
+    { page: 'panel', label: 'DSH运行面板', icon: 'dsh' },
   ] },
   { id: 'watch', label: '监控', icon: 'activity', items: [
-    { page: 'monitor', label: '全局流转', icon: 'activity' },
+    { page: 'monitor', label: '全局流转', icon: 'activity', hidden: true },
     { page: 'operations', label: '编排概况', icon: 'overview' },
     { page: 'health', label: '运行诊断', icon: 'doctor' },
     { page: 'logs', label: '运行日志', icon: 'logs' },
@@ -70,7 +72,6 @@ export const projectSections: readonly Section[] = [
     { page: 'threads', label: '触发与线程', icon: 'messages' },
     { page: 'evaluations', label: '评估记录', icon: 'logs' },
     { page: 'tickets', label: '工单列表', icon: 'inbox' },
-    { page: 'workspaces', label: '工作区', icon: 'terminal' },
   ] },
   { id: 'prefs', label: '设置', icon: 'config', items: [
     { page: 'source-settings', label: '来源设置', icon: 'radio', groupLabel: '运行时设置' },

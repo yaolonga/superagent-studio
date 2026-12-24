@@ -21,6 +21,7 @@ function selectQuery(entries: Iterable<[string, string | undefined]>) {
 export function panelView(route: RouteState): StudioPanelView | undefined {
   if (route.kind !== 'p') return
   if (route.page === 'panel') return { kind: 'panel' }
+  if (route.page === 'overview') return { kind: 'page', route: { page: 'monitor' } }
   if (route.page === 'session') return { kind: 'conversation', ...(route.tail ? { sessionId: route.tail } : {}) }
   const group = groups.get(route.page)
   const page = group ? 'settings' : pages.get(route.page)

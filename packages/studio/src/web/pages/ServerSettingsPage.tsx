@@ -2,15 +2,23 @@ import { formatServerAddress, localServerUrl } from '@shared/server-address'
 import type { StudioServerSettingsResponse } from '@shared/types'
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
+import { AccessTokenSettingsCard } from './server-settings/AccessTokenSettingsCard'
 import { PortForwardSettingsCard } from './server-settings/PortForwardSettingsCard'
 import { Dropdown } from '../components/Dropdown'
 
 interface Props {
   onToast(message: string, error?: boolean): void
+  onConfirm(opts: { title: string; message: string; confirmLabel?: string; danger?: boolean }): Promise<boolean>
 }
 
-export function ServerSettingsPage({ onToast }: Props) {
-  const [tab, setTab] = useState<'listener' | 'forward'>('listener')
+const SERVER_TABS = [
+  { id: 'listener', label: '服务监听' },
+  { id: 'forward', label: '端口转发' },
+  { id: 'token', label: '访问密钥' },
+] as const
+
+export function ServerSettingsPage({ onToast, onConfirm }: Props) {
+  const [tab, setTab] = useState<'listener' | 'forward' | 'token'>('listener')
   const [settings, setSettings] = useState<StudioServerSettingsResponse | null>(null)
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
@@ -77,12 +85,7 @@ export function ServerSettingsPage({ onToast }: Props) {
   return (
     <div className="page-stack server-settings">
       <div className="tabs" role="tablist" aria-label="服务器配置分类">
-        {(
-          [
-            { id: 'listener', label: '服务监听' },
-            { id: 'forward', label: '端口转发' },
-          ] as const
-        ).map((item, index) => (
+        {SERVER_TABS.map((item, index) => (
           <button
             key={item.id}
             type="button"
@@ -96,14 +99,15 @@ export function ServerSettingsPage({ onToast }: Props) {
             onKeyDown={(event) => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
               event.preventDefault()
-              const next =
+              const nextIndex =
                 event.key === 'Home'
-                  ? 'listener'
+                  ? 0
                   : event.key === 'End'
-                    ? 'forward'
-                    : index === 0
-                      ? 'forward'
-                      : 'listener'
+                    ? SERVER_TABS.length - 1
+                    : event.key === 'ArrowRight'
+                      ? (index + 1) % SERVER_TABS.length
+                      : (index - 1 + SERVER_TABS.length) % SERVER_TABS.length
+              const next = SERVER_TABS[nextIndex]!.id
               setTab(next)
               document.getElementById(`server-tab-${next}`)?.focus()
             }}
@@ -214,7 +218,16 @@ export function ServerSettingsPage({ onToast }: Props) {
           <PortForwardSettingsCard onToast={onToast} />
         </section>
 
-        <details className="server-start">
+        <section
+          id="server-panel-token"
+          role="tabpanel"
+          aria-labelledby="server-tab-token"
+          hidden={tab !== 'token'}
+        >
+          <AccessTokenSettingsCard onToast={onToast} onConfirm={onConfirm} />
+        </section>
+
+        <details className="server-start" hidden={tab === 'token'}>
           <summary>如何重启 SuperAgent Studio</summary>
           <div className="card-head">
             <div className="server-head-title">

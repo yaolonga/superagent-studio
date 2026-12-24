@@ -3,6 +3,7 @@ import { checkStudioUpdates } from '../services/updates.js'
 import {
   readStudioUpdateStatus,
   requestStudioRestart,
+  retryStudioRestore,
   startStudioUpdate,
 } from '../services/updates/studio/service.js'
 
@@ -29,7 +30,14 @@ export async function routeStudioUpdates(
   if (url.pathname === '/api/updates/studio/apply' && req.method === 'POST') {
     const input = await context.readBody(req)
     if (input.tag !== undefined && typeof input.tag !== 'string') throw new Error('Release 标签必须是字符串')
-    context.json(res, 202, startStudioUpdate(input.tag))
+    if (input.stopAndRestore !== undefined && typeof input.stopAndRestore !== 'boolean') {
+      throw new Error('stopAndRestore 必须是布尔值')
+    }
+    context.json(res, 202, startStudioUpdate(input.tag, { stopAndRestore: input.stopAndRestore === true }))
+    return true
+  }
+  if (url.pathname === '/api/updates/studio/retry-restore' && req.method === 'POST') {
+    context.json(res, 202, retryStudioRestore())
     return true
   }
   if (url.pathname === '/api/updates/studio/restart' && req.method === 'POST') {

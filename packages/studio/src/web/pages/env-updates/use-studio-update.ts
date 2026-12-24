@@ -1,3 +1,4 @@
+import { isProfileUp } from '@shared/types'
 import type { StudioUpdateJob, StudioUpdateStatus } from '@shared/updates/studio'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { formatStudioVersion, normalizeStudioVersion } from '../../studio-version'
@@ -6,6 +7,8 @@ import { client } from '../../api/client'
 type Confirm = (opts: { title: string; message: string; confirmLabel?: string }) => Promise<boolean>
 const active = (job: StudioUpdateJob | null | undefined) =>
   Boolean(job && ['downloading', 'verifying', 'ready', 'restarting'].includes(job.phase))
+const polling = (job: StudioUpdateJob | null | undefined) =>
+  Boolean(active(job) || job?.restoreState === 'pending' || job?.restoreState === 'restoring')
 const version = normalizeStudioVersion
 const RECONNECT_MS = 120_000
 
@@ -91,24 +94,36 @@ export function useStudioUpdate({
           pendingRequest.current = null
           setAwaitingAcceptance(false)
         }
-        keepPolling = active(job)
+        keepPolling = polling(job)
         if (job && active(job)) observed.current.add(job.id)
         if (job && !active(job) && observed.current.has(job.id) && !completed.current.has(job.id)) {
-          completed.current.add(job.id)
-          if (job.phase === 'done' && version(next.currentVersion) === version(job.to)) {
-            callbacks.current.onToast(`Studio已更新到 ${job.to}，正在刷新页面`)
-            timer = window.setTimeout(() => window.location.reload(), 1000)
-            return
+          if (job.restoreState === 'pending' || job.restoreState === 'restoring') {
+            keepPolling = true
+          } else {
+            completed.current.add(job.id)
+            if (job.phase === 'done' && version(next.currentVersion) === version(job.to)) {
+              if (job.restoreState === 'partial') {
+                callbacks.current.onToast(
+                  `Studio已更新到 ${job.to}，但有 ${job.restoreFailures?.length ?? 0} 个项目未能自动恢复，请查看并重试`,
+                  true,
+                )
+              } else {
+                callbacks.current.onToast(`Studio已更新到 ${job.to}，正在刷新页面`)
+                timer = window.setTimeout(() => window.location.reload(), 1000)
+                return
+              }
+            } else {
+              callbacks.current.onToast(
+                job.phase === 'rolled-back'
+                  ? `新版启动失败，已恢复Studio ${next.currentVersion}${job.restoreState === 'partial' ? '，部分项目需手动重试恢复' : '，请查看更新日志'}`
+                  : job.error ||
+                      (job.phase === 'done'
+                        ? '更新记录已完成，但运行版本不一致，请检查后重试'
+                        : 'Studio更新失败，请查看日志'),
+                true,
+              )
+            }
           }
-          callbacks.current.onToast(
-            job.phase === 'rolled-back'
-              ? `新版启动失败，已恢复Studio ${next.currentVersion}，请查看更新日志`
-              : job.error ||
-                  (job.phase === 'done'
-                    ? '更新记录已完成，但运行版本不一致，请检查后重试'
-                    : 'Studio更新失败，请查看日志'),
-            true,
-          )
         }
       } catch (cause: any) {
         if (stopped || request !== sequence.current) return
@@ -144,19 +159,38 @@ export function useStudioUpdate({
     setSubmitting(true)
     try {
       const canRestart = current.current.installation.canRestart
+      let runningNames: string[] = []
+      try {
+        const snapshot = await client.overview()
+        runningNames = snapshot.profiles
+          .filter((profile) => !profile.orphan && (profile.desired === 'running' || isProfileUp(profile.health.state)))
+          .map((profile) => profile.alias || profile.name)
+      } catch {
+        // 无法预读项目列表时仍允许按严格模式提交，由服务端最终拦截或校验。
+      }
+      const stopAndRestore = runningNames.length > 0
+      const listPreview =
+        runningNames.length > 6
+          ? `${runningNames.slice(0, 6).join('、')} 等 ${runningNames.length} 个项目`
+          : runningNames.join('、')
+      const message = stopAndRestore
+        ? canRestart
+          ? `将先下载并校验正式包，确认无误后自动暂停运行中的 ${runningNames.length} 个项目（${listPreview}），由启动器完成切换并自动恢复启动。失败并安全回滚时也会尝试恢复原项目。`
+          : `将先下载并校验正式包，确认无误后自动暂停运行中的 ${runningNames.length} 个项目（${listPreview}）；当前启动方式需按页面命令手动安装并重启 Studio。`
+        : canRestart
+          ? '当前没有运行中的项目。将下载正式包、校验并由启动器重启 Studio；只有新版本启动验证通过后才会切换，失败时自动恢复旧版。'
+          : '当前没有运行中的项目。将下载并校验正式包；当前启动方式需按页面命令手动安装并重启 Studio，新版本启动失败时恢复旧版。'
       const yes = await callbacks.current.onConfirm({
         title: `更新Studio到 ${formatStudioVersion(tag)}`,
-        message: canRestart
-          ? '升级前请先手动停止所有正在运行的项目，并暂停或关闭所有配置为自动恢复的项目。Studio 不会自动停止或更改项目。之后将下载正式包、校验并由启动器重启Studio；只有新版本启动验证通过后才会切换，失败时自动恢复旧版。'
-          : '升级前请先手动停止所有正在运行的项目，并暂停或关闭所有配置为自动恢复的项目。Studio 不会自动停止或更改项目。之后将下载并校验正式包；当前启动方式需按页面命令手动安装并重启Studio，新版本启动失败时恢复旧版。',
-        confirmLabel: canRestart ? '更新并重启Studio' : '下载正式版本',
+        message,
+        confirmLabel: stopAndRestore ? '暂停项目并更新' : canRestart ? '更新并重启Studio' : '下载正式版本',
       })
       if (!yes || !alive.current) return
       sequence.current++
       setError(null)
       pendingRequest.current = { tag, previousJobId: current.current?.job?.id || null }
       setAwaitingAcceptance(true)
-      const job = await client.applyStudioUpdate(tag)
+      const job = await client.applyStudioUpdate(tag, stopAndRestore)
       if (!alive.current) return
       sequence.current++
       pendingRequest.current = null
@@ -204,10 +238,28 @@ export function useStudioUpdate({
     }
   }
 
+  const retryRestore = async () => {
+    if (mutating.current || active(current.current?.job) || current.current?.job?.restoreState !== 'partial') return
+    mutating.current = true
+    setSubmitting(true)
+    try {
+      const job = await client.retryStudioRestore()
+      if (!alive.current) return
+      setStatus((previous) => (previous ? { ...previous, job } : previous))
+      callbacks.current.onToast('已开始重新恢复暂停的项目')
+      refresh()
+    } catch (cause: any) {
+      if (alive.current) callbacks.current.onToast(cause.message || '重试恢复项目失败', true)
+    } finally {
+      mutating.current = false
+      if (alive.current) setSubmitting(false)
+    }
+  }
+
   return {
     status,
     loading,
-    busy: submitting || awaitingAcceptance || active(status?.job),
+    busy: submitting || awaitingAcceptance || polling(status?.job),
     submitting,
     error,
     disconnected,
@@ -215,5 +267,6 @@ export function useStudioUpdate({
     refresh,
     apply,
     restart,
+    retryRestore,
   }
 }

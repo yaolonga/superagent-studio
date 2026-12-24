@@ -5,7 +5,11 @@ import { normalizeStudioVersion } from '../../studio-version'
 export type StudioUpdateNoticeState = {
   currentVersion: string
   version: string
-} & ({ kind: 'release'; release: GitHubReleaseInfo } | { kind: 'pending'; job: StudioUpdateJob })
+} & (
+  | { kind: 'release'; release: GitHubReleaseInfo }
+  | { kind: 'pending'; job: StudioUpdateJob }
+  | { kind: 'restore-needed'; job: StudioUpdateJob }
+)
 
 function isNewerStableVersion(target: string, current: string): boolean {
   const next = /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/.exec(normalizeStudioVersion(target))
@@ -29,6 +33,9 @@ export function selectStudioUpdateNotice(
     return isNewerStableVersion(job.to, currentVersion)
       ? { kind: 'pending', currentVersion, version: job.to, job }
       : null
+  }
+  if (job?.restoreState === 'partial' && job.restoreProfiles?.length) {
+    return { kind: 'restore-needed', currentVersion, version: job.to, job }
   }
   const release = studio?.latest
   if (!release || studio.error || release.prerelease) return null

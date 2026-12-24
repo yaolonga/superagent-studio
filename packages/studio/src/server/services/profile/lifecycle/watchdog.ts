@@ -7,6 +7,7 @@ const POLL_MS = 30_000
 const FIRST_PASS_GRACE_MS = 120_000
 const STALE_MS = 90_000
 const PATROL_GRACE_MS = 90_000
+const CLOCK_SKEW_TOLERANCE_MS = 5_000
 const STABLE_MS = 10 * 60_000
 const RETRY_MS = [30_000, 120_000]
 // 覆盖脚本的 6 分钟上限、就绪检查和状态脚本。Manager 若中途退出，后继进程等待租约过期。
@@ -48,7 +49,7 @@ function patrolState(row: Observation, health: ProfileHealth, now: number): Prof
   }
   if (row.patrolEnabledAt === null || row.patrolEnabledAt > now) row.patrolEnabledAt = now
   const at = Date.parse(patrol.lastPatrolAt ?? '')
-  const last = Number.isSafeInteger(at) && at > 0 && at <= now ? at : 0
+  const last = Number.isSafeInteger(at) && at > 0 && at <= now + CLOCK_SKEW_TOLERANCE_MS ? Math.min(at, now) : 0
   const since = Math.max(row.firstSeenAt, row.patrolEnabledAt, last)
   if (now - since >= patrol.intervalMinutes * 60_000 + PATROL_GRACE_MS) return 'patrolStalled'
   // 重启或恢复业务时的宽限期不代表已经巡检成功。插件只返回本进程的巡检记录。
@@ -62,9 +63,11 @@ function liveState(row: Observation, health: ProfileHealth, now: number): Profil
   const status = row.status
   const pass = Date.parse(health.lastPassAt ?? '')
   const previous = status.lastPassAt
-  const valid = Number.isSafeInteger(pass) && pass > 0 && pass <= now
-  const advanced = valid && (previous === null || pass > previous)
-  if (advanced) status.lastPassAt = pass
+  const future = Number.isSafeInteger(pass) && pass > now + CLOCK_SKEW_TOLERANCE_MS
+  const valid = Number.isSafeInteger(pass) && pass > 0 && pass <= now + CLOCK_SKEW_TOLERANCE_MS
+  const effectivePass = valid ? Math.min(pass, now) : NaN
+  const advanced = valid && (previous === null || effectivePass > previous)
+  if (advanced) status.lastPassAt = effectivePass
   if (health.setup || health.paused || health.state === 'paused') {
     row.patrolEnabledAt = null
     return health.setup ? 'setup' : 'paused'
@@ -74,8 +77,9 @@ function liveState(row: Observation, health: ProfileHealth, now: number): Profil
     return 'component'
   }
   if (health.state !== 'ready') return 'unavailable'
+  if (future) return 'clockSkew'
   if (!valid) return now - row.firstSeenAt < FIRST_PASS_GRACE_MS ? 'starting' : 'missingHeartbeat'
-  if (now - pass >= STALE_MS) return 'stalled'
+  if (now - effectivePass >= STALE_MS) return 'stalled'
   const patrol = patrolState(row, health, now)
   if (patrol) return patrol
   // 回退或重复的时间不能充当下一次巡检的基准，避免历史心跳往返重放造成假恢复。

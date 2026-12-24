@@ -90,6 +90,9 @@ export function Sidebar({
   const showProjectMenu = inProjectsRail && (previewScope ? previewScope === 'project' : Boolean(project)) && Boolean(projectTarget)
   const activeProject = project ?? projectTarget
   const targetProfile = profiles.find((p) => p.name === projectTarget)
+  const activeProfile = profiles.find((p) => p.name === activeProject)
+  const runningCount =
+    activeProfile && isProfileUp(activeProfile.health.state) ? (activeProfile.health.running ?? 0) : 0
 
   const select = (href: string, expand: boolean) => {
     if (expand && collapsed) onToggleCollapse?.()
@@ -101,13 +104,14 @@ export function Sidebar({
       <Brand onDismiss={onDismiss} collapsed={collapsed} onToggleCollapse={onToggleCollapse} />
       <div className="studio-nav-grid">
         {/* 最外层全局图标轨始终稳定不变，避免在全局与项目之间来回切换时迷失位置。 */}
-        <nav className="studio-section-rail" aria-label="全局分区">
+        <nav className="studio-section-rail" aria-label="全局分区" data-tour="section-rail">
           {globalSections.map((group) => {
             const href = `#/g/${group.items[0]!.page}`
             const active = group.id === railSection.id
             return (
               <a
                 key={group.id}
+                data-tour={`rail-${group.id}`}
                 className={active ? 'active' : undefined}
                 aria-current={active ? 'true' : undefined}
                 title={group.label}
@@ -136,7 +140,7 @@ export function Sidebar({
 
         <div className="studio-context" hidden={collapsed}>
           {inProjectsRail && (
-            <div className="studio-segments studio-scope-switch" role="group" aria-label="项目视图切换">
+            <div className="studio-segments studio-scope-switch" role="group" aria-label="项目视图切换" data-tour="project-scope">
               <button
                 type="button"
                 aria-pressed={showProjectMenu}
@@ -207,30 +211,45 @@ export function Sidebar({
                 />
               </div>
               <nav className="studio-project-nav" aria-label="项目菜单">
-                {projectSections.map((group) => (
-                  <div className="studio-project-group" key={group.id}>
-                    {group.id !== 'home' && !group.items[0]?.groupLabel ? (
-                      <div className="studio-context-heading">{group.label}</div>
-                    ) : null}
-                    {group.items.map((item) => (
-                      <Fragment key={item.page}>
-                        {item.groupLabel ? (
-                          <div className="studio-context-heading">{item.groupLabel}</div>
-                        ) : null}
-                        <a
-                          href={projectHref(activeProject, item.page)}
-                          onClick={onDismiss}
-                          aria-current={
-                            route.kind === 'p' && itemMatches(route.page, item) ? 'page' : undefined
-                          }
-                        >
-                          <Icon name={item.icon} size={16} />
-                          <span>{item.label}</span>
-                        </a>
-                      </Fragment>
-                    ))}
-                  </div>
-                ))}
+                {projectSections.map((group) => {
+                  const visibleItems = group.items.filter((item) => !item.hidden)
+                  if (!visibleItems.length) return null
+                  return (
+                    <div className="studio-project-group" key={group.id}>
+                      {group.id !== 'home' && !visibleItems[0]?.groupLabel ? (
+                        <div className="studio-context-heading">{group.label}</div>
+                      ) : null}
+                      {visibleItems.map((item) => (
+                        <Fragment key={item.page}>
+                          {item.groupLabel ? (
+                            <div className="studio-context-heading">{item.groupLabel}</div>
+                          ) : null}
+                          <a
+                            href={projectHref(activeProject, item.page)}
+                            data-tour={`proj-${item.page}`}
+                            onClick={onDismiss}
+                            aria-current={
+                              route.kind === 'p' && itemMatches(route.page, item) ? 'page' : undefined
+                            }
+                          >
+                            <Icon name={item.icon} size={16} />
+                            <span>{item.label}</span>
+                            {item.page === 'workspaces' && runningCount > 0 ? (
+                              <span
+                                className="studio-nav-live"
+                                title={`${runningCount} 个任务正在执行中`}
+                                aria-label={`${runningCount} 个任务正在执行中`}
+                              >
+                                <i aria-hidden="true" />
+                                {runningCount}
+                              </span>
+                            ) : null}
+                          </a>
+                        </Fragment>
+                      ))}
+                    </div>
+                  )
+                })}
               </nav>
             </>
           ) : (

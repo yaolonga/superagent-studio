@@ -83,7 +83,7 @@ export function StudioUpdateCard({
         </button>
       </div>
       <p className="hint" role="note" style={{ margin: '8px 0' }}>
-        更新 Studio（含随包运行组件）前，请先手动停止所有正在运行的项目，并暂停或关闭所有配置为自动恢复的项目。Studio 不会自动停止或更改项目。
+        更新下载校验完成后，若存在运行中的项目，将在你确认后自动暂停，并在更新完成（或安全回滚）后自动恢复启动。
       </p>
       <div className="muted" style={{ fontSize: 13, marginBottom: 8 }}>
         当前运行版本：<span className="mono">{formatStudioVersion(currentVersion)}</span>
@@ -145,7 +145,15 @@ export function StudioUpdateCard({
           {job.phase === 'done' && !versionMismatch ? (
             <>
               <p className="muted">
-                Studio 已确认新版本启动成功。若需要重新加载随包内容，请由您手动启动项目；Studio 不会自动操作项目。
+                {job.restoreState === 'restoring'
+                  ? 'Studio 已启动成功，正在自动恢复更新前暂停的项目，请稍候…'
+                  : job.restoreState === 'pending' && job.restoreProfiles?.length
+                    ? `Studio 已启动成功，准备自动恢复 ${job.restoreProfiles.length} 个项目…`
+                    : job.restoreState === 'done' && job.restoreProfiles?.length
+                      ? `Studio 已确认新版本启动成功，并已自动恢复 ${job.restoreProfiles.length} 个项目。`
+                      : job.restoreState === 'partial'
+                        ? 'Studio 已确认新版本启动成功，但有部分项目未能自动恢复，请查看下方清单并重试。'
+                        : 'Studio 已确认新版本启动成功。'}
               </p>
               <div className="row" style={{ marginTop: 10 }}>
                 <span className="muted">已核实当前运行版本为 {formatStudioVersion(job.to)}。</span>
@@ -154,6 +162,38 @@ export function StudioUpdateCard({
                 </button>
               </div>
             </>
+          ) : null}
+          {job.restoreState === 'pending' && job.restoreProfiles?.length && job.phase !== 'done' ? (
+            <p className="muted">已记录 {job.restoreProfiles.length} 个待恢复项目：{job.restoreProfiles.join('、')}</p>
+          ) : null}
+          {job.restoreState === 'restoring' && job.phase !== 'done' ? (
+            <p className="muted">正在恢复之前暂停的项目，请稍候…</p>
+          ) : null}
+          {job.restoreState === 'partial' ? (
+            <div role="alert" style={{ marginTop: 10 }}>
+              <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+                <span className="tag warn">
+                  {job.restoreFailures?.length ? `${job.restoreFailures.length} 个项目待恢复` : '有项目待恢复'}
+                </span>
+                <button
+                  type="button"
+                  className="sm primary"
+                  disabled={blocked || submitting}
+                  onClick={() => void updater.retryRestore()}
+                >
+                  重试恢复项目
+                </button>
+              </div>
+              {job.restoreFailures?.length ? (
+                <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12.5 }}>
+                  {job.restoreFailures.map((item) => (
+                    <li key={item.name}>
+                      <span className="mono">{item.name}</span>：{item.error}
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           ) : null}
           {job.phase === 'ready' ? (
             <div className="row" style={{ marginTop: 10 }}>

@@ -7,6 +7,13 @@ export type StudioUpdatePhase =
   | 'failed'
   | 'rolled-back'
 
+export type StudioUpdateRestoreState = 'pending' | 'restoring' | 'done' | 'partial'
+
+export interface StudioUpdateRestoreFailure {
+  name: string
+  error: string
+}
+
 export interface StudioUpdateJob {
   id: string
   phase: StudioUpdatePhase
@@ -16,6 +23,10 @@ export interface StudioUpdateJob {
   endedAt: string | null
   log: string
   error: string | null
+  stopAndRestore?: boolean
+  restoreProfiles?: string[]
+  restoreState?: StudioUpdateRestoreState
+  restoreFailures?: StudioUpdateRestoreFailure[]
 }
 
 export interface StudioInstallation {

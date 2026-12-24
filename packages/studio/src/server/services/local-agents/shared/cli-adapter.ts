@@ -30,12 +30,13 @@ function createAdapter(
   const metadata = { id, name, description, npmPackage: npm ?? '', capabilities }
   let modifying = false
 
-  async function read(refresh = false): Promise<LocalAgentProbeOutcome> {
+  async function read(refresh = false, runtimeOnly = false): Promise<LocalAgentProbeOutcome> {
     const detected = await inspect(id, refresh)
     let system = detected.system
     let compatibilityWarning: string | undefined
     let systemVersion: string | undefined
-    if (system) {
+    // 启动 Profile 时只需确认可执行文件路径并注入环境变量，跳过逐个拉起 --version/--help 子进程。
+    if (system && !runtimeOnly) {
       const result = await checkCliProgram(deps, definition, system, 'system')
       systemVersion = result.version
       compatibilityWarning = result.error
@@ -131,6 +132,7 @@ function createAdapter(
     ...metadata,
     injectedEnvKeys: [key],
     probe: () => read(),
+    probeRuntime: () => read(false, true),
     install: () => change('install'),
     upgrade: () => change('upgrade'),
     uninstall: () => change('uninstall'),

@@ -90,6 +90,17 @@ async function start() {
     stdio: 'ignore',
   })
   if (check.status !== 0 || args.includes('--print-token')) throw new Error('请使用 superagent-studio start 的启动参数')
+  // 停止旧 Studio 前先预检运行包与运行中项目；冲突时保住旧 Studio 继续运行。
+  const preflight = spawnSync(process.execPath, [cli, 'start', ...args], {
+    env: { ...process.env, SUPERAGENT_STUDIO_PREFLIGHT: '1' },
+    encoding: 'utf8',
+    windowsHide: true,
+    stdio: ['ignore', 'ignore', 'pipe'],
+  })
+  if (preflight.status !== 0) {
+    const detail = (preflight.stderr || '').trim() || '运行包切换预检失败，已保留当前 Studio'
+    throw new Error(detail)
+  }
   await stop()
   const worker = fork(new URL(import.meta.url), ['supervise', ...args], {
     detached: true,

@@ -7,13 +7,14 @@ import type {
   ScopeConflict,
   UpdatesResponse,
 } from '@shared/types'
-import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { type CSSProperties, Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
 import { MenuButton, NavigationDrawer, useNavigationDrawer } from './app/NavigationDrawer'
 import { PanelControls } from './app/PanelControls'
 import { PanelUnavailable } from './app/PanelUnavailable'
 import { type RouteState, isExecutionPage, parseHash, projectHref, routeBreadcrumbs } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
+import { FeatureTour, type TourMode } from './components/FeatureTour'
 import { Appearance, useAppearance } from './app/appearance'
 import { ProjectFrames, canOpenFrame } from './app/ProjectFrame'
 import { ProjectDock } from './app/ProjectDock'
@@ -23,7 +24,8 @@ import { activityCoverage, collectTodos, useProjectActivity } from './app/activi
 import { Icon } from './components/Icons'
 import { Sidebar, profileLabel } from './components/Sidebar'
 import { StudioUpdateNotice } from './components/studio-updates/StudioUpdateNotice'
-import { OverviewPage } from './pages/OverviewPage'
+import { OverviewPage, Status } from './pages/OverviewPage'
+import { ServiceActions } from './components/ServiceActions'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
 import { TodoPage } from './pages/TodoPage'
 
@@ -43,6 +45,7 @@ const ServerSettingsPage = lazy(() => import('./pages/ServerSettingsPage').then(
 const TemplatesPage = lazy(() => import('./pages/TemplatesPage').then(module => ({ default: module.TemplatesPage })))
 const McpsPage = lazy(() => import('./pages/mcps/McpsPage').then(module => ({ default: module.McpsPage })))
 const SkillsPage = lazy(() => import('./pages/skills/SkillsPage').then(module => ({ default: module.SkillsPage })))
+const AssistantDrawer = lazy(() => import('./components/assistant/AssistantDrawer').then(module => ({ default: module.AssistantDrawer })))
 
 function RouteLoading() {
   return <div className="studio-route-loading" role="status" aria-live="polite">
@@ -72,6 +75,9 @@ export function App() {
     }
   })
   const [busyProfiles, setBusyProfiles] = useState<Map<string, string>>(new Map())
+  const [busyProgress, setBusyProgress] = useState<{ name: string; step?: string; elapsedSec: number } | null>(null)
+  const [dockToolRequest, setDockToolRequest] = useState<'events' | 'logs' | 'health' | null>(null)
+  const clearDockToolRequest = useCallback(() => setDockToolRequest(null), [])
   const [pendingRestart, setPendingRestart] = useState<Map<string, string>>(new Map())
   const [readyRevision, setReadyRevision] = useState<Record<string, number>>({})
   const [toastState, setToastState] = useState<{ msg: string; err?: boolean; show: boolean }>({
@@ -79,6 +85,20 @@ export function App() {
     show: false,
   })
   const [dialog, setDialog] = useState<DialogRequest | null>(null)
+  const [tourOpen, setTourOpen] = useState(false)
+  const [tourMode, setTourMode] = useState<TourMode>('studio')
+  const [assistantOpen, setAssistantOpen] = useState(false)
+  const [assistantMounted, setAssistantMounted] = useState(false)
+  const [assistantWidth, setAssistantWidth] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('studio-assistant-width'))
+      return Number.isFinite(saved) && saved >= 340 && saved <= 640 ? saved : 420
+    } catch {
+      return 420
+    }
+  })
+  const [assistantResizing, setAssistantResizing] = useState(false)
+  const tourOriginHash = useRef<string | null>(null)
   const toastTimer = useRef<number | null>(null)
   const mainBodyRef = useRef<HTMLDivElement>(null)
   const fullIdentityLoaded = useRef(false)
@@ -352,6 +372,43 @@ export function App() {
   const activeProfile =
     route.kind === 'p' ? (overview?.profiles.find((p) => p.name === route.name) ?? null) : null
   const activeBusy = route.kind === 'p' ? busyProfiles.get(route.name) : undefined
+  const activeProfileName = activeProfile?.name
+  useEffect(() => {
+    if (!activeProfileName || !activeBusy) {
+      setBusyProgress(null)
+      return
+    }
+    let stopped = false
+    const startedAt = Date.now()
+    setBusyProgress({ name: activeProfileName, elapsedSec: 0 })
+    const tick = async () => {
+      try {
+        const res = await client.profileLogs(activeProfileName)
+        if (stopped) return
+        const trace = res.lifecycle
+        const traceStart = trace?.startedAt ? Date.parse(trace.startedAt) : startedAt
+        setBusyProgress({
+          name: activeProfileName,
+          step: trace?.currentStep,
+          elapsedSec: Math.max(0, Math.round((Date.now() - (Number.isFinite(traceStart) ? traceStart : startedAt)) / 1000)),
+        })
+      } catch {
+        if (!stopped) {
+          setBusyProgress((prev) =>
+            prev?.name === activeProfileName
+              ? { ...prev, elapsedSec: Math.max(0, Math.round((Date.now() - startedAt) / 1000)) }
+              : prev,
+          )
+        }
+      }
+    }
+    void tick()
+    const id = window.setInterval(() => void tick(), 1200)
+    return () => {
+      stopped = true
+      window.clearInterval(id)
+    }
+  }, [activeProfileName, activeBusy])
   const isPanel = route.kind === 'p' && route.page === 'panel'
   const panelProxyEnabled = overview?.panelProxyEnabled !== false
   const activePanelHref = panelProxyEnabled ? activeProfile?.panelUrl : activeProfile?.directPanelUrl
@@ -373,18 +430,66 @@ export function App() {
 
   const instanceName = route.kind === 'p' ? profileLabel(activeProfile) || route.name : ''
   const breadcrumbs = routeBreadcrumbs(route, instanceName)
+  const isProjectOverview = route.kind === 'p' && route.page === 'overview'
   const showWorkspace = !!panelView(route)
   const dashboard = route.kind === 'g' && ['overview', 'todos', 'project-monitor'].includes(route.page)
-  const projectHome = route.kind === 'p' && route.page === 'overview' ? route.name : undefined
-  const activity = useProjectActivity(overview?.profiles ?? [], !!overview && (dashboard || !!projectHome), projectHome)
+  const activity = useProjectActivity(overview?.profiles ?? [], !!overview && dashboard)
   const todos = collectTodos(overview?.profiles ?? [], activity, conflicts, pendingRestart, doctor)
   const coverage = activityCoverage(overview?.profiles ?? [], activity)
 
   const desktopCollapsed = !drawer.mobile && sidebarCollapsed
   const tabs = useProjectTabs(route, overview?.profiles, navigate)
 
+  const tourProjectName =
+    (route.kind === 'p' ? route.name : undefined) ??
+    (tabs.lastProject && overview?.profiles.some((p) => p.name === tabs.lastProject && !p.orphan)
+      ? tabs.lastProject
+      : undefined) ??
+    overview?.profiles.find((p) => !p.orphan)?.name
+
+  const startTour = useCallback(() => {
+    tourOriginHash.current = location.hash || '#/g/overview'
+    setTourMode(route.kind === 'p' ? 'superagent' : 'studio')
+    if (drawer.open) drawer.close()
+    setTourOpen(true)
+  }, [drawer, route.kind])
+
+  const finishTour = useCallback(
+    (completed: boolean) => {
+      setTourOpen(false)
+      const origin = tourOriginHash.current
+      tourOriginHash.current = null
+      if (origin && location.hash !== origin) {
+        navigate(origin, true)
+      }
+      if (completed) {
+        showToast('引导已完成，随时可点击右上角「引导」重新查看')
+      }
+    },
+    [navigate, showToast],
+  )
+
+  const handleAssistantResize = useCallback((nextWidth: number, commit = false) => {
+    const clamped = Math.max(340, Math.min(640, Math.round(nextWidth)))
+    setAssistantWidth(clamped)
+    if (commit) {
+      try {
+        localStorage.setItem('studio-assistant-width', String(clamped))
+      } catch {
+        /* ignore storage errors */
+      }
+    }
+  }, [])
+
+  const appStyle = assistantOpen
+    ? ({ '--assistant-width': `${assistantWidth}px` } as CSSProperties)
+    : undefined
+
   return (
-    <div className={`app${desktopCollapsed ? ' sidebar-collapsed' : ''}`}>
+    <div
+      className={`app${desktopCollapsed ? ' sidebar-collapsed' : ''}${assistantOpen ? ' assistant-open' : ''}${assistantResizing ? ' assistant-resizing' : ''}`}
+      style={appStyle}
+    >
       <NavigationDrawer drawer={drawer}>
         <Sidebar
           key={drawer.open ? 'drawer' : 'sidebar'}
@@ -427,32 +532,137 @@ export function App() {
                 onToggleProxy={handleTogglePanelProxy}
                 onServiceAction={handleServiceAction}
               />
+            ) : isProjectOverview && activeProfile && !activeProfile.orphan ? (
+              <div className="studio-overview-head-actions">
+                <Status profile={activeProfile} />
+                <ServiceActions
+                  profile={activeProfile}
+                  busy={activeBusy}
+                  compact
+                  emphasis="soft"
+                  onAction={handleServiceAction}
+                />
+              </div>
             ) : (
               <span className="spacer" />
             )}
+            <button
+              type="button"
+              className="studio-icon-action studio-help-action"
+              title="Studio 助手"
+              aria-label="Studio 助手"
+              aria-pressed={assistantOpen}
+              data-tour="assistant-button"
+              onClick={() => {
+                setAssistantMounted(true)
+                setAssistantOpen((prev) => !prev)
+              }}
+            >
+              <Icon name="sparkles" size={16} />
+              <span>助手</span>
+            </button>
+            <button
+              type="button"
+              className="studio-icon-action studio-help-action"
+              title="功能引导"
+              aria-label="功能引导"
+              data-tour="guide-button"
+              onClick={startTour}
+            >
+              <Icon name="compass" size={17} />
+              <span>引导</span>
+            </button>
             {route.kind === 'g' && route.page === 'faq' ? null : (
-              <a className="studio-icon-action studio-help-action" href="#/g/faq" title="帮助中心" aria-label="帮助中心">
+              <a
+                className="studio-icon-action studio-help-action"
+                href="#/g/faq"
+                title="帮助中心"
+                aria-label="帮助中心"
+                data-tour="help-button"
+              >
                 <Icon name="faq" size={17} />
                 <span>帮助</span>
               </a>
             )}
             <StudioUpdateNotice
-              suspended={drawer.open || Boolean(dialog) || busyProfiles.size > 0 || !overview}
+              suspended={drawer.open || Boolean(dialog) || tourOpen || busyProfiles.size > 0 || !overview}
               onOpen={() => navigate('#/g/updates')}
             />
             <Appearance value={appearance} />
-            <button type="button" className="studio-icon-action" title="重新读取状态" aria-label="重新读取状态" onClick={() => load()}><Icon name="refresh" size={18} /></button>
+            <button
+              type="button"
+              className="studio-icon-action"
+              title="重新读取状态"
+              aria-label="重新读取状态"
+              data-tour="refresh-button"
+              onClick={() => load()}
+            >
+              <Icon name="refresh" size={18} />
+            </button>
           </div>
 
           <ProjectTabs history={tabs.history} close={tabs.close} />
+          {isProjectOverview && activeProfile && !activeProfile.orphan ? (
+            <nav className="studio-overview-strip" aria-label="项目快捷导航">
+              <div className="studio-overview-links">
+                <a href={projectHref(activeProfile.name, 'session')}>
+                  <Icon name="messages" size={14} />主会话
+                </a>
+                <a href={projectHref(activeProfile.name, 'workspaces')}>
+                  <Icon name="terminal" size={14} />工作区
+                  {activeProfile.health.running && activeProfile.health.running > 0 ? (
+                    <span className="studio-nav-live" title={`${activeProfile.health.running} 个任务正在执行中`}>
+                      <i aria-hidden="true" />
+                      {activeProfile.health.running}
+                    </span>
+                  ) : null}
+                </a>
+                <a href={projectHref(activeProfile.name, 'panel')}>
+                  <Icon name="dsh" size={14} />DSH运行面板
+                </a>
+                <a href={projectHref(activeProfile.name, 'execution-settings', undefined, { tab: 'routing' })}>
+                  <Icon name="inbox" size={14} />派单与路由
+                </a>
+                <a href={projectHref(activeProfile.name, 'execution-settings', undefined, { tab: 'nodes' })}>
+                  <Icon name="server" size={14} />节点与接入
+                </a>
+                <a href={projectHref(activeProfile.name, 'health')}>
+                  <Icon name="doctor" size={14} />运行诊断
+                </a>
+                <a href={projectHref(activeProfile.name, 'config')}>
+                  <Icon name="folder" size={14} />项目配置
+                </a>
+              </div>
+              <span className="studio-overview-meta" title={[activeProfile.repo, activeProfile.branch, activeProfile.port && `端口 ${activeProfile.port}`].filter(Boolean).join(' · ')}>
+                {[activeProfile.repo, activeProfile.branch, activeProfile.port && `端口 ${activeProfile.port}`].filter(Boolean).join(' · ') || '尚未登记代码库'}
+              </span>
+            </nav>
+          ) : null}
         </header>
         {activeBusy ? (
           <div className="busy-overlay" role="status">
             <div className="studio-busy-pill">
               <span className="spinner" />
-              <span>
-                {profileLabel(activeProfile) || (route.kind === 'p' ? route.name : '')} {activeBusy}，请稍候…
-              </span>
+              <div className="studio-busy-copy">
+                <span>
+                  {profileLabel(activeProfile) || (route.kind === 'p' ? route.name : '')} {activeBusy}
+                  {busyProgress && busyProgress.name === activeProfileName && busyProgress.elapsedSec > 0
+                    ? ` · ${busyProgress.elapsedSec}s`
+                    : ''}
+                </span>
+                {busyProgress && busyProgress.name === activeProfileName && busyProgress.step ? (
+                  <small>{busyProgress.step}</small>
+                ) : null}
+              </div>
+              {activeProfile && !activeProfile.orphan ? (
+                <button
+                  type="button"
+                  className="sm"
+                  onClick={() => setDockToolRequest('logs')}
+                >
+                  查看日志
+                </button>
+              ) : null}
             </div>
           </div>
         ) : null}
@@ -535,7 +745,7 @@ export function App() {
                   }}
                 />
               ) : route.page === 'server-settings' ? (
-                <ServerSettingsPage onToast={showToast} />
+                <ServerSettingsPage onToast={showToast} onConfirm={askConfirm} />
               ) : route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' ? (
                 <EnvPage
                   initialTab={route.page}
@@ -627,9 +837,9 @@ export function App() {
                 <section className="panel-unavailable">
                   <div className="panel-unavailable-card">
                     <div className="panel-status-mark" aria-hidden="true">
-                      <span className="panel-status-icon warn"><Icon name="panel" size={22} /></span>
+                      <span className="panel-status-icon warn"><Icon name="dsh" size={22} /></span>
                     </div>
-                    <h2>无法连接运行面板</h2>
+                    <h2>无法连接DSH运行面板</h2>
                     <p className="panel-status-description">未能获取可用的面板地址，请检查项目服务状态、反代配置或登录凭据后重试。</p>
                     <div className="panel-status-actions">
                       <button type="button" className="panel-start-button" onClick={() => void load()}>
@@ -676,13 +886,48 @@ export function App() {
             )}
           </div>
         </div>
-        {activeProfile && !activeProfile.orphan && !isPanel && <ProjectDock key={activeProfile.name} profile={activeProfile} onToast={showToast} />}
+        {activeProfile && !activeProfile.orphan && (
+          <ProjectDock
+            key={activeProfile.name}
+            profile={activeProfile}
+            onToast={showToast}
+            requestedTool={dockToolRequest}
+            onRequestedToolHandled={clearDockToolRequest}
+          />
+        )}
       </main>
 
+      {assistantMounted ? (
+        <Suspense fallback={assistantOpen ? <aside className="studio-assistant-dock studio-assistant-loading" aria-label="Studio 助手">正在加载助手…</aside> : null}>
+          <AssistantDrawer
+            open={assistantOpen}
+            width={assistantWidth}
+            currentRoute={location.hash || '#/g/overview'}
+            onResize={handleAssistantResize}
+            onResizingChange={setAssistantResizing}
+            onClose={() => setAssistantOpen(false)}
+            onNavigate={(hash) => navigate(hash)}
+            onStartTour={(mode) => {
+              tourOriginHash.current = location.hash || '#/g/overview'
+              setTourMode(mode)
+              setTourOpen(true)
+            }}
+            onReloadOverview={() => void load(true)}
+            onToast={showToast}
+          />
+        </Suspense>
+      ) : null}
       <div className={`toast${toastState.show ? ' show' : ''}${toastState.err ? ' err' : ''}`}>
         {toastState.msg}
       </div>
       <DialogModal dialog={dialog} onClose={closeDialog} />
+      <FeatureTour
+        open={tourOpen}
+        defaultMode={tourMode}
+        projectName={tourProjectName}
+        onNavigate={(hash) => navigate(hash, true)}
+        onFinish={finishTour}
+      />
     </div>
   )
 }

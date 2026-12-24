@@ -49,6 +49,22 @@ export function StudioUpdateNotice({
 
   if (!visibleNotice) return null
 
+  if (visibleNotice.kind === 'restore-needed') {
+    const count = visibleNotice.job.restoreFailures?.length || visibleNotice.job.restoreProfiles?.length || 0
+    return (
+      <button
+        type="button"
+        className="studio-header-update has-update pending"
+        aria-label={`有 ${count} 个项目在更新后待恢复，点击前往处理`}
+        title={`有 ${count} 个项目待恢复`}
+        onClick={onOpen}
+      >
+        <Icon name="refresh" size={14} />
+        <span>恢复项目 {count}</span>
+      </button>
+    )
+  }
+
   const isPending = visibleNotice.kind === 'pending'
   const targetVersion = formatStudioVersion(visibleNotice.version)
   const label = `更新 ${targetVersion}`

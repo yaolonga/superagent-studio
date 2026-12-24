@@ -22,6 +22,7 @@ export interface StudioReleaseInstallOptions {
   proxy?: string
   jobId?: string
   bundleContext?: BundleContext
+  beforePrepare?: (job: InternalStudioJob) => Promise<void>
 }
 
 export interface StudioNpmInstallOptions {
@@ -32,6 +33,7 @@ export interface StudioNpmInstallOptions {
   proxy?: string
   jobId?: string
   bundleContext?: BundleContext
+  beforePrepare?: (job: InternalStudioJob) => Promise<void>
 }
 
 interface PreparedInstall extends StudioReleaseInstallOptions {
@@ -145,6 +147,8 @@ async function installStudioPackage(
     store.assertCandidate(join(destination, 'package'))
     job.candidateRoot = await verifyStudioArchive(archive.bytes, destination, version)
     if (!options.bundleContext) throw new Error('缺少 Studio 运行根，不能准备 SuperAgent 随包事务')
+    // 下载并完整校验新包之后再执行停服回调，避免网络或校验失败时误停运行中项目。
+    if (options.beforePrepare) await options.beforePrepare(job)
     runBundleOperation(options.bundleContext, job.candidateRoot, id, 'prepare', job.candidateRoot)
     job.phase = 'ready'
     update(`正式版本 ${version} 与内置 SuperAgent 已完成校验和预备，等待重启Studio生效`)

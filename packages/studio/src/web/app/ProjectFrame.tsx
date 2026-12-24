@@ -25,10 +25,10 @@ const titles = {
 } as const
 
 const messages = {
-  'missing-session': '项目会话尚未出现在 DSH 会话列表中。稍后重试，或打开运行面板检查会话。',
-  'invalid-route': '当前项目不支持这个页面。请检查项目运行版本，或打开完整运行面板。',
+  'missing-session': '项目会话尚未出现在 DSH 会话列表中。稍后重试，或打开 DSH运行面板 检查会话。',
+  'invalid-route': '当前项目不支持这个页面。请检查项目运行版本，或打开完整 DSH运行面板。',
   unavailable: '暂时无法打开这个页面，请检查项目服务状态后重试。',
-  timeout: '项目没有响应导航请求。请确认项目已加载新版 SuperAgent，或打开完整运行面板。',
+  timeout: '项目没有响应导航请求。请确认项目已加载新版 SuperAgent，或打开完整 DSH运行面板。',
 } as const
 
 function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps) {
@@ -158,7 +158,7 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
 
             <h2>{failure ? titles[failure] : '正在连接项目工作区'}</h2>
             <p className="panel-status-description">
-              {failure ? messages[failure] : '正在与项目运行面板建立导航连接并同步界面状态，请稍候。'}
+              {failure ? messages[failure] : '正在与项目 DSH运行面板建立导航连接并同步界面状态，请稍候。'}
             </p>
 
             <div className="panel-status-endpoint">
@@ -174,8 +174,8 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
                     重新连接
                   </button>
                   <a className="btn panel-logs-button" href={projectHref(name, 'panel')}>
-                    <Icon name="panel" size={15} />
-                    打开运行面板
+                    <Icon name="dsh" size={15} />
+                    打开DSH运行面板
                   </a>
                   <a className="btn panel-logs-button" href={projectHref(name, 'logs')}>
                     <Icon name="logs" size={15} />
@@ -184,8 +184,8 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
                 </>
               ) : (
                 <a className="btn panel-logs-button" href={projectHref(name, 'panel')}>
-                  <Icon name="panel" size={15} />
-                  打开运行面板
+                  <Icon name="dsh" size={15} />
+                  打开DSH运行面板
                 </a>
               )}
             </div>

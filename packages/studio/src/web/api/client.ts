@@ -16,6 +16,7 @@ import type {
   FeishuProbeResponse,
   IdentityResponse,
   LocalAgentActionResult,
+  StudioAccessTokenResponse,
   StudioServerSettings,
   StudioServerSettingsResponse,
   LocalAgentConfigInput,
@@ -56,6 +57,15 @@ import type {
   WorkflowTemplate,
 } from '@shared/types'
 import type { AgentModelTestRequest, AgentModelTestResult } from '@shared/agent-model-test'
+import type {
+  AssistantApproval,
+  AssistantAttachment,
+  AssistantConversation,
+  AssistantConversationSummary,
+  AssistantModelsResponse,
+  AssistantSseEvent,
+  AssistantThinkingLevel,
+} from '@shared/assistant'
 import type { StudioUpdateJob, StudioUpdateStatus } from '@shared/updates/studio'
 
 export class ApiError extends Error {
@@ -159,6 +169,89 @@ export const client = {
       method: 'PUT',
       body: JSON.stringify(input),
     }),
+  accessToken: () => api<StudioAccessTokenResponse>('/api/access-token'),
+  saveAccessToken: (token: string) =>
+    api<StudioAccessTokenResponse>('/api/access-token', {
+      method: 'PUT',
+      body: JSON.stringify({ token }),
+    }),
+  resetAccessToken: () =>
+    api<StudioAccessTokenResponse>('/api/access-token/reset', {
+      method: 'POST',
+    }),
+  assistantModels: () => api<AssistantModelsResponse>('/api/assistant/models'),
+  assistantConversations: () =>
+    api<{ conversations: AssistantConversationSummary[] }>('/api/assistant/conversations'),
+  createAssistantConversation: (title?: string, modelKey?: string) =>
+    api<AssistantConversation>('/api/assistant/conversations', {
+      method: 'POST',
+      body: JSON.stringify({ title, modelKey }),
+    }),
+  assistantConversation: (id: string) =>
+    api<AssistantConversation>(`/api/assistant/conversations/${encodeURIComponent(id)}`),
+  deleteAssistantConversation: (id: string) =>
+    api<{ ok: boolean }>(`/api/assistant/conversations/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    }),
+  decideAssistantApproval: (id: string, decision: 'approve' | 'reject') =>
+    api<{ approval: AssistantApproval; conversation: AssistantConversation }>(
+      `/api/assistant/approvals/${encodeURIComponent(id)}/decide`,
+      { method: 'POST', body: JSON.stringify({ decision }) },
+    ),
+  stopAssistantRun: (id: string) =>
+    api<{ ok: boolean }>(`/api/assistant/conversations/${encodeURIComponent(id)}/stop`, {
+      method: 'POST',
+    }),
+  compactAssistantConversation: (id: string, modelKey?: string) =>
+    api<AssistantConversation>(`/api/assistant/conversations/${encodeURIComponent(id)}/compact`, {
+      method: 'POST',
+      body: JSON.stringify({ modelKey }),
+    }),
+  streamAssistantChat: async (
+    conversationId: string,
+    payload: {
+      message: string
+      modelKey?: string
+      thinkingLevel?: AssistantThinkingLevel
+      contextWindow?: number
+      autoCompact?: boolean
+      attachments?: AssistantAttachment[]
+      truncateFromMessageId?: string
+      currentRoute?: string
+    },
+    onEvent: (event: AssistantSseEvent) => void,
+    signal: AbortSignal,
+  ) => {
+    const response = await fetch(`/api/assistant/conversations/${encodeURIComponent(conversationId)}/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'text/event-stream' },
+      body: JSON.stringify(payload),
+      signal,
+    })
+    if (!response.ok || !response.body) {
+      const body = await response.json().catch(() => ({ error: `HTTP ${response.status}` }))
+      throw new ApiError(body.error || `HTTP ${response.status}`, response.status)
+    }
+    const reader = response.body.getReader()
+    const decoder = new TextDecoder()
+    let buffer = ''
+    while (true) {
+      const { value, done } = await reader.read()
+      if (done) break
+      buffer += decoder.decode(value, { stream: true })
+      const chunks = buffer.split('\n\n')
+      buffer = chunks.pop() ?? ''
+      for (const chunk of chunks) {
+        const dataLine = chunk
+          .split('\n')
+          .find((line) => line.startsWith('data:'))
+        if (!dataLine) continue
+        const jsonText = dataLine.slice(5).trim()
+        if (!jsonText) continue
+        onEvent(JSON.parse(jsonText) as AssistantSseEvent)
+      }
+    }
+  },
   probeLocalAgent: (id: LocalAgentId, checkUpdate = false, restartIdle = true) =>
     api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/probe`, {
       method: 'POST',
@@ -415,10 +508,14 @@ export const client = {
   studioUpdateCheck: (fresh = false, signal?: AbortSignal) =>
     api<UpdateTargetState>(`/api/updates/studio/check${fresh ? '?fresh=1' : ''}`, { signal }),
   studioUpdateStatus: (signal?: AbortSignal) => api<StudioUpdateStatus>('/api/updates/studio', { signal }),
-  applyStudioUpdate: (tag: string) =>
+  applyStudioUpdate: (tag: string, stopAndRestore = false) =>
     api<StudioUpdateJob>('/api/updates/studio/apply', {
       method: 'POST',
-      body: JSON.stringify({ tag }),
+      body: JSON.stringify({ tag, stopAndRestore }),
+    }),
+  retryStudioRestore: () =>
+    api<StudioUpdateJob>('/api/updates/studio/retry-restore', {
+      method: 'POST',
     }),
   restartStudioUpdate: (id: string) =>
     api<{ ok: boolean }>('/api/updates/studio/restart', {

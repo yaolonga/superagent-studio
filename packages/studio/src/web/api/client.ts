@@ -38,6 +38,7 @@ import type {
   ProfileSkillsResponse,
   ProfileSourceResponse,
   ProfileSourceSaveResponse,
+  ProfileSummary,
   ProxyConfigResponse,
   ProxyTestResponse,
   RestartSummary,
@@ -84,6 +85,8 @@ function nodeAgentConfigPath(nodeId: string, providerId: string) {
 
 export const client = {
   overview: () => api<OverviewResponse>('/api/overview'),
+  projectSummary: (name: string, signal?: AbortSignal) =>
+    api<ProfileSummary>('/api/profile/' + encodeURIComponent(name) + '/summary', { signal }),
   projectActivity: (name: string, signal: AbortSignal) =>
     api<ProjectActivity>('/api/profile/' + encodeURIComponent(name) + '/activity', { signal }),
   projectEvents: (name: string, signal: AbortSignal) =>

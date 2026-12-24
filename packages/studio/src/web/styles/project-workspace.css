@@ -61,7 +61,8 @@
   background: var(--dsw-alias-bg-base);
 }
 .studio-dock header { padding: 5px 12px 0 20px; gap: 14px; }
-.studio-dock header strong { margin-right: auto; font-size: 14px; }
+.studio-dock header strong { margin-right: auto; font-size: 14px; display: inline-flex; align-items: baseline; gap: 6px; }
+.studio-dock header strong small { font-size: 11.5px; font-weight: 400; color: var(--dsw-alias-label-tertiary); }
 .studio-tray-body { padding: 4px 20px 12px; max-height: min(34dvh, 350px); overflow: auto; }
 .studio-tray-body .card { padding: 0; border: 0; box-shadow: none; }
 .studio-tray-body .card h2 { display: none; }

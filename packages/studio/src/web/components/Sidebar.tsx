@@ -1,8 +1,16 @@
 import { isProfileUp, type OverviewResponse, type ProfileSummary } from '@shared/types'
-import { Fragment, useState } from 'react'
-import { itemMatches, menuForRoute, projectHref, sectionHref, type RouteState } from '../app/navigation'
-import { Icon } from './Icons'
+import { Fragment, useEffect, useState } from 'react'
+import {
+  activeGlobalSection,
+  type GlobalSection,
+  globalSections,
+  itemMatches,
+  projectHref,
+  projectSections,
+  type RouteState,
+} from '../app/navigation'
 import { Dropdown } from './Dropdown'
+import { Icon } from './Icons'
 
 export const dotClass = (state?: string) => String(state ?? 'unknown').replace(/[^a-z]/g, '')
 export const profileLabel = (profile?: Pick<ProfileSummary, 'name' | 'alias'> | null) => profile?.alias || profile?.name || ''
@@ -14,6 +22,7 @@ interface SidebarProps {
   onDismiss?: () => void
   onToggleCollapse?: () => void
   onNavigate: (hash: string) => void
+  lastProject?: string
   resumeProject?: (name: string) => string
 }
 
@@ -29,19 +38,59 @@ function Brand({ onDismiss, collapsed, onToggleCollapse }: Pick<SidebarProps, 'o
         </svg>
         <span>SuperAgent <strong>Studio</strong></span>
       </a>
-      {onToggleCollapse && <button type="button" className="nav-icon-button studio-collapse" title={collapseLabel} aria-label={collapseLabel} onClick={onToggleCollapse}><Icon name="sidebar" size={17} /></button>}
-      {onDismiss && <button type="button" className="nav-icon-button" aria-label="关闭导航菜单" onClick={onDismiss}><Icon name="close" size={20} /></button>}
+      {onToggleCollapse && (
+        <button
+          type="button"
+          className="nav-icon-button studio-collapse"
+          title={collapseLabel}
+          aria-label={collapseLabel}
+          onClick={onToggleCollapse}
+        >
+          <Icon name="sidebar" size={17} />
+        </button>
+      )}
+      {onDismiss && (
+        <button type="button" className="nav-icon-button" aria-label="关闭导航菜单" onClick={onDismiss}>
+          <Icon name="close" size={20} />
+        </button>
+      )}
     </div>
   )
 }
 
-export function Sidebar({ route, overview, collapsed, onDismiss, onToggleCollapse, onNavigate, resumeProject = projectHref }: SidebarProps) {
-  const { sections, section: current } = menuForRoute(route)
+export function Sidebar({
+  route,
+  overview,
+  collapsed,
+  onDismiss,
+  onToggleCollapse,
+  onNavigate,
+  lastProject,
+  resumeProject = projectHref,
+}: SidebarProps) {
+  const currentRail = activeGlobalSection(route)
   // Keep the phone drawer open while browsing sections. Commit navigation on the second tap.
-  const [preview, setPreview] = useState<string>()
-  const section = sections.find(group => group.id === preview) ?? current
+  const [preview, setPreview] = useState<GlobalSection>()
+  const [previewScope, setPreviewScope] = useState<'project' | 'all'>()
+  const routeKey = route.kind === 'p'
+    ? `p:${route.name}:${route.page}:${route.tail ?? ''}:${route.search ?? ''}`
+    : `g:${route.page}`
+  useEffect(() => {
+    setPreview(undefined)
+    setPreviewScope(undefined)
+  }, [routeKey])
+  const railSection = globalSections.find((group) => group.id === preview) ?? currentRail
   const project = route.kind === 'p' ? route.name : undefined
   const profiles = overview?.profiles ?? []
+  const projectTarget =
+    project ??
+    (lastProject && profiles.some((p) => p.name === lastProject) ? lastProject : undefined) ??
+    profiles[0]?.name
+  const inProjectsRail = railSection.id === 'projects'
+  const showProjectMenu = inProjectsRail && (previewScope ? previewScope === 'project' : Boolean(project)) && Boolean(projectTarget)
+  const activeProject = project ?? projectTarget
+  const targetProfile = profiles.find((p) => p.name === projectTarget)
+
   const select = (href: string, expand: boolean) => {
     if (expand && collapsed) onToggleCollapse?.()
     onNavigate(href)
@@ -50,63 +99,172 @@ export function Sidebar({ route, overview, collapsed, onDismiss, onToggleCollaps
   return (
     <aside className="studio-sidebar">
       <Brand onDismiss={onDismiss} collapsed={collapsed} onToggleCollapse={onToggleCollapse} />
-      {project && (
-        <div className="studio-project-switch">
-          <a href="#/g/projects" onClick={onDismiss} className="studio-scope-back" title="返回全部项目" aria-label="返回全部项目">
-            <Icon name="caret" size={16} />
-          </a>
-          <Dropdown
-            aria-label="切换项目" variant="project" value={project} placeholder={project}
-            searchable={profiles.length > 4} searchPlaceholder="搜索项目名称或 ID"
-            options={profiles.map(profile => ({
-              value: profile.name,
-              label: profileLabel(profile),
-              sub: [profile.alias && profile.name, profile.port && '端口 ' + profile.port].filter(Boolean).join(' · '),
-              icon: <span className="studio-project-mark" data-online={isProfileUp(profile.health.state)}>
-                <Icon name="folder" size={18} />
-              </span>,
-            }))}
-            onChange={name => { select(resumeProject(name), false); onDismiss?.() }}
-          />
-        </div>
-      )}
       <div className="studio-nav-grid">
-        <nav className="studio-section-rail" aria-label={project ? '项目分区' : '全局分区'}>
-          {sections.map((group) => (
-            <a key={group.id} className={group.id === section.id ? 'active' : undefined}
-              aria-current={group.id === section.id ? 'true' : undefined} title={group.label}
-              href={sectionHref(route, group.items[0]!.page)}
-              onClick={(event) => {
-                if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
-                event.preventDefault()
-                if (onDismiss) { setPreview(group.id); return }
-                if (group.id === current.id) {
-                  if (collapsed) onToggleCollapse?.()
-                  return
-                }
-                select(sectionHref(route, group.items[0]!.page), true)
-              }}>
-              <Icon name={group.icon} size={19} /><span>{group.label}</span>
-            </a>
-          ))}
+        {/* 最外层全局图标轨始终稳定不变，避免在全局与项目之间来回切换时迷失位置。 */}
+        <nav className="studio-section-rail" aria-label="全局分区">
+          {globalSections.map((group) => {
+            const href = `#/g/${group.items[0]!.page}`
+            const active = group.id === railSection.id
+            return (
+              <a
+                key={group.id}
+                className={active ? 'active' : undefined}
+                aria-current={active ? 'true' : undefined}
+                title={group.label}
+                href={href}
+                onClick={(event) => {
+                  if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
+                  event.preventDefault()
+                  if (onDismiss) {
+                    setPreview(group.id)
+                    setPreviewScope(undefined)
+                    return
+                  }
+                  if (group.id === currentRail.id && !project) {
+                    if (collapsed) onToggleCollapse?.()
+                    return
+                  }
+                  select(href, true)
+                }}
+              >
+                <Icon name={group.icon} size={19} />
+                <span>{group.label}</span>
+              </a>
+            )
+          })}
         </nav>
+
         <div className="studio-context" hidden={collapsed}>
-          {!section.items[0]?.groupLabel && <div className="studio-context-heading">{section.label}</div>}
-          <nav aria-label={section.label + '菜单'}>
-            {section.items.map((item) => (
-              <Fragment key={item.page}>
-                {item.groupLabel && <div className="studio-context-heading">{item.groupLabel}</div>}
-                <a href={sectionHref(route, item.page)} onClick={onDismiss}
-                  aria-current={itemMatches(route.page, item) ? 'page' : undefined}>
-                  <Icon name={item.icon} size={17} /><span>{item.label}</span>
-                </a>
-              </Fragment>
-            ))}
-          </nav>
+          {inProjectsRail && (
+            <div className="studio-segments studio-scope-switch" role="group" aria-label="项目视图切换">
+              <button
+                type="button"
+                aria-pressed={showProjectMenu}
+                disabled={!projectTarget}
+                title={
+                  projectTarget
+                    ? `进入项目「${profileLabel(targetProfile) || projectTarget}」`
+                    : '暂无项目，请先新建项目'
+                }
+                onClick={() => {
+                  if (!projectTarget) return
+                  if (onDismiss) {
+                    setPreviewScope('project')
+                    return
+                  }
+                  if (!project) select(resumeProject(projectTarget), false)
+                }}
+              >
+                当前项目
+              </button>
+              <button
+                type="button"
+                aria-pressed={!showProjectMenu}
+                onClick={() => {
+                  if (onDismiss) {
+                    setPreviewScope('all')
+                    return
+                  }
+                  if (route.kind === 'p' || route.page !== 'projects') {
+                    select('#/g/projects', false)
+                  }
+                }}
+              >
+                全部项目
+              </button>
+            </div>
+          )}
+
+          {showProjectMenu && activeProject ? (
+            <>
+              <div className="studio-project-switch">
+                <Dropdown
+                  aria-label="切换项目"
+                  variant="project"
+                  value={activeProject}
+                  placeholder={profileLabel(profiles.find((p) => p.name === activeProject)) || activeProject}
+                  searchable={profiles.length > 4}
+                  searchPlaceholder="搜索项目名称或 ID"
+                  options={profiles.map((profile) => ({
+                    value: profile.name,
+                    label: profileLabel(profile),
+                    sub: [profile.alias && profile.name, profile.port && '端口 ' + profile.port]
+                      .filter(Boolean)
+                      .join(' · '),
+                    icon: (
+                      <span
+                        className="studio-project-mark"
+                        data-online={isProfileUp(profile.health.state)}
+                      >
+                        <Icon name="folder" size={18} />
+                      </span>
+                    ),
+                  }))}
+                  onChange={(name) => {
+                    select(resumeProject(name), false)
+                    onDismiss?.()
+                  }}
+                />
+              </div>
+              <nav className="studio-project-nav" aria-label="项目菜单">
+                {projectSections.map((group) => (
+                  <div className="studio-project-group" key={group.id}>
+                    {group.id !== 'home' && !group.items[0]?.groupLabel ? (
+                      <div className="studio-context-heading">{group.label}</div>
+                    ) : null}
+                    {group.items.map((item) => (
+                      <Fragment key={item.page}>
+                        {item.groupLabel ? (
+                          <div className="studio-context-heading">{item.groupLabel}</div>
+                        ) : null}
+                        <a
+                          href={projectHref(activeProject, item.page)}
+                          onClick={onDismiss}
+                          aria-current={
+                            route.kind === 'p' && itemMatches(route.page, item) ? 'page' : undefined
+                          }
+                        >
+                          <Icon name={item.icon} size={16} />
+                          <span>{item.label}</span>
+                        </a>
+                      </Fragment>
+                    ))}
+                  </div>
+                ))}
+              </nav>
+            </>
+          ) : (
+            <>
+              {!inProjectsRail && <div className="studio-context-heading">{railSection.label}</div>}
+              <nav aria-label={railSection.label + '菜单'}>
+                {railSection.items.map((item) => (
+                  <Fragment key={item.page}>
+                    {item.groupLabel ? (
+                      <div className="studio-context-heading">{item.groupLabel}</div>
+                    ) : null}
+                    <a
+                      href={`#/g/${item.page}`}
+                      onClick={onDismiss}
+                      aria-current={
+                        route.kind === 'g' && itemMatches(route.page, item) ? 'page' : undefined
+                      }
+                    >
+                      <Icon name={item.icon} size={17} />
+                      <span>{item.label}</span>
+                    </a>
+                  </Fragment>
+                ))}
+              </nav>
+            </>
+          )}
         </div>
       </div>
       <div className="studio-sidebar-end">
-        {!project && !collapsed && <a href="https://github.com/yaolonga/superagent-studio" target="_blank" rel="noreferrer">GitHub <span aria-hidden="true">↗</span></a>}
+        {!collapsed && (
+          <a href="https://github.com/yaolonga/superagent-studio" target="_blank" rel="noreferrer">
+            GitHub <span aria-hidden="true">↗</span>
+          </a>
+        )}
       </div>
     </aside>
   )

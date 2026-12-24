@@ -28,13 +28,18 @@ export function visitProject(history: History | undefined, route: ProjectRoute):
 
 export function useProjectTabs(route: RouteState, profiles: ProfileSummary[] | undefined, navigate: (hash: string) => void) {
   const [projects, setProjects] = useState(new Map<string, History>())
+  const [lastProject, setLastProject] = useState<string>()
   useEffect(() => {
     if (!profiles) return
+    const valid = new Set(profiles.map(profile => profile.name))
     setProjects(current => {
-      const valid = new Set(profiles.map(profile => profile.name))
       const next = new Map([...current].filter(([name]) => valid.has(name)))
       if (route.kind === 'p' && valid.has(route.name)) next.set(route.name, visitProject(next.get(route.name), route))
       return next.size === current.size && [...next].every(([key, value]) => current.get(key) === value) ? current : next
+    })
+    setLastProject(current => {
+      if (route.kind === 'p' && valid.has(route.name)) return route.name
+      return current && valid.has(current) ? current : undefined
     })
   }, [profiles, route])
   const resume = (name: string) => {
@@ -50,7 +55,7 @@ export function useProjectTabs(route: RouteState, profiles: ProfileSummary[] | u
     setProjects(new Map(projects).set(route.name, { selected: selected.key, tabs }))
     if (key === history.selected) navigate(selected.href)
   }
-  return { history, resume, close }
+  return { history, lastProject, resume, close }
 }
 
 export function ProjectTabs({ history, close }: Pick<ReturnType<typeof useProjectTabs>, 'history' | 'close'>) {

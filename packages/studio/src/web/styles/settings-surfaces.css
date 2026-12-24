@@ -1,0 +1,88 @@
+/* Keep page sections flat; nested editors, alerts and selectable entities retain their own surfaces. */
+.studio-page-host > .tabs + .scroll-pane > .card:not([role='alert']),
+.studio-page-host :is(.models-card, .mgr-card, .server-card),
+.studio-config > .card,
+.studio-config > div:not(.card) > .card,
+.studio-config-stack > .card,
+.studio-config > .studio-config-note {
+  margin-top: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.studio-page-host > .tabs + .scroll-pane > :is(.card, .tiles) + .card:not([role='alert']),
+.studio-config-stack > .card + .card {
+  margin-top: 20px;
+  padding-top: 20px;
+  border-top: 1px solid var(--studio-line);
+}
+.studio-config-stack { gap: 0; }
+.studio-config > .studio-config-note { line-height: 1.65; }
+.studio-config .card, .studio-config-stack { min-width: 0; }
+.studio-page-host > .tabs + .scroll-pane > .card > .row > h2,
+.studio-config .card > .row > h2 {
+  margin: 0;
+  font-size: 15px;
+  line-height: 1.45;
+  font-weight: 600;
+}
+
+:is(.studio-page-host, .server-settings) > .tabs,
+.studio-config > .studio-segments {
+  flex: none;
+  gap: 4px;
+  padding: 0 0 10px;
+  border-radius: 0;
+  border-bottom: 1px solid var(--studio-line);
+  background: transparent;
+  overflow-x: auto;
+  scrollbar-width: thin;
+}
+:is(.studio-page-host, .server-settings) > .tabs > button,
+.studio-config > .studio-segments > button {
+  flex: none;
+  height: 32px;
+  padding: 0 11px;
+  border: 0;
+  border-radius: 7px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+  white-space: nowrap;
+  outline-offset: -2px;
+}
+:is(.studio-page-host, .server-settings) > .tabs > button:hover,
+.studio-config > .studio-segments > button:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-primary);
+}
+:is(.studio-page-host, .server-settings) > .tabs > button.active,
+.studio-config > .studio-segments > button[aria-pressed='true'] {
+  background: var(--studio-soft);
+  color: var(--studio-accent);
+  font-weight: 550;
+  box-shadow: none;
+}
+
+.studio-page-host > .tabs + .scroll-pane > .tiles {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+}
+.studio-page-host > .tabs + .scroll-pane > .tiles > .tile {
+  padding: 4px 0;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
+}
+.mgr-card > .scroll-pane { margin-right: 0; }
+.mgr-card .entity-grid {
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+}
+.mgr-card .entity-card:hover { box-shadow: none; }
+.mgr-card .entity-card:not(.selected):hover { background: var(--studio-tint); }
+
+@media (max-width: 720px) {
+  .studio-page-host > .tabs + .scroll-pane > .card > .card-head,
+  .studio-page-host :is(.server-card, .models-card, .studio-config) .card-head { flex-wrap: wrap; }
+}

@@ -13,6 +13,7 @@ import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { client } from '../api/client'
 import { projectHref } from '../app/navigation'
 import { Dropdown, type DropdownOption } from '../components/Dropdown'
+import { Icon } from '../components/Icons'
 import { ProfileEnvironmentSettings } from '../components/profile-config/ProfileEnvironmentSettings'
 import { ProfileAgentDefaults } from '../components/profile-config/ProfileAgentDefaults'
 import { RepositoryMigrationPanel } from '../components/RepositoryMigrationPanel'
@@ -52,6 +53,7 @@ interface ProfileConfigPageProps {
   onSetBusy: (name: string, label: string | null) => void
   onMarkPendingRestart: (names: string[], reason: string) => void
   onRestarted: (name: string) => void
+  onSyncPlugins: (name: string) => void
   readyRevision: number
 }
 
@@ -66,6 +68,7 @@ export function ProfileConfigPage({
   onSetBusy,
   onMarkPendingRestart,
   onRestarted,
+  onSyncPlugins,
   readyRevision,
 }: ProfileConfigPageProps) {
   const section = configSections.find(([id]) => sectionId === id)?.[0] ?? 'basic'
@@ -534,6 +537,9 @@ export function ProfileConfigPage({
 
   return (
     <section className="studio-config">
+      <p className="studio-config-note">
+        此处维护 Studio 侧的项目档案、代码库、模型、资源挂载与发布流程；运行时的来源策略、执行路由和提示词请在左侧「运行时设置」分组修改。
+      </p>
       <nav className="studio-segments" aria-label="项目配置分类">
         {configSections.map(([id, title]) => (
           <button type="button" aria-pressed={section === id} key={id} ref={section === id ? selectedTab : undefined}
@@ -551,7 +557,7 @@ export function ProfileConfigPage({
             placeholder={`设置显示别名（支持中文，留空则显示 ${profile.name}）`}
             style={{ flex: 1, minWidth: 220 }}
           />
-          <button type="button" disabled={busyBtn === 'alias'} onClick={saveAlias}>
+          <button type="button" className="primary" disabled={busyBtn === 'alias'} onClick={saveAlias}>
             {busyBtn === 'alias' ? '处理中…' : '保存别名'}
           </button>
         </div>
@@ -865,6 +871,7 @@ export function ProfileConfigPage({
                     type="button"
                     className="icon-btn"
                     title="刷新群列表"
+                    aria-label="刷新群列表"
                     onClick={async () => {
                       const id = activeStrategy.descriptor.id
                       setChatsBySource((prev) => ({ ...prev, [id]: null }))
@@ -878,7 +885,7 @@ export function ProfileConfigPage({
                       }
                     }}
                   >
-                    ↻
+                    <Icon name="refresh" size={14} />
                   </button>
                 </div>
               ) : (
@@ -920,7 +927,7 @@ export function ProfileConfigPage({
                           })
                         }}
                       >
-                        ×
+                        <Icon name="close" size={12} />
                       </button>
                     </span>
                   ))}
@@ -1090,15 +1097,30 @@ export function ProfileConfigPage({
         <ProfileAgentDefaults name={profile.name} onToast={onToast} />
       </ConfigGroup>
       <ConfigGroup active={section === 'environment'}>
-        <ProfileEnvironmentSettings
-          profileName={profile.name}
-          cloneDir={detail?.clone || undefined}
-          onToast={onToast}
-          onReload={onReload}
-          onSetBusy={onSetBusy}
-          onMarkPendingRestart={onMarkPendingRestart}
-          onTemplateApplied={() => setReleaseRefreshKey((value) => value + 1)}
-        />
+        <div className="studio-config-stack">
+          <div className="card">
+            <div className="card-head">
+              <h2>公共插件同步</h2>
+              <span className="spacer" />
+              <button type="button" className="sm" onClick={() => onSyncPlugins(profile.name)}>
+                <Icon name="plugins" size={14} />
+                同步已下载插件
+              </button>
+            </div>
+            <p className="muted" style={{ margin: 0 }}>
+              将公共插件库中已下载的插件同步到当前项目（当前已安装 {profile.plugins} 个依赖 / {profile.bundles} 个 bundle）。同步不会静默重启服务。
+            </p>
+          </div>
+          <ProfileEnvironmentSettings
+            profileName={profile.name}
+            cloneDir={detail?.clone || undefined}
+            onToast={onToast}
+            onReload={onReload}
+            onSetBusy={onSetBusy}
+            onMarkPendingRestart={onMarkPendingRestart}
+            onTemplateApplied={() => setReleaseRefreshKey((value) => value + 1)}
+          />
+        </div>
       </ConfigGroup>
       <div className="card" hidden={section !== 'models'}>
         <h2>模型设置</h2>
@@ -1198,7 +1220,7 @@ export function ProfileConfigPage({
                 aria-label="关闭"
                 onClick={() => setSyncPicker(null)}
               >
-                ✕
+                <Icon name="close" size={16} />
               </button>
             </div>
             <div className="modal-body">
@@ -1273,8 +1295,8 @@ export function ProfileConfigPage({
           <button type="button" disabled={busyBtn === 'check'} onClick={runProfileCheck}>
             {busyBtn === 'check' ? '检查中…' : '检查这个项目'}
           </button>
-          <a className="btn" href={`#/p/${profile.name}/panel`}>
-            去面板里看
+          <a className="btn" href={projectHref(profile.name, 'health')}>
+            打开运行诊断
           </a>
         </div>
 
@@ -1296,7 +1318,7 @@ export function ProfileConfigPage({
           </div>
         ) : null}
 
-        <details style={{ marginTop: 14 }} open>
+        <details style={{ marginTop: 14 }}>
           <summary className="muted" style={{ cursor: 'pointer', fontSize: 12.5 }}>
             展开运行状态与策略详情（只读）
           </summary>

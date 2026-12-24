@@ -7,12 +7,12 @@ import type {
   ScopeConflict,
   UpdatesResponse,
 } from '@shared/types'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
 import { MenuButton, NavigationDrawer, useNavigationDrawer } from './app/NavigationDrawer'
 import { PanelControls } from './app/PanelControls'
 import { PanelUnavailable } from './app/PanelUnavailable'
-import { type RouteState, routeTitle, isExecutionPage, parseHash } from './app/navigation'
+import { type RouteState, routeTitle, isExecutionPage, parseHash, projectHref } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
 import { Appearance, useAppearance } from './app/appearance'
 import { ProjectFrames, canOpenFrame } from './app/ProjectFrame'
@@ -20,27 +20,36 @@ import { ProjectDock } from './app/ProjectDock'
 import { ProjectTabs, useProjectTabs } from './app/ProjectTabs'
 import { panelView } from './app/panel-navigation'
 import { activityCoverage, collectTodos, useProjectActivity } from './app/activity'
-import { ProjectMonitorPage } from './pages/ProjectMonitorPage'
 import { Icon } from './components/Icons'
 import { Sidebar, profileLabel } from './components/Sidebar'
 import { StudioUpdateNotice } from './components/studio-updates/StudioUpdateNotice'
-import { EnvPage } from './pages/EnvPage'
-import { ExecutionHubPage } from './pages/ExecutionHubPage'
-import { FaqPage } from './pages/FaqPage'
-import { IdentityPage } from './pages/IdentityPage'
-import { ModelsPage } from './pages/ModelsPage'
-import { NewProfilePage } from './pages/NewProfilePage'
 import { OverviewPage } from './pages/OverviewPage'
-import { PluginsPage } from './pages/PluginsPage'
-import { ProfileConfigPage } from './pages/ProfileConfigPage'
 import { ProfileLogsPage } from './pages/ProfileLogsPage'
-import { ProfileOverviewPage } from './pages/ProfileOverviewPage'
-import { ProjectsPage } from './pages/ProjectsPage'
-import { ServerSettingsPage } from './pages/ServerSettingsPage'
-import { TemplatesPage } from './pages/TemplatesPage'
 import { TodoPage } from './pages/TodoPage'
-import { McpsPage } from './pages/mcps/McpsPage'
-import { SkillsPage } from './pages/skills/SkillsPage'
+
+// Keep the shell small. Each management/project surface is loaded only when its route is opened.
+const ProjectMonitorPage = lazy(() => import('./pages/ProjectMonitorPage').then(module => ({ default: module.ProjectMonitorPage })))
+const EnvPage = lazy(() => import('./pages/EnvPage').then(module => ({ default: module.EnvPage })))
+const ExecutionHubPage = lazy(() => import('./pages/ExecutionHubPage').then(module => ({ default: module.ExecutionHubPage })))
+const FaqPage = lazy(() => import('./pages/FaqPage').then(module => ({ default: module.FaqPage })))
+const IdentityPage = lazy(() => import('./pages/IdentityPage').then(module => ({ default: module.IdentityPage })))
+const ModelsPage = lazy(() => import('./pages/ModelsPage').then(module => ({ default: module.ModelsPage })))
+const NewProfilePage = lazy(() => import('./pages/NewProfilePage').then(module => ({ default: module.NewProfilePage })))
+const PluginsPage = lazy(() => import('./pages/PluginsPage').then(module => ({ default: module.PluginsPage })))
+const ProfileConfigPage = lazy(() => import('./pages/ProfileConfigPage').then(module => ({ default: module.ProfileConfigPage })))
+const ProfileOverviewPage = lazy(() => import('./pages/ProfileOverviewPage').then(module => ({ default: module.ProfileOverviewPage })))
+const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then(module => ({ default: module.ProjectsPage })))
+const ServerSettingsPage = lazy(() => import('./pages/ServerSettingsPage').then(module => ({ default: module.ServerSettingsPage })))
+const TemplatesPage = lazy(() => import('./pages/TemplatesPage').then(module => ({ default: module.TemplatesPage })))
+const McpsPage = lazy(() => import('./pages/mcps/McpsPage').then(module => ({ default: module.McpsPage })))
+const SkillsPage = lazy(() => import('./pages/skills/SkillsPage').then(module => ({ default: module.SkillsPage })))
+
+function RouteLoading() {
+  return <div className="studio-route-loading" role="status" aria-live="polite">
+    <span className="spinner" aria-hidden="true" />
+    <span>正在打开页面…</span>
+  </div>
+}
 
 export function App() {
   const drawer = useNavigationDrawer()
@@ -232,10 +241,13 @@ export function App() {
     const deadline = Date.now() + timeoutMs
     while (Date.now() < deadline) {
       try {
-        const data = await client.overview()
-        setOverview(data)
-        const p = data.profiles.find((item) => item.name === name)
-        if (p?.health?.state === 'ready') return true
+        // Service actions only need the changed project. Re-reading every project here
+        // made one slow or unreachable project delay the action feedback for all of them.
+        const p = await client.projectSummary(name)
+        setOverview(previous => previous
+          ? { ...previous, profiles: previous.profiles.map(item => item.name === name ? p : item) }
+          : previous)
+        if (p.health?.state === 'ready' || p.health?.state === 'paused') return true
       } catch {
         /* keep polling */
       }
@@ -285,7 +297,10 @@ export function App() {
           danger: true,
         })
       }
-      await load(true)
+      const summary = await client.projectSummary(name).catch(() => undefined)
+      if (summary) setOverview(previous => previous
+        ? { ...previous, profiles: previous.profiles.map(item => item.name === name ? summary : item) }
+        : previous)
     } catch (error: any) {
       showToast(`${label}失败：${error.message}`, true)
     } finally {
@@ -379,6 +394,7 @@ export function App() {
           onDismiss={drawer.mobile ? drawer.close : undefined}
           onToggleCollapse={!drawer.mobile ? () => toggleSidebarCollapsed(!sidebarCollapsed) : undefined}
           onNavigate={navigate}
+          lastProject={tabs.lastProject}
           resumeProject={tabs.resume}
         />
       </NavigationDrawer>
@@ -387,11 +403,19 @@ export function App() {
         <header className="studio-page-head">
           <div className="main-head">
             <MenuButton drawer={drawer} />
-            <h1>
-              {instanceName && <span title={instanceName}>{instanceName}</span>}
-              {instanceName ? ` · ${pageTitle}` : pageTitle}
-            </h1>
-            {route.kind === 'p' && !isPanel && <a className="studio-back-global" href="#/g/overview"><Icon name="overview" size={15} />工作台</a>}
+            {route.kind === 'p' ? (
+              <nav className="studio-breadcrumb" aria-label="当前位置">
+                <a href="#/g/projects">项目</a>
+                <Icon name="caret" size={13} />
+                <a href={projectHref(route.name)} title={instanceName}>
+                  {instanceName}
+                </a>
+                <Icon name="caret" size={13} />
+                <h1 aria-current="page">{pageTitle}</h1>
+              </nav>
+            ) : (
+              <h1>{pageTitle}</h1>
+            )}
             {isPanel && activeProfile ? (
               <PanelControls
                 profile={activeProfile}
@@ -399,12 +423,11 @@ export function App() {
                 toggling={togglingPanelProxy}
                 busy={activeBusy}
                 onToggleProxy={handleTogglePanelProxy}
-                onRestart={() => handleServiceAction(activeProfile.name, 'restart')}
+                onServiceAction={handleServiceAction}
               />
             ) : (
               <span className="spacer" />
             )}
-            {route.kind === 'p' && !isPanel && <a className="studio-icon-action" title="全部待办" aria-label="全部待办" href="#/g/todos"><Icon name="inbox" size={18} /></a>}
             <Appearance value={appearance} />
             <button type="button" className="studio-icon-action" title="重新读取状态" aria-label="重新读取状态" onClick={() => load()}><Icon name="refresh" size={18} /></button>
           </div>
@@ -413,10 +436,12 @@ export function App() {
         </header>
         {activeBusy ? (
           <div className="busy-overlay" role="status">
-            <span className="spinner lg" />
-            <span>
-              {profileLabel(activeProfile) || (route.kind === 'p' ? route.name : '')} {activeBusy}，请稍候…
-            </span>
+            <div className="studio-busy-pill">
+              <span className="spinner" />
+              <span>
+                {profileLabel(activeProfile) || (route.kind === 'p' ? route.name : '')} {activeBusy}，请稍候…
+              </span>
+            </div>
           </div>
         ) : null}
 
@@ -449,7 +474,9 @@ export function App() {
           <div className="studio-page-host" hidden={showWorkspace && !!activeProfile && canOpenFrame(activeProfile) && !!activePanelHref}>
             {!overview ? (
               <div className="skeleton">加载中…</div>
-            ) : route.kind === 'g' ? (
+            ) : (
+              <Suspense fallback={<RouteLoading />}>
+              {route.kind === 'g' ? (
               route.page === 'models' ? (
                 <ModelsPage
                   overview={overview}
@@ -530,7 +557,6 @@ export function App() {
                   conflicts={conflicts}
                   resumeProject={tabs.resume}
                   busyProfiles={busyProfiles}
-                  onNavigate={navigate}
                   onServiceAction={handleServiceAction}
                   onRemoveProfile={handleRemoveProfile}
                 />
@@ -542,11 +568,40 @@ export function App() {
                 <OverviewPage overview={overview} activity={activity} items={todos} coverage={coverage} />
               )
             ) : !activeProfile ? (
-              <div className="card">这个项目不存在了，请刷新试试。</div>
+              <section className="panel-unavailable">
+                <div className="panel-unavailable-card">
+                  <div className="panel-status-mark" aria-hidden="true">
+                    <span className="panel-status-icon warn"><Icon name="folder" size={22} /></span>
+                  </div>
+                  <div className="panel-status-eyebrow">项目不存在</div>
+                  <h2>找不到这个项目</h2>
+                  <p className="panel-status-description">该项目可能已被删除、归档，或尚未加载完成。你可以刷新状态或返回项目列表。</p>
+                  <div className="panel-status-actions">
+                    <button type="button" className="panel-start-button" onClick={() => void load()}>
+                      <Icon name="refresh" size={15} />刷新状态
+                    </button>
+                    <a className="btn panel-logs-button" href="#/g/projects">
+                      <Icon name="folder" size={15} />返回全部项目
+                    </a>
+                  </div>
+                </div>
+              </section>
             ) : activeProfile.orphan ? (
-              <div className="studio-empty"><strong>项目记录不完整</strong>
-                <span>请在项目列表中检查并清理残留记录。</span><a className="btn" href="#/g/projects">返回全部项目</a>
-              </div>
+              <section className="panel-unavailable">
+                <div className="panel-unavailable-card">
+                  <div className="panel-status-mark" aria-hidden="true">
+                    <span className="panel-status-icon warn"><Icon name="folder" size={22} /></span>
+                  </div>
+                  <div className="panel-status-eyebrow">项目状态</div>
+                  <h2>项目记录不完整</h2>
+                  <p className="panel-status-description">该项目的目录或配置存在残留，无法正常打开。请在项目列表中检查并清理残留记录。</p>
+                  <div className="panel-status-actions">
+                    <a className="btn panel-start-button" href="#/g/projects">
+                      <Icon name="folder" size={15} />返回全部项目
+                    </a>
+                  </div>
+                </div>
+              </section>
             ) : showWorkspace ? (
               !canOpenFrame(activeProfile) ? (
                 <PanelUnavailable
@@ -559,7 +614,27 @@ export function App() {
                   }
                 />
               ) : activePanelHref ? null : (
-                <div className="card">无法连接运行面板，请检查项目服务和登录状态。</div>
+                <section className="panel-unavailable">
+                  <div className="panel-unavailable-card">
+                    <div className="panel-status-mark" aria-hidden="true">
+                      <span className="panel-status-icon warn"><Icon name="panel" size={22} /></span>
+                    </div>
+                    <div className="panel-status-eyebrow">项目工作区</div>
+                    <h2>无法连接运行面板</h2>
+                    <p className="panel-status-description">未能获取可用的面板地址，请检查项目服务状态、反代配置或登录凭据后重试。</p>
+                    <div className="panel-status-actions">
+                      <button type="button" className="panel-start-button" onClick={() => void load()}>
+                        <Icon name="refresh" size={15} />刷新状态
+                      </button>
+                      <a className="btn panel-logs-button" href={projectHref(activeProfile.name, 'health')}>
+                        <Icon name="doctor" size={15} />运行诊断
+                      </a>
+                      <a className="btn panel-logs-button" href={projectHref(activeProfile.name, 'logs')}>
+                        <Icon name="logs" size={15} />查看日志
+                      </a>
+                    </div>
+                  </div>
+                </section>
               )
             ) : route.page === 'logs' ? (
               <ProfileLogsPage key={activeProfile.name} profileName={activeProfile.name} onToast={showToast} />
@@ -568,6 +643,7 @@ export function App() {
                 key={activeProfile.name}
                 profile={activeProfile}
                 onRestarted={clearPendingRestart}
+                onSyncPlugins={handleSyncPlugins}
                 readyRevision={readyRevision[activeProfile.name] ?? 0}
                 overview={overview}
                 catalog={catalog}
@@ -583,9 +659,11 @@ export function App() {
                 diagnostics={route.page === 'health'}
                 activity={activity.get(activeProfile.name)}
                 profile={activeProfile}
+                busy={activeBusy}
                 onServiceAction={handleServiceAction}
-                onSyncPlugins={handleSyncPlugins}
               />
+            )}
+              </Suspense>
             )}
           </div>
         </div>

@@ -7,6 +7,7 @@ import { ticketMark } from './marks.ts'
 import { ClampText, Hint, LoadState, MarkdownLite, Section, SessionButton, StageMark, StatusHead, When } from './widgets.tsx'
 import { SessionMetadata, TranscriptIssue } from './workspaces/session.tsx'
 import { WorkspaceTree } from './workspaces/tree.tsx'
+import { reuseCompletedTurns } from './workspaces/turn-cache.ts'
 import { executorLabel, sessionDisplayName, sessionStateLabel, sessionTone } from './workspaces/labels.ts'
 
 type T = ReturnType<typeof usePanel>['t']
@@ -44,6 +45,8 @@ interface TranscriptTurn {
   toolCount: number
   messageCount: number
   segments: TurnSegment[]
+  /** Stable content signature used to preserve rendered, completed turns between transcript polls. */
+  signature: string
 }
 
 function settleTurnTools(turn: TranscriptTurn, fallbackStatus: 'done' | 'error'): void {
@@ -73,6 +76,7 @@ function groupTranscriptTurns(entries: TranscriptEntry[], sessionActive: boolean
       toolCount: 0,
       messageCount: 0,
       segments: [],
+      signature: '',
     }
     turns.push(turn)
     current = turn
@@ -141,7 +145,11 @@ function groupTranscriptTurns(entries: TranscriptEntry[], sessionActive: boolean
 
   return turns
     .filter(turn => turn.segments.length > 0 || Boolean(turn.errorText))
-    .map((turn, idx) => ({ ...turn, number: idx + 1 }))
+    .map((turn, idx) => {
+      const numbered = { ...turn, number: idx + 1 }
+      return { ...numbered, signature: JSON.stringify([numbered.turnId, numbered.status, numbered.errorText,
+        numbered.at, numbered.toolCount, numbered.messageCount, numbered.segments]) }
+    })
 }
 
 function ThinkingBlock({ text }: { text: string }) {
@@ -287,6 +295,7 @@ function TranscriptViewer({
   const [showJumpBottom, setShowJumpBottom] = useState(false)
 
   const scrollRef = useRef<HTMLDivElement>(null)
+  const previousTurnsRef = useRef<TranscriptTurn[]>([])
   const stickToBottomRef = useRef(true)
   const pendingScrollRef = useRef<'bottom' | 'preserve' | 'auto'>('bottom')
   const prevHeightRef = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined)
@@ -336,7 +345,11 @@ function TranscriptViewer({
     return [...earlierEntries.filter(entry => !seenBase.has(entry.id)), ...baseEntries]
   }, [baseEntries, earlierEntries])
   const sessionActive = session?.state === 'running' || session?.state === 'starting'
-  const turns = useMemo(() => groupTranscriptTurns(entries, sessionActive), [entries, sessionActive])
+  const turns = useMemo(() => {
+    const next = reuseCompletedTurns(groupTranscriptTurns(entries, sessionActive), previousTurnsRef.current)
+    previousTurnsRef.current = next
+    return next
+  }, [entries, sessionActive])
   const hasData = Boolean(data)
   const lastEntryId = entries.at(-1)?.id
 

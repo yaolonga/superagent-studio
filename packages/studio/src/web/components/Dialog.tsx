@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react'
+import { Icon } from './Icons'
 
 export interface DialogRequest {
   kind: 'confirm' | 'text'
@@ -51,9 +52,10 @@ export function DialogModal({
             type="button"
             className="icon-btn"
             title="关闭"
+            aria-label="关闭"
             onClick={() => onClose(dialog.kind === 'text' ? null : false)}
           >
-            ✕
+            <Icon name="close" size={16} />
           </button>
         </div>
         <div className="modal-body">

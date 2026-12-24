@@ -1,5 +1,7 @@
 import type { ProfileSummary } from '@shared/types'
 import { resolvePanelUrl } from './navigation'
+import { Icon } from '../components/Icons'
+import { ServiceActions, type ServiceAction } from '../components/ServiceActions'
 
 interface PanelControlsProps {
   profile: ProfileSummary
@@ -7,10 +9,17 @@ interface PanelControlsProps {
   toggling: boolean
   busy?: string
   onToggleProxy: () => void
-  onRestart: () => void
+  onServiceAction: (name: string, action: ServiceAction) => void
 }
 
-export function PanelControls({ profile, proxyEnabled, toggling, busy, onToggleProxy, onRestart }: PanelControlsProps) {
+export function PanelControls({
+  profile,
+  proxyEnabled,
+  toggling,
+  busy,
+  onToggleProxy,
+  onServiceAction,
+}: PanelControlsProps) {
   const { panelUrl, directPanelUrl, name, port } = profile
   const proxiedAddress = `${window.location.origin}${panelUrl?.split('?')[0] || `/panel/${encodeURIComponent(name)}/`}`
   const directAddress = port ? `http://127.0.0.1:${port}/` : '未分配端口'
@@ -26,7 +35,10 @@ export function PanelControls({ profile, proxyEnabled, toggling, busy, onToggleP
               <code>{proxiedAddress}</code>
             </a>
           ) : (
-            <code title={proxiedAddress}>{proxiedAddress}{!proxyEnabled && '（已关）'}</code>
+            <code title={proxiedAddress}>
+              {proxiedAddress}
+              {!proxyEnabled && '（已关）'}
+            </code>
           )}
         </div>
         <div className={`panel-addr${proxyEnabled ? '' : ' active'}`}>
@@ -58,18 +70,24 @@ export function PanelControls({ profile, proxyEnabled, toggling, busy, onToggleP
         </button>
         {activeHref ? (
           <a
-            className="btn primary"
+            className="btn sm"
             href={activeHref}
             target="_blank"
             rel="noopener noreferrer"
             style={busy ? { pointerEvents: 'none', opacity: 0.45 } : undefined}
           >
-            新标签打开
+            <Icon name="external" size={13} />
+            <span>新标签</span>
           </a>
         ) : null}
-        <button type="button" disabled={Boolean(busy)} onClick={onRestart}>
-          {busy || '重启服务'}
-        </button>
+        <span className="studio-action-divider" aria-hidden="true" />
+        <ServiceActions
+          profile={profile}
+          busy={busy}
+          compact
+          emphasis="soft"
+          onAction={onServiceAction}
+        />
       </span>
     </>
   )

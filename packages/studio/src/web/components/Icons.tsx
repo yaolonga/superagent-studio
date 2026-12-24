@@ -78,6 +78,14 @@ const PATHS = {
     </>
   ),
   play: <path d="m8 5 11 7-11 7V5z" />,
+  stop: <rect x="6.5" y="6.5" width="11" height="11" rx="2" />,
+  external: (
+    <>
+      <path d="M14 5h5v5" />
+      <path d="M10 14 19 5" />
+      <path d="M19 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2h4" />
+    </>
+  ),
   trash: <path d="M5 7h14M10 7V5h4v2M8 7l1 12h6l1-12" />,
   plus: <path d="M12 5v14M5 12h14" />,
   newInstance: (

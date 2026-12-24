@@ -55,7 +55,7 @@ export function ProjectDock({ profile, onToast }: { profile: ProfileSummary; onT
   const close = () => { setActive(undefined); trigger.current?.focus() }
   return <footer className="studio-dock" onKeyDown={event => { if (event.key === 'Escape' && active) close() }}>
     {active && <section id="project-tray" aria-label={active[1]}>
-      <header><strong>{active[1]}</strong><a href={projectHref(profile.name, active[3])} onClick={close}>打开完整页面 <Icon name="caret" size={13} /></a>
+      <header><strong>{active[1]} <small>快捷预览</small></strong><a href={projectHref(profile.name, active[3])} onClick={close}>打开完整页面 <Icon name="caret" size={13} /></a>
         <button className="studio-icon-action" type="button" aria-label="收起运行信息" onClick={close}><Icon name="close" size={16} /></button></header>
       <div className="studio-tray-body">
         {active[0] === 'events' ? readable(profile) ? <ProjectEvents name={profile.name} /> : <p className="muted">项目就绪后可查看执行事件</p>
@@ -65,6 +65,7 @@ export function ProjectDock({ profile, onToast }: { profile: ProfileSummary; onT
     <div className="studio-dock-bar">
       <Status profile={profile} />
       {tools.map(tool => <button key={tool[0]} type="button" aria-expanded={active === tool} aria-controls={active === tool ? 'project-tray' : undefined}
+        title={`快速预览${tool[1]}`}
         onClick={event => { trigger.current = event.currentTarget; setActive(active === tool ? undefined : tool) }}>
         <Icon name={tool[2]} size={14} />{tool[1]}
       </button>)}

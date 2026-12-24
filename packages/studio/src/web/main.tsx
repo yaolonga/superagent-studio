@@ -9,6 +9,8 @@ import './styles/appearance.css'
 import './styles/dropdown.css'
 import './styles/workbench.css'
 import './styles/project-workspace.css'
+import './styles/settings-surfaces.css'
+import './styles/studio-polish.css'
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

@@ -69,25 +69,21 @@ export const projectSections: readonly Section[] = [
     { page: 'health', label: '运行诊断', icon: 'doctor' },
     { page: 'logs', label: '运行日志', icon: 'logs' },
   ] },
-  { id: 'messages', label: '消息', icon: 'messages', items: [
+  { id: 'work', label: '消息与工单', icon: 'inbox', items: [
     { page: 'sources', label: '来源状态', icon: 'radio' },
     { page: 'threads', label: '触发与线程', icon: 'messages' },
     { page: 'evaluations', label: '评估记录', icon: 'logs' },
-  ] },
-  { id: 'orders', label: '工单', icon: 'inbox', items: [
     { page: 'tickets', label: '工单列表', icon: 'inbox' },
-  ] },
-  { id: 'work', label: '工作区', icon: 'terminal', items: [
     { page: 'workspaces', label: '工作区', icon: 'terminal' },
   ] },
   { id: 'prefs', label: '设置', icon: 'config', items: [
-    { page: 'source-settings', label: '来源设置', icon: 'radio', groupLabel: '接入与研判' },
+    { page: 'source-settings', label: '来源设置', icon: 'radio', groupLabel: '运行时设置' },
     { page: 'eval-settings', label: '接单与评估', icon: 'inbox' },
-    { page: 'execution-settings', label: '执行设置', icon: 'server', groupLabel: '执行与协作' },
+    { page: 'execution-settings', label: '执行设置', icon: 'server' },
     { page: 'prompt-settings', label: '提示词', icon: 'messages' },
-    { page: 'environment-settings', label: '技能与环境', icon: 'skills', groupLabel: '运行环境' },
+    { page: 'environment-settings', label: '技能与环境', icon: 'skills' },
     { page: 'deployment', label: '部署信息', icon: 'panel' },
-    { page: 'config', label: '项目配置', icon: 'folder', aliases: ['source'] },
+    { page: 'config', label: '项目配置', icon: 'folder', aliases: ['source'], groupLabel: 'Studio 档案' },
   ] },
 ]
 
@@ -101,6 +97,11 @@ export function menuForRoute(route: RouteState) {
     sections,
     section: sections.find((group) => group.items.some((item) => itemMatches(route.page, item))) ?? sections[0]!,
   }
+}
+
+export function activeGlobalSection(route: RouteState): (typeof globalSections)[number] {
+  if (route.kind === 'p') return globalSections.find((group) => group.id === 'projects')!
+  return globalSections.find((group) => group.items.some((item) => itemMatches(route.page, item))) ?? globalSections[0]!
 }
 
 export function routeTitle(route: RouteState) {

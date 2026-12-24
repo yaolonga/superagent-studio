@@ -2,27 +2,52 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '@web/components/Sidebar'
-import { menuForRoute, parseHash, projectHref } from '@web/app/navigation'
+import { ServiceActions } from '@web/components/ServiceActions'
+import { activeGlobalSection, menuForRoute, parseHash, projectHref } from '@web/app/navigation'
 import { hrefFromPanel, isPanelListParent, panelView } from '@web/app/panel-navigation'
 import { panelParent, readStudioPanelEvent, readStudioPanelRequest, STUDIO_PANEL_HASH } from '@superagent-studio/contracts/studio-panel'
+import type { ProfileSummary } from '@shared/types'
+
+function sidebarParts(hash: string) {
+  const route = parseHash(hash)
+  const html = renderToStaticMarkup(createElement(Sidebar, { route, overview: null, collapsed: false, onNavigate: vi.fn() }))
+  const [afterRail = ''] = html.split('class="studio-section-rail"').slice(1)
+  const [rail = '', rest = ''] = afterRail.split('</nav>')
+  const context = rest.split('class="studio-context"')[1] ?? ''
+  return { rail, context }
+}
 
 function menu(hash: string) {
-  const route = parseHash(hash)
-  return renderToStaticMarkup(createElement(Sidebar, { route, overview: null, collapsed: false, onNavigate: vi.fn() }))
-    .split('class="studio-context"')[1].split('</nav>')[0]
+  return sidebarParts(hash).context
 }
 
 describe('分区导航', () => {
-  it('只展示当前分区的菜单，二级标签和旧地址也能定位分区', () => {
-    const home = menu('#/g/overview')
-    expect(home).toContain('全部待办')
-    expect(home).not.toMatch(/全部项目|新建项目|工作流模板|模型|服务器配置/)
+  it('最外层全局图标轨在全局与项目内保持稳定，二级栏展示当前分区或分组项目菜单', () => {
+    const home = sidebarParts('#/g/overview')
+    expect(home.rail).toContain('工作台')
+    expect(home.rail).toContain('资源')
+    expect(home.context).toContain('全部待办')
+    expect(home.context).not.toMatch(/全部项目|新建项目|工作流模板|模型|服务器配置/)
     expect(menu('#/g/projects')).toContain('跨项目监控')
+    expect(menu('#/g/projects')).toContain('当前项目')
+    expect(menu('#/g/projects')).toContain('aria-pressed="true">全部项目')
     expect(menu('#/g/projects')).not.toContain('全部待办')
     expect(menu('#/g/execution-hub')).toContain('技能')
     expect(menu('#/g/updates')).toContain('服务器配置')
-    expect(menu('#/p/example/monitor')).toContain('运行诊断')
-    expect(menu('#/p/example/tickets/t1')).not.toMatch(/常用入口|运行面板|运行日志/)
+
+    const project = sidebarParts('#/p/example/tickets/t1')
+    expect(project.rail).toContain('工作台')
+    expect(project.rail).toContain('项目')
+    expect(project.rail).toContain('资源')
+    expect(project.rail).toContain('管理')
+    expect(activeGlobalSection(parseHash('#/p/example/tickets/t1')).id).toBe('projects')
+    expect(project.context).toMatch(/aria-pressed="true"[^>]*>当前项目/)
+    expect(project.context).toContain('aria-pressed="false">全部项目')
+    expect(project.context).toContain('运行面板')
+    expect(project.context).toContain('运行日志')
+    expect(project.context).toContain('运行时设置')
+    expect(project.context).toContain('Studio 档案')
+
     expect(menuForRoute(parseHash('#/p/example/source')).section.id).toBe('prefs')
     expect(panelView(parseHash('#/p/example/source'))).toBeUndefined()
     expect(parseHash('#/p/%/session')).toEqual({ kind: 'g', page: 'overview' })
@@ -74,4 +99,29 @@ it('面板只在显式嵌入的同源或本机页面启用，拒绝错误消息�
   }
   expect(readStudioPanelRequest({ type: 'show', id: 1, view: { kind: 'conversation' },
     appearance: { accent: 'invalid', dark: true } })).toBeUndefined()
+})
+
+describe('服务操作按钮', () => {
+  const base = {
+    name: 'alpha',
+    plugins: 0,
+    bundles: 0,
+    health: { state: 'stopped' },
+  } as ProfileSummary
+
+  it('按在线、离线和停止未确认状态展示对应动作', () => {
+    const stopped = renderToStaticMarkup(createElement(ServiceActions, { profile: base, emphasis: 'soft', onAction: vi.fn() }))
+    expect(stopped).toContain('启动')
+    expect(stopped).toContain('studio-btn-start-soft')
+    expect(stopped).not.toContain('停止')
+
+    const running = renderToStaticMarkup(createElement(ServiceActions, { profile: { ...base, health: { state: 'ready' } }, onAction: vi.fn() }))
+    expect(running).toContain('重启')
+    expect(running).toContain('停止')
+    expect(running).not.toContain('启动')
+
+    const unconfirmed = renderToStaticMarkup(createElement(ServiceActions, { profile: { ...base, stopUnconfirmed: true }, onAction: vi.fn() }))
+    expect(unconfirmed).toContain('重试停止')
+    expect(unconfirmed).toContain('urgent')
+  })
 })

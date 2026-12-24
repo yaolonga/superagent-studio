@@ -27,7 +27,7 @@ it('运行诊断显示巡检时间、积压和最早未完成时间，旧版插�
     oldestPendingAt: '2026-12-09T23:45:00.000Z',
   }
   const render = (health: ProfileSummary['health']) => renderToStaticMarkup(createElement(ProfileOverviewPage, {
-    diagnostics: true, profile: { ...offline, health }, onServiceAction: vi.fn(), onSyncPlugins: vi.fn(),
+    diagnostics: true, profile: { ...offline, health }, onServiceAction: vi.fn(),
   }))
   const page = render({ state: 'ready', watchdog })
   expect(page).toContain('最近工单巡检')
@@ -47,18 +47,22 @@ it.each([
 ] as const)('HTTP 断开时项目列表和概览根据运行意图及停服证据提供操作 %j', ({ desired, stopUnconfirmed, button }) => {
   const profile = { ...offline, desired, stopUnconfirmed }
   const detail = renderToStaticMarkup(createElement(ProfileOverviewPage, {
-    diagnostics: false, profile, onServiceAction: vi.fn(), onSyncPlugins: vi.fn(),
+    diagnostics: false, profile, onServiceAction: vi.fn(),
   }))
   const overview = renderToStaticMarkup(createElement(ProjectsPage, {
     overview: { profiles: [profile], models: { model: null, provider: null, providers: [] }, runtime: 'fake', port: 3090 },
-    busyProfiles: new Map(), onNavigate: vi.fn(), onRemoveProfile: vi.fn(), onServiceAction: vi.fn(),
+    busyProfiles: new Map(), onRemoveProfile: vi.fn(), onServiceAction: vi.fn(),
   }))
+  expect(overview).not.toContain('主会话</button>')
+  expect(overview).not.toContain('打开 DSH 运行面板')
   if (stopUnconfirmed) expect(detail).toContain('尚未确认服务停止')
   for (const html of [detail, overview]) {
-    const stop = html.match(/<button\b([^>]*)>((?:重试)?停止)<\/button>/)
+    const stop = html.match(/<button\b([^>]*)>(?:<svg\b[\s\S]*?<\/svg>)?<span>((?:重试)?停止)<\/span><\/button>/)
     if (button) {
       expect(stop?.[2]).toBe(button)
       expect(stop?.[1]).not.toContain('disabled')
-    } else if (stop) expect(stop[1]).toContain('disabled')
+    } else {
+      expect(stop).toBeNull()
+    }
   }
 })

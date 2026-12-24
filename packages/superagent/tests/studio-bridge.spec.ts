@@ -6,7 +6,7 @@ import { initialLocation, remember } from '../src/client/route.ts'
 
 let bridge: PanelBridge | undefined
 const panel = 'dsh-superagent' as Parameters<typeof registerStudioPanelBridge>[1]
-function fixture() {
+function fixture(referrer = location.origin + '/') {
   const parent = document.createElement('iframe')
   document.body.append(parent)
   const host = parent.contentWindow!
@@ -14,7 +14,7 @@ function fixture() {
   const origin = location.origin
   history.replaceState(null, '', '/panel/example/' + STUDIO_PANEL_HASH)
   vi.stubGlobal('parent', host)
-  vi.spyOn(document, 'referrer', 'get').mockReturnValue(origin + '/')
+  vi.spyOn(document, 'referrer', 'get').mockReturnValue(referrer)
   const fetchState = vi.fn(async () => Response.json({ masterId: 'master-example' }))
   vi.stubGlobal('fetch', fetchState)
   const openSession = vi.fn()
@@ -80,6 +80,27 @@ it('only responds to the embedding window and restores the standalone layout on 
   expect(send).not.toHaveBeenCalled()
   expect(document.body.dataset.studioView).toBeUndefined()
   expect(document.body.hasAttribute('data-ds-dark-theme')).toBe(false)
+})
+
+it.each([location.origin, 'http://127.0.0.1:42651'])('accepts a parent handshake after a no-referrer redirect and pins %s', async from => {
+  const { send, host, dispatch, selectPanel } = fixture('')
+  await Promise.resolve()
+  const show = { type: 'show', id: 1, view: { kind: 'page', route: { page: 'monitor' } }, appearance: { dark: false, accent: 'ink' } }
+  dispatch(show, host, from)
+  dispatch({ type: 'connect' }, window, from)
+  dispatch({ type: 'connect' }, host, 'https://other.example.test')
+  dispatch({ type: 'connect' }, host, 'null')
+  dispatch({ type: 'connect', channel: 'other' }, host, from)
+  expect(send).not.toHaveBeenCalled()
+  expect(selectPanel).not.toHaveBeenCalled()
+  dispatch({ type: 'connect' }, host, from)
+  dispatch({ type: 'connect' }, host, 'http://localhost:42652')
+  dispatch(show, host, 'http://localhost:42652')
+  expect(send).toHaveBeenCalledExactlyOnceWith({ channel, type: 'ready' }, from)
+  expect(selectPanel).not.toHaveBeenCalled()
+  dispatch(show, host, from)
+  expect(selectPanel).toHaveBeenCalledExactlyOnceWith(panel)
+  expect(send).toHaveBeenLastCalledWith({ channel, type: 'shown', id: 1 }, from)
 })
 
 it('resolves the active project master through DSH and refuses an unlisted conversation', async () => {

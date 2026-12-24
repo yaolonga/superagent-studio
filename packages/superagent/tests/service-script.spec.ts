@@ -30,6 +30,7 @@ beforeEach(() => {
   copyFileSync(join(import.meta.dirname, '..', 'scripts', 'dsh-superagent'), join(root, 'scripts', 'dsh-superagent'))
   processes()
   program('ps', `list='${root}/ps.txt'; [ -f '${root}/launched' ] && [ -f '${root}/ps-started.txt' ] && list='${root}/ps-started.txt'
+echo probe >> '${root}/ps.log'
 want=; while [ $# -gt 0 ]; do [ "$1" = -p ] && want=$2; shift; done
 while IFS= read -r line; do
   case "$line" in after:*) dep=\${line#after:}; dep=\${dep%% *}; kill -0 "$dep" 2>/dev/null && continue; line=\${line#after:$dep };; esac
@@ -58,7 +59,7 @@ const READY = { health: { runtime: { state: 'ready', detail: '' } }, setup: { pr
 async function answering(state: unknown = READY, always = false): Promise<string> {
   server = createServer((_request, response) => {
     if (!always && !existsSync(join(root, 'launched'))) { response.writeHead(503).end(); return }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(state))
+    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(typeof state === 'function' ? state() : state))
   })
   await new Promise<void>(resolve => server!.listen(0, '127.0.0.1', resolve))
   return `http://127.0.0.1:${(server!.address() as AddressInfo).port}`
@@ -114,6 +115,26 @@ it('records the service PID at start, and still refuses a second instance the sc
   expect(again).toMatchObject({ code: 1, stderr: expect.stringContaining('Multiple dsh-superagent processes') })
   expect(await status('superagent')).toMatchObject({ pids: [pid, second] })
 }, 20_000)
+it('checks the PID when ready and uses one snapshot for startup status and exit code', async () => {
+  const pid = sleeper()
+  writeFileSync(join(root, 'pane'), String(pid))
+  started(service(pid))
+  const states = [{ health: { runtime: { state: 'starting' } } }, READY]
+  const url = await answering(() => states.shift() ?? { health: { runtime: { state: 'error' } } })
+  const result = await run('start', '--url', url, '--timeout', '5')
+  expect(result.code).toBe(0)
+  expect(result.stdout).toContain('"runtime": "ready"')
+  // One pre-flight scan and one final process check, regardless of the number of readiness attempts.
+  expect(readFileSync(join(root, 'ps.log'), 'utf8').trim().split('\n')).toHaveLength(2)
+}, 10_000)
+it('refuses a ready response when a duplicate profile process appears during startup', async () => {
+  const pid = sleeper()
+  writeFileSync(join(root, 'pane'), String(pid))
+  started(service(pid), service(sleeper()))
+  const result = await run('start', '--url', await answering(), '--timeout', '5')
+  expect(result.code).toBe(1)
+  expect(result.stdout).toContain('"runtime": "ready"')
+}, 10_000)
 it('waits only for the process it stopped', async () => {
   const pid = sleeper()
   // Another instance shows up once the stopped one ended.

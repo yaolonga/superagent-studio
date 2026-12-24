@@ -1,6 +1,6 @@
 /** Studio is a navigation shell. Only DSH resolves and opens conversation identities. */
-import { panelParent, readStudioPanelRequest, studioPanelConnect, STUDIO_PANEL_CHANNEL,
-  type StudioAppearance, type StudioPanelAction, type StudioPanelEvent, type StudioPanelView } from '@superagent-studio/contracts/studio-panel'
+import { panelParent, readStudioPanelRequest, studioPanelConnect, STUDIO_PANEL_CHANNEL, STUDIO_PANEL_HASH,
+  type StudioAppearance, type StudioPanelAction, type StudioPanelEvent, type StudioPanelRoute, type StudioPanelView } from '@superagent-studio/contracts/studio-panel'
 import type { ILayout, MainPanelId } from '@deepseek-ai/dsh-client-ui-layout/client'
 import type { ISessions } from '@deepseek-ai/dsh-api-session-controller/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -21,6 +21,9 @@ export interface StudioPage {
 
 export interface PanelBridge {
   snapshot(): StudioPage | undefined
+  view(): StudioPanelView | undefined
+  navigate(route: StudioPanelRoute): void
+  openSession(sessionId: string): void
   subscribe(listener: () => void): () => void
   dispose(): void
 }
@@ -38,13 +41,15 @@ async function masterSession(signal: AbortSignal) {
 /** The standalone plugin never subscribes to messages, and never inherits Studio's visual settings. */
 export function registerStudioPanelBridge(ctx: PanelHost, panel: MainPanelId): PanelBridge | undefined {
   if (typeof window === 'undefined' || window.parent === window) return
-  const origin = panelParent(location.hash, document.referrer, location.origin)
-  if (!origin) return
-  const send = (event: StudioPanelEvent) => window.parent.postMessage({ channel: STUDIO_PANEL_CHANNEL, ...event }, origin)
+  if (location.hash !== STUDIO_PANEL_HASH) return
+  let origin = panelParent(location.hash, document.referrer, location.origin)
+  if (document.referrer && !origin) return
+  const send = (event: StudioPanelEvent) => {
+    if (origin) window.parent.postMessage({ channel: STUDIO_PANEL_CHANNEL, ...event }, origin)
+  }
   const listeners = new Set<() => void>()
   const styles = document.createElement('style')
   styles.textContent = STUDIO_STYLES
-  document.head.append(styles)
   const body = document.body
   const scheme = document.documentElement.style.colorScheme
   const dark = body.hasAttribute('data-ds-dark-theme')
@@ -54,6 +59,7 @@ export function registerStudioPanelBridge(ctx: PanelHost, panel: MainPanelId): P
     document.documentElement.style.colorScheme = appearance.dark ? 'dark' : 'light'
   }
   let page: StudioPage | undefined
+  let currentView: StudioPanelView | undefined
   let pending: AbortController | undefined
   let lastId = 0
   function setPage(next: StudioPage | undefined) {
@@ -63,6 +69,7 @@ export function registerStudioPanelBridge(ctx: PanelHost, panel: MainPanelId): P
   async function show(view: StudioPanelView, id: number) {
     if (id <= lastId) return
     lastId = id
+    currentView = view
     pending?.abort()
     const request = new AbortController()
     pending = request
@@ -91,8 +98,15 @@ export function registerStudioPanelBridge(ctx: PanelHost, panel: MainPanelId): P
     }
   }
   const receive = (event: MessageEvent<unknown>) => {
-    if (event.source !== window.parent || event.origin !== origin) return
+    if (event.source !== window.parent) return
     const data = event.data
+    // DSH login can redirect with Referrer-Policy: no-referrer. In that case only a
+    // valid connect from the actual embedding window may establish the origin.
+    if (!origin && studioPanelConnect(data)) {
+      origin = panelParent(location.hash, event.origin, location.origin)
+      if (origin) document.head.append(styles)
+    }
+    if (!origin || event.origin !== origin) return
     if (!data || typeof data !== 'object' || !('channel' in data) || data.channel !== STUDIO_PANEL_CHANNEL) return
     if (studioPanelConnect(data)) { send({ type: 'ready' }); return }
     const request = readStudioPanelRequest(data)
@@ -108,14 +122,21 @@ export function registerStudioPanelBridge(ctx: PanelHost, panel: MainPanelId): P
   }
   window.addEventListener('message', receive)
   // Register the DSH slots before a parent can ask us to select one.
-  queueMicrotask(() => send({ type: 'ready' }))
+  if (origin) {
+    document.head.append(styles)
+    queueMicrotask(() => send({ type: 'ready' }))
+  }
   return {
     snapshot: () => page,
+    view: () => currentView,
+    navigate(route) { if (currentView) send({ type: 'navigate', id: lastId, route }) },
+    openSession(sessionId) { if (currentView) send({ type: 'open-session', id: lastId, sessionId }) },
     subscribe(listener) { listeners.add(listener); return () => { listeners.delete(listener) } },
     dispose() {
       pending?.abort()
       window.removeEventListener('message', receive)
       listeners.clear()
+      currentView = undefined
       styles.remove()
       delete body.dataset.studioView
       delete body.dataset.studioAccent

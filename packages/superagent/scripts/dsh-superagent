@@ -89,12 +89,12 @@ def processes(profile):
     return found + [pid] if pid not in found and running(pid, profile) else found
 
 
-def state(url):
+def state(url, timeout=2):
     """Fetch health and setup status from the management API, or return None if unreachable."""
     request = urllib.request.Request(url.rstrip('/') + '/orchestrator/api/state',
                                      headers={'x-orchestrator-request': '1'})
     try:
-        with urllib.request.urlopen(request, timeout=2) as response:
+        with urllib.request.urlopen(request, timeout=timeout) as response:
             value = json.load(response)
         # Keys omitted by another version read as empty so the service is not mistaken for unreachable.
         health, setup = value.get('health') or {}, value.get('setup') or {}
@@ -130,14 +130,18 @@ def outcome(pids, current):
     return PART_ERROR if part_errors(current) else 0
 
 
-def status(args):
-    pids = processes(args.profile)
-    current = state(args.url) if pids else None
+def report_status(args, pids, current):
+    """Report and classify the same process and runtime snapshot."""
     print(json.dumps({'pids': pids, 'cwd': str(ROOT), 'url': args.url,
                       'manually_stopped': stopped(args.profile), 'health': current and current['health'],
                       'errors': current and current['errors'], 'setup': current and current['setup'],
                       'feishu': current and current['feishu']}, ensure_ascii=False, indent=2))
     return outcome(pids, current)
+
+
+def status(args):
+    pids = processes(args.profile)
+    return report_status(args, pids, state(args.url) if pids else None)
 
 
 def stop(args, intentional=True):
@@ -199,10 +203,13 @@ def start(args):
         print(f'dsh-superagent already running (PID {pids[0]}); no duplicate started.', flush=True)
     (control(args.profile) / 'manually-stopped').unlink(missing_ok=True)
     deadline = time.monotonic() + args.timeout
-    while time.monotonic() < deadline:
-        current = state(args.url)
-        if processes(args.profile) and runtime_up(current):
-            code = status(args)
+    delay = 0.2
+    current = None
+    while (remaining := deadline - time.monotonic()) > 0:
+        current = state(args.url, timeout=min(2, remaining))
+        # A listening port alone is insufficient. Verify the profile once the runtime answers.
+        if runtime_up(current) and (pids := processes(args.profile)):
+            code = report_status(args, pids, current)
             if current['setup']:
                 print('dsh-superagent is waiting for setup: ' + str(current['setup'].get('detail', '')))
                 print('Open the URL DSH printed in the log, then the dsh-superagent overview.')
@@ -212,8 +219,10 @@ def start(args):
             for name, detail in part_errors(current).items():
                 print(f'{name} reports an error, which a restart does not fix: {detail}')
             return code
-        time.sleep(1)
-    status(args)
+        time.sleep(min(delay, max(0, deadline - time.monotonic())))
+        delay = min(1, delay * 2)
+    pids = processes(args.profile)
+    report_status(args, pids, current if pids else None)
     raise RuntimeError('Startup health check timed out; inspect the log. Any running process was left intact.')
 
 

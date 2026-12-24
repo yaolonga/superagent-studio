@@ -41,7 +41,7 @@ export const globalSections: readonly (Section & { id: GlobalSection })[] = [
   { id: 'resources', label: '资源', icon: 'models', items: [
     { page: 'agents', label: '执行器', icon: 'server', aliases: ['execution-hub', 'superagent-clients'] },
     { page: 'models', label: '模型', icon: 'models' },
-    { page: 'plugins', label: '插件', icon: 'plugins' },
+    { page: 'plugins', label: 'DSH 插件', icon: 'plugins' },
     { page: 'skills', label: '技能', icon: 'skills' },
     { page: 'mcps', label: 'MCP 服务', icon: 'mcps' },
     { page: 'templates', label: '工作流模板', icon: 'templates' },
@@ -50,9 +50,6 @@ export const globalSections: readonly (Section & { id: GlobalSection })[] = [
     { page: 'server-settings', label: '服务器配置', icon: 'server' },
     { page: 'identity', label: '身份与渠道', icon: 'identity' },
     { page: 'doctor', label: '环境与更新', icon: 'doctor', aliases: ['bootstrap', 'updates'] },
-  ] },
-  { id: 'help', label: '帮助', icon: 'faq', items: [
-    { page: 'faq', label: '帮助中心', icon: 'faq' },
   ] },
 ]
 
@@ -104,14 +101,41 @@ export function activeGlobalSection(route: RouteState): (typeof globalSections)[
   return globalSections.find((group) => group.items.some((item) => itemMatches(route.page, item))) ?? globalSections[0]!
 }
 
+export interface BreadcrumbItem {
+  label: string
+  href?: string
+  title?: string
+}
+
 export function routeTitle(route: RouteState) {
   if (route.kind === 'g' && route.page === 'new') return '新建项目'
+  if (route.kind === 'g' && route.page === 'faq') return '帮助中心'
   if (route.kind === 'p' && route.tail) {
     if (route.page === 'tickets') return '工单详情'
     if (route.page === 'threads') return '线程详情'
     if (route.page === 'session') return '会话详情'
   }
   return menuForRoute(route).section.items.find((item) => itemMatches(route.page, item))?.label ?? '总览'
+}
+
+export function routeBreadcrumbs(route: RouteState, instanceName?: string): BreadcrumbItem[] {
+  const title = routeTitle(route)
+  if (route.kind === 'p') {
+    const projectName = instanceName || route.name
+    return [
+      { label: '项目', href: '#/g/projects' },
+      { label: projectName, href: projectHref(route.name), title: projectName },
+      { label: title },
+    ]
+  }
+  if (route.page === 'faq') {
+    return [{ label: title }]
+  }
+  const section = activeGlobalSection(route)
+  return [
+    { label: section.label, href: `#/g/${section.items[0]!.page}` },
+    { label: title },
+  ]
 }
 
 function decode(value: string): string | undefined {
@@ -129,7 +153,7 @@ export function parseHash(hash = location.hash): RouteState {
       return { kind: 'p', name, page: safePage, ...(detail ? { tail: detail } : {}), ...(search ? { search } : {}) }
     }
   }
-  const globalPage = scope === 'g' && identity && (identity === 'new' || globalSections.some((s) => s.items.some((item) => itemMatches(identity, item))))
+  const globalPage = scope === 'g' && identity && (identity === 'new' || identity === 'faq' || globalSections.some((s) => s.items.some((item) => itemMatches(identity, item))))
   return { kind: 'g', page: globalPage ? identity : 'overview' }
 }
 

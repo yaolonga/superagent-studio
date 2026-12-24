@@ -13,6 +13,7 @@ import type {
 import { useEffect, useRef, useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
+import { Icon } from '../components/Icons'
 import { ProfileMcpsPicker } from '../components/mcps/ProfileMcpsPicker'
 import {
   ProfileSharedEnvEditor,
@@ -25,6 +26,12 @@ import {
   PROFILE_SOURCE_STRATEGIES,
   type ProfileSourceState,
 } from '../sources/strategies'
+import {
+  firstErrorMessage,
+  type NewProjectErrors,
+  type NewProjectField,
+  validateNewProjectStep,
+} from './new-profile/validation'
 
 interface NewProfilePageProps {
   overview: OverviewResponse | null
@@ -35,11 +42,11 @@ interface NewProfilePageProps {
 }
 
 const NEW_PROJECT_STEPS = [
-  ['基本信息', '项目名称、仓库与工作流'],
-  ['插件', '选择随项目启用的插件'],
-  ['模型', '继承或覆盖项目模型'],
-  ['消息来源', '接入飞书或钉钉（可选）'],
-  ['技能与环境', '技能、MCP 与共享变量'],
+  ['基本信息', '名称、仓库与工作流'],
+  ['插件', '选择预装插件'],
+  ['模型', '继承或覆盖默认'],
+  ['消息来源', '飞书或钉钉（可选）'],
+  ['技能与环境', '技能与 MCP（可选）'],
 ] as const
 
 export function NewProfilePage({ overview, catalog, identities, onToast, onReload }: NewProfilePageProps) {
@@ -92,10 +99,25 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [mcpEnvRefs, setMcpEnvRefs] = useState<Record<string, Record<string, string>>>({})
   const [sharedEnvRows, setSharedEnvRows] = useState<ProfileSharedVarRow[]>([])
   const [activeStep, setActiveStep] = useState(0)
-  const [visitedSteps, setVisitedSteps] = useState<Set<number>>(() => new Set([0]))
+  const [maxUnlockedStep, setMaxUnlockedStep] = useState(0)
+  const [errors, setErrors] = useState<NewProjectErrors>({})
   const [job, setJob] = useState<CreateJobState | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const timer = useRef<number | null>(null)
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+
+  const clearError = (field: NewProjectField) => {
+    setErrors((prev) => {
+      if (!prev[field]) return prev
+      const next = { ...prev }
+      delete next[field]
+      return next
+    })
+  }
+
+  useEffect(() => {
+    if (bodyRef.current) bodyRef.current.scrollTop = 0
+  }, [activeStep])
 
   useEffect(() => {
     Promise.all([client.templates(), client.skills(), client.mcps().catch(() => ({ mcps: [] }))])
@@ -155,8 +177,18 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   }
 
   const submit = async () => {
-    if (modelMode === 'custom' && (!provider || !model.trim())) {
-      onToast('单独指定模型时，provider 和 model 都要填', true)
+    const basicErrors = validateStep(0)
+    if (Object.keys(basicErrors).length) {
+      setErrors(basicErrors)
+      setActiveStep(0)
+      onToast(firstErrorMessage(basicErrors) ?? '请先完善基本信息', true)
+      return
+    }
+    const modelErrors = validateStep(2)
+    if (Object.keys(modelErrors).length) {
+      setErrors(modelErrors)
+      setActiveStep(2)
+      onToast(firstErrorMessage(modelErrors) ?? '请先完善模型设置', true)
       return
     }
     const activeSourceStrategy = sourceId ? PROFILE_SOURCE_BY_ID[sourceId] : null
@@ -165,7 +197,8 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       const enabledState = { ...sourceState, enabled: true }
       const err = activeSourceStrategy.validate(enabledState)
       if (err) {
-        onToast(err, true)
+        setActiveStep(3)
+        onToast(`消息来源配置未完成：${err}`, true)
         return
       }
       const { extraPayload, config } = activeSourceStrategy.buildSaveArgs(
@@ -248,13 +281,18 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     const icons: Record<string, string> = { done: '✓', active: '●', failed: '✕', pending: '·' }
     return (
       <section className="studio-config new-project-shell">
-        <header className="new-project-header">
-          <div>
-            <a className="new-project-back" href="#/g/projects"><span aria-hidden="true">←</span> 返回项目列表</a>
-            <h2>创建项目</h2>
-            <p>按阶段完成项目初始化，随时可以返回上一步修改。</p>
-          </div>
-        </header>
+        <div className="new-project-top">
+          <header className="new-project-header">
+            <div className="new-project-title-row">
+              <h2>创建项目</h2>
+              <p>按阶段完成项目初始化</p>
+            </div>
+            <a className="new-project-back" href="#/g/projects">
+              <span aria-hidden="true">←</span> 返回项目列表
+            </a>
+          </header>
+        </div>
+        <div className="new-project-body">
         <div className="card new-project-job">
         <div className="card-head">
           <h2>正在创建 {job.name}</h2>
@@ -341,6 +379,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           ) : null}
         </div>
         </div>
+        </div>
       </section>
     )
   }
@@ -359,255 +398,357 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const hasOtherGitea = repositoryProvider === 'gitea' && !repositoryReady && giteaIdentities.length > 0
   const modelOk = Boolean(shared?.provider && shared?.model)
   const selectedProvider = providers.find((p) => p.name === provider)
+  const hasMatchingGiteaIdentity = Boolean(
+    giteaIdentities.find((i) => i.id === repositoryIdentityRef) ?? matchedGiteaIdentities[0],
+  )
+  const validateStep = (step: number) =>
+    validateNewProjectStep(step, {
+      name,
+      port,
+      repo,
+      repositoryProvider,
+      repositoryBaseUrl,
+      hasMatchingGiteaIdentity,
+      allow,
+      branch,
+      modelMode,
+      provider,
+      model,
+      existingProfiles: overview?.profiles,
+    })
+
+  const goToStep = (target: number) => {
+    if (target === activeStep) return
+    if (target < activeStep) {
+      setErrors({})
+      setActiveStep(target)
+      return
+    }
+    // 向前切换时，依次校验跨越的必填步骤；消息来源与技能环境为可选步骤，不阻断。
+    for (let step = activeStep; step < target; step++) {
+      const stepErrors = validateStep(step)
+      if (Object.keys(stepErrors).length) {
+        setErrors(stepErrors)
+        setActiveStep(step)
+        onToast(firstErrorMessage(stepErrors) ?? '请先完成当前步骤的必填项', true)
+        return
+      }
+    }
+    setErrors({})
+    setMaxUnlockedStep((prev) => Math.max(prev, target))
+    setActiveStep(target)
+  }
 
   return (
     <section className="studio-config new-project-shell">
-      <header className="new-project-header">
-        <div>
-          <a className="new-project-back" href="#/g/projects"><span aria-hidden="true">←</span> 返回项目列表</a>
-          <h2>创建项目</h2>
-          <p>先完成项目和仓库信息，再按需接入消息来源与执行能力。</p>
-        </div>
-      </header>
+      <div className="new-project-top">
+        <header className="new-project-header">
+          <div className="new-project-title-row">
+            <h2>创建项目</h2>
+            <p>先完成基本与仓库信息，再按需接入消息来源与执行能力。</p>
+          </div>
+          <a className="new-project-back" href="#/g/projects">
+            <span aria-hidden="true">←</span> 返回项目列表
+          </a>
+        </header>
 
-      <nav className="new-project-stepper" aria-label="创建项目步骤">
-        {NEW_PROJECT_STEPS.map(([label, hint], index) => (
-          <button
-            key={label}
-            type="button"
-            className={index === activeStep ? 'active' : index < activeStep ? 'done' : undefined}
-            aria-current={index === activeStep ? 'step' : undefined}
-            disabled={!visitedSteps.has(index)}
-            onClick={() => setActiveStep(index)}
+        <nav className="new-project-stepper" aria-label="创建项目步骤">
+          {NEW_PROJECT_STEPS.map(([label, hint], index) => {
+            const isActive = index === activeStep
+            const isDone = index < activeStep || (index < maxUnlockedStep && !isActive)
+            const isLocked = index > Math.max(activeStep, maxUnlockedStep)
+            return (
+              <button
+                key={label}
+                type="button"
+                className={isActive ? 'active' : isDone ? 'done' : isLocked ? 'locked' : undefined}
+                aria-current={isActive ? 'step' : undefined}
+                onClick={() => goToStep(index)}
+              >
+                <span className="new-project-step-number">
+                  {isDone ? <Icon name="check" size={13} /> : index + 1}
+                </span>
+                <span className="new-project-step-copy">
+                  <strong>{label}</strong>
+                  <small>{hint}</small>
+                </span>
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="banner info new-project-checks">
+          <span>前置检查：</span>
+          <span
+            className={`tag ${identities ? (repositoryReady ? 'ok' : hasOtherGitea ? 'warn' : 'fail') : ''}`}
           >
-            <span className="new-project-step-number">{index < activeStep ? '✓' : index + 1}</span>
-            <span className="new-project-step-copy"><strong>{label}</strong><small>{hint}</small></span>
-          </button>
-        ))}
-      </nav>
-
-      <div className="banner info new-project-checks">
-        <span>前置检查：</span>
-        <span
-          className={`tag ${identities ? (repositoryReady ? 'ok' : hasOtherGitea ? 'warn' : 'fail') : ''}`}
-        >
-          {repositoryProvider === 'github' ? 'GitHub 机器人' : 'Gitea 身份'}{' '}
-          {identities ? (repositoryReady ? '已配置' : hasOtherGitea ? '站点未匹配' : '未配置') : '检查中'}
-        </span>
-        {identities && !repositoryReady ? (
-          <a className="btn sm" href="#/g/identity">
-            去登录
-          </a>
-        ) : null}
-        <span className={`tag ${modelOk ? 'ok' : 'fail'}`}>
-          默认模型 {modelOk ? `${shared?.provider} / ${shared?.model}` : '未配置'}
-        </span>
-        {!modelOk ? (
-          <a className="btn sm" href="#/g/models">
-            去配置
-          </a>
-        ) : null}
+            {repositoryProvider === 'github' ? 'GitHub 机器人' : 'Gitea 身份'}{' '}
+            {identities ? (repositoryReady ? '已配置' : hasOtherGitea ? '站点未匹配' : '未配置') : '检查中'}
+          </span>
+          {identities && !repositoryReady ? (
+            <a className="btn sm" href="#/g/identity">
+              去登录
+            </a>
+          ) : null}
+          <span className={`tag ${modelOk ? 'ok' : 'fail'}`}>
+            默认模型 {modelOk ? `${shared?.provider} / ${shared?.model}` : '未配置'}
+          </span>
+          {!modelOk ? (
+            <a className="btn sm" href="#/g/models">
+              去配置
+            </a>
+          ) : null}
+        </div>
       </div>
 
-      <div className="card new-project-section" hidden={activeStep !== 0}>
-        <div className="card-head">
-          <h2>1 · 基本信息</h2>
-        </div>
-        <div className="form-2col">
-          <div className="field">
-            <label>项目 ID（英文）</label>
-            <input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-project" />
-          </div>
-          <div className="field">
-            <label>显示别名（可选，支持中文）</label>
-            <input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="例如：核心服务" />
-          </div>
-          <div className="field">
-            <label>端口</label>
-            <input value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" />
-          </div>
-          <div className="field">
-            <label htmlFor="new-project-template">工作流模板（可选）</label>
-            <Dropdown
-              id="new-project-template"
-              value={templateId}
-              searchable={templates.length > 8}
-              options={[
-                { value: '', label: '不使用模板', sub: '默认标准配置' },
-                ...templates.map((t) => ({
-                  value: t.id,
-                  label: t.name,
-                  sub: [t.workflow.baseBranch || '默认分支', t.workflow.branchPrefix,
-                    t.executorDefaults.reviewGate && '含 Review Gate'].filter(Boolean).join(' · '),
-                })),
-              ]}
-              onChange={(nextId) => {
-                setTemplateId(nextId)
-                const tpl = templates.find((t) => t.id === nextId)
-                if (tpl) {
-                  setSelectedSkills((prev) => [...new Set([...prev, ...tpl.skills])])
-                  if (tpl.mcps?.length) {
-                    setSelectedMcps((prev) => [...new Set([...prev, ...(tpl.mcps ?? [])])])
-                  }
-                }
-              }}
-            />
-            {!selectedTemplate && <div className="hint">选择模板后自动装配分支规则、Review Gate、提示词与推荐技能。</div>}
-            {selectedTemplate && (
-              <div className="hint">
-                {selectedTemplate.description}
-                {selectedTemplate.promptOverrides.delivery ? ` · 含交付提示词约束` : ''}
-                {selectedTemplate.releaseWorkflow?.enabled ? ' · 自动继承发布流程（可在创建后覆盖）' : ' · 发布流程未启用'}
-              </div>
-            )}
-          </div>
-          <div className="field">
-            <label>代码库平台</label>
-            <div className="seg">
-              <button
-                type="button"
-                className={repositoryProvider === 'github' ? 'active' : ''}
-                onClick={() => {
-                  setRepositoryProvider('github')
-                  setRepositoryBaseUrl('https://github.com')
-                }}
-              >
-                GitHub
-              </button>
-              <button
-                type="button"
-                className={repositoryProvider === 'gitea' ? 'active' : ''}
-                onClick={() => {
-                  setRepositoryProvider('gitea')
-                  const first = giteaIdentities[0]
-                  if (first) {
-                    const current = giteaIdentities.find((i) => i.id === repositoryIdentityRef)
-                    const target = current ?? first
-                    setRepositoryIdentityRef(target.id)
-                    setRepositoryBaseUrl(target.baseUrl)
-                  } else {
-                    setRepositoryIdentityRef('')
-                    setRepositoryBaseUrl('https://gitea.com')
-                  }
-                }}
-              >
-                Gitea
-              </button>
-            </div>
-          </div>
-          {repositoryProvider === 'github' && githubIdentities.length > 0 ? (
+      <div ref={bodyRef} className="new-project-body">
+        <div className="card new-project-section" hidden={activeStep !== 0}>
+          <div className="form-2col">
             <div className="field">
-              <label htmlFor="new-github-identity">GitHub 机器人身份</label>
-              <Dropdown
-                id="new-github-identity"
-                value={repositoryIdentityRef || 'default'}
-                searchable={githubIdentities.length > 8}
-                options={githubIdentities.map((item) => ({
-                  value: item.id,
-                  label: item.label,
-                  sub: item.login ? '@' + item.login : item.loggedIn ? '已登录' : '未登录',
-                }))}
-                onChange={setRepositoryIdentityRef}
+              <label>
+                项目 ID（英文）<span className="new-project-req" aria-hidden="true">*</span>
+              </label>
+              <input
+                value={name}
+                aria-invalid={Boolean(errors.name)}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  clearError('name')
+                }}
+                placeholder="my-project"
               />
+              {errors.name ? <div className="field-error" role="alert">{errors.name}</div> : null}
             </div>
-          ) : null}
-          {repositoryProvider === 'gitea' ? (
             <div className="field">
-              <label htmlFor="new-gitea-identity">Gitea 身份</label>
-              {giteaIdentities.length > 0 ? (
-                <Dropdown
-                  id="new-gitea-identity"
-                  value={
-                    giteaIdentities.find((i) => i.id === repositoryIdentityRef)?.id ??
-                    matchedGiteaIdentities[0]?.id ??
-                    ''
+              <label>显示别名（可选，支持中文）</label>
+              <input value={alias} onChange={(e) => setAlias(e.target.value)} placeholder="例如：核心服务" />
+            </div>
+            <div className="field">
+              <label>
+                端口<span className="new-project-req" aria-hidden="true">*</span>
+              </label>
+              <input
+                value={port}
+                aria-invalid={Boolean(errors.port)}
+                onChange={(e) => {
+                  setPort(e.target.value)
+                  clearError('port')
+                }}
+                inputMode="numeric"
+              />
+              {errors.port ? <div className="field-error" role="alert">{errors.port}</div> : null}
+            </div>
+            <div className="field">
+              <label htmlFor="new-project-template">工作流模板（可选）</label>
+              <Dropdown
+                id="new-project-template"
+                value={templateId}
+                searchable={templates.length > 8}
+                options={[
+                  { value: '', label: '不使用模板', sub: '默认标准配置' },
+                  ...templates.map((t) => ({
+                    value: t.id,
+                    label: t.name,
+                    sub: [t.workflow.baseBranch || '默认分支', t.workflow.branchPrefix,
+                      t.executorDefaults.reviewGate && '含 Review Gate'].filter(Boolean).join(' · '),
+                  })),
+                ]}
+                onChange={(nextId) => {
+                  setTemplateId(nextId)
+                  const tpl = templates.find((t) => t.id === nextId)
+                  if (tpl) {
+                    setSelectedSkills((prev) => [...new Set([...prev, ...tpl.skills])])
+                    if (tpl.mcps?.length) {
+                      setSelectedMcps((prev) => [...new Set([...prev, ...(tpl.mcps ?? [])])])
+                    }
                   }
-                  placeholder="请选择已配置的 Gitea 身份"
-                  searchable={giteaIdentities.length > 8}
-                  options={giteaIdentities.map((item) => ({
-                    value: item.id,
-                    label: item.baseUrl,
-                    sub: item.login ? '@' + item.login : item.id,
-                  }))}
-                  onChange={(value) => {
-                    const picked = giteaIdentities.find((i) => i.id === value)
-                    setRepositoryIdentityRef(value)
-                    if (picked) setRepositoryBaseUrl(picked.baseUrl)
-                  }}
-                />
-              ) : (
-                <div className="hint" style={{ marginTop: 4 }}>
-                  尚未配置 Gitea 身份，请先前往「机器人身份 → Gitea 身份」添加站点与 PAT。
+                }}
+              />
+              {!selectedTemplate && <div className="hint">选择模板后自动装配分支规则、Review Gate、提示词与推荐技能。</div>}
+              {selectedTemplate && (
+                <div className="hint">
+                  {selectedTemplate.description}
+                  {selectedTemplate.promptOverrides.delivery ? ` · 含交付提示词约束` : ''}
+                  {selectedTemplate.releaseWorkflow?.enabled ? ' · 自动继承发布流程（可在创建后覆盖）' : ' · 发布流程未启用'}
                 </div>
               )}
             </div>
-          ) : null}
-          <div className="field span-2">
-            <label>{repositoryProvider === 'github' ? 'GitHub' : 'Gitea'} 仓库（owner/name）</label>
-            <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
-              <input
-                value={repo}
-                onChange={(e) => setRepo(e.target.value)}
-                placeholder="owner/repo"
-                style={{ flex: 1, minWidth: 0 }}
-              />
-              <button type="button" style={{ flex: 'none' }} disabled={checkingRepo} onClick={checkRepo}>
-                {checkingRepo ? '检查中…' : '检查写权限'}
-              </button>
+            <div className="field">
+              <label>代码库平台</label>
+              <div className="seg">
+                <button
+                  type="button"
+                  className={repositoryProvider === 'github' ? 'active' : ''}
+                  onClick={() => {
+                    setRepositoryProvider('github')
+                    setRepositoryBaseUrl('https://github.com')
+                    clearError('giteaIdentity')
+                    clearError('repo')
+                  }}
+                >
+                  GitHub
+                </button>
+                <button
+                  type="button"
+                  className={repositoryProvider === 'gitea' ? 'active' : ''}
+                  onClick={() => {
+                    setRepositoryProvider('gitea')
+                    clearError('repo')
+                    const first = giteaIdentities[0]
+                    if (first) {
+                      const current = giteaIdentities.find((i) => i.id === repositoryIdentityRef)
+                      const target = current ?? first
+                      setRepositoryIdentityRef(target.id)
+                      setRepositoryBaseUrl(target.baseUrl)
+                      clearError('giteaIdentity')
+                    } else {
+                      setRepositoryIdentityRef('')
+                      setRepositoryBaseUrl('https://gitea.com')
+                    }
+                  }}
+                >
+                  Gitea
+                </button>
+              </div>
             </div>
-            {repoCheck ? <div className="hint">{repoCheck}</div> : null}
-          </div>
-          <div className="field">
-            <label>允许名单（账号）</label>
-            <input
-              value={allow}
-              onChange={(e) => setAllow(e.target.value)}
-              placeholder="明确填写账号，不自动使用仓库 owner"
-            />
-            <div className="hint">允许名单是账号，不是组织名；创建前请明确确认具体账号。</div>
-          </div>
-          <div className="field">
-            <label>基线分支</label>
-            <input
-              value={branch}
-              onChange={(e) => setBranch(e.target.value)}
-              placeholder={templateBranch ? `留空用模板分支 ${templateBranch}` : '留空用仓库默认分支'}
-            />
-          </div>
-          <div className="field span-2">
-            <label>本地仓库目录（可选）</label>
-            <input
-              value={clone}
-              onChange={(e) => setClone(e.target.value)}
-              placeholder="留空默认存放在项目数据目录/repo"
-            />
+            {repositoryProvider === 'github' && githubIdentities.length > 0 ? (
+              <div className="field">
+                <label htmlFor="new-github-identity">GitHub 机器人身份</label>
+                <Dropdown
+                  id="new-github-identity"
+                  value={repositoryIdentityRef || 'default'}
+                  searchable={githubIdentities.length > 8}
+                  options={githubIdentities.map((item) => ({
+                    value: item.id,
+                    label: item.label,
+                    sub: item.login ? '@' + item.login : item.loggedIn ? '已登录' : '未登录',
+                  }))}
+                  onChange={setRepositoryIdentityRef}
+                />
+              </div>
+            ) : null}
+            {repositoryProvider === 'gitea' ? (
+              <div className="field">
+                <label htmlFor="new-gitea-identity">
+                  Gitea 身份<span className="new-project-req" aria-hidden="true">*</span>
+                </label>
+                {giteaIdentities.length > 0 ? (
+                    <Dropdown
+                      id="new-gitea-identity"
+                      className={errors.giteaIdentity ? 'new-project-field-invalid' : undefined}
+                      value={
+                      giteaIdentities.find((i) => i.id === repositoryIdentityRef)?.id ??
+                      matchedGiteaIdentities[0]?.id ??
+                      ''
+                    }
+                    placeholder="请选择已配置的 Gitea 身份"
+                    searchable={giteaIdentities.length > 8}
+                    options={giteaIdentities.map((item) => ({
+                      value: item.id,
+                      label: item.baseUrl,
+                      sub: item.login ? '@' + item.login : item.id,
+                    }))}
+                    onChange={(value) => {
+                      const picked = giteaIdentities.find((i) => i.id === value)
+                      setRepositoryIdentityRef(value)
+                      if (picked) setRepositoryBaseUrl(picked.baseUrl)
+                      clearError('giteaIdentity')
+                      clearError('repo')
+                    }}
+                  />
+                ) : (
+                  <div className="hint" style={{ marginTop: 4 }}>
+                    尚未配置 Gitea 身份，请先前往「机器人身份 → Gitea 身份」添加站点与 PAT。
+                  </div>
+                )}
+                {errors.giteaIdentity ? <div className="field-error" role="alert">{errors.giteaIdentity}</div> : null}
+              </div>
+            ) : null}
+            <div className="field span-2">
+              <label>
+                {repositoryProvider === 'github' ? 'GitHub' : 'Gitea'} 仓库（owner/name）
+                <span className="new-project-req" aria-hidden="true">*</span>
+              </label>
+              <div className="row" style={{ gap: 8, flexWrap: 'nowrap' }}>
+                <input
+                  value={repo}
+                  aria-invalid={Boolean(errors.repo)}
+                  onChange={(e) => {
+                    setRepo(e.target.value)
+                    clearError('repo')
+                  }}
+                  placeholder="owner/repo"
+                  style={{ flex: 1, minWidth: 0 }}
+                />
+                <button type="button" style={{ flex: 'none' }} disabled={checkingRepo} onClick={checkRepo}>
+                  {checkingRepo ? '检查中…' : '检查写权限'}
+                </button>
+              </div>
+              {errors.repo ? <div className="field-error" role="alert">{errors.repo}</div> : null}
+              {repoCheck ? <div className="hint">{repoCheck}</div> : null}
+            </div>
+            <div className="field">
+              <label>
+                允许名单（账号）<span className="new-project-req" aria-hidden="true">*</span>
+              </label>
+              <input
+                value={allow}
+                aria-invalid={Boolean(errors.allow)}
+                onChange={(e) => {
+                  setAllow(e.target.value)
+                  clearError('allow')
+                }}
+                placeholder="明确填写账号，不自动使用仓库 owner"
+              />
+              {errors.allow ? <div className="field-error" role="alert">{errors.allow}</div> : null}
+              <div className="hint">允许名单是账号，不是组织名；创建前请明确确认具体账号。</div>
+            </div>
+            <div className="field">
+              <label>基线分支</label>
+              <input
+                value={branch}
+                aria-invalid={Boolean(errors.branch)}
+                onChange={(e) => {
+                  setBranch(e.target.value)
+                  clearError('branch')
+                }}
+                placeholder={templateBranch ? `留空用模板分支 ${templateBranch}` : '留空用仓库默认分支'}
+              />
+              {errors.branch ? <div className="field-error" role="alert">{errors.branch}</div> : null}
+            </div>
+            <div className="field span-2">
+              <label>本地仓库目录（可选）</label>
+              <input
+                value={clone}
+                onChange={(e) => setClone(e.target.value)}
+                placeholder="留空默认存放在项目数据目录/repo"
+              />
+            </div>
           </div>
         </div>
-      </div>
 
-      <div className="card new-project-section" hidden={activeStep !== 1}>
-        <div className="card-head studio-plugin-filter">
-          <h2>2 · 插件</h2>
-          <span className="tag" style={{ marginLeft: 8 }}>
-            已选 {picked.size} / {downloaded.length}
-          </span>
-          <span className="spacer" />
-          <input
-            value={pluginFilter}
-            onChange={(e) => setPluginFilter(e.target.value)}
-            placeholder="筛选"
-            aria-label="筛选插件"
-          />
-          <button type="button" onClick={() => setPicked(new Set(downloaded.map((i) => i.spec)))}>
-            全选
-          </button>
-          <button
-            type="button"
-            onClick={() => setPicked(new Set(downloaded.filter((i) => i.core).map((i) => i.spec)))}
-          >
-            清空
-          </button>
-        </div>
+        <div className="card new-project-section" hidden={activeStep !== 1}>
+          <div className="card-head studio-plugin-filter">
+            <span className="tag">
+              已选 {picked.size} / {downloaded.length}
+            </span>
+            <span className="spacer" />
+            <input
+              value={pluginFilter}
+              onChange={(e) => setPluginFilter(e.target.value)}
+              placeholder="筛选"
+              aria-label="筛选插件"
+            />
+            <button type="button" onClick={() => setPicked(new Set(downloaded.map((i) => i.spec)))}>
+              全选
+            </button>
+            <button
+              type="button"
+              onClick={() => setPicked(new Set(downloaded.filter((i) => i.core).map((i) => i.spec)))}
+            >
+              清空
+            </button>
+          </div>
         {downloaded.length ? (
           <div className="plugin-list">
             {downloaded
@@ -650,15 +791,16 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
       </div>
 
       <div className="card new-project-section" hidden={activeStep !== 2}>
-        <div className="card-head">
-          <h2>3 · 模型</h2>
-        </div>
         <div className="row" style={{ marginBottom: 12 }}>
           <div className="seg">
             <button
               type="button"
               className={modelMode === 'inherit' ? 'active' : ''}
-              onClick={() => setModelMode('inherit')}
+              onClick={() => {
+                setModelMode('inherit')
+                clearError('provider')
+                clearError('model')
+              }}
             >
               继承公共默认
             </button>
@@ -679,9 +821,12 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         {modelMode === 'custom' ? (
           <div className="form-2col">
             <div className="field">
-              <label>模型提供商</label>
+              <label>
+                模型提供商<span className="new-project-req" aria-hidden="true">*</span>
+              </label>
               <Dropdown
                 aria-label="模型提供商"
+                className={errors.provider ? 'new-project-field-invalid' : undefined}
                 searchable={providers.length > 8}
                 value={provider}
                 options={providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))}
@@ -689,36 +834,47 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
                 onChange={(v) => {
                   setProvider(v)
                   setModel('')
+                  clearError('provider')
+                  clearError('model')
                 }}
               />
+              {errors.provider ? <div className="field-error" role="alert">{errors.provider}</div> : null}
             </div>
             <div className="field">
-              <label>模型</label>
+              <label>
+                模型<span className="new-project-req" aria-hidden="true">*</span>
+              </label>
               {selectedProvider?.models.length ? (
                 <Dropdown
                   aria-label="模型"
+                  className={errors.model ? 'new-project-field-invalid' : undefined}
                   searchable={selectedProvider.models.length > 8}
                   value={model}
                   options={selectedProvider.models.map((m) => ({ value: m, label: m }))}
                   placeholder="选择模型"
-                  onChange={setModel}
+                  onChange={(v) => {
+                    setModel(v)
+                    clearError('model')
+                  }}
                 />
               ) : (
                 <input
                   value={model}
-                  onChange={(e) => setModel(e.target.value)}
+                  aria-invalid={Boolean(errors.model)}
+                  onChange={(e) => {
+                    setModel(e.target.value)
+                    clearError('model')
+                  }}
                   placeholder={provider ? '手动填写模型 ID' : '先选择 provider'}
                 />
               )}
+              {errors.model ? <div className="field-error" role="alert">{errors.model}</div> : null}
             </div>
           </div>
         ) : null}
       </div>
 
       <div className="card new-project-section" hidden={activeStep !== 3}>
-        <div className="card-head">
-          <h2>4 · 消息来源（可选）</h2>
-        </div>
         <div className="row" style={{ marginBottom: 14 }}>
           <div className="seg">
             <button type="button" className={sourceId === '' ? 'active' : ''} onClick={() => setSourceId('')}>
@@ -821,9 +977,10 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
                             type="button"
                             className="icon-btn"
                             title="刷新群列表"
+                            aria-label="刷新群列表"
                             onClick={() => void loadSourceChats(sourceId, sourceState.identityRef)}
                           >
-                            ↻
+                            <Icon name="refresh" size={14} />
                           </button>
                         </div>
                       ) : (
@@ -875,14 +1032,11 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
           : null}
 
         <div className="row" style={{ marginTop: 12 }}>
-          <span className="muted">也可在下方直接配置技能与环境变量后一并创建。</span>
+          <span className="muted">本步骤为可选项；可直接点击「下一步」配置技能与环境。</span>
         </div>
       </div>
 
       <div className="card new-project-section" hidden={activeStep !== 4}>
-        <div className="card-head">
-          <h2>5 · 技能、MCP 与环境变量（可选）</h2>
-        </div>
         <p className="muted" style={{ margin: '0 0 12px' }}>
           勾选统一技能库与 MCP 服务后，创建时将自动挂载到 worktree / 执行器配置并隔离写入{' '}
           <code>skills.env</code>。
@@ -936,12 +1090,13 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
 
         <div className="new-project-inline-note">约 1–3 分钟；创建期间不要重复提交</div>
       </div>
+      </div>
 
       <div className="new-project-footer">
-        <button type="button" disabled={activeStep === 0} onClick={() => setActiveStep((step) => Math.max(0, step - 1))}>上一步</button>
+        <button type="button" disabled={activeStep === 0} onClick={() => goToStep(Math.max(0, activeStep - 1))}>上一步</button>
         <span>步骤 {activeStep + 1} / {NEW_PROJECT_STEPS.length}</span>
         {activeStep < NEW_PROJECT_STEPS.length - 1 ? (
-          <button type="button" className="primary" onClick={() => setActiveStep((step) => { const next = Math.min(NEW_PROJECT_STEPS.length - 1, step + 1); setVisitedSteps((current) => new Set([...current, next])); return next })}>下一步 <span aria-hidden="true">→</span></button>
+          <button type="button" className="primary" onClick={() => goToStep(Math.min(NEW_PROJECT_STEPS.length - 1, activeStep + 1))}>下一步 <span aria-hidden="true">→</span></button>
         ) : (
           <button type="button" className="primary" disabled={submitting} onClick={submit}>{submitting ? '提交中…' : '创建项目'}</button>
         )}

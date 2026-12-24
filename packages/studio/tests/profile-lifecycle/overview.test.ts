@@ -18,7 +18,7 @@ it('面板登录过期时提供刷新与诊断，避免重复启动服务', () =
   expect(page).toContain('面板认证失败')
   expect(page).toContain('刷新服务状态')
   expect(page).toContain('#/p/alpha/health')
-  expect(page).not.toContain('启动项目服务')
+  expect(page).not.toContain('启动服务')
 })
 
 it('运行诊断显示巡检时间、积压和最早未完成时间，旧版插件不虚构摘要', () => {

@@ -5,7 +5,7 @@ import { networkInterfaces } from 'node:os'
 import { dirname, extname, join, posix, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { formatServerAddress, localServerUrl } from '../shared/server-address.js'
-import { listDir, readOverlay, readProfilePackage, readProject } from './infra/dsh-client.js'
+import { keyFromEnv, listDir, readOverlay, readProfilePackage, readProject } from './infra/dsh-client.js'
 import {
   HOST,
   LOGS,
@@ -93,6 +93,7 @@ import {
   overview,
   platformInfo,
   profileSource,
+  projectSummary,
   pruneArchive,
   pruneLogs,
   readCreateJob,
@@ -114,6 +115,7 @@ import {
   hasRunningProfileCreation,
   writeDefaultModel,
 } from './services/profile.js'
+import { testProviderModel } from './services/provider-model-test.js'
 import { saveProfileSource } from './services/profile/source-save.js'
 import { readProjectActivity, readProjectEvents } from './services/profile/activity.js'
 import { detectRepositoryCapabilities } from './services/repositories/capabilities.js'
@@ -774,6 +776,15 @@ const server = createServer(async (req, res) => {
       )
       return
     }
+    if (req.method === 'POST' && url.pathname === '/api/provider/test-model') {
+      const input = await readBody(req)
+      const providerName = String(input.provider ?? '').trim()
+      const model = String(input.model ?? '').trim()
+      const provider = readProviders(RUNTIME).providers.find((item) => item.name === providerName)
+      if (!provider) throw new Error('找不到该模型提供商，请先保存配置')
+      json(res, 200, await testProviderModel(provider, model, keyFromEnv))
+      return
+    }
     if (req.method === 'POST' && url.pathname === '/api/models') {
       const input = await readBody(req)
       const provider = String(input.provider ?? '').trim()
@@ -830,6 +841,12 @@ const server = createServer(async (req, res) => {
     const job = /^\/api\/profile\/jobs\/([a-f0-9]+)$/.exec(url.pathname)
     if (job && req.method === 'GET') {
       json(res, 200, readCreateJob(job[1]))
+      return
+    }
+    const summary = /^\/api\/profile\/([^/]+)\/summary$/.exec(url.pathname)
+    if (summary && req.method === 'GET') {
+      const result = await projectSummary(assertProfileName(summary[1]))
+      json(res, result ? 200 : 404, result ?? { error: '项目不存在' })
       return
     }
     const activity = /^\/api\/profile\/([^/]+)\/(activity|events)$/.exec(url.pathname)

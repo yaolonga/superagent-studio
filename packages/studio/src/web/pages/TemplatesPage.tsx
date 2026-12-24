@@ -2,6 +2,8 @@ import { DEFAULT_RELEASE_WORKFLOW } from '@shared/release-workflow'
 import type { McpSummary, SkillSummary, WorkflowTemplate } from '@shared/types'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { client } from '../api/client'
+import { EmptyState } from '../components/EmptyState'
+import { Icon } from '../components/Icons'
 import {
   ReleaseWorkflowEditor,
   normalizeReleaseWorkflowDraft,
@@ -187,13 +189,16 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
     <>
       <div className="card mgr-card">
         <div className="mgr-toolbar">
-          <input
-            className="search-box"
-            aria-label="搜索工作流模板"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索模板 ID、名称或描述…"
-          />
+          <label className="studio-project-search mgr-search">
+            <Icon name="search" size={16} />
+            <input
+              type="search"
+              aria-label="搜索工作流模板"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索模板 ID、名称或描述…"
+            />
+          </label>
           {selectableCustom.length > 0 ? (
             <label
               style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}
@@ -227,7 +232,8 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
           ) : null}
           <span className="spacer" />
           <button type="button" className="primary" onClick={startCreate}>
-            + 新增模板
+            <Icon name="plus" size={15} />
+            新增模板
           </button>
         </div>
 
@@ -240,7 +246,18 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
           {loading ? (
             <div className="muted">正在加载模板…</div>
           ) : filteredTemplates.length === 0 ? (
-            <div className="banner info">没有匹配的工作流模板。</div>
+            <EmptyState
+              icon="templates"
+              title={templates.length ? '没有匹配的工作流模板' : '还没有工作流模板'}
+              description={templates.length ? '尝试调整搜索条件，或清空筛选查看全部模板。' : '把分支策略、Review Gate 和交付约定整理成模板，创建项目时即可复用。'}
+              action={templates.length ? (
+                <button type="button" onClick={() => setQuery('')}>清空搜索</button>
+              ) : (
+                <button type="button" className="primary" onClick={startCreate}>
+                  <Icon name="plus" size={15} />新增模板
+                </button>
+              )}
+            />
           ) : (
             <div className="entity-grid">
               {filteredTemplates.map((tpl) => {
@@ -342,7 +359,7 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
                 aria-label="关闭"
                 onClick={() => setEditing(null)}
               >
-                ✕
+                <Icon name="close" size={16} />
               </button>
             </div>
 

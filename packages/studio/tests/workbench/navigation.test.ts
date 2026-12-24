@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it, vi } from 'vitest'
 import { Sidebar } from '@web/components/Sidebar'
 import { ServiceActions } from '@web/components/ServiceActions'
-import { activeGlobalSection, menuForRoute, parseHash, projectHref, routeTitle } from '@web/app/navigation'
+import { activeGlobalSection, menuForRoute, parseHash, projectHref, routeBreadcrumbs, routeTitle } from '@web/app/navigation'
 import { hrefFromPanel, isPanelListParent, panelView } from '@web/app/panel-navigation'
 import { panelParent, readStudioPanelEvent, readStudioPanelRequest, STUDIO_PANEL_HASH } from '@superagent-studio/contracts/studio-panel'
 import type { ProfileSummary } from '@shared/types'
@@ -55,6 +55,37 @@ describe('分区导航', () => {
     expect(parseHash('#/g/new')).toEqual({ kind: 'g', page: 'new' })
     expect(routeTitle(parseHash('#/g/new'))).toBe('新建项目')
     expect(activeGlobalSection(parseHash('#/g/new')).id).toBe('projects')
+  })
+
+  it('统一生成全局与项目页面的面包屑层级', () => {
+    expect(routeBreadcrumbs(parseHash('#/g/overview'))).toEqual([
+      { label: '工作台', href: '#/g/overview' },
+      { label: '总览' },
+    ])
+    expect(routeBreadcrumbs(parseHash('#/g/todos'))).toEqual([
+      { label: '工作台', href: '#/g/overview' },
+      { label: '全部待办' },
+    ])
+    expect(routeBreadcrumbs(parseHash('#/g/new'))).toEqual([
+      { label: '项目', href: '#/g/projects' },
+      { label: '新建项目' },
+    ])
+    expect(routeBreadcrumbs(parseHash('#/g/execution-hub'))).toEqual([
+      { label: '资源', href: '#/g/agents' },
+      { label: '执行器' },
+    ])
+    expect(routeBreadcrumbs(parseHash('#/g/updates'))).toEqual([
+      { label: '管理', href: '#/g/server-settings' },
+      { label: '环境与更新' },
+    ])
+    expect(routeBreadcrumbs(parseHash('#/g/faq'))).toEqual([
+      { label: '帮助中心' },
+    ])
+    expect(routeBreadcrumbs(parseHash('#/p/example/overview'), '示例项目')).toEqual([
+      { label: '项目', href: '#/g/projects' },
+      { label: '示例项目', href: '#/p/example/overview', title: '示例项目' },
+      { label: '项目概览' },
+    ])
   })
 
   it('工单、线程、工作区和所有设置分组均可往返，筛选参数保留且不传任意参数', () => {

@@ -2,13 +2,21 @@ import type { CatalogResponse, OverviewResponse, ProviderConfig, RestartSummary 
 import { useState } from 'react'
 import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
+import { EmptyState } from '../components/EmptyState'
 import { Icon } from '../components/Icons'
+import { ProviderModelTestDialog } from './ProviderModelTestDialog'
 
 const API_TYPES = [
   { value: 'openai-completions', label: 'OpenAI 兼容模式（chat completions）' },
   { value: 'openai-responses', label: 'OpenAI Responses' },
   { value: 'anthropic-messages', label: 'Anthropic Messages' },
 ]
+
+const API_SHORT_LABELS: Record<string, string> = {
+  'openai-completions': 'OpenAI 兼容',
+  'openai-responses': 'OpenAI Responses',
+  'anthropic-messages': 'Anthropic Messages',
+}
 
 const autoApiKeyEnv = (name: string) => {
   const cleaned = name
@@ -42,6 +50,18 @@ interface ProviderDraft {
   picker?: { models: string[]; selected: Set<string>; query: string }
 }
 
+const createEmptyDraft = (): ProviderDraft => ({
+  mode: 'new',
+  name: '',
+  displayName: '',
+  baseURL: '',
+  apiKeyEnv: '',
+  api: 'openai-completions',
+  key: '',
+  keyConfigured: false,
+  models: [],
+})
+
 interface ModelsPageProps {
   overview: OverviewResponse | null
   catalog: CatalogResponse | null
@@ -74,6 +94,7 @@ export function ModelsPage({
   const [syncingProfiles, setSyncingProfiles] = useState(false)
   const [draft, setDraft] = useState<ProviderDraft | null>(null)
   const [busyModal, setBusyModal] = useState(false)
+  const [testTarget, setTestTarget] = useState<{ provider: ProviderConfig; model: string } | null>(null)
 
   const providerOptions = providers.map((p) => ({ value: p.name, label: p.displayName || p.name }))
   const activeProvider = providers.find((p) => p.name === selProvider)
@@ -95,7 +116,7 @@ export function ModelsPage({
 
   const saveDefault = async () => {
     if (!selProvider || !selModel.trim()) {
-      onToast('provider 和模型都要选', true)
+      onToast('模型提供商和模型都要选', true)
       return
     }
     setSavingDefault(true)
@@ -130,7 +151,7 @@ export function ModelsPage({
 
   const removeProvider = async (name: string) => {
     const yes = await onConfirm({
-      title: `删除 provider ${name}`,
+      title: `删除模型提供商 ${name}`,
       message: '会从共享模型层 models.patch.yml 里移除它；运行中的相关项目不会自动重启，需稍后手动重启生效。',
       confirmLabel: '删除',
       danger: true,
@@ -138,7 +159,7 @@ export function ModelsPage({
     if (!yes) return
     try {
       const res = await client.removeProvider(name, false)
-      notifyRestartEffect(`已删除 ${name}`, res, `已移除模型 provider ${name}`)
+      notifyRestartEffect(`已删除 ${name}`, res, `已移除模型提供商 ${name}`)
       await onReload()
     } catch (error: any) {
       onToast(error.message, true)
@@ -189,9 +210,9 @@ export function ModelsPage({
       const isEdit = draft.mode === 'edit'
       const res = await client.saveProvider(provider, draft.key.trim(), false)
       notifyRestartEffect(
-        `已保存 provider ${provider.name}`,
+        `已保存模型提供商 ${provider.name}`,
         res,
-        `模型 provider ${provider.name} 已${isEdit ? '更新' : '添加'}`,
+        `模型提供商 ${provider.name} 已${isEdit ? '更新' : '添加'}`,
       )
       setDraft(null)
       await onReload()
@@ -207,7 +228,7 @@ export function ModelsPage({
     try {
       const res = await client.syncModels()
       const note = restartNote(res)
-      onToast(note ? `已同步公共 provider${note}` : '没有可重启的空闲项目')
+      onToast(note ? `已同步公共模型提供商${note}` : '没有可重启的空闲项目')
       await onReload()
     } catch (error: any) {
       onToast(error.message, true)
@@ -216,42 +237,27 @@ export function ModelsPage({
     }
   }
 
+  const savedDraftProvider = draft?.mode === 'edit' ? providers.find((p) => p.name === draft.name) : undefined
+
   return (
     <div className="models-page">
       <div className="card models-card">
         <div className="card-head">
-          <h2>公共 provider</h2>
+          <h2>公共模型提供商</h2>
           <span className="spacer" />
-          <button type="button" className="sm" disabled={syncingProfiles} onClick={syncAllProfiles}>
+          <button type="button" disabled={syncingProfiles} onClick={syncAllProfiles}>
+            <Icon name="refresh" size={14} />
             {syncingProfiles ? '同步中…' : '同步到项目'}
           </button>
-          <button
-            type="button"
-            className="icon-btn"
-            title="新增 provider"
-            onClick={() =>
-              setDraft({
-                mode: 'new',
-                name: '',
-                displayName: '',
-                baseURL: '',
-                apiKeyEnv: '',
-                api: 'openai-completions',
-                key: '',
-                keyConfigured: false,
-                models: [],
-              })
-            }
-          >
-            ＋
+          <button type="button" className="primary" onClick={() => setDraft(createEmptyDraft())}>
+            <Icon name="plus" size={15} />
+            新增模型提供商
           </button>
         </div>
 
-        <div className="row" style={{ marginBottom: 14 }}>
-          <span className="muted" style={{ fontSize: 11.5, minWidth: 56 }}>
-            默认模型
-          </span>
-          <div style={{ width: 200 }}>
+        <div className="models-default-row">
+          <span className="models-default-label">默认模型</span>
+          <div className="models-provider-select">
             <Dropdown
               aria-label="默认模型提供商"
               value={selProvider}
@@ -263,7 +269,7 @@ export function ModelsPage({
               }}
             />
           </div>
-          <div style={{ flex: 1, minWidth: 200, maxWidth: 360 }}>
+          <div className="models-model-select">
             {activeProvider?.models.length ? (
               <Dropdown
                 aria-label="默认模型"
@@ -276,41 +282,98 @@ export function ModelsPage({
               <input
                 value={selModel}
                 onChange={(e) => setSelModel(e.target.value)}
-                placeholder={selProvider ? '该 provider 未声明模型，手动填写' : '先选择 provider'}
+                placeholder={selProvider ? '该模型提供商未声明模型，请手动填写' : '先选择模型提供商'}
               />
             )}
           </div>
-          <button type="button" disabled={savingDefault} onClick={saveDefault}>
-            {savingDefault ? '处理中…' : '保存'}
+          <button
+            type="button"
+            disabled={!activeProvider}
+            title="测试当前选择的模型是否可用（可能产生少量费用）"
+            onClick={() => {
+              if (!activeProvider) return
+              setTestTarget({
+                provider: activeProvider,
+                model: selModel.trim() || activeProvider.models[0] || '',
+              })
+            }}
+          >
+            <Icon name="activity" size={14} />
+            测试
+          </button>
+          <button type="button" className="primary" disabled={savingDefault} onClick={saveDefault}>
+            <Icon name="check" size={14} />
+            {savingDefault ? '保存中…' : '保存'}
           </button>
         </div>
 
         <div className="models-provider-list">
           {providers.length ? (
-            providers.map((provider) => (
-              <div key={provider.name} className="provider-card">
-                <div className="pc-main">
-                  <div className="pc-name">
-                    {provider.displayName || provider.name}{' '}
-                    {provider.name === defaultName ? <span className="tag ok">默认</span> : null}
+            providers.map((provider) => {
+              const apiLabel = API_SHORT_LABELS[provider.api || 'openai-completions'] ?? provider.api
+              return (
+                <div key={provider.name} className="provider-card">
+                  <div className="pc-main">
+                    <div className="pc-name">
+                      <span>{provider.displayName || provider.name}</span>
+                      {provider.name === defaultName ? <span className="tag ok">默认</span> : null}
+                    </div>
+                    <div className="pc-id">{provider.name}</div>
+                    <div className="provider-summary">
+                      <span className="tag">{apiLabel}</span>
+                      <span>{provider.models.length} 个已登记模型</span>
+                      <span className={provider.keyConfigured ? 'pc-key-ok' : 'pc-key-warn'}>
+                        {provider.keyConfigured ? '密钥已配置' : '未配置密钥'}
+                      </span>
+                    </div>
                   </div>
-                  <div className="pc-id">{provider.name}</div>
+                  <div className="provider-actions">
+                    <button
+                      type="button"
+                      className="sm"
+                      title="发送一条短请求测试模型可用性，可能产生少量费用"
+                      onClick={() => {
+                        setTestTarget({
+                          provider,
+                          model:
+                            provider.name === selProvider && provider.models.includes(selModel)
+                              ? selModel
+                              : provider.models[0] ?? '',
+                        })
+                      }}
+                    >
+                      <Icon name="activity" size={14} />
+                      测试模型
+                    </button>
+                    <button type="button" className="sm" onClick={() => openEdit(provider)}>
+                      <Icon name="edit" size={14} />
+                      编辑
+                    </button>
+                    <button
+                      type="button"
+                      className="studio-icon-action studio-danger-icon"
+                      title={`删除模型提供商 ${provider.displayName || provider.name}`}
+                      aria-label={`删除模型提供商 ${provider.displayName || provider.name}`}
+                      onClick={() => removeProvider(provider.name)}
+                    >
+                      <Icon name="trash" size={15} />
+                    </button>
+                  </div>
                 </div>
-                <button type="button" className="icon-btn" title="编辑" onClick={() => openEdit(provider)}>
-                  <Icon name="config" size={15} />
-                </button>
-                <button
-                  type="button"
-                  className="icon-btn danger"
-                  title="删除"
-                  onClick={() => removeProvider(provider.name)}
-                >
-                  <Icon name="trash" size={15} />
-                </button>
-              </div>
-            ))
+              )
+            })
           ) : (
-            <div className="muted">还没有 provider</div>
+            <EmptyState
+              icon="models"
+              title="还没有模型提供商"
+              description="添加 OpenAI 兼容或 Anthropic 接口后，即可配置共享默认模型并测试可用性。"
+              action={
+                <button type="button" className="primary" onClick={() => setDraft(createEmptyDraft())}>
+                  <Icon name="plus" size={15} />
+                  新增模型提供商
+                </button>
+              }
+            />
           )}
         </div>
       </div>
@@ -319,28 +382,28 @@ export function ModelsPage({
         <div className="modal open">
           <div className="modal-card">
             <div className="modal-head">
-              <h2>{draft.mode === 'edit' ? '编辑 provider' : '新增 provider'}</h2>
+              <h2>{draft.mode === 'edit' ? '编辑模型提供商' : '新增模型提供商'}</h2>
               <span style={{ flex: 1 }} />
-              <button type="button" className="icon-btn" title="关闭" onClick={() => setDraft(null)}>
-                ✕
+              <button type="button" className="icon-btn" title="关闭" aria-label="关闭" onClick={() => setDraft(null)}>
+                <Icon name="close" size={16} />
               </button>
             </div>
             <div className="modal-body">
               <div style={{ display: 'grid', gridTemplateColumns: '1fr', gap: 12 }}>
                 <div className="field">
-                  <label>Provider ID（小写字母/数字/横线）</label>
+                  <label>模型提供商 ID（小写字母、数字或横线）</label>
                   <input
                     value={draft.name}
                     disabled={draft.mode === 'edit'}
-                    placeholder="例如：my-provider"
+                    placeholder="例如：my-model-service"
                     onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                   />
                 </div>
                 <div className="field">
-                  <label>显示名称</label>
+                  <label>模型提供商名称</label>
                   <input
                     value={draft.displayName}
-                    placeholder="例如：My Provider"
+                    placeholder="例如：团队模型服务"
                     onChange={(e) => setDraft({ ...draft, displayName: e.target.value })}
                   />
                 </div>
@@ -375,8 +438,8 @@ export function ModelsPage({
                     value={draft.key}
                     placeholder={
                       draft.keyConfigured
-                        ? '已保存在 env.local，留空保持不变'
-                        : '自动生成变量并写入 env.local'
+                        ? '已保存，留空保持不变'
+                        : '保存后会写入本机受保护的环境变量文件'
                     }
                     onChange={(e) => setDraft({ ...draft, key: e.target.value })}
                   />
@@ -384,13 +447,21 @@ export function ModelsPage({
               </div>
               <div>
                 <div className="row" style={{ marginBottom: 8 }}>
-                  <span style={{ fontSize: 12, color: 'var(--dsw-alias-label-tertiary)' }}>模型</span>
+                  <span style={{ fontSize: 12.5, fontWeight: 560, color: 'var(--dsw-alias-label-secondary)' }}>
+                    模型列表
+                  </span>
                   <span style={{ flex: 1 }} />
-                  <button type="button" disabled={busyModal} onClick={loadRemoteModels}>
+                  <button type="button" className="sm" disabled={busyModal} onClick={loadRemoteModels}>
+                    <Icon name="refresh" size={13} />
                     从远端加载
                   </button>
-                  <button type="button" onClick={() => setDraft({ ...draft, models: [...draft.models, ''] })}>
-                    ＋ 添加一行
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={() => setDraft({ ...draft, models: [...draft.models, ''] })}
+                  >
+                    <Icon name="plus" size={13} />
+                    添加一行
                   </button>
                 </div>
                 <div className="model-rows">
@@ -406,10 +477,22 @@ export function ModelsPage({
                             setDraft({ ...draft, models: next })
                           }}
                         />
+                        {savedDraftProvider && m.trim() ? (
+                          <button
+                            type="button"
+                            className="icon-btn"
+                            title="测试该模型（使用已保存的模型提供商配置和密钥）"
+                            aria-label={`测试模型 ${m.trim()}`}
+                            onClick={() => setTestTarget({ provider: savedDraftProvider, model: m.trim() })}
+                          >
+                            <Icon name="activity" size={14} />
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           className="icon-btn danger"
                           title="删除这一行"
+                          aria-label="删除这一行"
                           onClick={() =>
                             setDraft({ ...draft, models: draft.models.filter((_, i) => i !== idx) })
                           }
@@ -419,8 +502,8 @@ export function ModelsPage({
                       </div>
                     ))
                   ) : (
-                    <div className="muted" style={{ fontSize: 12 }}>
-                      还没有模型，添加一行或从远端加载
+                    <div className="muted" style={{ fontSize: 12.5 }}>
+                      还没有模型，请添加一行或从远端加载。
                     </div>
                   )}
                 </div>
@@ -434,7 +517,8 @@ export function ModelsPage({
                 取消
               </button>
               <button type="button" className="primary" disabled={busyModal} onClick={saveDraft}>
-                {busyModal ? '处理中…' : draft.mode === 'edit' ? '保存修改' : '添加 provider'}
+                <Icon name="check" size={14} />
+                {busyModal ? '处理中…' : draft.mode === 'edit' ? '保存修改' : '添加模型提供商'}
               </button>
             </div>
           </div>
@@ -449,9 +533,10 @@ export function ModelsPage({
                 type="button"
                 className="icon-btn"
                 title="返回"
+                aria-label="返回"
                 onClick={() => setDraft({ ...draft, picker: undefined })}
               >
-                ←
+                <Icon name="arrowLeft" size={16} />
               </button>
               <h2>从远端选择模型</h2>
               <span style={{ flex: 1 }} />
@@ -465,19 +550,23 @@ export function ModelsPage({
                 aria-label="关闭"
                 onClick={() => setDraft(null)}
               >
-                ✕
+                <Icon name="close" size={16} />
               </button>
             </div>
             <div className="modal-body">
               <div className="row">
-                <input
-                  value={draft.picker.query}
-                  placeholder="筛选模型 ID"
-                  style={{ flex: 1, minWidth: 200 }}
-                  onChange={(e) =>
-                    setDraft({ ...draft, picker: { ...draft.picker!, query: e.target.value } })
-                  }
-                />
+                <label className="studio-project-search" style={{ flex: 1, marginLeft: 0, width: 'auto' }}>
+                  <Icon name="search" size={15} />
+                  <input
+                    type="search"
+                    value={draft.picker.query}
+                    placeholder="筛选模型 ID"
+                    aria-label="筛选模型 ID"
+                    onChange={(e) =>
+                      setDraft({ ...draft, picker: { ...draft.picker!, query: e.target.value } })
+                    }
+                  />
+                </label>
                 <button
                   type="button"
                   onClick={() => {
@@ -550,11 +639,20 @@ export function ModelsPage({
                   onToast(`已回填 ${count} 个模型，记得保存`)
                 }}
               >
+                <Icon name="check" size={14} />
                 回填所选
               </button>
             </div>
           </div>
         </div>
+      ) : null}
+
+      {testTarget ? (
+        <ProviderModelTestDialog
+          provider={testTarget.provider}
+          initialModel={testTarget.model}
+          onClose={() => setTestTarget(null)}
+        />
       ) : null}
     </div>
   )

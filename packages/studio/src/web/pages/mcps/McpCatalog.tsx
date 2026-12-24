@@ -1,5 +1,7 @@
 /** 资源界面的独立展示职责。 */
 import type { McpsState } from './use-mcps'
+import { EmptyState } from '../../components/EmptyState'
+import { Icon } from '../../components/Icons'
 
 export function McpCatalog({ state }: { state: McpsState }) {
   const {
@@ -26,13 +28,16 @@ export function McpCatalog({ state }: { state: McpsState }) {
     <>
       <div className="card mgr-card">
         <div className="mgr-toolbar">
-          <input
-            className="search-box"
-            aria-label="搜索 MCP 服务"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索 MCP ID、名称、serverName 或描述…"
-          />
+          <label className="studio-project-search mgr-search">
+            <Icon name="search" size={16} />
+            <input
+              type="search"
+              aria-label="搜索 MCP 服务"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索 MCP ID、名称、serverName 或描述…"
+            />
+          </label>
           {filteredMcps.length > 0 ? (
             <label
               style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}
@@ -90,7 +95,8 @@ export function McpCatalog({ state }: { state: McpsState }) {
             导入 MCP JSON
           </button>
           <button type="button" className="primary" onClick={startCreate}>
-            + 新增 MCP
+            <Icon name="plus" size={15} />
+            新增 MCP
           </button>
         </div>
 
@@ -104,11 +110,21 @@ export function McpCatalog({ state }: { state: McpsState }) {
           {loading ? (
             <div className="muted">正在加载 MCP 服务…</div>
           ) : filteredMcps.length === 0 ? (
-            <div className="banner info">
-              {mcps.length === 0
-                ? '暂无 MCP 服务。点击右上角「+ 新增 MCP」创建，或「导入 MCP JSON」粘贴 mcpServers 配置。'
-                : '没有匹配的 MCP 服务。'}
-            </div>
+            <EmptyState
+              icon="mcps"
+              title={mcps.length === 0 ? '还没有 MCP 服务' : '没有匹配的 MCP 服务'}
+              description={mcps.length === 0 ? '添加一个服务后，可在项目和执行器配置中复用，也可以导入现有 mcpServers JSON。' : '试试缩短关键词，或清空搜索条件查看全部服务。'}
+              action={mcps.length === 0 ? (
+                <>
+                  <button type="button" className="primary" onClick={startCreate}>
+                    <Icon name="plus" size={15} />新增 MCP 服务
+                  </button>
+                  <button type="button" onClick={() => setImportOpen(true)}>导入 JSON</button>
+                </>
+              ) : (
+                <button type="button" onClick={() => setQuery('')}>清空搜索</button>
+              )}
+            />
           ) : (
             <div className="entity-grid">
               {filteredMcps.map((item) => {

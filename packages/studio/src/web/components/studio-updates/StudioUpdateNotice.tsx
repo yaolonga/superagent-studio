@@ -1,18 +1,13 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import {
+  groupChangelogEntries,
+  parseReleaseNotes,
+  type ChangelogCategory,
+} from '../../pages/env-updates/changelog-parser'
 import { formatStudioVersion } from '../../studio-version'
 import { Icon } from '../Icons'
 import { useStudioNotice } from './use-studio-notice'
 import './notice.css'
-
-const phaseLabels = {
-  downloading: '正在下载新版本',
-  verifying: '正在校验新版本',
-  ready: '新版本已准备，等待应用',
-  restarting: '正在重启并验证新版本',
-  done: '更新已完成',
-  failed: '更新失败',
-  'rolled-back': '已恢复旧版本',
-}
 
 export function StudioUpdateNotice({
   suspended,
@@ -21,93 +16,176 @@ export function StudioUpdateNotice({
   suspended: boolean
   onOpen: () => void
 }) {
-  const { notice, dismiss } = useStudioNotice()
+  const { studio, notice } = useStudioNotice()
+  const visibleNotice = !suspended ? notice : null
+  const [open, setOpen] = useState(false)
+  const [activeCategory, setActiveCategory] = useState<'all' | ChangelogCategory>('all')
   const dialogRef = useRef<HTMLDialogElement>(null)
-  const laterRef = useRef<HTMLButtonElement>(null)
-  const visible = Boolean(notice) && !suspended
+
+  const targetRelease = visibleNotice?.kind === 'release' ? visibleNotice.release : studio?.latest ?? null
+
+  const parsed = useMemo(
+    () => parseReleaseNotes(targetRelease?.body || '', targetRelease?.tag ? formatStudioVersion(targetRelease.tag) : undefined),
+    [targetRelease?.body, targetRelease?.tag],
+  )
+  const groups = useMemo(() => groupChangelogEntries(parsed.entries), [parsed.entries])
+  const totalCount = parsed.entries.length
+  const visibleGroups = activeCategory === 'all' ? groups : groups.filter((group) => group.category === activeCategory)
+
+  useEffect(() => {
+    if (!visibleNotice && open) setOpen(false)
+  }, [visibleNotice, open])
 
   useEffect(() => {
     const dialog = dialogRef.current
-    if (!visible || !dialog) return
-    dialog.showModal()
-    laterRef.current?.focus()
-    return () => dialog.close()
-  }, [visible])
+    if (!dialog) return
+    if (open && visibleNotice && !dialog.open) {
+      setActiveCategory('all')
+      dialog.showModal()
+    } else if ((!open || !visibleNotice) && dialog.open) {
+      dialog.close()
+    }
+  }, [open, visibleNotice])
 
-  if (!notice || !visible) return null
-  const release = notice.kind === 'release' ? notice.release : null
+  if (!visibleNotice) return null
+
+  const isPending = visibleNotice.kind === 'pending'
+  const targetVersion = formatStudioVersion(visibleNotice.version)
+  const label = `更新 ${targetVersion}`
 
   return (
-    <dialog
-      ref={dialogRef}
-      className="modal-card studio-update-notice"
-      aria-labelledby="studio-update-notice-title"
-      aria-describedby="studio-update-notice-description"
-      onCancel={(event) => {
-        event.preventDefault()
-        dismiss()
-      }}
-    >
-      <div className="modal-head">
-        <span className="studio-update-notice-icon">
-          <Icon name="refresh" size={20} />
+    <>
+      <button
+        type="button"
+        className={`studio-header-update has-update${isPending ? ' pending' : ''}`}
+        aria-label={
+          isPending
+            ? `有待完成的 Studio 更新，目标 ${targetVersion}`
+            : `发现 Studio 新版本 ${targetVersion}，点击查看更新内容`
+        }
+        title={label}
+        aria-haspopup="dialog"
+        onClick={() => setOpen(true)}
+      >
+        <Icon name="arrowUp" size={15} />
+        <span>
+          {isPending ? '应用更新' : '更新'}
+          <span className="studio-header-update-version"> {targetVersion}</span>
         </span>
-        <h2 id="studio-update-notice-title">
-          {notice.kind === 'pending' ? 'Studio有待完成的更新' : '发现Studio新版本'}
-        </h2>
-        <button type="button" className="icon-btn" aria-label="关闭更新提示" onClick={dismiss}>
-          ✕
-        </button>
-      </div>
-      <div className="modal-body">
-        <p id="studio-update-notice-description" className="muted">
-          {notice.kind === 'pending'
-            ? `${phaseLabels[notice.job.phase]}，可以前往更新页查看进度和后续操作。`
-            : '新版本已发布，可以前往更新页查看详情并升级。'}
-        </p>
-        <div className="studio-update-notice-versions">
+      </button>
+
+      <dialog
+        ref={dialogRef}
+        className="modal-card studio-update-modal"
+        aria-labelledby="studio-update-modal-title"
+        onCancel={(event) => {
+          event.preventDefault()
+          setOpen(false)
+        }}
+        onClick={(event) => {
+          if (event.target === dialogRef.current) setOpen(false)
+        }}
+      >
+        <header className="studio-update-modal-head">
           <div>
-            <span className="muted">当前运行</span>
-            <strong className="mono">{formatStudioVersion(notice.currentVersion)}</strong>
+            <h2 id="studio-update-modal-title">更新到 {targetVersion}</h2>
+            <p>自 {formatStudioVersion(visibleNotice.currentVersion)} 以来的更新内容</p>
           </div>
-          <span className="muted" aria-hidden="true">
-            →
-          </span>
-          <div>
-            <span className="muted">{notice.kind === 'pending' ? '更新目标' : '最新版本'}</span>
-            <strong className="mono">{formatStudioVersion(notice.version)}</strong>
-          </div>
-        </div>
-        {release ? (
-          <section aria-label="本次更新说明" className="studio-update-notice-release">
-            <div className="row">
-              <strong>{release.name || formatStudioVersion(release.tag)}</strong>
-              {release.publishedAt && Number.isFinite(Date.parse(release.publishedAt)) ? (
-                <time className="muted" dateTime={release.publishedAt}>
-                  {new Date(release.publishedAt).toLocaleDateString('zh-CN')}
-                </time>
+          <button type="button" className="icon-btn" aria-label="关闭更新说明" onClick={() => setOpen(false)}>
+            <Icon name="close" size={16} />
+          </button>
+        </header>
+
+        <div className="studio-update-modal-body">
+          {groups.length > 0 ? (
+            <>
+              <nav className="studio-update-nav" aria-label="更新分类">
+                <button
+                  type="button"
+                  aria-pressed={activeCategory === 'all'}
+                  onClick={() => setActiveCategory('all')}
+                >
+                  <span>全部</span>
+                  <b>{totalCount}</b>
+                </button>
+                {groups.map((group) => (
+                  <button
+                    key={group.category}
+                    type="button"
+                    aria-pressed={activeCategory === group.category}
+                    onClick={() => setActiveCategory(group.category)}
+                  >
+                    <span>{group.label}</span>
+                    <b>{group.count}</b>
+                  </button>
+                ))}
+              </nav>
+              <div className="studio-update-content">
+                {visibleGroups.map((group) => (
+                  <section key={group.category} className="studio-update-group">
+                    <h3>{group.label}</h3>
+                    {group.modules.map((mod) => (
+                      <div key={mod.module} className="studio-update-module">
+                        <h4>{mod.module}</h4>
+                        <ul>
+                          {mod.items.map((item, idx) => (
+                            <li key={`${item.category}-${mod.module}-${idx}`}>
+                              <span>{item.text}</span>
+                              {item.version ? <small>{item.version}</small> : null}
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    ))}
+                  </section>
+                ))}
+              </div>
+            </>
+          ) : (
+            <div className="studio-update-empty">
+              <p>
+                {parsed.hasOnlyCompareLink
+                  ? '该版本未附带具体文字说明，可前往 GitHub 查看变更对比。'
+                  : studio?.error || '当前暂无可展示的更新说明。'}
+              </p>
+              {parsed.compareUrl || targetRelease?.url ? (
+                <a
+                  className="btn sm"
+                  href={parsed.compareUrl || targetRelease?.url}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <Icon name="external" size={14} />
+                  在 GitHub 查看变更
+                </a>
               ) : null}
             </div>
-            <pre>{release.body || '该版本未填写更新说明，可在更新页查看发布详情。'}</pre>
-          </section>
-        ) : null}
-        <p className="muted studio-update-notice-hint">稍后可从“环境 → 版本与更新”继续操作。</p>
-      </div>
-      <div className="modal-foot">
-        <button ref={laterRef} type="button" onClick={dismiss}>
-          稍后
-        </button>
-        <button
-          type="button"
-          className="primary"
-          onClick={() => {
-            dismiss()
-            onOpen()
-          }}
-        >
-          {notice.kind === 'pending' ? '查看更新进度' : '前往更新'}
-        </button>
-      </div>
-    </dialog>
+          )}
+        </div>
+
+        <footer className="studio-update-modal-foot">
+          {targetRelease?.url ? (
+            <a className="studio-update-link" href={targetRelease.url} target="_blank" rel="noreferrer">
+              GitHub Release <Icon name="external" size={12} />
+            </a>
+          ) : <span />}
+          <div className="row" style={{ gap: 8 }}>
+            <button type="button" onClick={() => setOpen(false)}>
+              稍后
+            </button>
+            <button
+              type="button"
+              className="primary"
+              onClick={() => {
+                setOpen(false)
+                onOpen()
+              }}
+            >
+              {isPending ? '查看更新进度' : '前往更新'}
+            </button>
+          </div>
+        </footer>
+      </dialog>
+    </>
   )
 }

@@ -326,6 +326,10 @@ export const client = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  testProviderModel: (provider: string, model: string) =>
+    api<import('@shared/types').ProviderModelTestResult>('/api/provider/test-model', {
+      method: 'POST', body: JSON.stringify({ provider, model }),
+    }),
 
   startCreateProfile: (payload: any) =>
     api<{ id: string }>('/api/profile/jobs', { method: 'POST', body: JSON.stringify(payload) }),

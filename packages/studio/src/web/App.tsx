@@ -7,12 +7,12 @@ import type {
   ScopeConflict,
   UpdatesResponse,
 } from '@shared/types'
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
+import { Fragment, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { client } from './api/client'
 import { MenuButton, NavigationDrawer, useNavigationDrawer } from './app/NavigationDrawer'
 import { PanelControls } from './app/PanelControls'
 import { PanelUnavailable } from './app/PanelUnavailable'
-import { type RouteState, routeTitle, isExecutionPage, parseHash, projectHref } from './app/navigation'
+import { type RouteState, isExecutionPage, parseHash, projectHref, routeBreadcrumbs } from './app/navigation'
 import { DialogModal, type DialogRequest } from './components/Dialog'
 import { Appearance, useAppearance } from './app/appearance'
 import { ProjectFrames, canOpenFrame } from './app/ProjectFrame'
@@ -372,7 +372,7 @@ export function App() {
   }
 
   const instanceName = route.kind === 'p' ? profileLabel(activeProfile) || route.name : ''
-  const pageTitle = routeTitle(route)
+  const breadcrumbs = routeBreadcrumbs(route, instanceName)
   const showWorkspace = !!panelView(route)
   const dashboard = route.kind === 'g' && ['overview', 'todos', 'project-monitor'].includes(route.page)
   const projectHome = route.kind === 'p' && route.page === 'overview' ? route.name : undefined
@@ -403,19 +403,21 @@ export function App() {
         <header className="studio-page-head">
           <div className="main-head">
             <MenuButton drawer={drawer} />
-            {route.kind === 'p' ? (
-              <nav className="studio-breadcrumb" aria-label="当前位置">
-                <a href="#/g/projects">项目</a>
-                <Icon name="caret" size={13} />
-                <a href={projectHref(route.name)} title={instanceName}>
-                  {instanceName}
-                </a>
-                <Icon name="caret" size={13} />
-                <h1 aria-current="page">{pageTitle}</h1>
-              </nav>
-            ) : (
-              <h1>{pageTitle}</h1>
-            )}
+            <nav className="studio-breadcrumb" aria-label="当前位置">
+              {breadcrumbs.map((item, idx) => {
+                const isLast = idx === breadcrumbs.length - 1
+                return (
+                  <Fragment key={`${idx}:${item.label}`}>
+                    {idx > 0 ? <Icon name="caret" size={13} /> : null}
+                    {isLast || !item.href ? (
+                      <h1 aria-current="page" title={item.title}>{item.label}</h1>
+                    ) : (
+                      <a href={item.href} title={item.title}>{item.label}</a>
+                    )}
+                  </Fragment>
+                )
+              })}
+            </nav>
             {isPanel && activeProfile ? (
               <PanelControls
                 profile={activeProfile}
@@ -428,6 +430,16 @@ export function App() {
             ) : (
               <span className="spacer" />
             )}
+            {route.kind === 'g' && route.page === 'faq' ? null : (
+              <a className="studio-icon-action studio-help-action" href="#/g/faq" title="帮助中心" aria-label="帮助中心">
+                <Icon name="faq" size={17} />
+                <span>帮助</span>
+              </a>
+            )}
+            <StudioUpdateNotice
+              suspended={drawer.open || Boolean(dialog) || busyProfiles.size > 0 || !overview}
+              onOpen={() => navigate('#/g/updates')}
+            />
             <Appearance value={appearance} />
             <button type="button" className="studio-icon-action" title="重新读取状态" aria-label="重新读取状态" onClick={() => load()}><Icon name="refresh" size={18} /></button>
           </div>
@@ -573,7 +585,6 @@ export function App() {
                   <div className="panel-status-mark" aria-hidden="true">
                     <span className="panel-status-icon warn"><Icon name="folder" size={22} /></span>
                   </div>
-                  <div className="panel-status-eyebrow">项目不存在</div>
                   <h2>找不到这个项目</h2>
                   <p className="panel-status-description">该项目可能已被删除、归档，或尚未加载完成。你可以刷新状态或返回项目列表。</p>
                   <div className="panel-status-actions">
@@ -592,7 +603,6 @@ export function App() {
                   <div className="panel-status-mark" aria-hidden="true">
                     <span className="panel-status-icon warn"><Icon name="folder" size={22} /></span>
                   </div>
-                  <div className="panel-status-eyebrow">项目状态</div>
                   <h2>项目记录不完整</h2>
                   <p className="panel-status-description">该项目的目录或配置存在残留，无法正常打开。请在项目列表中检查并清理残留记录。</p>
                   <div className="panel-status-actions">
@@ -619,7 +629,6 @@ export function App() {
                     <div className="panel-status-mark" aria-hidden="true">
                       <span className="panel-status-icon warn"><Icon name="panel" size={22} /></span>
                     </div>
-                    <div className="panel-status-eyebrow">项目工作区</div>
                     <h2>无法连接运行面板</h2>
                     <p className="panel-status-description">未能获取可用的面板地址，请检查项目服务状态、反代配置或登录凭据后重试。</p>
                     <div className="panel-status-actions">
@@ -674,10 +683,6 @@ export function App() {
         {toastState.msg}
       </div>
       <DialogModal dialog={dialog} onClose={closeDialog} />
-      <StudioUpdateNotice
-        suspended={drawer.open || Boolean(dialog) || busyProfiles.size > 0 || !overview}
-        onOpen={() => navigate('#/g/updates')}
-      />
     </div>
   )
 }

@@ -1,6 +1,7 @@
 /** 资源界面的独立展示职责。 */
 import type { SkillsState } from './use-skills'
 import { Icon } from '../../components/Icons'
+import { EmptyState } from '../../components/EmptyState'
 export function SkillCatalog({ state }: { state: SkillsState }) {
   const {
     skills,
@@ -24,29 +25,34 @@ export function SkillCatalog({ state }: { state: SkillsState }) {
     <>
       <div className="card mgr-card">
         <div className="mgr-toolbar">
-          <input
-            className="search-box"
-            aria-label="搜索技能"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索技能 ID、名称或描述…"
-          />
-          <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}>
+          <label className="studio-project-search mgr-search">
+            <Icon name="search" size={16} />
             <input
-              type="checkbox"
-              checked={allVisibleSelected}
-              style={{ width: 'auto' }}
-              onChange={(e) => {
-                if (e.target.checked) {
-                  setSelectedIds(new Set([...selectedIds, ...filteredSkills.map((s) => s.id)]))
-                } else {
-                  const visibleSet = new Set(filteredSkills.map((s) => s.id))
-                  setSelectedIds(new Set([...selectedIds].filter((id) => !visibleSet.has(id))))
-                }
-              }}
+              type="search"
+              aria-label="搜索技能"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="搜索技能 ID、名称或描述…"
             />
-            <span>全选</span>
           </label>
+          {filteredSkills.length > 0 ? (
+            <label style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12.5, cursor: 'pointer' }}>
+              <input
+                type="checkbox"
+                checked={allVisibleSelected}
+                style={{ width: 'auto' }}
+                onChange={(e) => {
+                  if (e.target.checked) {
+                    setSelectedIds(new Set([...selectedIds, ...filteredSkills.map((s) => s.id)]))
+                  } else {
+                    const visibleSet = new Set(filteredSkills.map((s) => s.id))
+                    setSelectedIds(new Set([...selectedIds].filter((id) => !visibleSet.has(id))))
+                  }
+                }}
+              />
+              <span>全选</span>
+            </label>
+          ) : null}
           {selectedIds.size > 0 ? (
             <button
               type="button"
@@ -73,7 +79,8 @@ export function SkillCatalog({ state }: { state: SkillsState }) {
             {uploading ? '导入中…' : '导入技能包 (.zip / .skill)'}
           </button>
           <button type="button" className="primary" onClick={openCreateIde}>
-            + 新增技能
+            <Icon name="plus" size={15} />
+            新增技能
           </button>
         </div>
 
@@ -86,11 +93,23 @@ export function SkillCatalog({ state }: { state: SkillsState }) {
           {loading ? (
             <div className="muted">正在加载技能库…</div>
           ) : filteredSkills.length === 0 ? (
-            <div className="banner info">
-              {skills.length === 0
-                ? '暂无技能。点击右上角「+ 新增技能」打开工作台创建，或「导入技能包」上传 .zip / .skill。'
-                : '没有匹配搜索条件的技能。'}
-            </div>
+            <EmptyState
+              icon="skills"
+              title={skills.length === 0 ? '技能库还是空的' : '没有匹配的技能'}
+              description={skills.length === 0 ? '创建可复用的项目技能，或导入 .zip / .skill 技能包。' : '换个关键词，或清空搜索条件查看全部技能。'}
+              action={skills.length === 0 ? (
+                <>
+                  <button type="button" className="primary" onClick={openCreateIde}>
+                    <Icon name="plus" size={15} />新增技能
+                  </button>
+                  <button type="button" disabled={uploading} onClick={() => fileRef.current?.click()}>
+                    导入技能包
+                  </button>
+                </>
+              ) : (
+                <button type="button" onClick={() => setQuery('')}>清空搜索</button>
+              )}
+            />
           ) : (
             <div className="entity-grid">
               {filteredSkills.map((item) => {

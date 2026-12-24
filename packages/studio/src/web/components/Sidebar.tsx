@@ -260,11 +260,16 @@ export function Sidebar({
         </div>
       </div>
       <div className="studio-sidebar-end">
-        {!collapsed && (
-          <a href="https://github.com/yaolonga/superagent-studio" target="_blank" rel="noreferrer">
-            GitHub <span aria-hidden="true">↗</span>
-          </a>
-        )}
+        <a
+          className="studio-github-icon"
+          href="https://github.com/yaolonga/superagent-studio"
+          target="_blank"
+          rel="noreferrer"
+          aria-label="在 GitHub 打开 SuperAgent Studio"
+          title="GitHub 仓库"
+        >
+          <Icon name="github" size={18} />
+        </a>
       </div>
     </aside>
   )

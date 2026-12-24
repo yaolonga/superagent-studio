@@ -128,6 +128,14 @@ export interface ProviderConfig {
   keyConfigured?: boolean
 }
 
+export interface ProviderModelTestResult {
+  ok: boolean
+  model: string
+  durationMs: number
+  keySource: 'env.local' | 'none'
+  message: string
+}
+
 export interface ProvidersState {
   default: { provider: string; model: string | null } | null
   providers: ProviderConfig[]

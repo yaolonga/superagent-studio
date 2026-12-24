@@ -1,4 +1,53 @@
 import type { GitHubReleaseInfo } from '@shared/types'
+import { Icon } from '../../components/Icons'
+import { formatStudioVersion } from '../../studio-version'
+import { groupChangelogEntries, parseReleaseNotes } from './changelog-parser'
+
+function ReleaseNotesView({ release }: { release: GitHubReleaseInfo }) {
+  const parsed = parseReleaseNotes(release.body, formatStudioVersion(release.tag))
+  const groups = groupChangelogEntries(parsed.entries)
+
+  if (!groups.length) {
+    return (
+      <div className="studio-changelog-empty">
+        <span>
+          {parsed.hasOnlyCompareLink
+            ? '该版本未附带具体说明，可前往 GitHub 查看变更对比。'
+            : '该版本未填写更新说明。'}
+        </span>
+        {parsed.compareUrl || release.url ? (
+          <a className="btn sm" href={parsed.compareUrl || release.url} target="_blank" rel="noreferrer">
+            <Icon name="external" size={13} />
+            查看变更对比
+          </a>
+        ) : null}
+      </div>
+    )
+  }
+
+  return (
+    <div className="studio-changelog-groups">
+      {groups.map((group) => (
+        <section key={group.category} className="studio-changelog-group">
+          <div className="studio-changelog-group-head">
+            <strong>{group.label}</strong>
+            <span>{group.count}</span>
+          </div>
+          {group.modules.map((mod) => (
+            <div key={mod.module} className="studio-changelog-module">
+              {group.modules.length > 1 || mod.module !== '其他' ? <h4>{mod.module}</h4> : null}
+              <ul>
+                {mod.items.map((item, idx) => (
+                  <li key={`${group.category}-${mod.module}-${idx}`}>{item.text}</li>
+                ))}
+              </ul>
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  )
+}
 
 export function ReleaseChangelog({
   releases,
@@ -10,85 +59,58 @@ export function ReleaseChangelog({
   if (!releases.length) return null
   const [latest, ...history] = releases
   return (
-    <div style={{ display: 'grid', gap: 8, marginTop: 10 }}>
-      <details
-        open={defaultOpenLatest}
-        style={{
-          border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,128,.2))',
-          borderRadius: 8,
-          padding: '8px 12px',
-        }}
-      >
-        <summary style={{ cursor: 'pointer', fontWeight: 500, userSelect: 'none' }}>
-          最新更新日志：{latest.name || latest.tag}
-          {latest.prerelease ? (
-            <span className="tag" style={{ marginLeft: 6 }}>
-              预发布
-            </span>
-          ) : null}
+    <div className="studio-changelog-list">
+      <details open={defaultOpenLatest} className="studio-changelog-item">
+        <summary>
+          <span className="studio-changelog-title">最新更新日志：{latest.name || latest.tag}</span>
+          {latest.prerelease ? <span className="tag">预发布</span> : null}
           {latest.publishedAt ? (
-            <span className="muted" style={{ fontWeight: 400, fontSize: 12, marginLeft: 8 }}>
+            <time dateTime={latest.publishedAt}>
               {new Date(latest.publishedAt).toLocaleString('zh-CN')}
-            </span>
+            </time>
           ) : null}
         </summary>
-        <div style={{ marginTop: 8 }}>
-          <div className="row" style={{ marginBottom: 6 }}>
+        <div className="studio-changelog-body">
+          <div className="row" style={{ marginBottom: 10 }}>
             <span className="muted mono" style={{ fontSize: 12 }}>
               {latest.tag}
             </span>
             <span style={{ flex: 1 }} />
             <a className="btn sm" href={latest.url} target="_blank" rel="noreferrer">
+              <Icon name="external" size={13} />
               在 GitHub 查看
             </a>
           </div>
-          <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>{latest.body || '该版本未填写更新说明'}</pre>
+          <ReleaseNotesView release={latest} />
         </div>
       </details>
       {history.length ? (
-        <details
-          style={{
-            border: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,128,.2))',
-            borderRadius: 8,
-            padding: '8px 12px',
-          }}
-        >
-          <summary style={{ cursor: 'pointer', fontWeight: 500, userSelect: 'none' }}>
-            历史版本更新日志（其余 {history.length} 个版本）
+        <details className="studio-changelog-item">
+          <summary>
+            <span className="studio-changelog-title">历史版本更新日志（其余 {history.length} 个版本）</span>
           </summary>
-          <div style={{ display: 'grid', gap: 10, marginTop: 10 }}>
+          <div className="studio-changelog-history">
             {history.map((rel) => (
-              <details
-                key={rel.tag}
-                style={{
-                  borderTop: '1px solid var(--dsw-alias-border-subtle, rgba(128,128,128,.16))',
-                  paddingTop: 8,
-                }}
-              >
-                <summary style={{ cursor: 'pointer', fontSize: 13, userSelect: 'none' }}>
+              <details key={rel.tag} className="studio-changelog-history-item">
+                <summary>
                   <span className="mono">{rel.tag}</span>
-                  {rel.name && rel.name !== rel.tag ? ` · ${rel.name}` : ''}
-                  {rel.prerelease ? (
-                    <span className="tag" style={{ marginLeft: 6 }}>
-                      预发布
-                    </span>
-                  ) : null}
+                  {rel.name && rel.name !== rel.tag ? <span> · {rel.name}</span> : null}
+                  {rel.prerelease ? <span className="tag">预发布</span> : null}
                   {rel.publishedAt ? (
-                    <span className="muted" style={{ fontSize: 12, marginLeft: 8 }}>
+                    <time dateTime={rel.publishedAt}>
                       {new Date(rel.publishedAt).toLocaleString('zh-CN')}
-                    </span>
+                    </time>
                   ) : null}
                 </summary>
-                <div style={{ marginTop: 8 }}>
-                  <div className="row" style={{ marginBottom: 6 }}>
+                <div className="studio-changelog-body">
+                  <div className="row" style={{ marginBottom: 8 }}>
                     <span style={{ flex: 1 }} />
                     <a className="btn sm" href={rel.url} target="_blank" rel="noreferrer">
+                      <Icon name="external" size={13} />
                       在 GitHub 查看
                     </a>
                   </div>
-                  <pre style={{ margin: 0, whiteSpace: 'pre-wrap' }}>
-                    {rel.body || '该版本未填写更新说明'}
-                  </pre>
+                  <ReleaseNotesView release={rel} />
                 </div>
               </details>
             ))}

@@ -7,7 +7,6 @@ import { selectStudioUpdateNotice } from './update-notice'
 export function useStudioNotice() {
   const [studio, setStudio] = useState<UpdateTargetState | null>(null)
   const [status, setStatus] = useState<StudioUpdateStatus | null>(null)
-  const [dismissed, setDismissed] = useState(false)
 
   useEffect(() => {
     let stopped = false
@@ -34,7 +33,8 @@ export function useStudioNotice() {
   }, [])
 
   return {
-    notice: dismissed ? null : selectStudioUpdateNotice(studio, status),
-    dismiss: () => setDismissed(true),
+    studio,
+    status,
+    notice: selectStudioUpdateNotice(studio, status),
   }
 }

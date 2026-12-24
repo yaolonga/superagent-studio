@@ -658,84 +658,75 @@ pre {
   justify-items: center;
   width: 100%;
   height: 100%;
-  min-height: 420px;
-  padding: 28px;
+  min-height: 400px;
+  padding: 28px 24px;
   background: var(--dsw-alias-bg-base);
 }
 .panel-unavailable-card {
-  width: min(100%, 490px);
-  padding: 30px 32px 24px;
-  border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 14px;
-  background: var(--dsw-alias-bg-layer-1);
-  box-shadow: 0 2px 12px rgb(12 20 38 / 4%);
+  width: min(100%, 460px);
+  padding: 12px 16px;
   text-align: center;
 }
 .panel-status-mark {
   display: grid;
   place-items: center;
-  width: 44px;
-  height: 44px;
-  margin: 0 auto 18px;
+  margin: 0 auto 14px;
   color: var(--dsw-alias-label-secondary);
 }
 .panel-status-icon {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
+  width: 46px;
+  height: 46px;
   border: 1px solid var(--dsw-alias-border-l2);
-  border-radius: 11px;
-  background: var(--dsw-alias-bg-base);
+  border-radius: 13px;
+  background: color-mix(in srgb, var(--dsw-alias-label-primary) 3.5%, var(--dsw-alias-bg-base));
+  color: var(--dsw-alias-label-secondary);
+}
+.panel-status-icon.active {
+  color: var(--studio-accent);
+  background: var(--studio-soft);
+  border-color: color-mix(in srgb, var(--studio-accent) 20%, var(--dsw-alias-border-l2));
 }
 .panel-status-icon.warn {
   color: var(--studio-warning);
   background: light-dark(#fff7eb, #34291b);
   border-color: color-mix(in srgb, var(--studio-warning) 28%, var(--dsw-alias-border-l2));
 }
-.panel-status-eyebrow {
-  color: var(--dsw-alias-label-tertiary);
-  font-size: 10px;
-  font-weight: 650;
-  letter-spacing: .16em;
-}
 .panel-unavailable-card h2 {
-  margin: 7px 0 7px;
+  margin: 0 0 8px;
   color: var(--dsw-alias-label-primary);
-  font-size: 21px;
-  font-weight: 620;
-  letter-spacing: -.035em;
+  font-size: 18px;
+  font-weight: 600;
+  letter-spacing: -.02em;
 }
 .panel-status-description {
-  max-width: 370px;
+  max-width: 390px;
   margin: 0 auto;
   color: var(--dsw-alias-label-secondary);
   font-size: 13px;
-  line-height: 1.75;
+  line-height: 1.65;
+  text-wrap: balance;
 }
 .panel-status-endpoint {
-  display: flex;
+  display: inline-flex;
   align-items: center;
-  gap: 9px;
-  width: max-content;
+  gap: 6px;
   max-width: 100%;
-  margin: 22px auto 0;
-  padding: 9px 12px;
-  border: 1px solid var(--dsw-alias-border-l1);
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--dsw-alias-label-primary) 2.2%, transparent);
-  text-align: left;
+  margin: 12px auto 0;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 12px;
 }
 .panel-endpoint-label {
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .panel-status-endpoint code {
-  max-width: 220px;
+  max-width: 240px;
   overflow: hidden;
   color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
+  font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -743,17 +734,17 @@ pre {
   display: flex;
   justify-content: center;
   flex-wrap: wrap;
-  gap: 9px;
+  gap: 8px;
   margin-top: 20px;
 }
 .panel-status-actions .panel-start-button,
 .panel-status-actions .panel-logs-button {
-  height: 38px;
+  height: 34px;
   padding: 0 14px;
-  border-radius: 9px;
-  font-size: 12.5px;
+  border-radius: 8px;
+  font-size: 13px;
   font-weight: 550;
-  transition: transform .16s ease, background .16s ease, border-color .16s ease;
+  transition: background .16s ease, border-color .16s ease, color .16s ease;
 }
 .panel-status-actions .panel-start-button {
   border-color: var(--studio-accent);
@@ -761,7 +752,6 @@ pre {
   color: var(--dsw-alias-bg-base);
 }
 .panel-status-actions .panel-start-button:hover:not(:disabled) {
-  transform: translateY(-1px);
   background: color-mix(in srgb, var(--studio-accent) 88%, var(--dsw-alias-bg-base));
 }
 .panel-status-actions .panel-start-button:disabled {
@@ -775,6 +765,7 @@ pre {
 }
 .panel-status-actions .panel-logs-button:hover {
   border-color: var(--dsw-alias-border-l4);
+  background: var(--dsw-alias-interactive-bg-hover);
   color: var(--dsw-alias-label-primary);
 }
 .panel-status-actions button:focus-visible,
@@ -783,52 +774,72 @@ pre {
   outline-offset: 3px;
 }
 .panel-diagnostics {
-  width: fit-content;
-  margin: 19px auto 0;
-  text-align: left;
+  width: 100%;
+  margin-top: 18px;
+  text-align: center;
 }
 .panel-diagnostics summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: 12px;
   cursor: pointer;
+  list-style: none;
+  user-select: none;
+}
+.panel-diagnostics summary::-webkit-details-marker {
+  display: none;
+}
+.panel-diagnostics summary svg {
+  transition: transform .16s ease;
+}
+.panel-diagnostics[open] summary svg {
+  transform: rotate(90deg);
 }
 .panel-diagnostics summary:hover {
   color: var(--dsw-alias-label-secondary);
 }
 .panel-diagnostics-content {
   display: grid;
-  gap: 5px;
-  max-width: 360px;
-  margin-top: 8px;
+  gap: 6px;
+  max-width: 380px;
+  margin: 10px auto 0;
+  padding: 10px 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-layer-1);
   color: var(--dsw-alias-label-tertiary);
-  font-size: 11px;
+  font-size: 12px;
+  text-align: left;
 }
 .panel-diagnostics-content code {
   overflow-wrap: anywhere;
   color: var(--dsw-alias-label-secondary);
-  font-size: 11px;
+  font-size: 11.5px;
 }
 @media (max-width: 600px) {
   .panel-unavailable {
-    min-height: 360px;
-    padding: 18px 12px;
+    min-height: 340px;
+    padding: 18px 14px;
   }
   .panel-unavailable-card {
-    padding: 29px 20px 21px;
-    border-radius: 15px;
+    padding: 8px 4px;
   }
   .panel-unavailable-card h2 {
-    font-size: 19px;
+    font-size: 17px;
   }
   .panel-status-actions {
     flex-direction: column;
   }
-  .panel-status-actions button {
+  .panel-status-actions button,
+  .panel-status-actions a {
     width: 100%;
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .panel-status-actions button {
+  .panel-status-actions button,
+  .panel-diagnostics summary svg {
     transition: none;
   }
 }
@@ -899,22 +910,43 @@ pre {
   font-weight: 500;
 }
 
+.faq-page {
+  max-width: 1080px;
+}
+.faq-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+.faq-toolbar p {
+  margin: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 13px;
+}
 .faq-list {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
 }
 .faq-item {
   padding: 0;
   overflow: hidden;
+  border: 0;
+  border-bottom: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
 }
 .faq-question {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 52px;
+  min-height: 56px;
   margin: 0;
-  padding: 12px 16px;
+  padding: 12px 10px;
   list-style: none;
   cursor: pointer;
   color: var(--dsw-alias-label-primary);
@@ -922,30 +954,34 @@ pre {
 .faq-question::-webkit-details-marker {
   display: none;
 }
-.faq-question::after {
-  content: '⌄';
+.faq-caret {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   flex: none;
-  margin-left: auto;
   color: var(--dsw-alias-label-tertiary);
-  font-size: 18px;
-  line-height: 1;
   transition: transform 140ms ease;
 }
-.faq-item[open] > .faq-question::after {
-  transform: rotate(180deg);
+.faq-item[open] .faq-caret {
+  transform: rotate(90deg);
+  color: var(--studio-accent);
 }
 .faq-question h2 {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: 13.5px;
-  font-weight: 550;
+  font-size: 14px;
+  font-weight: 560;
 }
+.faq-item[open] > .faq-question { color: var(--studio-accent); }
+.faq-question:hover { background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, transparent); }
 .faq-question .tag {
   flex: none;
 }
 .faq-answer {
-  padding: 0 16px 16px;
+  padding: 2px 10px 18px 10px;
+  max-width: 900px;
+  color: var(--dsw-alias-label-secondary);
 }
 .faq-answer > :last-child {
   margin-bottom: 0 !important;

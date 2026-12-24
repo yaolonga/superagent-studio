@@ -151,12 +151,11 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
         <div className="studio-frame-loading panel-unavailable" role="status">
           <div className="panel-unavailable-card">
             <div className="panel-status-mark" aria-hidden="true">
-              <span className={`panel-status-icon${failure ? ' warn' : ''}`}>
+              <span className={`panel-status-icon${failure ? ' warn' : ' active'}`}>
                 {failure ? <Icon name="panel" size={22} /> : <span className="spinner" />}
               </span>
             </div>
 
-            <div className="panel-status-eyebrow">项目工作区</div>
             <h2>{failure ? titles[failure] : '正在连接项目工作区'}</h2>
             <p className="panel-status-description">
               {failure ? messages[failure] : '正在与项目运行面板建立导航连接并同步界面状态，请稍候。'}
@@ -180,7 +179,7 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
                   </a>
                   <a className="btn panel-logs-button" href={projectHref(name, 'logs')}>
                     <Icon name="logs" size={15} />
-                    查看日志
+                    运行日志
                   </a>
                 </>
               ) : (
@@ -193,7 +192,10 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
 
             {failure && (
               <details className="panel-diagnostics">
-                <summary>查看诊断信息</summary>
+                <summary>
+                  <Icon name="caret" size={12} />
+                  <span>查看诊断信息</span>
+                </summary>
                 <div className="panel-diagnostics-content">
                   <span>失败类型：{failure}</span>
                   <span>目标视图：<code>{targetLabel}</code></span>

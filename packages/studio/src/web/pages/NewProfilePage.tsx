@@ -92,6 +92,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [mcpEnvRefs, setMcpEnvRefs] = useState<Record<string, Record<string, string>>>({})
   const [sharedEnvRows, setSharedEnvRows] = useState<ProfileSharedVarRow[]>([])
   const [activeStep, setActiveStep] = useState(0)
+  const [visitedSteps, setVisitedSteps] = useState<Set<number>>(() => new Set([0]))
   const [job, setJob] = useState<CreateJobState | null>(null)
   const [submitting, setSubmitting] = useState(false)
   const timer = useRef<number | null>(null)
@@ -376,6 +377,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             type="button"
             className={index === activeStep ? 'active' : index < activeStep ? 'done' : undefined}
             aria-current={index === activeStep ? 'step' : undefined}
+            disabled={!visitedSteps.has(index)}
             onClick={() => setActiveStep(index)}
           >
             <span className="new-project-step-number">{index < activeStep ? '✓' : index + 1}</span>
@@ -939,7 +941,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
         <button type="button" disabled={activeStep === 0} onClick={() => setActiveStep((step) => Math.max(0, step - 1))}>上一步</button>
         <span>步骤 {activeStep + 1} / {NEW_PROJECT_STEPS.length}</span>
         {activeStep < NEW_PROJECT_STEPS.length - 1 ? (
-          <button type="button" className="primary" onClick={() => setActiveStep((step) => Math.min(NEW_PROJECT_STEPS.length - 1, step + 1))}>下一步 <span aria-hidden="true">→</span></button>
+          <button type="button" className="primary" onClick={() => setActiveStep((step) => { const next = Math.min(NEW_PROJECT_STEPS.length - 1, step + 1); setVisitedSteps((current) => new Set([...current, next])); return next })}>下一步 <span aria-hidden="true">→</span></button>
         ) : (
           <button type="button" className="primary" disabled={submitting} onClick={submit}>{submitting ? '提交中…' : '创建项目'}</button>
         )}

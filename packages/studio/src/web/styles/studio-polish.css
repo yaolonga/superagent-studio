@@ -21,6 +21,15 @@
   gap: 18px;
   padding-bottom: 84px;
 }
+.new-project-shell::before {
+  content: '项目设置';
+  display: block;
+  color: var(--dsw-alias-label-tertiary);
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .06em;
+  text-transform: uppercase;
+}
 .new-project-header {
   display: flex;
   align-items: flex-start;
@@ -47,6 +56,14 @@
   border: 0; border-radius: 9px; background: transparent;
   color: var(--dsw-alias-label-tertiary); text-align: left; cursor: pointer;
 }
+.new-project-stepper > button:disabled {
+  cursor: default;
+  opacity: .58;
+}
+.new-project-stepper > button:disabled:hover {
+  background: transparent;
+  color: var(--dsw-alias-label-tertiary);
+}
 .new-project-stepper > button + button::before {
   content: ''; position: absolute; left: 0; top: 16px; bottom: 16px;
   width: 1px; background: var(--dsw-alias-border-l2);
@@ -65,10 +82,28 @@
 .new-project-step-copy strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 13px; font-weight: 600; }
 .new-project-step-copy small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--dsw-alias-label-tertiary); font-size: 11px; }
 .new-project-checks { margin: 0; }
+.new-project-checks {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  font-size: 12px;
+}
+.new-project-checks > span:first-child {
+  color: var(--dsw-alias-label-secondary);
+  font-weight: 600;
+}
 .studio-config > .new-project-section:not([hidden]) {
   display: block; margin: 0; padding: 22px 24px;
   border: 1px solid var(--dsw-alias-border-l2); border-radius: 14px;
   background: var(--dsw-alias-bg-layer-1); box-shadow: 0 2px 12px rgb(12 20 38 / 3%);
+  animation: new-project-stage-in 160ms ease-out;
+}
+@keyframes new-project-stage-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 .new-project-section > .card-head { margin-bottom: 18px; }
 .new-project-section > .card-head h2 { font-size: 17px; }
@@ -86,6 +121,7 @@
 }
 .new-project-footer > span { margin-right: auto; color: var(--dsw-alias-label-tertiary); font-size: 12px; font-variant-numeric: tabular-nums; }
 .new-project-footer > button { min-width: 78px; }
+.new-project-footer > button.primary { min-width: 112px; }
 .new-project-job { max-width: 820px; margin: 0 auto; }
 @media (max-width: 1080px) {
   .new-project-footer { width: 100%; }

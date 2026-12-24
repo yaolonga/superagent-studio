@@ -31,15 +31,17 @@ pnpm changeset
 
 写清用户看到的结果。内部重命名、测试文件名和实现细节不适合作为 changelog 内容。提交生成的 Markdown 文件，让它随功能 PR 一起审查和合并。
 
-格式示例：
+推荐按「类型 + 模块」书写，方便发布脚本和 Studio 更新弹窗直接生成分类日志：
 
 ~~~md
 ---
 "@superagent-studio/studio": minor
 ---
 
-新增工作区执行器健康状态展示。
+[新功能][工作区] 新增工作区执行器健康状态展示。
 ~~~
+
+支持的类型前缀：`新功能`、`改进`、`性能改进`、`错误修复`、`重要变更`（兼容 `feat:` / `improve:` / `perf:` / `fix:`）。发布时 `packages/studio/scripts/release-notes.mjs` 会自动去除 commit 哈希前缀并按类型、模块输出中文 Release 正文；未加前缀的旧记录会按 semver 等级和关键词自动归类。
 
 ## 准备版本
 

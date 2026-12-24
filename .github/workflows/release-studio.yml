@@ -156,4 +156,8 @@ jobs:
       - name: Create GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "${GITHUB_REF_NAME}" "${{ steps.package.outputs.tarball }}" release-assets/SHA256SUMS.txt --title "SuperAgent Studio v${{ steps.meta.outputs.version }}" --generate-notes
+        run: |
+          node packages/studio/scripts/release-notes.mjs "${{ steps.meta.outputs.version }}" release-assets/release-notes.md
+          gh release create "${GITHUB_REF_NAME}" "${{ steps.package.outputs.tarball }}" release-assets/SHA256SUMS.txt \
+            --title "SuperAgent Studio v${{ steps.meta.outputs.version }}" \
+            --notes-file release-assets/release-notes.md

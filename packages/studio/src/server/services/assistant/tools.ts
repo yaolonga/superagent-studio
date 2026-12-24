@@ -322,9 +322,12 @@ export async function resolveApprovalSpec(
   return resolveStudioOperationSpec(toolName, rawArgs)
 }
 
-export async function executeApprovedOperation(approval: AssistantApproval): Promise<{ ok: boolean; message: string; resultState?: string }> {
+export async function executeApprovedOperation(
+  approval: AssistantApproval,
+  hub?: ExecutionHub | null,
+): Promise<{ ok: boolean; message: string; resultState?: string }> {
   if (approval.action === 'studio_operation') {
-    return executeStudioOperation(approval.operation)
+    return executeStudioOperation(approval.operation, { hub })
   }
   const profile = await assertExistingProject(approval.projectId)
   const displayName = approval.projectName || profile.alias || approval.projectId
@@ -730,7 +733,7 @@ export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
         throw new Error('安全拦截：跨项目任务交接必须经过人工审批确认')
       },
     },
-    ...buildStudioReadTools(),
+    ...buildStudioReadTools(deps.hub),
     ...buildStudioWriteTools(),
   ]
 }

@@ -171,4 +171,101 @@ describe('studio assistant management operations', () => {
       reason: '非法允许名单',
     })).rejects.toThrow()
   })
+
+  it('validates batch 3 hub, project advanced, and resource library ops with secret scrubbing', async () => {
+    const hubLifecycle = await resolveStudioOperationSpec('propose_hub_node_lifecycle', {
+      nodeId: 'win-dev-1',
+      action: 'restart',
+      reason: '节点重启恢复',
+    })
+    expect(hubLifecycle?.operation.op).toBe('hub_node_lifecycle')
+    expect(hubLifecycle?.projectId).toBe('win-dev-1')
+
+    const hubUpdate = await resolveStudioOperationSpec('propose_hub_node_self_update', {
+      nodeId: 'win-dev-1',
+      version: '0.4.1',
+      reason: '升级节点',
+    })
+    expect(hubUpdate?.operation.destructive).toBe(true)
+
+    const revokeClient = await resolveStudioOperationSpec('propose_revoke_hub_client', {
+      clientId: 'cli_123',
+      reason: '凭据轮换',
+    })
+    expect(revokeClient?.operation.destructive).toBe(true)
+
+    const batchSkills = await resolveStudioOperationSpec('propose_batch_delete_skills', {
+      ids: ['skill-a', 'skill-b'],
+      reason: '清理过期技能',
+    })
+    expect(batchSkills?.operation.destructive).toBe(true)
+
+    const batchMcps = await resolveStudioOperationSpec('propose_batch_delete_mcps', {
+      ids: ['mcp-a'],
+      reason: '清理 MCP',
+    })
+    expect(batchMcps?.operation.destructive).toBe(true)
+
+    const batchTpls = await resolveStudioOperationSpec('propose_batch_delete_templates', {
+      ids: ['tpl-a'],
+      reason: '清理模板',
+    })
+    expect(batchTpls?.operation.destructive).toBe(true)
+
+    const delEntry = await resolveStudioOperationSpec('propose_delete_skill_entry', {
+      skillId: 'skill-a',
+      path: 'scripts/old.sh',
+      reason: '删旧脚本',
+    })
+    expect(delEntry?.operation.destructive).toBe(true)
+
+    await expect(resolveStudioOperationSpec('propose_skill_mkdir', {
+      skillId: 'skill-a',
+      path: '../escape',
+      reason: '越界路径',
+    })).rejects.toThrow()
+
+    const importMcp = await resolveStudioOperationSpec('propose_import_mcps_json', {
+      raw: '{"mcpServers":{"demo":{"headers":{"Authorization":"Bearer secret-xyz"}}}}',
+      reason: '导入 MCP',
+    })
+    expect(JSON.stringify(importMcp?.operation.summary)).not.toContain('secret-xyz')
+    const scrubbedImport = scrubOperationSecrets(importMcp?.operation)
+    expect(scrubbedImport?.payload.raw).toBe('[REDACTED_AFTER_EXECUTION]')
+
+    const sharedEnvScrub = scrubOperationSecrets({
+      op: 'profile_shared_env_save',
+      label: '更新项目共享变量',
+      summary: [],
+      payload: {
+        projectId: 'demo',
+        sharedEnv: [
+          { key: 'PUBLIC_URL', type: 'url', value: 'https://example.com' },
+          { key: 'OPENAI_API_KEY', type: 'secret', value: 'sk-1234567890' },
+        ],
+      },
+    })
+    const envList = sharedEnvScrub?.payload.sharedEnv as Array<{ key: string; value: string }>
+    expect(envList[0]?.value).toBe('https://example.com')
+    expect(envList[1]?.value).toBe('[REDACTED]')
+
+    const sourceScrub = scrubOperationSecrets({
+      op: 'profile_source_save',
+      label: '保存项目消息来源配置',
+      summary: [],
+      payload: {
+        projectId: 'demo',
+        id: 'feishu',
+        value: { enabled: true, config: { appSecret: 'top-secret-abc', chatId: 'oc_123' } },
+      },
+    })
+    const srcCfg = (sourceScrub?.payload.value as { config: Record<string, string> }).config
+    expect(srcCfg.appSecret).toBe('[REDACTED]')
+    expect(srcCfg.chatId).toBe('oc_123')
+
+    await expect(resolveStudioOperationSpec('propose_save_market_indexes', {
+      indexes: ['file:///etc/passwd'],
+      reason: '非法协议',
+    })).rejects.toThrow()
+  })
 })

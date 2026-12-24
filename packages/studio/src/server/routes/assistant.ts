@@ -218,7 +218,7 @@ export async function routeAssistant(
       helpers.json(res, 400, { error: 'decision 必须为 approve 或 reject' })
       return true
     }
-    const result = await decideAssistantApproval(defaultStore, approvalId, decision)
+    const result = await decideAssistantApproval(defaultStore, approvalId, decision, helpers.hub)
     helpers.json(res, 200, result)
     return true
   }

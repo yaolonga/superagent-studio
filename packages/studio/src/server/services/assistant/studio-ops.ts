@@ -3,6 +3,7 @@ import { z } from 'zod'
 import type { AssistantOperationSpec, AssistantToolTier } from '../../../shared/assistant.js'
 import { keyFromEnv } from '../../infra/dsh-client.js'
 import { RUNTIME } from '../../infra/exec.js'
+import type { ExecutionHub } from '../execution-hub/hub.js'
 import {
   defaultApiKeyEnv,
   envHasKey,
@@ -45,6 +46,18 @@ import {
   buildStudioAdminReadTools,
   redactProxyUrl,
 } from './studio-ops-admin.js'
+import {
+  STUDIO_HUB_READ_TOOL_META,
+  STUDIO_HUB_WRITE_OPS,
+  buildStudioHubReadTools,
+} from './studio-ops-hub.js'
+import {
+  STUDIO_ADVANCED_READ_TOOL_META,
+  STUDIO_ADVANCED_WRITE_OPS,
+  buildStudioAdvancedReadTools,
+  sanitizeSharedEnvPayload,
+  sanitizeSourceValuePayload,
+} from './studio-ops-advanced.js'
 
 const projectIdSchema = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).refine(
   (value) => !value.includes('..'),
@@ -101,6 +114,10 @@ async function resolveProjectLabel(projectId: string): Promise<{ name: string; a
   return { name: found.name, alias: found.alias || null, state: found.health.state }
 }
 
+export interface StudioOpExecContext {
+  hub?: ExecutionHub | null
+}
+
 export interface StudioWriteOpDef<T extends z.ZodTypeAny = z.ZodTypeAny> {
   toolName: string
   op: string
@@ -113,7 +130,7 @@ export interface StudioWriteOpDef<T extends z.ZodTypeAny = z.ZodTypeAny> {
   summarize(args: z.infer<T>): Array<{ key: string; value: string }>
   /** 审批单落盘前的 payload 加工（用于剔除不需要展示或需特殊处理的字段） */
   toPayload(args: z.infer<T>): Record<string, unknown>
-  execute(payload: Record<string, unknown>): Promise<{ ok: boolean; message: string; resultState?: string }>
+  execute(payload: Record<string, unknown>, ctx?: StudioOpExecContext): Promise<{ ok: boolean; message: string; resultState?: string }>
 }
 
 function defineOp<T extends z.ZodTypeAny>(def: StudioWriteOpDef<T>): StudioWriteOpDef {
@@ -125,6 +142,8 @@ const globalTarget = async () => ({ projectId: 'global', projectName: 'Studio �
 export const STUDIO_WRITE_OPS: readonly StudioWriteOpDef[] = [
   ...STUDIO_EXT_WRITE_OPS,
   ...STUDIO_ADMIN_WRITE_OPS,
+  ...STUDIO_HUB_WRITE_OPS,
+  ...STUDIO_ADVANCED_WRITE_OPS,
   defineOp({
     toolName: 'propose_save_provider',
     op: 'provider_save',
@@ -703,6 +722,8 @@ const WRITE_OP_BY_KEY = new Map(STUDIO_WRITE_OPS.map((item) => [item.op, item]))
 export const STUDIO_READ_TOOL_META: Record<string, { tier: AssistantToolTier; label: string }> = {
   ...STUDIO_EXT_READ_TOOL_META,
   ...STUDIO_ADMIN_READ_TOOL_META,
+  ...STUDIO_HUB_READ_TOOL_META,
+  ...STUDIO_ADVANCED_READ_TOOL_META,
   list_providers: { tier: 'read', label: '读取模型提供商' },
   test_provider_model: { tier: 'read', label: '测试模型可用性' },
   list_skills: { tier: 'read', label: '读取全局技能库' },
@@ -753,10 +774,16 @@ export function scrubOperationSecrets(operation: AssistantOperationSpec | undefi
   const hasApiKey = 'apiKey' in operation.payload
   const hasHeaders = 'headersTemplate' in operation.payload
   const hasProxyUrl = operation.op === 'proxy_save' && typeof operation.payload.url === 'string' && operation.payload.url.length > 0
-  if (!hasApiKey && !hasHeaders && !hasProxyUrl) return operation
+  const hasSharedEnv = operation.op === 'profile_shared_env_save' && Array.isArray(operation.payload.sharedEnv)
+  const hasSourceValue = operation.op === 'profile_source_save' && operation.payload.value !== undefined
+  const hasMcpRaw = operation.op === 'mcp_import_json' && 'raw' in operation.payload
+  if (!hasApiKey && !hasHeaders && !hasProxyUrl && !hasSharedEnv && !hasSourceValue && !hasMcpRaw) return operation
   const nextPayload = { ...operation.payload }
   if (hasApiKey) delete nextPayload.apiKey
   if (hasProxyUrl) nextPayload.url = redactProxyUrl(String(nextPayload.url))
+  if (hasSharedEnv) nextPayload.sharedEnv = sanitizeSharedEnvPayload(nextPayload.sharedEnv)
+  if (hasSourceValue) nextPayload.value = sanitizeSourceValuePayload(nextPayload.value)
+  if (hasMcpRaw) nextPayload.raw = '[REDACTED_AFTER_EXECUTION]'
   if (nextPayload.headersTemplate && typeof nextPayload.headersTemplate === 'object') {
     nextPayload.headersTemplate = Object.fromEntries(
       Object.keys(nextPayload.headersTemplate as Record<string, unknown>).map((k) => [k, '[REDACTED]']),
@@ -767,17 +794,20 @@ export function scrubOperationSecrets(operation: AssistantOperationSpec | undefi
 
 export async function executeStudioOperation(
   operation: AssistantOperationSpec | undefined,
+  ctx?: StudioOpExecContext,
 ): Promise<{ ok: boolean; message: string; resultState?: string }> {
   if (!operation) return { ok: false, message: '审批单缺少 Studio 操作详情。' }
   const def = WRITE_OP_BY_KEY.get(operation.op)
   if (!def) return { ok: false, message: `不支持的 Studio 操作：${operation.op}` }
-  return def.execute(operation.payload)
+  return def.execute(operation.payload, ctx)
 }
 
-export function buildStudioReadTools(): AgentTool<any>[] {
+export function buildStudioReadTools(hub?: ExecutionHub | null): AgentTool<any>[] {
   return [
     ...buildStudioExtReadTools(),
     ...buildStudioAdminReadTools(),
+    ...buildStudioHubReadTools(hub),
+    ...buildStudioAdvancedReadTools(),
     {
       name: 'list_providers',
       label: '读取模型提供商',

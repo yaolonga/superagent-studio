@@ -16,6 +16,7 @@ import {
   provisionStudioSourceForProject,
 } from '../services/assistant/dispatches.js'
 import { createAssistantStore } from '../services/assistant/store.js'
+import { GlobalImManager } from '../services/assistant/im/manager.js'
 
 interface RouteHelpers {
   json(res: ServerResponse, status: number, body: unknown): void
@@ -24,6 +25,7 @@ interface RouteHelpers {
 }
 
 const defaultStore = createAssistantStore()
+export const globalImManager = new GlobalImManager(defaultStore)
 
 function sendSse(res: ServerResponse, event: AssistantSseEvent): void {
   if (res.writableEnded || res.destroyed) return
@@ -47,6 +49,7 @@ export async function routeAssistantCallback(
     body,
     defaultStore,
     defaultDispatchStore,
+    (dispatch, info) => globalImManager.onDispatchCallback(dispatch, info),
   )
   helpers.json(res, outcome.status, outcome.body)
   return true
@@ -75,6 +78,25 @@ export async function routeAssistant(
     const conversationId = url.searchParams.get('conversationId') || undefined
     const projectId = url.searchParams.get('projectId') || undefined
     helpers.json(res, 200, { dispatches: defaultDispatchStore.listDispatches({ conversationId, projectId }) })
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/im/config' && req.method === 'GET') {
+    globalImManager.setHub(helpers.hub)
+    helpers.json(res, 200, globalImManager.describe())
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/im/config' && req.method === 'PUT') {
+    globalImManager.setHub(helpers.hub)
+    const body = await helpers.readBody(req)
+    helpers.json(res, 200, await globalImManager.saveAndReload(body))
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/im/feishu/restart' && req.method === 'POST') {
+    globalImManager.setHub(helpers.hub)
+    helpers.json(res, 200, { status: await globalImManager.restartFeishu() })
     return true
   }
 

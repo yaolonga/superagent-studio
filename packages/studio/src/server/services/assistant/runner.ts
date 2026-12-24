@@ -9,6 +9,7 @@ import type {
   AssistantApprovalMode,
   AssistantAttachment,
   AssistantConversation,
+  AssistantDispatchOrigin,
   AssistantMessage,
   AssistantModelOption,
   AssistantModelsResponse,
@@ -354,6 +355,7 @@ export interface RunAssistantChatInput {
   modelKey?: string
   thinkingLevel?: AssistantThinkingLevel
   approvalMode?: AssistantApprovalMode
+  forceApprovalMode?: AssistantApprovalMode
   contextWindow?: number
   autoCompact?: boolean
   attachments?: unknown
@@ -384,7 +386,18 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
 
   const selected = resolveSelectedModel(input.modelKey || conv.modelKey)
   const thinkingLevel = normalizeThinkingLevel(input.thinkingLevel ?? conv.thinkingLevel)
-  const approvalMode = normalizeApprovalMode(input.approvalMode ?? conv.approvalMode)
+  const approvalMode = input.forceApprovalMode
+    ? normalizeApprovalMode(input.forceApprovalMode)
+    : normalizeApprovalMode(input.approvalMode ?? conv.approvalMode)
+  const defaultDispatchOrigin: AssistantDispatchOrigin | undefined = conv.imBinding
+    ? {
+        kind: conv.imBinding.kind,
+        ref: conv.imBinding.chatId,
+        ...(conv.imBinding.userId ? { userId: conv.imBinding.userId } : {}),
+        ...(conv.imBinding.displayName ? { displayName: conv.imBinding.displayName } : {}),
+        ...(conv.imBinding.lastMessageId ? { replyMessageId: conv.imBinding.lastMessageId } : {}),
+      }
+    : undefined
   const contextWindow = normalizeContextWindow(input.contextWindow ?? conv.contextWindow)
   const autoCompact = input.autoCompact ?? conv.autoCompact ?? true
   conv.modelKey = selected.key
@@ -589,7 +602,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
 
       if (meta.tier === 'write') {
         try {
-          const spec = await resolveApprovalSpec(toolCall.name, args)
+          const spec = await resolveApprovalSpec(toolCall.name, args, defaultDispatchOrigin)
           if (!spec) {
             record.status = 'blocked'
             record.resultPreview = '无法识别变更提案'

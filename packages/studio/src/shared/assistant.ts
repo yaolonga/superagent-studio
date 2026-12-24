@@ -4,6 +4,42 @@ export type AssistantThinkingLevel = 'off' | 'low' | 'medium' | 'high'
 
 export type AssistantApprovalMode = 'ask' | 'smart' | 'full'
 
+export type AssistantImKind = 'feishu' | 'dingtalk'
+
+export interface AssistantImBinding {
+  kind: AssistantImKind
+  chatId: string
+  userId?: string
+  displayName?: string
+  lastMessageId?: string
+  direct: boolean
+}
+
+export interface AssistantImFeishuConfig {
+  enabled: boolean
+  identityRef: string
+  allowUsers: string[]
+  allowChats: string[]
+  directMessages: boolean
+  modelKey?: string
+  thinkingLevel?: AssistantThinkingLevel
+}
+
+export interface AssistantImConfig {
+  feishu: AssistantImFeishuConfig
+}
+
+export interface AssistantImChannelStatus {
+  kind: AssistantImKind
+  enabled: boolean
+  state: 'disabled' | 'starting' | 'ready' | 'error'
+  detail: string
+  identityRef: string
+  appId?: string | null
+  lastEventAt?: string | null
+  boundChats: number
+}
+
 export interface AssistantAttachment {
   id: string
   name: string
@@ -69,6 +105,7 @@ export interface AssistantDispatchOrigin {
   ref: string
   userId?: string
   displayName?: string
+  replyMessageId?: string
 }
 
 export interface AssistantDispatchPayload {
@@ -130,6 +167,7 @@ export interface AssistantApproval {
   dispatchPayload?: AssistantDispatchPayload
   operation?: AssistantOperationSpec
   status: AssistantApprovalStatus
+  shortCode?: string
   createdAt: string
   expiresAt: string
   decidedAt?: string
@@ -162,6 +200,7 @@ export interface AssistantConversationSummary {
   modelKey?: string
   thinkingLevel?: AssistantThinkingLevel
   approvalMode?: AssistantApprovalMode
+  imBinding?: AssistantImBinding
   contextWindow?: number
   autoCompact?: boolean
   contextSummary?: string

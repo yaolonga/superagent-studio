@@ -538,11 +538,17 @@ export interface StudioCallbackHandleResult {
   body: Record<string, unknown>
 }
 
+export type StudioCallbackListener = (
+  dispatch: AssistantDispatchRecord,
+  info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
+) => void | Promise<void>
+
 export function handleStudioSourceCallback(
   authorizationHeader: string | undefined,
   rawPayload: unknown,
   assistantStore: AssistantStore,
   dispatchStore: StudioDispatchStore = defaultDispatchStore,
+  onCallback?: StudioCallbackListener,
 ): StudioCallbackHandleResult {
   const bearer = /^Bearer\s+(.+)$/i.exec(String(authorizationHeader ?? '').trim())?.[1]?.trim() ?? ''
   if (!bearer) return { status: 401, body: { error: 'Missing bearer callback token' } }
@@ -636,6 +642,12 @@ export function handleStudioSourceCallback(
     projectId,
     summary: `收到 ${projectId}${ticketId ? ` / ${ticketId}` : ''} 回推（${kind}）：${text.slice(0, 80)}`,
   })
+
+  if (onCallback) {
+    void Promise.resolve(onCallback(recorded.dispatch, { projectId, ticketId, kind, text, messageId })).catch((error) => {
+      console.error('[assistant-im] 回推消息转发失败：', error instanceof Error ? error.message : error)
+    })
+  }
 
   return { status: 200, body: { ok: true } }
 }

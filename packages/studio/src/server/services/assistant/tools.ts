@@ -4,6 +4,7 @@ import { z } from 'zod'
 import type {
   AssistantApproval,
   AssistantApprovalAction,
+  AssistantDispatchOrigin,
   AssistantDispatchPayload,
   AssistantOperationSpec,
   AssistantToolTier,
@@ -80,7 +81,7 @@ const PROJECT_PAGES = new Set([
   'config',
 ])
 
-const SERVER_TABS = new Set(['listener', 'forward', 'token'])
+const SERVER_TABS = new Set(['listener', 'forward', 'token', 'assistant-im'])
 const PROFILE_CONFIG_TABS = new Set([
   'basic',
   'repository',
@@ -272,6 +273,7 @@ async function assertExistingProject(projectId: string) {
 export async function resolveApprovalSpec(
   toolName: string,
   rawArgs: unknown,
+  defaultDispatchOrigin?: AssistantDispatchOrigin,
 ): Promise<{
   action: AssistantApprovalAction
   projectId: string
@@ -321,6 +323,7 @@ export async function resolveApprovalSpec(
         title: args.title,
         text: args.text,
         ...(args.followupOf ? { followupOf: args.followupOf } : {}),
+        ...(defaultDispatchOrigin ? { origin: defaultDispatchOrigin } : {}),
       },
     }
   }

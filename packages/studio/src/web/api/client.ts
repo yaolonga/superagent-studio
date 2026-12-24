@@ -287,6 +287,28 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({}),
     }),
+  assistantImConfig: () =>
+    api<{
+      config: import('@shared/assistant').AssistantImConfig
+      statuses: import('@shared/assistant').AssistantImChannelStatus[]
+      conflicts: Array<{ kind: string; projectId: string; detail: string }>
+      feishuIdentities: Array<{ id: string; label: string; appId: string | null; botReady: boolean }>
+    }>('/api/assistant/im/config'),
+  saveAssistantImConfig: (config: import('@shared/assistant').AssistantImConfig) =>
+    api<{
+      config: import('@shared/assistant').AssistantImConfig
+      statuses: import('@shared/assistant').AssistantImChannelStatus[]
+      conflicts: Array<{ kind: string; projectId: string; detail: string }>
+      feishuIdentities: Array<{ id: string; label: string; appId: string | null; botReady: boolean }>
+    }>('/api/assistant/im/config', {
+      method: 'PUT',
+      body: JSON.stringify(config),
+    }),
+  restartAssistantImFeishu: () =>
+    api<{ status: import('@shared/assistant').AssistantImChannelStatus }>(
+      '/api/assistant/im/feishu/restart',
+      { method: 'POST', body: JSON.stringify({}) },
+    ),
   probeLocalAgent: (id: LocalAgentId, checkUpdate = false, restartIdle = true) =>
     api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/probe`, {
       method: 'POST',

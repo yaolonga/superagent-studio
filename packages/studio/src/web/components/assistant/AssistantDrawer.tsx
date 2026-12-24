@@ -39,6 +39,7 @@ import remarkGfm from 'remark-gfm'
 import { client, copyToClipboard } from '../../api/client'
 import type { TourMode } from '../FeatureTour'
 import { Icon } from '../Icons'
+import { SourceIcon } from '../SourceIcon'
 import { ModelTreePicker } from './ModelTreePicker'
 import { describeUiAction, executeAssistantUiAction } from './ui-actions'
 
@@ -87,19 +88,19 @@ const APPROVAL_MODE_OPTIONS: Array<{
     value: 'ask',
     label: '请求批准',
     chipLabel: '请求批准',
-    desc: '每次变更操作都请求确认（默认）',
+    desc: '每次变更操作都先请求确认',
   },
   {
     value: 'smart',
     label: '帮我批准',
     chipLabel: '帮我批准',
-    desc: '常规变更直接执行，高危操作/停机/派单请求批准',
+    desc: '仅高危操作、停机和派单请求确认',
   },
   {
     value: 'full',
     label: '完全访问权限',
     chipLabel: '完全访问',
-    desc: '自动执行全部已登记工具（保留安全红线与审计）',
+    desc: '自动执行已登记工具（保留安全红线）',
     danger: true,
   },
 ]
@@ -781,9 +782,16 @@ function AssistantMessageView() {
             <div key={approval.id} className="studio-assistant-approval">
               <div className="studio-assistant-approval-head">
                 <strong>{title}</strong>
-                <span className="studio-status" data-tone={meta.tone}>
-                  {meta.label}
-                </span>
+                <div className="row" style={{ gap: 6 }}>
+                  {approval.shortCode && approval.status === 'pending' ? (
+                    <span className="studio-res-pill mono" title="在 IM 中可回复：确认 短码">
+                      {approval.shortCode}
+                    </span>
+                  ) : null}
+                  <span className="studio-status" data-tone={meta.tone}>
+                    {meta.label}
+                  </span>
+                </div>
               </div>
               <dl>
                 <div>
@@ -1727,7 +1735,14 @@ export function AssistantDrawer({
                       className="studio-assistant-history-item"
                       onClick={() => void openConversation(item.id)}
                     >
-                      <strong>{item.title}</strong>
+                      <strong>
+                        {item.imBinding ? (
+                          <span style={{ display: 'inline-flex', alignItems: 'center', marginRight: 5, verticalAlign: '-2px' }}>
+                            <SourceIcon id={item.imBinding.kind} size={12} />
+                          </span>
+                        ) : null}
+                        {item.title}
+                      </strong>
                       <small>
                         {item.messageCount} 条消息
                         {item.activeRun ? ' · 生成中' : ''}
@@ -2031,7 +2046,7 @@ export function AssistantDrawer({
                         role="listbox"
                         aria-label="选择审批模式"
                         style={{
-                          left: Math.max(10, Math.min(approvalRect.left, window.innerWidth - 268)),
+                          left: Math.max(10, Math.min(approvalRect.left, window.innerWidth - 324)),
                           bottom: window.innerHeight - approvalRect.top + 8,
                         }}
                       >

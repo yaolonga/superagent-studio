@@ -78,6 +78,7 @@ function summarize(conv: AssistantConversation): AssistantConversationSummary {
     messageCount: conv.messages.length,
     pendingApprovals,
     ...(conv.modelKey ? { modelKey: conv.modelKey } : {}),
+    ...(conv.imBinding ? { imBinding: conv.imBinding } : {}),
   }
 }
 

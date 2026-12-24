@@ -27,7 +27,7 @@ import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
-import { routeAssistant, routeAssistantCallback } from './routes/assistant.js'
+import { globalImManager, routeAssistant, routeAssistantCallback } from './routes/assistant.js'
 import { configureApprovalSelfMutationBypass } from './services/assistant/studio-ops-admin.js'
 import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
 import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
@@ -1097,6 +1097,7 @@ const stopManager = () => {
   if (shuttingDown) return
   shuttingDown = true
   profileRecovery.abort()
+  void globalImManager.stop().catch(() => {})
   localAgentAuthTerminal.close()
   remoteAgentAuthTerminal.close()
   executionHub.close()
@@ -1187,11 +1188,15 @@ server.listen(PORT, HOST, async () => {
   }
   // 启动与定时恢复共享同一预算，不阻塞 SuperAgent Studio 就绪。
   if (process.env.NODE_ENV !== 'test') {
+    globalImManager.setHub(executionHub)
     setImmediate(() => {
       try { superviseRunningProfiles(profileRecovery.signal) }
       catch { console.error('[profile-watchdog] 启动巡检失败，请检查运行目录及权限') }
       void runPendingStudioRestore().catch((error) => {
         console.error('[studio-update] 自动恢复项目失败：', error instanceof Error ? error.message : error)
+      })
+      void globalImManager.start().catch((error) => {
+        console.error('[assistant-im] 启动失败：', error instanceof Error ? error.message : error)
       })
     })
   }

@@ -3,6 +3,7 @@ import type { StudioServerSettingsResponse } from '@shared/types'
 import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 import { AccessTokenSettingsCard } from './server-settings/AccessTokenSettingsCard'
+import { AssistantImSettingsCard } from './server-settings/AssistantImSettingsCard'
 import { PortForwardSettingsCard } from './server-settings/PortForwardSettingsCard'
 import { Dropdown } from '../components/Dropdown'
 
@@ -15,10 +16,11 @@ const SERVER_TABS = [
   { id: 'listener', label: '服务监听' },
   { id: 'forward', label: '端口转发' },
   { id: 'token', label: '访问密钥' },
+  { id: 'assistant-im', label: '助手 IM 接入' },
 ] as const
 
 export function ServerSettingsPage({ onToast, onConfirm }: Props) {
-  const [tab, setTab] = useState<'listener' | 'forward' | 'token'>('listener')
+  const [tab, setTab] = useState<'listener' | 'forward' | 'token' | 'assistant-im'>('listener')
   const [settings, setSettings] = useState<StudioServerSettingsResponse | null>(null)
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
@@ -227,7 +229,16 @@ export function ServerSettingsPage({ onToast, onConfirm }: Props) {
           <AccessTokenSettingsCard onToast={onToast} onConfirm={onConfirm} />
         </section>
 
-        <details className="server-start" hidden={tab === 'token'}>
+        <section
+          id="server-panel-assistant-im"
+          role="tabpanel"
+          aria-labelledby="server-tab-assistant-im"
+          hidden={tab !== 'assistant-im'}
+        >
+          <AssistantImSettingsCard onToast={onToast} />
+        </section>
+
+        <details className="server-start" hidden={tab === 'token' || tab === 'assistant-im'}>
           <summary>如何重启 SuperAgent Studio</summary>
           <div className="card-head">
             <div className="server-head-title">

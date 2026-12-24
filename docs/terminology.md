@@ -8,8 +8,8 @@
 | --- | --- |
 | **SuperAgent Studio** | 整体产品、控制台和正式发行单元 |
 | **AgentHost** | 执行节点产品、CLI 和 Web 管理台 |
-| **SuperAgent runtime** | SuperAgent 的运行时实现，不指定具体宿主 |
-| **Execution Hub** | 复用执行节点的连接和调度服务 |
+| **SuperAgent runtime** | Studio 随包交付的项目编排运行包，由 DSH 在各 Profile 中加载 |
+| **Execution Hub** | 共享执行节点的注册、发现与通道中继服务，工单路由由项目内 SuperAgent 决定 |
 | **Profile** | Studio 管理的项目运行配置 |
 | **内置执行器** | 普通用户界面中对默认执行器的称呼 |
 

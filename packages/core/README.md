@@ -10,7 +10,7 @@ SuperAgent Studio 的宿主无关领域核心。
 - 交互、记忆、回复、评估和领域错误
 - 不依赖具体控制面、执行节点、Agent CLI 或 DSH 的领域接口
 
-Studio、SuperAgent runtime 和未来的 Studio 原生 runtime 都可以使用这套领域模型。具体的存储、消息来源、Agent 启动和工具桥接由上层适配器提供。
+每个受管项目由 DSH 加载 `dsh-superagent` 插件，插件装配本包的 Engine，并提供存储、消息来源、Agent 启动和工具桥接。领域接口让工单规则可以独立测试。产品分工见 [SuperAgent Studio 蓝图](../../docs/architecture/superagent-studio-blueprint.md)。
 
 ## 依赖边界
 

@@ -1,0 +1,210 @@
+# SuperAgent Studio 产品与架构蓝图
+
+> **现行方向** · 用一个 Studio 管理多个独立 DSH Profile。沿用 DeepSeek 的 SuperAgent 插件架构和项目页面，让一项工作从收到请求、授权、执行、跟进一直到验收和回告都有据可查。
+>
+> **读法** · 第 1–3 节记录方向和现状，第 4–6 节列出差距及目标行为，第 7–9 节供排期、验证和新需求评审使用。阶段和指标是建议。实现基线取自仓库提交 `b79a65e`，实际能力随版本复核。
+
+## 1. 这个产品解决谁的什么问题
+
+面向在本机或自托管环境管理多个代码项目的个人维护者。维护者同时负责几套仓库、机器人身份、模型和执行机，日常最需要知道三件事。
+
+- **现在谁需要我？** 打开工作台就能定位要补材料、要做决定、要验收或需要恢复的项目和工单，知道等待多久、下一步由谁处理。
+- **这件事有没有按最新要求完成？** 从原始请求进入工单，看到授权范围、选择执行器的理由、最新补充是否被读取、逐项证据和实际送达情况。
+- **多个项目能否放心一起跑？** 项目各自维护会话、任务和代码位置。复用同一执行机时能解释排队原因，停止一个项目时能核对其它项目仍在推进。
+
+主线是让维护者用更少的人工追问，持续收到可核验的工作结果。工作台的首要价值是减少逐个打开项目、反复核实进度的次数。对请求者，入口和结果都在原来的仓库讨论或消息线程中。
+
+### 与公开原型的关系
+
+DeepSeek 公开的是面向单一 GitHub 仓库的 DSH bundle，支持 GitHub 和可选的飞书输入。它用主会话处理接单和分派，每张工单有自己的执行上下文，并向原对话回复。上游明确说明公开研究原型与内部版本、设计文章存在差异。本项目以公开原型的行为作为对照，设计文章里的探索按实际需求评估。[官方 README](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/README.md) · [官方领域模型](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/001-domain.md) · [官方授权模型](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/002-authorization.md)
+
+| 设计问题 | 继承的基础 | Studio 这条产品线增加的价值 |
+| --- | --- | --- |
+| 谁来运行 | DSH 加载插件、提供会话、工具、模型、工作区和页面 | 统一创建与守护多个项目，管理共享资源和版本 |
+| 哪件事该做 | 来源准入、线程订阅、评估、授权范围和工单 | 将不同渠道的项目策略配好，让维护者能追溯一次接单 |
+| 谁去做 | 总管协调，Worker 在工单上下文中执行 | 可选内置、本机托管、远端托管执行，保留工单归属 |
+| 怎样算交付 | 原线程答复，必要时提交 PR 或询问人 | 需求覆盖、报告版本、审查证据、回执与异常跟进 |
+
+**宿主决策** · DSH 是长期复用的 Agent Harness。每个项目承担一个 Profile 的服务、端口和基础资源开销，换取现成的会话、工具、插件、面板和独立生命周期。独立运行时重构退出当前路线图。资源开销优先通过测量、按需加载页面、减少重复查询和限制并发来改善。[DSH 插件与 Profile](https://github.com/deepseek-ai/deepseek-harness/blob/master/docs/user/develop/basic/publish.md) · [上游执行设计](https://github.com/deepseek-ai/dsh-superagent-prototype/blob/main/docs/003-execution.md)
+
+## 2. 组件各自负责什么
+
+图中箭头表示运行时调用或通信。源码依赖和发布边界另见[仓库结构与包边界](repository-structure.md)。
+
+~~~mermaid
+flowchart TB
+  Human[维护者] --> Studio[Studio 控制台与 API]
+  Studio -->|创建、管理、汇总| A
+  Studio -->|创建、管理、汇总| B[项目 B · 独立 DSH Profile]
+  Studio -->|嵌入与导航| Panel
+  Source[仓库与消息渠道] -->|事件与追问| Plugin
+  subgraph PA[项目 A · 独立 DSH Profile]
+    A[DSH 服务] -->|加载| Plugin[SuperAgent 插件]
+    A --> Panel[DSH 主会话与插件面板]
+    Plugin --> Core[Core · Engine 与工单规则]
+    Plugin --> DB[(项目 SQLite 与执行记录)]
+    Plugin --> Worker[内置 Worker 或本机托管执行器]
+  end
+  Plugin -->|按原渠道交付| Source
+  Plugin <-->|项目通道| Hub[Studio 内的 Execution Hub]
+  B <-->|独立项目通道| Hub
+  Hub <-->|注册及中继| Host[共享 AgentHost 执行节点]
+  Plugin <-->|可选直连| Host
+  Host --> Providers[执行机上的 CLI 与 ACP 适配器]
+~~~
+
+| 归属 | 权威信息或职责 | 开发入口 |
+| --- | --- | --- |
+| Studio | 项目档案、期望运行状态、端口与配置同步、全局资源、跨项目视图和更新 | [项目服务](../../packages/studio/src/server/services/profile.ts) · [页面导航](../../packages/studio/src/web/app/navigation.ts) |
+| DSH | Profile 的宿主进程、会话与持久化服务、工具、模型调用和 UI 扩展点 | [项目模板](../../packages/studio/templates/bin/new-project) · [宿主注入](../../packages/superagent/src/index.ts) |
+| SuperAgent | 项目内接入来源、装配 Engine、维护策略和存储、驱动总管与执行器、审查和回告 | [运行入口](../../packages/superagent/src/app/runtime.ts) · [项目存储](../../packages/superagent/src/app/store.ts) |
+| Core | 工单、授权、委派、订阅、输入、报告、回复的领域规则和状态变更 | [Engine](../../packages/core/src/engine.ts) · [领域模型](../../packages/core/src/model.ts) |
+| Execution Hub | 节点与客户端身份、在线库存、项目数据通道、转发和在线管理指令 | [Hub 接入与恢复](../../packages/studio/docs/execution-hub.md) |
+| AgentHost | 执行机上的 Provider 探测、进程与工作区、命令账本、事件、停止确认。插件也复用其执行库 | [AgentHost](../../packages/agent-host/README.md) · [远端协议](../../packages/superagent/docs/011-remote-agent-protocol.md) |
+| Contracts | 跨包执行事件、远程通信、面板消息和配置的数据格式 | [契约包](../../packages/contracts/README.md) |
+
+Core 与 Contracts 保持宿主无关，目的是让不同执行路径共用业务规则，便于单测和协议兼容。一个 Profile 内的 SuperAgent 对本项目负责。Studio 可以汇总任务并将操作送到对应项目，工单状态按该项目的应用服务与领域规则提交。
+
+### 项目隔离与资源复用
+
+- **项目**是用户管理和授权的单位。默认一个受管项目对应一个 DSH Profile，独立服务、端口、配置、状态目录、会话、来源游标和项目库。创建前检查仓库、clone 目录、端口、聊天范围等冲突。端口承担寻址，跨端归属用稳定身份核对。
+- **工作区**是代码位置。一个项目可包含主 clone、工单 worktree 和远端检出。一个可写检出只允许一个已确认的活动写入者。Profile 提供进程与状态分隔，系统账号、文件访问权限及执行器沙箱决定实际访问范围。
+- **共享资源**由 Studio 管理模型、身份、插件、技能、MCP 和模板，按项目显式引用或同步。同步要能解释目标项目、覆盖项和生效时机。身份可复用，接单策略和工单授权仍逐项目判定。
+- **共享节点**按 `controllerId + profileId` 核对归属，再关联节点、执行尝试和 `fence`（执行代次标记）。允许多个项目复用一个节点。相同项目和节点保留一条有效路径，已有直连时优先沿用。Hub 注册、当前项目绑定、Provider 可用是三个独立事实。
+
+## 3. 页面保留在哪里
+
+| 维护者要做的事 | 页面归属 | 实施约定 |
+| --- | --- | --- |
+| 看全局待办、项目健康、跨项目监控 | Studio 工作台与项目列表 | 摘要标明项目、更新时间和采集状态，点击进入原项目详情 |
+| 新建、启停、归档、查启动日志、管理共享资源 | Studio 项目概览、配置、环境与资源页 | Profile 服务停机时仍能诊断与操作档案 |
+| 进入主会话、打开完整运行面板 | 复用 DSH 页面 | Studio 负责项目切换、导航和外观联动 |
+| 查来源、线程、评估、工单、工作区、流转，处理审查与执行设置 | 复用 SuperAgent 插件面板 | 项目业务改在插件内，Studio 用深链打开具体对象 |
+| 管理执行机上的 Provider 和环境 | AgentHost 本机管理页或已授权的管理预览 | 节点判定当前连接能执行的管理操作，项目设置维护项目接入与选路 |
+
+`ProjectFrame` 使用 iframe 嵌入项目，按来源窗口与 origin 校验消息，保留少量最近访问的页面。新项目页优先扩展面板协议和路由映射。验收覆盖“全局待办 → 项目工单 → 返回待办”、刷新恢复定位、快速切换项目、目标停机和旧版面板能力不足时的明确提示。[嵌入实现](../../packages/studio/src/web/app/ProjectFrame.tsx) · [面板导航](../../packages/studio/src/web/app/panel-navigation.ts) · [工作区与界面性能记录](../acceptance/studio-workspaces-ui-performance.md)
+
+## 4. 一张工单从请求到回告
+
+以“按附件修复登录、补回归测试、把截图发回群里”为贯穿场景。执行中用户补充“还要覆盖空密码”，随后远端网络中断。维护者应能沿同一张工单回答下面的问题。
+
+| 环节 | 当前机制 | 本场景的目标与核对依据 |
+| --- | --- | --- |
+| 收到什么 | Source 将仓库、飞书或钉钉事件归一为 Trigger，按 Thread 关联和去重 | 保留原消息引用及附件解析结果。重投相同事件只受理一次 |
+| 是否已有归属 | Intake 按订阅扇出，符合条件的人工跟进直达原工单，其余按规则进入 Eval | “空密码”先到原 Worker。仅供参考的订阅提供上下文，超出授权范围的请求交回评估 |
+| 能做什么 | 确定性准入检查与总管评估形成 Decision，受理时创建带 Mandate 的 Ticket | 能解释请求人、来源、策略版本、授权强度和范围。主动接单遵守 `off / observe / auto` 模式和启用规则 |
+| 由谁执行 | 按规则、自然语言策略或默认目标选路，固化执行路由，再由 Assignment 委派 | 记录候选、排除理由、最终目标和回退原因。新默认值只影响新选路，原工单继续使用已绑定目标 |
+| 如何跟进 | 一张 Ticket 可有多次 Assignment。执行尝试记录命令、事件和输入消费证据 | 区分收到、排队、投递、读到和处置。补充到达时暂扣可能过时的结果，接手后重新报告 |
+| 如何恢复 | 托管执行保留原命令号、attempt、代次和事件序号 | 失联后先找原节点核对进程与账本，旧写入者停止情况不明时保留占用 |
+| 如何验收 | Worker 报告、需求清单、报告版本和可配置审核门 | 登录修复、测试、截图及已接手的补充要求逐项核对。审查绑定当前报告和相应证据 |
+| 是否送到 | 向绑定的 Channel 发送正文和产物，跟踪交付结果 | 正文成功、截图失败时展示部分送达，补发只针对缺失项。PR、报告、审查和回执分别留事实 |
+
+实现入口见 [Intake](../../packages/core/src/intake.ts)、[Evals](../../packages/core/src/evals.ts)、[Tickets](../../packages/core/src/tickets.ts)、[Assignments](../../packages/core/src/assignments.ts)、[选路](../../packages/superagent/src/execution/application/route-policy.ts)和[验收与跟进规则](../../packages/superagent/docs/integrations/watchdog.md)。
+
+### 五种容易混淆的结果
+
+1. **评估接受**表示允许在指定范围开始工作。异步选路前固定评估批次，提交前再次核对批次、策略与有效期。
+2. **已投递**表示消息已送往执行器。消费证据说明执行器已读到，后续还要记录接手、独立答复或交回评估等处置。
+3. **Worker 报告 ready**表示提交了一版结果。缺少已登记要求的完成证据时应阻止就绪。自由文本中未登记的要求需对照原文复核。
+4. **审查通过**只对应当时的报告、输入和证据。启用审核门时，主会话或人可以按权限处理。应将审查主体、结果和时间展示给维护者。
+5. **交付完成**按请求的渠道和必需交付项核实。涉及 PR 时另行跟踪关联线程及合并状态。工单结束、人工停止、审核通过和外部送达各有独立条件。
+
+## 5. 最需要修正的偏移和待补能力
+
+下表中“现状”来自源码和专题文档。“目标”用于安排开发，性能与故障频率需要测量。
+
+| 优先级与主题 | 现状与影响 | 目标与负责位置 |
+| --- | --- | --- |
+| P0 · 授权一致性 | 存量授权、显式跟进、恢复、远端 Git、产物和交付的检查分散，策略变更后的处理可能不同 | Core 输出同一授权判定和理由，插件的每个操作入口复用。按下表覆盖策略变更与撤销。[策略](../../packages/superagent/src/policy.ts) · [交付守卫](../../packages/superagent/src/app/delivery/authorization.ts) |
+| P0 · 必需附件 | 部分入站媒体下载及托管输入解析按尽力处理，异常时可能只剩文字。部分 IM 上传也允许正文先成功 | 来源记录每项解析结果。必需材料缺失先限次重试，再阻塞并说明补救方法。可选项标明缺失。逐项保存输出回执。[入站媒体](../../packages/superagent/src/sources/inbound-media.ts) · [托管输入](../../packages/superagent/src/execution/application/hosted/inputs.ts) · [飞书](../../packages/superagent/src/sources/feishu/channel.ts) |
+| P0 · 工单写入 | Engine 承担工单生命周期，工作区身份、托管驱动与交付路径仍有直接整单保存。并发更新时需防止旧快照覆盖新事实 | 将工作区绑定或分支冻结收口到 Engine 原子命令，核对当前委派和代次，保留已读输入、覆盖清单与停止记录。[工作区身份](../../packages/superagent/src/execution/application/workspace-identity.ts) · [交付服务](../../packages/superagent/src/app/delivery/service.ts) |
+| P1 · 长任务追问 | 内置 DSH 支持 steer。当前托管 Codex、Claude Code 和通用 ACP 多在下一轮消费，订阅直达后仍可能等待 | 面板显示等待原因、时间和已消费证据。实时输入按 Provider 能力和实测开放。取消走独立控制路径。[能力声明](../../packages/agent-host/src/providers/shared/cli-capabilities.ts) · [托管驱动](../../packages/superagent/src/execution/application/hosted-driver.ts) |
+| P1 · 总管与审查 | 主会话具备接单工具和审查工具。插件策略的 `reviewGate` 默认关闭，远端 PR 或已发布产物有专门的证据复核路径 | Router 判定归属和授权，Worker 执行，Reviewer 按报告版本独立核验。先区分工具权限、审查记录与人工决策，再评估是否需要专门会话。[主会话工具](../../packages/superagent/src/app/tools/main.ts) · [审查证据](../../packages/superagent/src/app/review-evidence.ts) |
+| P1 · 批量选路 | 同批次顺序等待慢选路时，后续任务可能被拖住。规则匹配与模型选路成本差异大 | 先记录队列等待和选路耗时。跨独立线程做有界并发，同线程保序，保留 `prepareAcceptance → planDispatch → decide` 的复核与幂等。[评估](../../packages/superagent/src/app/assessment.ts) · [路由策略](../../packages/superagent/src/execution/application/route-policy.ts) |
+| P1 · 节点容量 | Profile 内置与托管执行共享 WorkerSlots。节点上报负载可供选路参考，跨 Profile 同时发起仍需要统一容量裁决 | 由 AgentHost 对直连与 Hub 请求统一预留和释放名额，项目端负责等待与公平重试。旧节点明确展示能力范围。[项目槽位](../../packages/superagent/src/execution/application/slots.ts) · [执行服务](../../packages/superagent/src/execution/application/execution-service.ts) |
+| P2 · 历史增长 | 恢复时扫描未结工单的执行事件。长期活跃线程会累积决策和输入，影响程度待测 | 先测回放成本。按结果引入消费水位、增量回放和索引，旧数据可全量重建，逐单比对结果。[托管恢复](../../packages/superagent/src/execution/application/hosted/recovery.ts) · [执行器对齐清单](../../packages/superagent/docs/010-executor-parity-checklist.md) |
+
+### 建议统一的授权语义
+
+| 触发条件 | 原工单与后续动作 | 应留记录 |
+| --- | --- | --- |
+| 正常跟进，当前策略仍允许原范围 | 交给原 Worker，继续复用原授权、订阅和路由 | 原 Mandate、当次策略版本、已读输入与归属 |
+| 新要求扩大范围 | 独立诉求交回 Eval，受理后新建授权。相关旧工作按原范围推进 | 原因、关联触发和新旧工单关系 |
+| 策略变更后授权无法确认 | 暂停受影响的执行或外发，提示谁能重授权。对已发出的操作先核实回执 | 受影响动作、判定理由、旧授权与现策略 |
+| 明确撤销或人工停止 | 立即阻止新动作，向原执行尝试发取消指令，待确认停止后释放工作区 | 撤销人、取消回执、占用状态和终止原因 |
+| 旧工单恢复、失败重试或重连 | 按当前策略、仓库归属、原委派、节点身份和代次复核，先确认在途效果 | 允许、等待重授权或已撤销的决定与原因 |
+
+策略版本变化本身触发复核。受影响动作以复核结论为准。沿用原型对上下文和授权的区分，能看见一条消息与能据此做新工作分别判断。将本机和远端的执行、Git 操作、产物、回复与恢复放入同一组回归用例。现有分散检查体现的是一致性风险，实际影响以回归结果为准。
+
+### 验收分工与证据
+
+- **Worker** 将明确的验收条件和新接手的要求登记到清单，按修订号更新状态，提供测试结果、提交、截图或文本依据。对未登记的自由文本要求，建议在审查时逐条对照原始输入。
+- **Reviewer** 用当前报告版本核对范围与独立证据。纯文本看结论和依据，代码任务核对仓库、分支、提交、差异与检查，产物核对内容和可取性。本机与远端按交付类型采用一致要求。证据变化时重新审查。
+- **维护者** 处理范围变化、授权冲突和显式要求人工确认的验收。工作台说明“为什么需要我、有哪些证据、做决定会发生什么”。
+
+## 6. 长期运行与恢复
+
+| 症状 | 谁判断 | 处理规则 |
+| --- | --- | --- |
+| Profile 进程消失 | Studio 服务守护 | 依据期望状态、停止标记、进程与端口核对后有限恢复。人工停止优先 |
+| 进程存在但调度停滞 | Studio 读取插件 `lastPassAt` | 保留现场并提示。恢复按同一进程连续两次新鲜、递增的成功调度确认 |
+| 某张工单无进展 | 插件 Watchdog | 检查评估、输入、报告、覆盖清单、审查、提问和发件箱。记录异常，分级提醒总管。语义诊断作为建议 |
+| 节点启动超时、掉线或取消未确认 | 执行驱动与 AgentHost | 结果未知时保留占用，按原 `commandId` 和事件序号对账。确认 `terminal` 与 `confirmed-stopped` 后才允许替换写入者 |
+| Studio 服务退出或 Hub 中断 | Studio 与各 Profile 分别核对 | Studio 巡检和 Hub 中继随服务退出而中断。项目按实际进程状态判断。恢复连接后重核绑定和在途工作 |
+| 一个项目采集超时 | Studio 聚合视图 | 目标是其它项目照常展示，注明缺失范围、最近采集时间和失败原因，保留进入项目诊断的入口 |
+
+服务监控、工单巡检、远端执行分别维护各自的事实。Watchdog 可以提醒总管，重试、审批、对外回复仍需遵守原操作权限。详见 [Profile 恢复](../../packages/studio/docs/profile-recovery.md)、[工单巡检](../../packages/superagent/docs/integrations/watchdog.md)和[Hub 断线处理](../../packages/studio/docs/execution-hub.md)。
+
+**交付与更新** · Studio 和匹配的 `dsh-superagent` 运行包作为一个发布单元准备、校验、切换与回滚。AgentHost 独立发布。升级前核对运行意图，按现行流程由用户停止相关 Profile，保存兼容快照。升级验证应覆盖旧项目、旧会话、旧工单、面板握手和不同版本执行节点。若已经产生新的外部结果，恢复前先对账。[版本规则](../versioning.md) · [发版指南](../releasing.md)
+
+## 7. 接下来按什么顺序做
+
+| 阶段 | 交付给维护者的结果 | 进入下一阶段的验收条件 |
+| --- | --- | --- |
+| P0 · 正确完成一张工单 | 解释每个关键操作依据哪次授权，哪些材料缺失，哪一项已交付。同步收口工单写入 | 同一输入重放只受理一次。必需附件缺失可见且阻塞。策略撤销后停止新增动作。分支绑定与追问交错时两项记录都保留 |
+| P1 · 多个项目一起工作 | 待办能直达处置位置，跟进状态真实，审查主体可辨，选路与排队可解释，共享节点有容量约束 | 慢选路时其它线程能推进。两个项目争用最后一个名额时只有一个启动，另一个后续可获得名额。断线与重连无重复写入，旧报告无法覆盖新要求 |
+| P2 · 长期运行与升级 | 数量增长后仍能定位慢在哪一步，存量项目可验证恢复 | 记录同机多项目资源、调度和恢复基线。增量与全量回放的业务结果一致。升级失败可恢复匹配运行包与可读数据 |
+
+### 第一轮开发可以直接拆成三项
+
+1. **先补“必需附件失败”的完整路径**。从来源下载、托管输入到工单详情贯通每项状态。用一张含两个附件的请求，模拟其中一个下载时抛错、重试成功与持续失败。验收时检查缺图原因、Worker 实收材料，以及补发附件时正文发送次数。
+2. **用矩阵确定授权行为**。先给显式请求、规则接单、订阅跟进各建一组样本，在派工前、执行中、重连时、发出结果前切换策略。由 Core 给出判定，逐步替换分散入口。旧数据缺字段时进入可解释的待核对状态。
+3. **收口工作区绑定**。给 Engine 增加带当前委派与代次校验的原子操作，替换驱动和交付中的整单保存。回放“绑定分支、读取追问、更新清单、人工停止”交错发生的场景，核对绑定幂等和终态。
+
+这三项共用已有工单详情、执行事件与测试夹具，能在一个 Profile 内验收。下一轮再把需要维护者处理的状态汇总到工作台。排期按风险和依赖调整，每项完成后同步更新第 5 节现状与验证记录。
+
+## 8. 如何验证产品在变好
+
+### 每轮回归的代表场景
+
+| 场景 | 真实通过条件 | 可复用的测试入口 |
+| --- | --- | --- |
+| A、B 项目有相同工单号，切换和返回详情 | 正文、操作、日志和回复都归属正确。停止 A 时 B 继续推进 | [Studio 工作台](../../packages/studio/tests/workbench/) · [生命周期](../../packages/studio/tests/profile-lifecycle/) |
+| 同线程追问与新需求、规则变更同时发生 | 追问只按原范围处置，扩展范围重新评估，迟到决策无法重复开单 | [领域测试](../../packages/core/tests/core-engine.spec.ts) · [跟进](../../packages/superagent/tests/followups.spec.ts) · [选路](../../packages/superagent/tests/execution-routing.spec.ts) |
+| 长任务中改需求，旧结果已排队 | 更新前的结果暂扣。下一轮失败时消息仍待处理，Worker 处理后出现新证据 | [托管执行](../../packages/superagent/tests/execution-hosted-codex.spec.ts) · [审核门](../../packages/superagent/tests/review-gate.spec.ts) |
+| PR 最新提交变化或附件部分失败 | 旧批准失效或触发复核，正文与各附件可独立确认 | [审查证据](../../packages/superagent/tests/review-evidence.spec.ts) · [交付](../../packages/superagent/tests/delivery.spec.ts) |
+| 启动回执丢失，节点中断并重连 | 复用原命令核对，只有一个活动写入者，停止可证明，事件连续 | [远端生命周期](../../packages/superagent/tests/execution-remote-lifecycle.spec.ts) · [节点恢复](../../packages/superagent/tests/execution-agent-host-recovery.spec.ts) |
+| 主循环停止推进与单工单卡住 | 告警能定位到对应层，人工停止后保持停止，重复巡检抑制同级提醒 | [总管守护](../../packages/superagent/tests/master-session-watchdog.spec.ts) · [工单巡检](../../packages/superagent/tests/watchdog.spec.ts) |
+
+这些入口用于扩展回归。涉及真实外部渠道、不同操作系统、CLI 或共享节点的结果，按验证环境另行记录。
+
+### 建议记录的指标
+
+| 问题 | 统计口径 | 怎么使用 |
+| --- | --- | --- |
+| 结果能否放心使用 | 按受理批次统计满足最新要求、通过所需审查且必需项送达的工单数，除以该批可交付工单数。单列人工撤销、仍进行中和超期项 | 按来源和执行器定位缺材料、缺证据或缺回执的环节 |
+| 人花了多少精力 | 每百张受理工单中人工纠错、重复催办和故障恢复的次数，单列必要的人工决策 | 先人工抽样复盘，避免通过隐藏必要确认来降低数字 |
+| 追问何时真正生效 | 从收到输入到出现消费证据、再到 Worker 处置的 P50/P95，单列仍在等待的数量与最长等待 | 分开看内置、本机托管、远端托管和网络失联 |
+| 调度是否被拖慢 | 评估排队、选路、节点等位、启动确认逐段计时，模型调用单列 | 对照独立线程和同线程，判断是否需要并发优化 |
+| 项目增长的成本 | 固定机器、仓库样本和模拟负载，分别运行 1、5、20 个 Profile，记录空闲及负载下进程树内存、CPU、监听数、总览延迟和恢复时长 | 区分 Windows、WSL 和执行机开销，固定事件量再比较版本 |
+
+首轮先建立基线。回归套件对跨项目误投、重复写入、撤销后新增外发、缺必需证据仍通过的容忍数为零。性能目标根据实际基线制定。
+
+## 9. 新需求放在哪里
+
+- 涉及所有项目的发现、配置、汇总和运维，进入 Studio。涉及单张工单的行为，先定位插件和 Core 的规则。
+- 涉及会话与工具的通用能力，先查 DSH 扩展点。涉及项目详情和设置，先查现有插件面板。只有跨边界的数据形状进入 Contracts。
+- 涉及节点连接和中继，进入 Execution Hub。涉及执行能力、进程、容量和停止证明，进入 AgentHost 或对应驱动。
+- 排期前给出一条维护者或请求者遇到的场景，指出权威状态由谁写入、失败后怎样恢复、怎样验证结果。优先解决会误接、误做、漏做、误报完成或需要反复催办的问题。
+
+当前产品范围为单用户自托管的多项目协作。多租户运营、跨项目统一业务库、整套重写项目面板和多项目合并到同一 DSH 进程均在本轮规划之外。若测量表明现有架构遇到持续瓶颈，先记录具体受影响的场景、数据和兼容成本，再单独评审架构决策。

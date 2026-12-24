@@ -28,4 +28,4 @@ Changesets 只准备版本和变更说明；发布仍要求分别使用 `superag
 - 修改 contracts 的序列化字段、事件类型或远程协议时，需要考虑旧 AgentHost 和旧 Studio 的握手行为。
 - 修改 runtime manifest、Profile 状态或数据库 schema 时，必须保留更新前快照，并确认旧版本无法误读新格式。
 - 修改 DSH 环境变量或旧目录时，先提供迁移和兼容读取，再删除旧名称。
-- 未来增加 Studio 原生 runtime 时，应新增 runtime 类型或适配器，不把 dsh-superagent 的字段复制进通用领域模型。
+- 升级 DSH 或随包插件时，按[产品与架构蓝图](architecture/superagent-studio-blueprint.md)核对存量 Profile 的启动、会话恢复、嵌入页面、工单续办及执行协议兼容性。

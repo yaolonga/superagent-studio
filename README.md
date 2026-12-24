@@ -98,6 +98,7 @@ SuperAgent Studio 将这些日常操作集中起来：
 │                                                               │
 │  packages/studio       Web 控制台、CLI、HTTP API、Execution Hub│
 │  packages/contracts     共享协议、配置和执行契约               │
+│  packages/core          工单、授权、派工和验收领域逻辑         │
 │  packages/superagent    SuperAgent 编排、执行路由和 DSH 适配层  │
 │  packages/agent-host    独立 AgentHost 产品与远端执行节点       │
 └─────────────────────────────────────────────────────────────┘
@@ -115,6 +116,7 @@ SuperAgent Studio 将这些日常操作集中起来：
 | 路径 | 职责 | 发布方式 |
 |---|---|---|
 | `packages/contracts` | 共享执行协议、远程通信、Git 策略和配置契约 | 构建时内联，不单独发布 |
+| `packages/core` | SuperAgent 插件使用的工单、授权、派工和验收领域逻辑 | 内部包，随编排插件构建 |
 | `packages/studio` | Studio Web 管理台、Execution Hub、`superagent-studio` CLI 和正式包 | `@superagent-studio/studio`，统一携带匹配的 SuperAgent 运行包 |
 | `packages/superagent` | `dsh-superagent` 编排、执行和 DSH 宿主适配 | 随 Studio 正式包分发，不单独发布插件 |
 | `packages/agent-host` | 独立 AgentHost 运行时、CLI 管理界面和 Provider 适配器 | `@superagent-studio/agent-host` 独立发布 |
@@ -253,6 +255,7 @@ pnpm --filter @superagent-studio/studio dev
 
 | 主题 | 文档 |
 |---|---|
+| 产品方向、架构与实施顺序 | [SuperAgent Studio 蓝图](docs/architecture/superagent-studio-blueprint.md) |
 | Codex 或新开发者接手 | [Codex 交接说明](docs/CODEX-HANDOFF.md) |
 | CLI、npm 安装、更新与端口转发 | [CLI 与 npm 分发](packages/studio/docs/cli.md) |
 | Execution Hub、节点和路由 | [Execution Hub](packages/studio/docs/execution-hub.md) |

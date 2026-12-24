@@ -27,6 +27,8 @@
 
 ## 现行文档地图
 
+- [产品与架构蓝图](docs/architecture/superagent-studio-blueprint.md) 说明 DSH 宿主、项目隔离、页面复用、实施顺序和验收标准。
+
 - [文档目录](docs/README.md)：仓库规范和各包文档索引。
 - [仓库结构与包边界](docs/architecture/repository-structure.md)：职责、依赖方向和新模块准入。
 - [产品术语](docs/terminology.md)：Studio、AgentHost、SuperAgent runtime 与 DSH 兼容名的使用边界。

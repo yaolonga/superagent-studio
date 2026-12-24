@@ -2,10 +2,13 @@
 
 仓库范围、包路径和常用命令见根目录 [AGENTS.md](../AGENTS.md)。本页维护现行规范和包文档入口。
 
+## 产品与架构
+
+[SuperAgent Studio 蓝图](architecture/superagent-studio-blueprint.md) 记录产品定位、项目运行方式、已有能力、待办优先级和验收场景。规划新功能时从这里开始。
+
 ## 仓库治理
 
 - [仓库结构与包边界](architecture/repository-structure.md)
-- [多项目运行时与 Studio 集成（设计提案）](architecture/multi-project-runtime.md)
 - [产品术语与命名规则](terminology.md)
 - [工具链与支持矩阵](toolchain.md)
 - [版本与发布单元](versioning.md)

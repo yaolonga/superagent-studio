@@ -1136,7 +1136,7 @@ export function AssistantDrawer({
   }, [open, activeConversationId, hasActiveDispatch, streaming])
 
   useEffect(() => {
-    if (!ctxMenuOpen && !thinkMenuOpen) return
+    if (!ctxMenuOpen && !thinkMenuOpen && !approvalMenuOpen) return
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node
       if (ctxMenuOpen && !ctxTriggerRef.current?.contains(target) && !ctxMenuRef.current?.contains(target)) {

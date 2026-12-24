@@ -27,3 +27,36 @@ it('keeps a link to anything but a web address as text, and leaves the punctuati
     { kind: 'link', text: 'example.com/b', url: 'https://example.com/b' }, { kind: 'text', text: ') and ' },
     { kind: 'link', text: 'example.com/c', url: 'https://example.com/c' }, { kind: 'text', text: '?' }])
 })
+
+it('parses markdown tables with header, separator, and body rows', () => {
+  const input = [
+    '环境变量一览',
+    '| 变量 | 默认值 | 说明 |',
+    '| --- | --- | --- |',
+    '| LLM_PROVIDER | openai-compatible | 接口类型 |',
+    '| LLM_BASE_URL | | 接口地址 |',
+    '结束',
+  ].join('\n')
+  expect(markdownBlocks(input)).toEqual([
+    { kind: 'paragraph', text: '环境变量一览' },
+    {
+      kind: 'table',
+      headers: ['变量', '默认值', '说明'],
+      rows: [
+        ['LLM_PROVIDER', 'openai-compatible', '接口类型'],
+        ['LLM_BASE_URL', '', '接口地址'],
+      ],
+    },
+    { kind: 'paragraph', text: '结束' },
+  ])
+})
+
+it('parses horizontal rules as hr blocks', () => {
+  expect(markdownBlocks('above\n---\nbelow\n***\nend')).toEqual([
+    { kind: 'paragraph', text: 'above' },
+    { kind: 'hr' },
+    { kind: 'paragraph', text: 'below' },
+    { kind: 'hr' },
+    { kind: 'paragraph', text: 'end' },
+  ])
+})

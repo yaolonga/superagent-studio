@@ -4,7 +4,7 @@
 
 /* Header */
 .dt-monitor-header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.dt-monitor-header h2 { margin: 0; font-size: 18px; line-height: 26px; font-weight: 560; letter-spacing: -0.012em; color: var(--dsw-alias-label-primary); }
+.dt-monitor-header h2 { margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; letter-spacing: -0.01em; color: var(--dsw-alias-label-primary); }
 .dt-monitor-live { display: flex; align-items: center; gap: 10px; white-space: nowrap; }
 .dt-monitor-live > span { display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 999px; background: var(--dsw-alias-bg-layer-1); color: var(--dsw-alias-label-secondary); font-size: 11px; font-weight: 550; letter-spacing: .04em; }
 .dt-monitor-live > span i { width: 6px; height: 6px; border-radius: 50%; background: var(--dsw-alias-state-success-primary, #10b981); animation: dt-soft-breath 2.6s ease-in-out infinite; }
@@ -20,8 +20,9 @@
 .dt-attention-pill:hover { background: var(--dsw-alias-interactive-bg-hover); border-color: var(--dsw-alias-border-l4); }
 .dt-attention-pill.is-warn { border-color: color-mix(in srgb, var(--dsw-alias-state-warn-primary, #d97706) 36%, transparent); color: var(--dsw-alias-state-warn-primary, #d97706); }
 .dt-attention-pill.is-error { border-color: color-mix(in srgb, var(--dsw-alias-state-error-primary, #dc2626) 36%, transparent); color: var(--dsw-alias-state-error-primary, #dc2626); }
+.dt-attention-ticket { max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
-.dt-monitor-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 14px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
+.dt-monitor-metrics { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 10px; background: var(--dsw-alias-bg-layer-1); overflow: hidden; }
 .dt-monitor-metric { position: relative; min-width: 0; padding: 12px 16px; border-right: 0.5px solid var(--dsw-alias-border-l2); }
 .dt-monitor-metric:last-child { border-right: 0; }
 .dt-monitor-metric-label { display: block; color: var(--dsw-alias-label-tertiary); font-size: 12px; line-height: 16px; font-weight: 450; }
@@ -34,7 +35,7 @@
 .dt-monitor-workspace { display: grid; grid-template-columns: minmax(0, 1.85fr) minmax(320px, 385px); gap: 16px; align-items: start; min-width: 0; }
 
 /* Global Execution Topology Canvas */
-.dt-monitor-scene { position: relative; min-width: 0; overflow: hidden; border: 0.5px solid var(--dsw-alias-border-l3); border-radius: 16px; background-color: var(--dsw-alias-bg-module-platform); background-image: radial-gradient(color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 1px, transparent 1px); background-size: 20px 20px; }
+.dt-monitor-scene { position: relative; min-width: 0; overflow: hidden; border: 0.5px solid var(--dsw-alias-border-l2); border-radius: 11px; background-color: var(--dsw-alias-bg-module-platform); background-image: radial-gradient(color-mix(in srgb, var(--dsw-alias-label-primary) 9%, transparent) 1px, transparent 1px); background-size: 20px 20px; }
 .dt-monitor-scene-head { position: relative; z-index: 2; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px 12px; padding: 11px 16px; border-bottom: 0.5px solid var(--dsw-alias-border-l2); background: color-mix(in srgb, var(--dsw-alias-bg-layer-1) 84%, transparent); backdrop-filter: blur(8px); }
 .dt-monitor-scene-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .dt-monitor-scene-head h3 { margin: 0; color: var(--dsw-alias-label-primary); font-size: 13px; line-height: 20px; font-weight: 560; letter-spacing: -0.005em; }

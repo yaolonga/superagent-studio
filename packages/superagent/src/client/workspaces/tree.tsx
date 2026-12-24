@@ -22,12 +22,11 @@ export function WorkspaceTree({
 
   return <div className="dt-ws-tree" role="group" aria-label={t('workspaceMainSessionTitle')}>
     <section className="dt-ws-master">
-      <div className="dt-ws-master-icon"><Icon name="session" size={18} /></div>
-      <div className="dt-ws-master-copy">
+      <div className="dt-ws-master-lead">
+        <span className="dt-ws-master-icon"><Icon name="session" size={15} /></span>
         <strong>{t('workspaceMainSessionTitle')}</strong>
-        <span>{t('workspaceMainSessionHint')}</span>
       </div>
-      {masterSessionId ? <SessionButton sessionId={masterSessionId} label={t('openMaster')} variant="outline" />
+      {masterSessionId ? <SessionButton sessionId={masterSessionId} label={t('openMaster')} variant="ghost" />
         : <span className="dt-hint">{t('workspaceSessionNotReady')}</span>}
     </section>
     <div className="dt-ws-tree-children">

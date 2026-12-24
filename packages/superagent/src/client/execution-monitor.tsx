@@ -491,6 +491,12 @@ function AttentionStrip({ data, onSelect }: { data: ExecutionMonitorView; onSele
             {t('monitorAttentionPending', { count: pendingCount })}
           </button>
         )}
+        {pendingTickets.slice(0, 3).map(ticket => (
+          <button key={ticket.id} type="button" className="dt-attention-pill dt-attention-ticket" title={ticket.title}
+            onClick={() => navigate({ page: 'execution', id: ticket.id })}>
+            {ticket.title}
+          </button>
+        ))}
         {watchdogCount > 0 && (
           <button type="button" className="dt-attention-pill is-warn"
             onClick={() => onSelect({ kind: 'watchdog' })}>

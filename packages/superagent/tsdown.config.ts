@@ -16,7 +16,18 @@ const raw = { name: 'raw',
     : undefined }
 export default defineConfig([
   { entry: { index: 'src/index.ts', 'github-watch': 'src/sources/repo/index.ts', 'feishu-watch': 'src/sources/feishu/index.ts', 'dingtalk-watch': 'src/sources/dingtalk/index.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, plugins: [raw], deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile', 'node-pty'], alwaysBundle: [/^@superagent-studio\//, /^@superagent-studio\/agent-host(?:\/|$)/] } },
-  { entry: { client: 'src/client/index.tsx' }, outDir: 'lib', format: 'cjs', platform: 'browser', dts: false, clean: false, plugins: [raw],
+  { entry: { client: 'src/client/index.tsx' }, outDir: 'lib', format: 'cjs', platform: 'browser', target: 'es2022', dts: false, clean: false, plugins: [raw],
+    // tsdown forces `platform: "node"` for `format: "cjs"`, which makes vfile pick Node builtins (`node:path`, `node:process`, `node:url`).
+    // Also treat `node:*` as side-effect-free so unused Node-only imports inside shared agent-host declarations tree-shake out.
+    inputOptions: (options) => ({
+      ...options,
+      platform: 'browser',
+      resolve: { ...options.resolve, conditionNames: ['browser', 'import', 'module', 'default', 'require'] },
+      treeshake: {
+        ...(typeof options.treeshake === 'object' ? options.treeshake : {}),
+        moduleSideEffects: (id) => !id.startsWith('node:'),
+      },
+    }),
     deps: { neverBundle: ['react', 'react/jsx-runtime', 'react-dom'], alwaysBundle: [/^@superagent-studio\//, /^@superagent-studio\/agent-host(?:\/|$)/] },
     outputOptions: { entryFileNames: 'client.js', banner: 'window.__ModuleLoader__.load({ id: "dsh-superagent", factory: (require) => {', footer: 'return module.exports; } });', intro: 'var module = { exports: {} }; var exports = module.exports;' } },
 ])

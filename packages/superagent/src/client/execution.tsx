@@ -294,8 +294,8 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
     { id: 'governance', label: t('executionTabGovernance') },
     { id: 'environment', label: t('executionTabEnvironment') },
   ]
-  return <div className="dt-form">
-    <form className="dt-form" onSubmit={event => { void draft.submit(event) }} onInvalidCapture={event => revealInvalidTab(event.target)}>
+  return <div className="dt-form dt-exec-shell">
+    <form className="dt-form dt-exec-form" onSubmit={event => { void draft.submit(event) }} onInvalidCapture={event => revealInvalidTab(event.target)}>
       <div className="dt-subtabs dt-exec-tabs" role="tablist" aria-label={t('executionTabsLabel')}>
         {execTabs.map(tab => <button key={tab.id} type="button" role="tab" id={`dt-exec-tab-${tab.id}`}
           aria-controls={`dt-exec-panel-${tab.id}`} aria-selected={activeTab === tab.id} className="dt-subtab"
@@ -304,6 +304,7 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
           {tabDirty[tab.id] && <span className="dt-changed-dot" aria-hidden="true" />}
         </button>)}
       </div>
+      <div className="dt-exec-scroll">
       <Fields disabled={draft.busy}>
         <div role="tabpanel" id="dt-exec-panel-routing" aria-labelledby="dt-exec-tab-routing" data-exec-tab="routing"
           className="dt-exec-tabpanel" hidden={activeTab !== 'routing'}>
@@ -463,8 +464,9 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
           </div>
         </div>
       </Fields>
+      <ConfigHistory blocks={['executor', 'pause']} />
+      </div>
       <SaveBar {...draft} onDiscard={draft.discard} />
     </form>
-    <ConfigHistory blocks={['executor', 'pause']} />
   </div>
 }

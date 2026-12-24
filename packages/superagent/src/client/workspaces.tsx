@@ -496,28 +496,31 @@ export function WorkspacesPage({
     } }, true)
   }
 
-  return <>
-    <StatusHead title={t('tab.workspaces')} hint={t('workspacesIntro')} settings="execution" />
-    <LoadState error={error} loading={!data} />
-    {data && <>
-      <div className="dt-filters">
-        <Pill active={category === 'all'} onClick={() => {
-          setSelectedTicket(undefined)
-          setSelectedSession(undefined)
-          navigate({ page: 'workspaces' }, true)
-        }}>
-          {t('workspaceAll')} ({allItems.length})
-        </Pill>
-        {data.categories.map(cat => <Pill key={cat.key} active={category === cat.key}
-          onClick={() => {
+  return <div className="dt-ws-shell">
+    <div className="dt-ws-topbar">
+      <StatusHead title={t('tab.workspaces')} hint={t('workspacesIntro')} settings="execution" />
+      {data && (
+        <div className="dt-filters dt-ws-filters">
+          <Pill active={category === 'all'} onClick={() => {
             setSelectedTicket(undefined)
             setSelectedSession(undefined)
-            navigate({ page: 'workspaces', query: { driver: cat.key } }, true)
+            navigate({ page: 'workspaces' }, true)
           }}>
-          {executorLabel(t, cat)} ({cat.count})
-        </Pill>)}
-      </div>
-
+            {t('workspaceAll')} ({allItems.length})
+          </Pill>
+          {data.categories.map(cat => <Pill key={cat.key} active={category === cat.key}
+            onClick={() => {
+              setSelectedTicket(undefined)
+              setSelectedSession(undefined)
+              navigate({ page: 'workspaces', query: { driver: cat.key } }, true)
+            }}>
+            {executorLabel(t, cat)} ({cat.count})
+          </Pill>)}
+        </div>
+      )}
+    </div>
+    <LoadState error={error} loading={!data} />
+    {data && (
       <div className="dt-ws-layout">
         <div className="dt-ws-list">
           <WorkspaceTree items={filtered} masterSessionId={state?.masterId} activeWorkspace={activeWorkspace}
@@ -531,6 +534,6 @@ export function WorkspacesPage({
             : <Hint>{selectedTicket ? t('workspaceTicketMissing') : t('workspaceSelectHint')}</Hint>}
         </div>
       </div>
-    </>}
-  </>
+    )}
+  </div>
 }

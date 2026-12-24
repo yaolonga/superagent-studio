@@ -1,8 +1,10 @@
 /** Context-aware shared UI widgets: page/section headers, timestamps, Markdown rendering, and confirmation actions. */
 import { Fragment, useState, type ReactNode } from 'react'
+import ReactMarkdown, { type Components } from 'react-markdown'
+import remarkGfm from 'remark-gfm'
 import type { SetupProblem } from '../setup.ts'
 import { Button, Icon, InfoTip, Modal, StateDot, type DotState, type IconName } from './controls.tsx'
-import { inlines, linkify, markdownBlocks, type Inline } from './markdown.ts'
+import { linkify, shortUrl, type Inline } from './markdown.ts'
 import { useAction, usePanel, usePanelData } from './provider.tsx'
 import { settingsRoute, type SettingsGroup } from './route.ts'
 import { errorText, fullTime, readableMarkers, setupText, when } from './text.ts'
@@ -48,15 +50,43 @@ function Inlines({ parts }: { parts: Inline[] }) {
     : part.kind === 'link' ? <a key={index} className="dt-inline-link" href={part.url} title={part.url} {...external}>{part.text}</a>
     : <Fragment key={index}>{part.text}</Fragment>)}</>
 }
-/** Renders a safe Markdown subset (headings, lists, paragraphs, bold, inline code, links) without interpreting raw HTML. */
+const safeUrl = (url: string) => (/^https?:\/\//i.test(url) ? url : '')
+const markdownComponents: Components = {
+  a: ({ href, children }) => {
+    const safe = href ? safeUrl(href) : ''
+    if (!safe) return <span>{children}</span>
+    const label = typeof children === 'string' && children === href ? shortUrl(safe) : children
+    return <a className="dt-inline-link" href={safe} title={safe} {...external}>{label}</a>
+  },
+  img: ({ src, alt }) => {
+    const safe = src ? safeUrl(src) : ''
+    if (!safe) return null
+    return <img className="dt-md-img" src={safe} alt={alt ?? ''} loading="lazy" referrerPolicy="no-referrer" />
+  },
+  table: ({ children }) => <div className="dt-md-table-wrap"><table className="dt-md-table">{children}</table></div>,
+  hr: () => <hr className="dt-md-hr" />,
+  blockquote: ({ children }) => <blockquote className="dt-md-quote">{children}</blockquote>,
+  pre: ({ children }) => <pre className="dt-md-pre">{children}</pre>,
+  code: ({ className, children, node: _node, ...rest }) => (
+    <code className={className ? `dt-md-code-block ${className}` : 'dt-code'} {...rest}>{children}</code>
+  ),
+  input: ({ type, checked }) => (type === 'checkbox'
+    ? <input className="dt-md-check" type="checkbox" checked={Boolean(checked)} readOnly disabled />
+    : null),
+}
+/** Renders CommonMark + GFM via react-markdown without interpreting raw HTML. */
 export function MarkdownLite({ text }: { text: string }) {
   const { t } = usePanel()
-  return <div className="dt-md">{markdownBlocks(readableMarkers(t, text)).map((block, index) => {
-    if (block.kind !== 'list') return <p key={index} className={block.kind === 'heading' ? 'dt-md-heading' : undefined}><Inlines
-      parts={inlines(block.text)} /></p>
-    const items = block.items.map((item, at) => <li key={at}><Inlines parts={inlines(item)} /></li>)
-    return block.ordered ? <ol key={index}>{items}</ol> : <ul key={index}>{items}</ul>
-  })}</div>
+  return <div className="dt-md">
+    <ReactMarkdown
+      remarkPlugins={[remarkGfm]}
+      urlTransform={safeUrl}
+      skipHtml
+      components={markdownComponents}
+    >
+      {readableMarkers(t, text)}
+    </ReactMarkdown>
+  </div>
 }
 function MoreToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
   const { t } = usePanel()

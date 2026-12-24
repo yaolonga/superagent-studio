@@ -15,7 +15,7 @@ const raw = { name: 'raw',
   load: (id: string) => id.endsWith('?raw') ? { code: `export default ${JSON.stringify(readFileSync(id.slice(0, -4), 'utf8'))}`, moduleType: 'js' as const }
     : undefined }
 export default defineConfig([
-  { entry: { index: 'src/index.ts', 'github-watch': 'src/sources/repo/index.ts', 'feishu-watch': 'src/sources/feishu/index.ts', 'dingtalk-watch': 'src/sources/dingtalk/index.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, plugins: [raw], deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile', 'node-pty'], alwaysBundle: [/^@superagent-studio\//, /^@superagent-studio\/agent-host(?:\/|$)/] } },
+  { entry: { index: 'src/index.ts', 'github-watch': 'src/sources/repo/index.ts', 'feishu-watch': 'src/sources/feishu/index.ts', 'dingtalk-watch': 'src/sources/dingtalk/index.ts', 'studio-watch': 'src/sources/studio/index.ts' }, outDir: 'lib', format: 'esm', fixedExtension: false, platform: 'node', target: 'es2024', dts: true, clean: true, plugins: [raw], deps: { neverBundle: [/^@deepseek-ai\//, 'zod', 'proper-lockfile', 'node-pty'], alwaysBundle: [/^@superagent-studio\//, /^@superagent-studio\/agent-host(?:\/|$)/] } },
   { entry: { client: 'src/client/index.tsx' }, outDir: 'lib', format: 'cjs', platform: 'browser', target: 'es2022', dts: false, clean: false, plugins: [raw],
     // tsdown forces `platform: "node"` for `format: "cjs"`, which makes vfile pick Node builtins (`node:path`, `node:process`, `node:url`).
     // Also treat `node:*` as side-effect-free so unused Node-only imports inside shared agent-host declarations tree-shake out.

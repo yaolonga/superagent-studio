@@ -72,6 +72,7 @@ import { MasterSessionMonitor } from './master-health.ts'
 import { SemanticWatchdog } from './watchdog/semantic.ts'
 import { CiTrials } from './ci-trial/index.ts'
 import { feishuSettings } from '../sources/feishu/index.ts'
+import { handleStudioIngest } from '../sources/studio/ingress.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
 import { Settings } from './settings.ts'
@@ -793,7 +794,23 @@ export class Runtime extends Service implements SourceHost {
       readManagementPreview: (query, signal) => runtime.remoteRegistry.readManagementPreview(query, signal),
       actOnManagement: (query, signal) => runtime.remoteRegistry.actOnManagement(query, signal),
       directClients: () => runtime.directClients.statuses(runtime.store.settings().executor.remoteServer),
-      hubNodes: (): HubNodeInventoryItem[] => runtime.hubDiscovery?.listInventory() ?? [] }
+      hubNodes: (): HubNodeInventoryItem[] => runtime.hubDiscovery?.listInventory() ?? [],
+      ingestStudio: async (headers, rawBody) => {
+        const outcome = await handleStudioIngest({
+          sources,
+          receive: trigger => runtime.receive(trigger),
+          describeThread: (key, label) => {
+            store.threads.describe(key, { label, facts: { source: { value: { zh: 'Studio 助手', en: 'Studio assistant' } } } })
+          },
+        }, headers, rawBody)
+        if (outcome.status === 200) {
+          const instance = sources.instance<{ callbackUrl?: string; ingestSecret?: string; callbackToken?: string }>('studio')
+          if (instance?.enabled && instance.config.callbackUrl && instance.config.ingestSecret && instance.config.callbackToken) {
+            sources.healthEntries(['studio']).get('studio')?.set({ state: 'ready', detail: 'Studio handoff channel ready', at: new Date().toISOString() })
+          }
+        }
+        return outcome
+      } }
   }
   /** Idempotent stop; concurrent or repeated calls share the same shutdown promise. */
   stop(): Promise<void> { return this.stopping ??= this.shutdown() }

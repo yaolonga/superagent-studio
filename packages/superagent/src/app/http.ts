@@ -1,7 +1,7 @@
 /** Loopback-only management HTTP routes with same-origin enforcement for the web panel. */
 import type { Context } from '@deepseek-ai/cordis'
 import type {} from '@deepseek-ai/dsh-host-webserver'
-import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { IncomingHttpHeaders, IncomingMessage, ServerResponse } from 'node:http'
 import { open } from 'node:fs/promises'
 import { pipeline } from 'node:stream/promises'
 import { networkInterfaces } from 'node:os'
@@ -93,21 +93,31 @@ export interface HttpHost {
   actOnManagement?(query: ManagementActionQuery, signal: AbortSignal): Promise<ManagementReply>
   directClients?(): ApiResponse<'GET execution/direct-clients'>
   hubNodes?(): HubNodeInventoryItem[]
+  ingestStudio?(headers: IncomingHttpHeaders, rawBody: Buffer): Promise<{ status: number; body: Record<string, unknown> }>
 }
 /**
  * Represents a client-facing 400 or 404 error raised during management route parsing or lookup.
  * Route handlers throw it when request bodies are malformed or target records are missing, and registerHttp serializes its status and message in the HTTP response.
  */
 class RouteError extends Error { constructor(readonly status: 400 | 404 | 429, message: string) { super(message) } }
-async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<unknown> {
+async function readRawBody(req: IncomingMessage, maxBytes = 64 * 1024): Promise<Buffer> {
   let size = 0; const chunks: Buffer[] = []
   for await (const chunk of req) {
     const bytes = Buffer.from(chunk); size += bytes.length
     if (size > maxBytes) throw new RouteError(400, `Request exceeds ${maxBytes} bytes`)
     chunks.push(bytes)
   }
-  try { return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown }
+  return Buffer.concat(chunks)
+}
+async function readBody(req: IncomingMessage, maxBytes = 128 * 1024): Promise<unknown> {
+  const bytes = await readRawBody(req, maxBytes)
+  try { return JSON.parse(bytes.toString('utf8')) as unknown }
   catch { throw new RouteError(400, 'The request body is not JSON') }
+}
+const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1'])
+function isLoopbackSocket(req: Pick<IncomingMessage, 'socket'>): boolean {
+  const address = req.socket?.remoteAddress
+  return address === undefined || LOOPBACK_ADDRS.has(address)
 }
 function json(res: ServerResponse, status: number, value: unknown): void {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' }); res.end(JSON.stringify(value))
@@ -453,6 +463,23 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
           json(res, 403, { error: 'Same-origin management request required' }); return
         }
         await serveManagementPreview(req, res, url, runtime.readManagementPreview, runtime.actOnManagement)
+        return
+      }
+      if (url.pathname === '/orchestrator/sources/studio/ingest' && req.method === 'POST') {
+        if (!localOrigin(req, ctx.webServer.port) || !isLoopbackSocket(req)) {
+          json(res, 403, { error: 'Loopback request required' }); return
+        }
+        try {
+          await runtime.ready
+          const rawBody = await readRawBody(req, 64 * 1024)
+          const outcome = runtime.ingestStudio
+            ? await runtime.ingestStudio(req.headers, rawBody)
+            : { status: 404, body: { error: 'Studio source ingress unavailable' } }
+          json(res, outcome.status, outcome.body)
+        } catch (error) {
+          if (res.destroyed) return
+          if (res.headersSent) res.destroy(); else json(res, ...failure(error))
+        }
         return
       }
       if (!url.pathname.startsWith('/orchestrator/api/')) { res.writeHead(404); res.end(); return }

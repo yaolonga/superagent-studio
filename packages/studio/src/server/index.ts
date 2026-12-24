@@ -28,6 +28,7 @@ import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/pane
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
 import { routeAssistant, routeAssistantCallback } from './routes/assistant.js'
+import { configureApprovalSelfMutationBypass } from './services/assistant/studio-ops-admin.js'
 import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
 import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
 import { previewProfileAgentDefaults, syncProfileAgentDefaults } from './services/profile/agent-defaults.js'
@@ -289,6 +290,14 @@ function renderLoginPage(invalidToken: boolean): string {
 }
 
 let activeMutations = 0
+configureApprovalSelfMutationBypass((fn) => {
+  activeMutations = Math.max(0, activeMutations - 1)
+  try {
+    return fn()
+  } finally {
+    activeMutations++
+  }
+})
 configureStudioUpdateGuard(() => {
   if (activeMutations > 0 || isSuperagentUpdateRunning() || latestBootstrapJob()?.status === 'running' || hasRunningProfileCreation() || hasPendingDeviceLogin()) {
     throw new Error('管理台仍有配置保存、插件更新、项目创建或登录任务进行中，请完成后再更新管理台')

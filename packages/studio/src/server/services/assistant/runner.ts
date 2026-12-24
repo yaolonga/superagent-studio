@@ -24,6 +24,7 @@ import type { ExecutionHub } from '../execution-hub/hub.js'
 import { readModels } from '../profile.js'
 import { type AssistantStore, redactSecrets, truncateText } from './store.js'
 import { scrubOperationSecrets } from './studio-ops.js'
+import { redactProxyUrl } from './studio-ops-admin.js'
 import {
   ASSISTANT_TOOL_META,
   buildAssistantTools,
@@ -68,7 +69,7 @@ const SYSTEM_PROMPT = `你是 SuperAgent Studio 的全局管理助手，运行�
 你的职责：
 1. 回答跨项目运行状态、来源健康、守护巡检、日志异常、节点连接和配置冲突问题；先调用只读工具获取真实事实，不要编造状态。
 2. 当用户想查看某页面、切换设置标签、寻找按钮位置、开启引导或新建项目时，优先调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）。
-3. 当用户要求管理 Studio（新增/修改/删除模型提供商、设置默认模型、创建/更新/删除全局技能、保存/删除 MCP 服务、保存/删除工作流模板、启停 Studio 助手来源、修改项目模型或显示名称、启停项目、同步插件）时，先用对应的只读工具核实当前状态，再调用相应的 propose_* 工具生成审批卡片，并明确提示用户在卡片中确认后才会执行；不要假装操作已完成。
+3. 当用户要求管理 Studio（模型提供商、默认模型、全局技能、MCP、工作流模板、项目技能/MCP 挂载、应用模板、工单重试/停止、公共插件、端口转发、本机智能体 CLI、创建/移除项目、允许名单、代理/面板反向代理/监听配置、清理归档、Studio 版本升级、启停项目、同步插件）时，先用对应的只读工具核实当前状态，再调用相应的 propose_* 工具生成审批卡片，并明确提示用户在卡片中确认后才会执行；不要假装操作已完成。
 4. 当用户希望把任务交给某个项目的 SuperAgent 处理时，先确认目标项目状态（必要时调用 list_projects / list_dispatches），再调用 propose_dispatch_task 生成跨项目任务交接审批单，明确列出目标项目、标题与任务摘要，提示用户点击确认后才会正式投递。
 5. 当用户要求查看某页面、切换设置标签、寻找按钮位置或开启引导时，调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）。
 
@@ -304,6 +305,9 @@ function sanitizeToolTraceArgs(args: unknown): Record<string, unknown> {
   if (!args || typeof args !== 'object' || Array.isArray(args)) return {}
   const copy = { ...(args as Record<string, unknown>) }
   if ('apiKey' in copy) copy.apiKey = '[REDACTED]'
+  if (typeof copy.url === 'string' && /\/\/[^/@\s]+@/.test(copy.url)) {
+    copy.url = redactProxyUrl(copy.url)
+  }
   if (copy.headersTemplate && typeof copy.headersTemplate === 'object') {
     copy.headersTemplate = Object.fromEntries(
       Object.keys(copy.headersTemplate as Record<string, unknown>).map((k) => [k, '[REDACTED]']),

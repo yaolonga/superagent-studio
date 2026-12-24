@@ -1,10 +1,6 @@
 import { describe, expect, it } from 'vitest'
-import {
-  STUDIO_WRITE_OPS,
-  buildStudioWriteTools,
-  resolveStudioOperationSpec,
-  scrubOperationSecrets,
-} from '../src/server/services/assistant/studio-ops.js'
+import { STUDIO_WRITE_OPS, buildStudioWriteTools, resolveStudioOperationSpec, scrubOperationSecrets } from '../src/server/services/assistant/studio-ops.js'
+import { redactProxyUrl } from '../src/server/services/assistant/studio-ops-admin.js'
 import { ASSISTANT_TOOL_META } from '../src/server/services/assistant/tools.js'
 
 describe('studio assistant management operations', () => {
@@ -104,6 +100,75 @@ describe('studio assistant management operations', () => {
       startPort: 70000,
       endPort: 70010,
       reason: '非法端口',
+    })).rejects.toThrow()
+  })
+
+  it('validates batch 2 admin ops (proxy redaction, archive prune, remove project, local agents, studio update)', async () => {
+    expect(redactProxyUrl('http://alice:secret123@127.0.0.1:7890')).toBe('http://***:***@127.0.0.1:7890/')
+
+    const proxySpec = await resolveStudioOperationSpec('propose_save_proxy_settings', {
+      url: 'http://alice:secret123@127.0.0.1:7890',
+      noProxy: '127.0.0.1,localhost',
+      reason: '配置出站代理',
+    })
+    expect(JSON.stringify(proxySpec?.operation.summary)).not.toContain('secret123')
+    const scrubbedProxy = scrubOperationSecrets(proxySpec?.operation)
+    expect(String(scrubbedProxy?.payload.url)).not.toContain('secret123')
+
+    const pruneSpec = await resolveStudioOperationSpec('propose_prune_archive', {
+      days: 14,
+      reason: '释放磁盘空间',
+    })
+    expect(pruneSpec?.operation.destructive).toBe(true)
+    await expect(resolveStudioOperationSpec('propose_prune_archive', {
+      days: 0,
+      reason: '不能全部清空',
+    })).rejects.toThrow()
+
+    const uninstallSpec = await resolveStudioOperationSpec('propose_uninstall_local_agent', {
+      id: 'codex',
+      reason: '清理托管 CLI',
+    })
+    expect(uninstallSpec?.operation.destructive).toBe(true)
+
+    const updateSpec = await resolveStudioOperationSpec('propose_start_studio_update', {
+      tag: 'v0.5.0',
+      stopAndRestore: true,
+      reason: '升级到新版本',
+    })
+    expect(updateSpec?.operation.destructive).toBe(true)
+    expect(updateSpec?.operation.summary.some((item) => item.value.includes('v0.5.0'))).toBe(true)
+
+    const restartSpec = await resolveStudioOperationSpec('propose_apply_studio_update_restart', {
+      jobId: '12345678-abcd-ef01-2345-67890abcdef0',
+      reason: '应用已下载好的更新',
+    })
+    expect(restartSpec?.operation.destructive).toBe(true)
+    const repoSpec = await resolveStudioOperationSpec('propose_save_update_config', {
+      studioRepo: 'yaolonga/superagent-studio',
+      reason: '切换更新源',
+    })
+    expect(repoSpec?.operation.op).toBe('studio_update_config_save')
+
+    await expect(resolveStudioOperationSpec('propose_create_project', {
+      name: 'Invalid_Name',
+      port: 3099,
+      repo: 'owner/repo',
+      allow: 'alice',
+      reason: '非法项目名',
+    })).rejects.toThrow()
+
+    await expect(resolveStudioOperationSpec('propose_remove_project', {
+      projectId: 'demo-proj',
+      confirm: 'wrong-name',
+      reason: '二次确认不匹配',
+    })).rejects.toThrow()
+
+    await expect(resolveStudioOperationSpec('propose_save_source_allowed', {
+      projectId: 'demo-proj',
+      sourceId: 'feishu',
+      allowed: [{ id: 'bad user; rm' }],
+      reason: '非法允许名单',
     })).rejects.toThrow()
   })
 })

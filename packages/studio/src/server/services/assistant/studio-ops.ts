@@ -39,6 +39,12 @@ import { deleteTemplate, listTemplates, saveTemplate } from '../templates.js'
 import { disableStudioSourceForProject, provisionStudioSourceForProject } from './dispatches.js'
 import { redactSecrets, truncateText } from './store.js'
 import { STUDIO_EXT_READ_TOOL_META, STUDIO_EXT_WRITE_OPS, buildStudioExtReadTools } from './studio-ops-ext.js'
+import {
+  STUDIO_ADMIN_READ_TOOL_META,
+  STUDIO_ADMIN_WRITE_OPS,
+  buildStudioAdminReadTools,
+  redactProxyUrl,
+} from './studio-ops-admin.js'
 
 const projectIdSchema = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).refine(
   (value) => !value.includes('..'),
@@ -118,6 +124,7 @@ const globalTarget = async () => ({ projectId: 'global', projectName: 'Studio �
 
 export const STUDIO_WRITE_OPS: readonly StudioWriteOpDef[] = [
   ...STUDIO_EXT_WRITE_OPS,
+  ...STUDIO_ADMIN_WRITE_OPS,
   defineOp({
     toolName: 'propose_save_provider',
     op: 'provider_save',
@@ -695,6 +702,7 @@ const WRITE_OP_BY_KEY = new Map(STUDIO_WRITE_OPS.map((item) => [item.op, item]))
 
 export const STUDIO_READ_TOOL_META: Record<string, { tier: AssistantToolTier; label: string }> = {
   ...STUDIO_EXT_READ_TOOL_META,
+  ...STUDIO_ADMIN_READ_TOOL_META,
   list_providers: { tier: 'read', label: '读取模型提供商' },
   test_provider_model: { tier: 'read', label: '测试模型可用性' },
   list_skills: { tier: 'read', label: '读取全局技能库' },
@@ -742,9 +750,13 @@ export async function resolveStudioOperationSpec(
 
 export function scrubOperationSecrets(operation: AssistantOperationSpec | undefined): AssistantOperationSpec | undefined {
   if (!operation) return undefined
-  if (!('apiKey' in operation.payload) && !('headersTemplate' in operation.payload)) return operation
+  const hasApiKey = 'apiKey' in operation.payload
+  const hasHeaders = 'headersTemplate' in operation.payload
+  const hasProxyUrl = operation.op === 'proxy_save' && typeof operation.payload.url === 'string' && operation.payload.url.length > 0
+  if (!hasApiKey && !hasHeaders && !hasProxyUrl) return operation
   const nextPayload = { ...operation.payload }
-  if ('apiKey' in nextPayload) delete nextPayload.apiKey
+  if (hasApiKey) delete nextPayload.apiKey
+  if (hasProxyUrl) nextPayload.url = redactProxyUrl(String(nextPayload.url))
   if (nextPayload.headersTemplate && typeof nextPayload.headersTemplate === 'object') {
     nextPayload.headersTemplate = Object.fromEntries(
       Object.keys(nextPayload.headersTemplate as Record<string, unknown>).map((k) => [k, '[REDACTED]']),
@@ -765,6 +777,7 @@ export async function executeStudioOperation(
 export function buildStudioReadTools(): AgentTool<any>[] {
   return [
     ...buildStudioExtReadTools(),
+    ...buildStudioAdminReadTools(),
     {
       name: 'list_providers',
       label: '读取模型提供商',

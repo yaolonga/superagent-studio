@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
-import type { AssistantSseEvent, AssistantThinkingLevel } from '../../shared/assistant.js'
+import type { AssistantApprovalMode, AssistantSseEvent, AssistantThinkingLevel } from '../../shared/assistant.js'
 import type { ExecutionHub } from '../services/execution-hub/hub.js'
 import {
   compactAssistantConversation,
@@ -158,6 +158,7 @@ export async function routeAssistant(
         userText: String(body?.message ?? ''),
         modelKey: typeof body?.modelKey === 'string' ? body.modelKey : undefined,
         thinkingLevel: typeof body?.thinkingLevel === 'string' ? (body.thinkingLevel as AssistantThinkingLevel) : undefined,
+        approvalMode: typeof body?.approvalMode === 'string' ? (body.approvalMode as AssistantApprovalMode) : undefined,
         contextWindow: typeof body?.contextWindow === 'number' ? body.contextWindow : undefined,
         autoCompact: typeof body?.autoCompact === 'boolean' ? body.autoCompact : undefined,
         attachments: body?.attachments,

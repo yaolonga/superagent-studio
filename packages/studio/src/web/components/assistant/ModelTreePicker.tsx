@@ -2,6 +2,7 @@ import type { AssistantModelOption } from '@shared/assistant'
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { Icon } from '../Icons'
+import { ModelIcon, detectModelVendor } from '../ModelIcon'
 
 interface ModelTreePickerProps {
   models: AssistantModelOption[]
@@ -176,6 +177,7 @@ export function ModelTreePicker({ models, value, disabled, onChange }: ModelTree
         title={current ? `${current.displayName} / ${current.model} (${current.api})` : '选择模型'}
         onClick={() => setOpen((prev) => !prev)}
       >
+        {current ? <ModelIcon model={current.model} provider={current.provider} size={14} /> : null}
         <span className="studio-model-trigger-name">
           {current ? shortModelName(current.model) : '选择模型'}
         </span>
@@ -211,6 +213,9 @@ export function ModelTreePicker({ models, value, disabled, onChange }: ModelTree
                           <span className="studio-model-caret" data-open={!providerClosed}>
                             <Icon name="caret" size={11} />
                           </span>
+                          {detectModelVendor('', group.provider) !== 'default' ? (
+                            <ModelIcon model="" provider={group.provider} size={14} />
+                          ) : null}
                           <strong>{group.displayName}</strong>
                           <span className="studio-model-group-meta">{group.api}</span>
                           {!group.hasKey ? <span className="studio-model-nokey">无密钥</span> : null}
@@ -250,7 +255,10 @@ export function ModelTreePicker({ models, value, disabled, onChange }: ModelTree
                                             className={`studio-model-item${selected ? ' is-selected' : ''}`}
                                             onClick={() => pick(item)}
                                           >
-                                            <span title={item.model}>{shortModelName(item.model)}</span>
+                                            <span className="studio-model-item-main" title={item.model}>
+                                              <ModelIcon model={item.model} provider={item.provider} size={14} />
+                                              <span>{shortModelName(item.model)}</span>
+                                            </span>
                                             {selected ? <Icon name="check" size={13} /> : null}
                                           </button>
                                         )
@@ -275,7 +283,10 @@ export function ModelTreePicker({ models, value, disabled, onChange }: ModelTree
                                       className={`studio-model-item${selected ? ' is-selected' : ''}`}
                                       onClick={() => pick(item)}
                                     >
-                                      <span title={item.model}>{item.model}</span>
+                                      <span className="studio-model-item-main" title={item.model}>
+                                        <ModelIcon model={item.model} provider={item.provider} size={14} />
+                                        <span>{item.model}</span>
+                                      </span>
                                       {selected ? <Icon name="check" size={13} /> : null}
                                     </button>
                                   )

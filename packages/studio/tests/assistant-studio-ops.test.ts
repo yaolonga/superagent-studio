@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { STUDIO_WRITE_OPS, buildStudioWriteTools, resolveStudioOperationSpec, scrubOperationSecrets } from '../src/server/services/assistant/studio-ops.js'
 import { redactProxyUrl } from '../src/server/services/assistant/studio-ops-admin.js'
+import { normalizeApprovalMode, shouldRequireApproval } from '../src/server/services/assistant/runner.js'
 import { ASSISTANT_TOOL_META } from '../src/server/services/assistant/tools.js'
 
 describe('studio assistant management operations', () => {
@@ -267,5 +268,31 @@ describe('studio assistant management operations', () => {
       indexes: ['file:///etc/passwd'],
       reason: '非法协议',
     })).rejects.toThrow()
+  })
+
+  it('enforces approval mode matrix (ask / smart / full)', () => {
+    expect(normalizeApprovalMode(undefined)).toBe('ask')
+    expect(normalizeApprovalMode('invalid')).toBe('ask')
+    expect(normalizeApprovalMode('smart')).toBe('smart')
+    expect(normalizeApprovalMode('full')).toBe('full')
+
+    const safeOp = { action: 'studio_operation' as const, operation: { destructive: false } }
+    const destructiveOp = { action: 'studio_operation' as const, operation: { destructive: true } }
+    const stopOp = { action: 'project_stop' as const }
+    const dispatchOp = { action: 'task_dispatch' as const }
+
+    expect(shouldRequireApproval('ask', safeOp)).toBe(true)
+    expect(shouldRequireApproval('ask', destructiveOp)).toBe(true)
+    expect(shouldRequireApproval('ask', dispatchOp)).toBe(true)
+
+    expect(shouldRequireApproval('smart', safeOp)).toBe(false)
+    expect(shouldRequireApproval('smart', destructiveOp)).toBe(true)
+    expect(shouldRequireApproval('smart', stopOp)).toBe(true)
+    expect(shouldRequireApproval('smart', dispatchOp)).toBe(true)
+
+    expect(shouldRequireApproval('full', safeOp)).toBe(false)
+    expect(shouldRequireApproval('full', destructiveOp)).toBe(false)
+    expect(shouldRequireApproval('full', stopOp)).toBe(false)
+    expect(shouldRequireApproval('full', dispatchOp)).toBe(false)
   })
 })

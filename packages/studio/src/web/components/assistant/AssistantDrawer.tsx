@@ -10,6 +10,7 @@ import {
 import { type CodeHeaderProps, MarkdownTextPrimitive } from '@assistant-ui/react-markdown'
 import type {
   AssistantApproval,
+  AssistantApprovalMode,
   AssistantAttachment,
   AssistantConversation,
   AssistantConversationSummary,
@@ -73,6 +74,34 @@ const THINKING_OPTIONS: Array<{ value: AssistantThinkingLevel; label: string; de
   { value: 'low', label: '低', desc: '轻度思考，响应较快' },
   { value: 'medium', label: '中', desc: '均衡分析，适合多数排查' },
   { value: 'high', label: '高', desc: '深度推理，耗时较长' },
+]
+
+const APPROVAL_MODE_OPTIONS: Array<{
+  value: AssistantApprovalMode
+  label: string
+  chipLabel: string
+  desc: string
+  danger?: boolean
+}> = [
+  {
+    value: 'ask',
+    label: '请求批准',
+    chipLabel: '请求批准',
+    desc: '每次变更操作都请求确认（默认）',
+  },
+  {
+    value: 'smart',
+    label: '帮我批准',
+    chipLabel: '帮我批准',
+    desc: '常规变更直接执行，高危操作/停机/派单请求批准',
+  },
+  {
+    value: 'full',
+    label: '完全访问权限',
+    chipLabel: '完全访问',
+    desc: '自动执行全部已登记工具（保留安全红线与审计）',
+    danger: true,
+  },
 ]
 
 const CONTEXT_WINDOWS = [32_000, 64_000, 128_000, 200_000]
@@ -943,6 +972,16 @@ export function AssistantDrawer({
     }
     return 'off'
   })
+  const [approvalMode, setApprovalMode] = useState<AssistantApprovalMode>(() => {
+    try {
+      const saved = localStorage.getItem('studio-assistant-approval-mode')
+      if (saved === 'ask' || saved === 'smart' || saved === 'full') return saved
+    } catch {
+      /* ignore */
+    }
+    return 'ask'
+  })
+  const [approvalMenuOpen, setApprovalMenuOpen] = useState(false)
   const [contextWindow, setContextWindow] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('studio-assistant-ctx'))
@@ -982,6 +1021,8 @@ export function AssistantDrawer({
   const [showHistory, setShowHistory] = useState(false)
 
   const fileInputRef = useRef<HTMLInputElement>(null)
+  const approvalTriggerRef = useRef<HTMLButtonElement>(null)
+  const approvalMenuRef = useRef<HTMLDivElement>(null)
   const thinkTriggerRef = useRef<HTMLButtonElement>(null)
   const thinkMenuRef = useRef<HTMLDivElement>(null)
   const ctxTriggerRef = useRef<HTMLButtonElement>(null)
@@ -1017,6 +1058,7 @@ export function AssistantDrawer({
             setActive(first)
             if (first.modelKey) setModelKey(first.modelKey)
             if (first.thinkingLevel) setThinkingLevel(first.thinkingLevel)
+            if (first.approvalMode) setApprovalMode(first.approvalMode)
             if (first.contextWindow) setContextWindow(first.contextWindow)
           }
         }
@@ -1095,11 +1137,15 @@ export function AssistantDrawer({
       if (thinkMenuOpen && !thinkTriggerRef.current?.contains(target) && !thinkMenuRef.current?.contains(target)) {
         setThinkMenuOpen(false)
       }
+      if (approvalMenuOpen && !approvalTriggerRef.current?.contains(target) && !approvalMenuRef.current?.contains(target)) {
+        setApprovalMenuOpen(false)
+      }
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         setCtxMenuOpen(false)
         setThinkMenuOpen(false)
+        setApprovalMenuOpen(false)
       }
     }
     window.addEventListener('pointerdown', onPointer, true)
@@ -1108,7 +1154,17 @@ export function AssistantDrawer({
       window.removeEventListener('pointerdown', onPointer, true)
       window.removeEventListener('keydown', onKey, true)
     }
-  }, [ctxMenuOpen, thinkMenuOpen])
+  }, [ctxMenuOpen, thinkMenuOpen, approvalMenuOpen])
+
+  const changeApprovalMode = (mode: AssistantApprovalMode) => {
+    setApprovalMode(mode)
+    setApprovalMenuOpen(false)
+    try {
+      localStorage.setItem('studio-assistant-approval-mode', mode)
+    } catch {
+      /* ignore */
+    }
+  }
 
   const changeThinkingLevel = (level: AssistantThinkingLevel) => {
     setThinkingLevel(level)
@@ -1187,6 +1243,7 @@ export function AssistantDrawer({
       setActive(conv)
       if (conv.modelKey) setModelKey(conv.modelKey)
       if (conv.thinkingLevel) setThinkingLevel(conv.thinkingLevel)
+      if (conv.approvalMode) setApprovalMode(conv.approvalMode)
       if (conv.contextWindow) setContextWindow(conv.contextWindow)
       setLiveUsage(conv.lastUsage ?? null)
     } catch (reason) {
@@ -1265,6 +1322,7 @@ export function AssistantDrawer({
             message,
             modelKey: modelKey || undefined,
             thinkingLevel,
+            approvalMode,
             contextWindow,
             autoCompact,
             attachments: atts.length ? atts : undefined,
@@ -1342,6 +1400,7 @@ export function AssistantDrawer({
       }
     },
     [
+      approvalMode,
       autoCompact,
       contextWindow,
       currentRoute,
@@ -1591,6 +1650,10 @@ export function AssistantDrawer({
   const ctxRect = ctxTriggerRef.current?.getBoundingClientRect()
   const thinkRect = thinkTriggerRef.current?.getBoundingClientRect()
   const activeThinking = THINKING_OPTIONS.find((o) => o.value === thinkingLevel) ?? THINKING_OPTIONS[0]!
+  const activeApprovalMode = APPROVAL_MODE_OPTIONS.find((o) => o.value === approvalMode) ?? APPROVAL_MODE_OPTIONS[0]!
+  const approvalRect = approvalMenuOpen && approvalTriggerRef.current
+    ? approvalTriggerRef.current.getBoundingClientRect()
+    : null
 
   return (
     <aside className="studio-assistant-dock" hidden={!open} aria-label="Studio 全局助手">
@@ -1821,6 +1884,24 @@ export function AssistantDrawer({
                         onChange={setModelKey}
                       />
                       <button
+                        ref={approvalTriggerRef}
+                        type="button"
+                        className={`studio-codex-chip studio-approval-trigger${approvalMode === 'smart' ? ' is-active' : approvalMode === 'full' ? ' is-full' : ''}`}
+                        aria-haspopup="listbox"
+                        aria-expanded={approvalMenuOpen}
+                        title={`审批模式：${activeApprovalMode.label} — ${activeApprovalMode.desc}`}
+                        disabled={isBusy}
+                        onClick={() => {
+                          setCtxMenuOpen(false)
+                          setThinkMenuOpen(false)
+                          setApprovalMenuOpen((prev) => !prev)
+                        }}
+                      >
+                        <Icon name="doctor" size={12} />
+                        <span>{activeApprovalMode.chipLabel}</span>
+                        <Icon name="caret" size={10} />
+                      </button>
+                      <button
                         ref={thinkTriggerRef}
                         type="button"
                         className={`studio-codex-chip studio-think-trigger${thinkingLevel !== 'off' ? ' is-active' : ''}`}
@@ -1830,6 +1911,7 @@ export function AssistantDrawer({
                         disabled={isBusy}
                         onClick={() => {
                           setCtxMenuOpen(false)
+                          setApprovalMenuOpen(false)
                           setThinkMenuOpen((prev) => !prev)
                         }}
                       >
@@ -1842,7 +1924,11 @@ export function AssistantDrawer({
                         className={`studio-codex-chip${usagePct >= 75 ? ' is-warn' : ''}`}
                         ref={ctxTriggerRef}
                         title={`上下文：${formatTokens(usedTokens)} / ${formatTokens(contextWindow)}`}
-                        onClick={() => setCtxMenuOpen((prev) => !prev)}
+                        onClick={() => {
+                          setThinkMenuOpen(false)
+                          setApprovalMenuOpen(false)
+                          setCtxMenuOpen((prev) => !prev)
+                        }}
                       >
                         <span>{usagePct}%</span>
                       </button>
@@ -1933,6 +2019,42 @@ export function AssistantDrawer({
                           <Icon name="compress" size={13} />
                           {compacting ? '压缩中…' : '立即压缩上下文'}
                         </button>
+                      </div>,
+                      document.body,
+                    )
+                  : null}
+                {approvalMenuOpen && approvalRect
+                  ? createPortal(
+                      <div
+                        ref={approvalMenuRef}
+                        className="studio-codex-approval-pop"
+                        role="listbox"
+                        aria-label="选择审批模式"
+                        style={{
+                          left: Math.max(10, Math.min(approvalRect.left, window.innerWidth - 268)),
+                          bottom: window.innerHeight - approvalRect.top + 8,
+                        }}
+                      >
+                        <div className="studio-codex-approval-head">应如何批准助手操作？</div>
+                        {APPROVAL_MODE_OPTIONS.map((opt) => {
+                          const selected = opt.value === approvalMode
+                          return (
+                            <button
+                              key={opt.value}
+                              type="button"
+                              role="option"
+                              aria-selected={selected}
+                              className={`studio-codex-think-opt${opt.danger ? ' is-danger' : ''}${selected ? ' is-selected' : ''}`}
+                              onClick={() => changeApprovalMode(opt.value)}
+                            >
+                              <div>
+                                <strong>{opt.label}</strong>
+                                <small>{opt.desc}</small>
+                              </div>
+                              {selected ? <Icon name="check" size={13} /> : null}
+                            </button>
+                          )
+                        })}
                       </div>,
                       document.body,
                     )

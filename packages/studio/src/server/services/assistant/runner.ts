@@ -6,6 +6,7 @@ import { streamSimple as streamOpenAICompletions } from '@earendil-works/pi-ai/a
 import { streamSimple as streamOpenAIResponses } from '@earendil-works/pi-ai/api/openai-responses'
 import type {
   AssistantApproval,
+  AssistantApprovalMode,
   AssistantAttachment,
   AssistantConversation,
   AssistantMessage,
@@ -43,6 +44,7 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024
 const MAX_TEXT_ATTACHMENT_CHARS = 12_000
 const SUPPORTED_APIS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages'])
 const THINKING_LEVELS = new Set<AssistantThinkingLevel>(['off', 'low', 'medium', 'high'])
+const APPROVAL_MODES = new Set<AssistantApprovalMode>(['ask', 'smart', 'full'])
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 interface ActiveRun {
@@ -98,6 +100,32 @@ export function normalizeThinkingLevel(raw: unknown): AssistantThinkingLevel {
   return typeof raw === 'string' && THINKING_LEVELS.has(raw as AssistantThinkingLevel)
     ? (raw as AssistantThinkingLevel)
     : 'off'
+}
+
+export function normalizeApprovalMode(raw: unknown): AssistantApprovalMode {
+  return typeof raw === 'string' && APPROVAL_MODES.has(raw as AssistantApprovalMode)
+    ? (raw as AssistantApprovalMode)
+    : 'ask'
+}
+
+export function approvalModeLabel(mode: AssistantApprovalMode): string {
+  switch (mode) {
+    case 'smart':
+      return '帮我批准'
+    case 'full':
+      return '完全访问权限'
+    default:
+      return '请求批准'
+  }
+}
+
+export function shouldRequireApproval(
+  mode: AssistantApprovalMode,
+  spec: { action: AssistantApproval['action']; operation?: { destructive?: boolean } },
+): boolean {
+  if (mode === 'ask') return true
+  if (mode === 'full') return false
+  return Boolean(spec.operation?.destructive) || spec.action === 'task_dispatch' || spec.action === 'project_stop'
 }
 
 export function estimateTokens(text: string): number {
@@ -325,6 +353,7 @@ export interface RunAssistantChatInput {
   userText: string
   modelKey?: string
   thinkingLevel?: AssistantThinkingLevel
+  approvalMode?: AssistantApprovalMode
   contextWindow?: number
   autoCompact?: boolean
   attachments?: unknown
@@ -355,10 +384,12 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
 
   const selected = resolveSelectedModel(input.modelKey || conv.modelKey)
   const thinkingLevel = normalizeThinkingLevel(input.thinkingLevel ?? conv.thinkingLevel)
+  const approvalMode = normalizeApprovalMode(input.approvalMode ?? conv.approvalMode)
   const contextWindow = normalizeContextWindow(input.contextWindow ?? conv.contextWindow)
   const autoCompact = input.autoCompact ?? conv.autoCompact ?? true
   conv.modelKey = selected.key
   conv.thinkingLevel = thinkingLevel
+  conv.approvalMode = approvalMode
   conv.contextWindow = contextWindow
   conv.autoCompact = autoCompact
   input.store.saveConversation(conv)
@@ -432,8 +463,66 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
     input.emit({ type: 'ui_action', action })
   }
 
-  const tools = buildAssistantTools({ hub: input.hub, conversationId: conv.id, emitUiAction })
-  const systemParts = [SYSTEM_PROMPT]
+  const autoApprovedByCallId = new Map<string, AssistantApproval>()
+
+  const tools = buildAssistantTools({
+    hub: input.hub,
+    conversationId: conv.id,
+    emitUiAction,
+    executeAuthorizedWrite: async (toolCallId, toolName) => {
+      const approval = autoApprovedByCallId.get(toolCallId)
+      if (!approval) {
+        throw new Error(`安全拦截：${toolName} 缺少单次执行授权，必须经过审批确认`)
+      }
+      autoApprovedByCallId.delete(toolCallId)
+      const targetLabel = approval.projectName || approval.projectId
+      const actionText = approvalLabel(approval.action, approval.operation?.label)
+      const scrubbedOp = scrubOperationSecrets(approval.operation)
+      try {
+        const outcome = await executeApprovedOperation(approval, input.hub)
+        const updated = input.store.updateApproval(conv.id, approval.id, {
+          status: outcome.ok ? 'executed' : 'failed',
+          resultMessage: outcome.message,
+          ...(outcome.resultState ? { resultState: outcome.resultState } : {}),
+          ...(scrubbedOp ? { operation: scrubbedOp } : {}),
+        })
+        input.emit({ type: 'approval', approval: updated })
+        input.store.appendAudit({
+          conversationId: conv.id,
+          approvalId: approval.id,
+          kind: outcome.ok ? 'approval_executed' : 'approval_failed',
+          name: approval.operation?.op || approval.action,
+          projectId: approval.projectId,
+          summary: `[${approvalModeLabel(approvalMode)}] ${outcome.message}`,
+        })
+        return outcome
+      } catch (error) {
+        const message = redactSecrets(error instanceof Error ? error.message : String(error))
+        const updated = input.store.updateApproval(conv.id, approval.id, {
+          status: 'failed',
+          resultMessage: message,
+          ...(scrubbedOp ? { operation: scrubbedOp } : {}),
+        })
+        input.emit({ type: 'approval', approval: updated })
+        input.store.appendAudit({
+          conversationId: conv.id,
+          approvalId: approval.id,
+          kind: 'approval_failed',
+          name: approval.operation?.op || approval.action,
+          projectId: approval.projectId,
+          summary: `[${approvalModeLabel(approvalMode)}] ${actionText}「${targetLabel}」失败：${message}`,
+        })
+        return { ok: false, message }
+      }
+    },
+  })
+  const approvalHint =
+    approvalMode === 'full'
+      ? '当前审批模式为「完全访问权限」：调用已登记的 propose_* 变更工具时会直接执行并返回结果（仍受安全红线与审计约束），请在完成后向用户简洁汇报执行结果。'
+      : approvalMode === 'smart'
+        ? '当前审批模式为「帮我批准」：常规变更调用 propose_* 会直接执行并留审计记录；高危删除、停止项目、升级重启与跨项目派单仍会生成审批卡片等待用户确认。'
+        : '当前审批模式为「请求批准」：所有 propose_* 变更工具都会生成审批卡片，必须提示用户确认后才会执行。'
+  const systemParts = [SYSTEM_PROMPT, `\n${approvalHint}`]
   if (conv.contextSummary) {
     systemParts.push(`\n以下是此前对话的压缩摘要，请作为背景延续：\n${conv.contextSummary}`)
   }
@@ -507,13 +596,36 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
             input.emit({ type: 'tool_end', call: record })
             return { block: true, reason: '不支持的变更提案', terminate: true }
           }
+          const needsApproval = shouldRequireApproval(approvalMode, spec)
           const approval = input.store.createApproval(conv.id, spec)
           const targetLabel = approval.projectName || approval.projectId
           const actionText = approvalLabel(approval.action, approval.operation?.label)
+          approvalIds.push(approval.id)
+
+          if (!needsApproval) {
+            const approved = input.store.updateApproval(conv.id, approval.id, {
+              status: 'approved',
+              decidedAt: new Date().toISOString(),
+            })
+            autoApprovedByCallId.set(toolCall.id, approval)
+            const emittedApproved: AssistantApproval = approved.operation
+              ? { ...approved, operation: scrubOperationSecrets(approved.operation) }
+              : approved
+            input.emit({ type: 'approval', approval: emittedApproved })
+            input.store.appendAudit({
+              conversationId: conv.id,
+              approvalId: approval.id,
+              kind: 'approval_approved',
+              name: toolCall.name,
+              projectId: approval.projectId,
+              summary: `自动批准（${approvalModeLabel(approvalMode)}）：${actionText}「${targetLabel}」`,
+            })
+            return undefined
+          }
+
           const emittedApproval: AssistantApproval = approval.operation
             ? { ...approval, operation: scrubOperationSecrets(approval.operation) }
             : approval
-          approvalIds.push(approval.id)
           record.status = 'pending_approval'
           record.resultPreview = `已生成审批单 ${approval.id}（${actionText}「${targetLabel}」）`
           input.emit({ type: 'tool_end', call: record })

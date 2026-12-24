@@ -4,6 +4,7 @@ import { client } from '../api/client'
 import { Dropdown } from '../components/Dropdown'
 import { EmptyState } from '../components/EmptyState'
 import { Icon } from '../components/Icons'
+import { ModelIcon } from '../components/ModelIcon'
 import { ProviderModelTestDialog } from './ProviderModelTestDialog'
 
 const API_TYPES = [
@@ -274,7 +275,11 @@ export function ModelsPage({
               <Dropdown
                 aria-label="默认模型"
                 value={selModel}
-                options={activeProvider.models.map((m) => ({ value: m, label: m }))}
+                options={activeProvider.models.map((m) => ({
+                  value: m,
+                  label: m,
+                  icon: <ModelIcon model={m} provider={selProvider} size={14} />,
+                }))}
                 placeholder="选择模型"
                 onChange={setSelModel}
               />
@@ -468,6 +473,7 @@ export function ModelsPage({
                   {draft.models.length ? (
                     draft.models.map((m, idx) => (
                       <div key={idx} className="model-row">
+                        <ModelIcon model={m} provider={draft.name} size={15} />
                         <input
                           value={m}
                           placeholder="模型 ID"

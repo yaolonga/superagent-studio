@@ -246,6 +246,11 @@ export interface AssistantToolDeps {
   hub: ExecutionHub | null
   conversationId?: string
   emitUiAction(action: AssistantUiAction): void
+  /**
+   * 仅当审批模式允许直接执行且 `beforeToolCall` 已签发单次授权句柄时由 runner 注入。
+   * 未注入时全部写工具仍无条件抛出安全拦截。
+   */
+  executeAuthorizedWrite?: (toolCallId: string, toolName: string, args: unknown) => Promise<{ ok: boolean; message: string }>
 }
 
 function textResult(value: unknown, details?: unknown) {
@@ -390,7 +395,7 @@ export async function executeApprovedOperation(
 }
 
 export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
-  return [
+  const baseTools: AgentTool<any>[] = [
     {
       name: 'list_projects',
       label: '读取项目列表',
@@ -736,6 +741,19 @@ export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
     ...buildStudioReadTools(deps.hub),
     ...buildStudioWriteTools(),
   ]
+  if (!deps.executeAuthorizedWrite) return baseTools
+  const runWrite = deps.executeAuthorizedWrite
+  return baseTools.map((tool) => {
+    if (ASSISTANT_TOOL_META[tool.name]?.tier !== 'write') return tool
+    return {
+      ...tool,
+      execute: async (toolCallId, rawArgs) => {
+        const outcome = await runWrite(toolCallId, tool.name, rawArgs)
+        if (!outcome.ok) throw new Error(outcome.message)
+        return textResult({ ok: true, message: outcome.message })
+      },
+    }
+  })
 }
 
 export { HIGHLIGHT_ALLOWLIST }

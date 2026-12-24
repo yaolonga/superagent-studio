@@ -2,6 +2,8 @@ export type AssistantToolTier = 'read' | 'ui' | 'write'
 
 export type AssistantThinkingLevel = 'off' | 'low' | 'medium' | 'high'
 
+export type AssistantApprovalMode = 'ask' | 'smart' | 'full'
+
 export interface AssistantAttachment {
   id: string
   name: string
@@ -159,6 +161,7 @@ export interface AssistantConversationSummary {
   pendingApprovals: number
   modelKey?: string
   thinkingLevel?: AssistantThinkingLevel
+  approvalMode?: AssistantApprovalMode
   contextWindow?: number
   autoCompact?: boolean
   contextSummary?: string

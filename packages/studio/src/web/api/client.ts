@@ -59,6 +59,7 @@ import type {
 import type { AgentModelTestRequest, AgentModelTestResult } from '@shared/agent-model-test'
 import type {
   AssistantApproval,
+  AssistantApprovalMode,
   AssistantAttachment,
   AssistantConversation,
   AssistantConversationSummary,
@@ -213,6 +214,7 @@ export const client = {
       message: string
       modelKey?: string
       thinkingLevel?: AssistantThinkingLevel
+      approvalMode?: AssistantApprovalMode
       contextWindow?: number
       autoCompact?: boolean
       attachments?: AssistantAttachment[]

@@ -2622,7 +2622,7 @@
 }
 .studio-model-trigger {
   min-width: 0;
-  max-width: 152px;
+  max-width: 176px;
 }
 .studio-model-trigger-name {
   overflow: hidden;
@@ -2631,7 +2631,7 @@
   font-family: var(--ds-font-family-code);
   font-size: 11.5px;
 }
-.studio-model-trigger > svg {
+.studio-model-trigger > svg:last-child {
   transform: rotate(-90deg);
   opacity: 0.7;
   flex: none;
@@ -2753,6 +2753,28 @@
   font-family: var(--ds-font-family-code);
   font-size: 12px;
   text-align: left;
+}
+.studio-model-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+.studio-model-item-main > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.model-icon {
+  flex: none;
+  display: block;
+}
+.model-icon-mono {
+  color: var(--dsw-alias-label-primary);
+}
+.model-icon-muted {
+  color: var(--dsw-alias-label-tertiary);
 }
 .studio-model-item span {
   overflow: hidden;
@@ -3193,6 +3215,35 @@
 .studio-codex-think-opt small { font-size: 11px; color: var(--dsw-alias-label-tertiary); }
 .studio-codex-think-opt:hover { background: var(--dsw-alias-interactive-bg-hover); }
 .studio-codex-think-opt.is-selected { background: var(--studio-soft); }
+.studio-codex-chip.is-full {
+  color: #f97316;
+  background: color-mix(in srgb, #f97316 14%, transparent);
+  border-color: color-mix(in srgb, #f97316 32%, transparent);
+}
+.studio-codex-chip.is-full:hover:not(:disabled) {
+  color: #fb923c;
+  background: color-mix(in srgb, #f97316 20%, transparent);
+}
+.studio-codex-approval-pop {
+  position: fixed;
+  z-index: 1250;
+  width: 256px;
+  padding: 6px;
+  border-radius: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.studio-codex-approval-head {
+  padding: 5px 9px 6px;
+  font-size: 11.5px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.studio-codex-think-opt.is-danger strong { color: #f97316; }
+.studio-codex-think-opt.is-danger small { color: color-mix(in srgb, #f97316 80%, var(--dsw-alias-label-tertiary)); }
 .studio-codex-ctx-toggle {
   display: flex;
   align-items: center;

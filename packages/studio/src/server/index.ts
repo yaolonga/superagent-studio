@@ -27,7 +27,7 @@ import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
-import { routeAssistant } from './routes/assistant.js'
+import { routeAssistant, routeAssistantCallback } from './routes/assistant.js'
 import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
 import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
 import { previewProfileAgentDefaults, syncProfileAgentDefaults } from './services/profile/agent-defaults.js'
@@ -379,6 +379,15 @@ const server = createServer(async (req, res) => {
     // Hub discovery is authenticated by its controller-role bearer token, not Manager UI credentials.
     if (url.pathname === '/api/execution-hub/nodes' && req.method === 'GET') {
       if (await routeExecutionHub(req, res, url, executionHub, { json, readBody })) return
+    }
+
+    // Studio source callback is authenticated by per-project callback token, not Manager UI credentials.
+    if (url.pathname === '/api/assistant/callbacks/studio-source' && req.method === 'POST') {
+      if (studioUpdateInProgress()) {
+        json(res, 503, { error: 'Studio is updating, retry later' })
+        return
+      }
+      if (await routeAssistantCallback(req, res, url, { json, readBody })) return
     }
 
     if (!authed(req)) {

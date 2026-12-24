@@ -23,6 +23,7 @@ import {
 } from '../components/resource-env/ProfileSharedEnvEditor'
 import { ProfileSkillsPicker } from '../components/skills/ProfileSkillsPicker'
 import {
+  type ImSourceId,
   PROFILE_SOURCE_BY_ID,
   PROFILE_SOURCE_STRATEGIES,
   type ProfileSourceState,
@@ -77,7 +78,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [modelMode, setModelMode] = useState<'inherit' | 'custom'>('inherit')
   const [provider, setProvider] = useState('')
   const [model, setModel] = useState('')
-  const [sourceId, setSourceId] = useState<'' | SourceId>('')
+  const [sourceId, setSourceId] = useState<'' | ImSourceId>('')
   const [sourceState, setSourceState] = useState<ProfileSourceState>(() =>
     PROFILE_SOURCE_STRATEGIES[0].defaultState(true),
   )
@@ -171,7 +172,7 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
     }
   }
 
-  const loadSourceChats = async (id: SourceId, identityRef?: string) => {
+  const loadSourceChats = async (id: ImSourceId, identityRef?: string) => {
     const strategy = PROFILE_SOURCE_BY_ID[id]
     if (!strategy?.fetchChats) {
       setSourceChats([])

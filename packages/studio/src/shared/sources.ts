@@ -1,6 +1,6 @@
 /** Shared source strategy descriptors used by both server and web UI. */
 
-export type SourceId = 'feishu' | 'dingtalk'
+export type SourceId = 'feishu' | 'dingtalk' | 'studio'
 
 export interface SourceDescriptor {
   id: SourceId
@@ -43,6 +43,19 @@ export const SOURCE_LIST: readonly SourceDescriptor[] = [
     broadConflictLabel: '钉钉全群 @',
     directConflictKind: 'dingtalk-direct',
     directConflictLabel: '钉钉私聊',
+  },
+  {
+    id: 'studio',
+    label: 'Studio 助手',
+    overlayId: 'dsh-superagent-studio',
+    bundleEntry: 'studio-watch',
+    healthDescription: 'Studio 全局助手任务交接',
+    chatConflictKind: 'studio-chat',
+    chatConflictLabel: 'Studio 通道',
+    broadConflictKind: 'studio-broad',
+    broadConflictLabel: 'Studio 广播',
+    directConflictKind: 'studio-direct',
+    directConflictLabel: 'Studio 直投',
   },
 ] as const
 

@@ -532,7 +532,7 @@ export function App() {
                 onToggleProxy={handleTogglePanelProxy}
                 onServiceAction={handleServiceAction}
               />
-            ) : isProjectOverview && activeProfile && !activeProfile.orphan ? (
+            ) : activeProfile && !activeProfile.orphan ? (
               <div className="studio-overview-head-actions">
                 <Status profile={activeProfile} />
                 <ServiceActions
@@ -903,6 +903,7 @@ export function App() {
             open={assistantOpen}
             width={assistantWidth}
             currentRoute={location.hash || '#/g/overview'}
+            projects={overview?.profiles ?? []}
             onResize={handleAssistantResize}
             onResizingChange={setAssistantResizing}
             onClose={() => setAssistantOpen(false)}

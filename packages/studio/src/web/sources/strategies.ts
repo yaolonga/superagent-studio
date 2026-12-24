@@ -1,6 +1,8 @@
-import { SOURCE_BY_ID, type SourceDescriptor, type SourceId } from '@shared/sources'
+import { SOURCE_BY_ID, type SourceDescriptor } from '@shared/sources'
 import type { FeishuChat, FeishuChatsResponse, ProfileDetailResponse, ProfileSourceResponse, ProjectSourceMeta } from '@shared/types'
 import { client } from '../api/client'
+
+export type ImSourceId = 'feishu' | 'dingtalk'
 
 export interface ProfileSourceState {
   enabled: boolean
@@ -15,7 +17,7 @@ export interface ProfileSourceState {
 }
 
 function sourceState(
-  id: SourceId,
+  id: 'feishu' | 'dingtalk',
   project: ProfileSourceResponse['project'],
   detail: ProfileDetailResponse | null,
   enabledOnProfile: boolean,
@@ -52,7 +54,7 @@ function currentChats(state: ProfileSourceState) {
 }
 
 export interface ProfileSourceStrategy {
-  descriptor: SourceDescriptor
+  descriptor: SourceDescriptor & { id: ImSourceId }
   chatIdLabel: string
   chatIdPlaceholder: string
   overlayHint: string
@@ -85,7 +87,7 @@ export interface ProfileSourceStrategy {
 }
 
 const feishuStrategy: ProfileSourceStrategy = {
-  descriptor: SOURCE_BY_ID.feishu,
+  descriptor: { ...SOURCE_BY_ID.feishu, id: 'feishu' },
   chatIdLabel: '群（必选）',
   chatIdPlaceholder: 'oc_…',
   overlayHint: '会在 machine 覆盖层加上 dsh-superagent-feishu 行',
@@ -132,7 +134,7 @@ const feishuStrategy: ProfileSourceStrategy = {
 }
 
 const dingtalkStrategy: ProfileSourceStrategy = {
-  descriptor: SOURCE_BY_ID.dingtalk,
+  descriptor: { ...SOURCE_BY_ID.dingtalk, id: 'dingtalk' },
   chatIdLabel: '群 openConversationId（可选）',
   chatIdPlaceholder: 'cidxxxxxxxxxxxxxxxx==',
   overlayHint: '会在 machine 覆盖层加上 dsh-superagent-dingtalk 行（Stream 长连接模式）',
@@ -177,6 +179,6 @@ const dingtalkStrategy: ProfileSourceStrategy = {
 
 export const PROFILE_SOURCE_STRATEGIES: readonly ProfileSourceStrategy[] = [feishuStrategy, dingtalkStrategy]
 
-export const PROFILE_SOURCE_BY_ID: Record<SourceId, ProfileSourceStrategy> = Object.fromEntries(
+export const PROFILE_SOURCE_BY_ID: Record<'feishu' | 'dingtalk', ProfileSourceStrategy> = Object.fromEntries(
   PROFILE_SOURCE_STRATEGIES.map((s) => [s.descriptor.id, s]),
-) as Record<SourceId, ProfileSourceStrategy>
+) as Record<'feishu' | 'dingtalk', ProfileSourceStrategy>

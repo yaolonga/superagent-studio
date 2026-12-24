@@ -51,6 +51,8 @@ export type AssistantApprovalAction =
   | 'project_stop'
   | 'project_restart'
   | 'project_sync_plugins'
+  | 'task_dispatch'
+  | 'studio_operation'
 
 export type AssistantApprovalStatus =
   | 'pending'
@@ -60,13 +62,71 @@ export type AssistantApprovalStatus =
   | 'failed'
   | 'expired'
 
+export interface AssistantDispatchOrigin {
+  kind: string
+  ref: string
+  userId?: string
+  displayName?: string
+}
+
+export interface AssistantDispatchPayload {
+  title: string
+  text: string
+  followupOf?: string
+  origin?: AssistantDispatchOrigin
+}
+
+export interface AssistantDispatchRecord {
+  dispatchId: string
+  conversationId: string
+  projectId: string
+  messageId: string
+  title: string
+  triggerId?: string
+  threadKey?: string
+  ticketId?: string
+  status: 'queued' | 'filtered' | 'ticket_linked' | 'delivered' | 'failed' | 'gone'
+  receiptIds: string[]
+  origin?: AssistantDispatchOrigin
+  error?: string
+  lastEventAt?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface AssistantCallbackMeta {
+  dispatchId: string
+  projectId: string
+  ticketId?: string
+  kind: string
+  reportVersion?: string
+  artifact?: {
+    id: string
+    fileName: string
+    size: number
+    url: string
+  }
+}
+
+export interface AssistantOperationSpec {
+  op: string
+  label: string
+  destructive?: boolean
+  summary: Array<{ key: string; value: string }>
+  payload: Record<string, unknown>
+}
+
 export interface AssistantApproval {
   id: string
   conversationId: string
   action: AssistantApprovalAction
   projectId: string
+  projectName?: string
   expectedState?: string
+  resultState?: string
   reason: string
+  dispatchPayload?: AssistantDispatchPayload
+  operation?: AssistantOperationSpec
   status: AssistantApprovalStatus
   createdAt: string
   expiresAt: string
@@ -86,6 +146,7 @@ export interface AssistantMessage {
   toolCalls?: AssistantToolCallRecord[]
   uiActions?: AssistantUiAction[]
   approvalIds?: string[]
+  callback?: AssistantCallbackMeta
   error?: string
 }
 
@@ -140,6 +201,7 @@ export interface AssistantAuditEntry {
     | 'approval_failed'
     | 'tool_blocked'
     | 'context_compacted'
+    | 'dispatch_callback'
   name: string
   projectId?: string
   summary: string

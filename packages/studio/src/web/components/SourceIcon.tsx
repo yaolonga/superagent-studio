@@ -64,6 +64,8 @@ export function SourceIcon({
           />
         </svg>
       )
+    case 'studio':
+      return <Icon name="sparkles" size={Math.max(14, size - 2)} />
     default:
       return <Icon name={fallback === 'repo' ? 'branch' : 'radio'} size={Math.max(14, size - 2)} />
   }

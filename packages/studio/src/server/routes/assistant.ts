@@ -9,6 +9,12 @@ import {
   runAssistantChat,
   stopAssistantRun,
 } from '../services/assistant/runner.js'
+import {
+  defaultDispatchStore,
+  disableStudioSourceForProject,
+  handleStudioSourceCallback,
+  provisionStudioSourceForProject,
+} from '../services/assistant/dispatches.js'
 import { createAssistantStore } from '../services/assistant/store.js'
 
 interface RouteHelpers {
@@ -28,6 +34,24 @@ function sendSse(res: ServerResponse, event: AssistantSseEvent): void {
   }
 }
 
+export async function routeAssistantCallback(
+  req: IncomingMessage,
+  res: ServerResponse,
+  url: URL,
+  helpers: Pick<RouteHelpers, 'json' | 'readBody'>,
+): Promise<boolean> {
+  if (url.pathname !== '/api/assistant/callbacks/studio-source' || req.method !== 'POST') return false
+  const body = await helpers.readBody(req, 512 * 1024)
+  const outcome = handleStudioSourceCallback(
+    typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
+    body,
+    defaultStore,
+    defaultDispatchStore,
+  )
+  helpers.json(res, outcome.status, outcome.body)
+  return true
+}
+
 export async function routeAssistant(
   req: IncomingMessage,
   res: ServerResponse,
@@ -44,6 +68,29 @@ export async function routeAssistant(
   if (url.pathname === '/api/assistant/audit' && req.method === 'GET') {
     const limit = Number(url.searchParams.get('limit') || 60) || 60
     helpers.json(res, 200, { entries: defaultStore.listAudit(limit) })
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/dispatches' && req.method === 'GET') {
+    const conversationId = url.searchParams.get('conversationId') || undefined
+    const projectId = url.searchParams.get('projectId') || undefined
+    helpers.json(res, 200, { dispatches: defaultDispatchStore.listDispatches({ conversationId, projectId }) })
+    return true
+  }
+
+  const enableStudioSourceMatch = /^\/api\/assistant\/projects\/([^/]+)\/enable-studio-source$/.exec(url.pathname)
+  if (enableStudioSourceMatch && req.method === 'POST') {
+    const projectId = decodeURIComponent(enableStudioSourceMatch[1]!)
+    const result = await provisionStudioSourceForProject(projectId, { dispatchStore: defaultDispatchStore })
+    helpers.json(res, 200, result)
+    return true
+  }
+
+  const disableStudioSourceMatch = /^\/api\/assistant\/projects\/([^/]+)\/disable-studio-source$/.exec(url.pathname)
+  if (disableStudioSourceMatch && req.method === 'POST') {
+    const projectId = decodeURIComponent(disableStudioSourceMatch[1]!)
+    const result = await disableStudioSourceForProject(projectId)
+    helpers.json(res, 200, result)
     return true
   }
 

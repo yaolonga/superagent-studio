@@ -21,6 +21,7 @@ import { ProfileAgentDefaults } from '../components/profile-config/ProfileAgentD
 import { RepositoryMigrationPanel } from '../components/RepositoryMigrationPanel'
 import { ProfileReleaseWorkflow } from '../components/release/ProfileReleaseWorkflow'
 import {
+  type ImSourceId,
   PROFILE_SOURCE_BY_ID,
   PROFILE_SOURCE_STRATEGIES,
   type ProfileSourceState,
@@ -121,12 +122,16 @@ export function ProfileConfigPage({
     profile.repository?.identityRef || 'default',
   )
   const [allow, setAllow] = useState(profile.allow ?? '')
-  const [sourceTab, setSourceTab] = useState<SourceId>(PROFILE_SOURCE_STRATEGIES[0].descriptor.id)
+  const [sourceTab, setSourceTab] = useState<ImSourceId | 'studio'>('feishu')
+  const [studioDraftEnabled, setStudioDraftEnabled] = useState<boolean>(Boolean(profile.enabledSources?.studio))
   const [sourceStates, setSourceStates] = useState<Record<string, ProfileSourceState>>(() =>
     Object.fromEntries(
       PROFILE_SOURCE_STRATEGIES.map((s) => [
         s.descriptor.id,
-        s.defaultState(Boolean(profile.enabledSources?.[s.descriptor.id] ?? profile[s.descriptor.id])),
+        s.defaultState(Boolean(
+          profile.enabledSources?.[s.descriptor.id]
+          ?? (s.descriptor.id === 'feishu' ? profile.feishu : s.descriptor.id === 'dingtalk' ? profile.dingtalk : false),
+        )),
       ]),
     ),
   )
@@ -193,7 +198,10 @@ export function ProfileConfigPage({
         const id = strategy.descriptor.id
         const enabledOnProfile = savedSource?.id === id
           ? savedSource.enabled
-          : Boolean(profile.enabledSources?.[id] ?? profile[id])
+          : Boolean(
+              profile.enabledSources?.[id]
+              ?? (id === 'feishu' ? profile.feishu : id === 'dingtalk' ? profile.dingtalk : false),
+            )
         nextStates[id] = strategy.fromSourceData(proj, det, enabledOnProfile)
       }
       setSourceStates(nextStates)
@@ -364,8 +372,62 @@ export function ProfileConfigPage({
     }
   }
 
-  const activeStrategy = PROFILE_SOURCE_BY_ID[sourceTab] ?? PROFILE_SOURCE_STRATEGIES[0]
+  const activeStrategy = PROFILE_SOURCE_BY_ID[sourceTab === 'studio' ? 'feishu' : sourceTab] ?? PROFILE_SOURCE_STRATEGIES[0]
   const activeSourceState = sourceStates[activeStrategy.descriptor.id] ?? activeStrategy.defaultState(false)
+  const studioEntry = ((detail?.settings as any)?.sources ?? []).find((item: any) => item.id === 'studio')
+  const studioOverlayEnabled = Boolean(profile.enabledSources?.studio)
+  useEffect(() => {
+    setStudioDraftEnabled(studioOverlayEnabled)
+  }, [profile.name, studioOverlayEnabled])
+  const studioInstalled = Boolean(studioEntry?.installed)
+  const studioConfigured = Boolean(
+    studioInstalled
+    && studioEntry?.value?.enabled
+    && studioEntry?.secrets?.ingestSecret
+    && studioEntry?.secrets?.callbackToken,
+  )
+  const studioStatus = studioConfigured
+    ? { label: '已就绪', tone: 'good' as const, detail: '双向独立密钥已配置，可直接接收全局助手确认后的任务交接。' }
+    : studioInstalled
+      ? { label: '待同步密钥', tone: 'attention' as const, detail: '插件已加载，点击「保存 Studio 助手配置」自动生成并下发双向密钥。' }
+      : studioOverlayEnabled
+        ? { label: '待重启生效', tone: 'attention' as const, detail: '已写入覆盖层，请重启本项目一次以加载 dsh-superagent-studio 插件。' }
+        : { label: '未启用', tone: 'quiet' as const, detail: '默认关闭。启用并保存后会写入覆盖层并尝试同步双向密钥。' }
+  const isProfileRunning = profile.health.state === 'ready' || profile.health.state === 'running' || profile.health.state === 'starting'
+
+  const saveStudioSource = async () => {
+    setBusyBtn('src:studio')
+    try {
+      const res = studioDraftEnabled
+        ? await client.enableStudioSource(profile.name)
+        : await client.disableStudioSource(profile.name)
+      onToast(res.message, false)
+      await onReload()
+      await loadData()
+    } catch (error: any) {
+      onToast(error?.message ?? '保存 Studio 助手来源失败', true)
+    } finally {
+      setBusyBtn(null)
+    }
+  }
+
+  const restartForStudioSource = async () => {
+    setBusyBtn('restart:studio')
+    onSetBusy(profile.name, '重启中…')
+    try {
+      const res = await client.profileService(profile.name, isProfileRunning ? 'restart' : 'start')
+      if (!res.ok) throw new Error(res.error || res.output || '操作失败')
+      onToast(isProfileRunning ? '项目已重启，正在加载 Studio 助手来源' : '项目已启动，正在加载 Studio 助手来源')
+      onRestarted(profile.name)
+      await onReload()
+      await loadData()
+    } catch (error: any) {
+      onToast(error?.message ?? '重启项目失败', true)
+    } finally {
+      onSetBusy(profile.name, null)
+      setBusyBtn(null)
+    }
+  }
   const githubOptions = withCurrentIdentity(
     (identities?.githubList ?? []).map((item) => ({
       value: item.id,
@@ -570,7 +632,8 @@ export function ProfileConfigPage({
     Array.isArray(detail?.sources) ? detail.sources : null,
   )
   const enabledSourceBadges = SOURCE_LIST.filter(
-    (item) => profile.enabledSources?.[item.id] ?? profile[item.id],
+    (item) => profile.enabledSources?.[item.id]
+      ?? (item.id === 'feishu' ? profile.feishu : item.id === 'dingtalk' ? profile.dingtalk : false),
   )
   const syncedProviderList = Array.isArray(profile.providers) ? profile.providers : null
   const blocks = detail?.settings?.blocks ?? {}
@@ -930,12 +993,108 @@ export function ProfileConfigPage({
                 </button>
               )
             })}
+            <button
+              key="studio"
+              type="button"
+              role="tab"
+              aria-selected={sourceTab === 'studio'}
+              aria-pressed={sourceTab === 'studio'}
+              onClick={() => setSourceTab('studio')}
+            >
+              <SourceIcon id="studio" size={14} />
+              <span>Studio 助手</span>
+              <i className={`studio-cfg-dot${studioConfigured ? ' is-on' : ''}`} aria-hidden="true" />
+            </button>
           </div>
           <span className="muted">
-            {activeSourceEnabled ? `${activeStrategy.descriptor.label}来源已启用` : `${activeStrategy.descriptor.label}来源未启用`}
+            {sourceTab === 'studio'
+              ? studioDraftEnabled ? 'Studio 助手来源已启用' : 'Studio 助手来源未启用'
+              : activeSourceEnabled ? `${activeStrategy.descriptor.label}来源已启用` : `${activeStrategy.descriptor.label}来源未启用`}
           </span>
         </div>
 
+        {sourceTab === 'studio' ? (
+          <div className="studio-cfg-card">
+            <div className="studio-cfg-card-head">
+              <div className="studio-cfg-title-row">
+                <span className="studio-cfg-icon-box" data-enabled={studioDraftEnabled}>
+                  <SourceIcon id="studio" size={18} />
+                </span>
+                <div>
+                  <h2>Studio 助手来源</h2>
+                  <p>会在 machine 覆盖层加上 dsh-superagent-studio 行，仅通过本机回环与独立签名通信。</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                role="switch"
+                aria-checked={studioDraftEnabled}
+                aria-label="启用 Studio 助手来源"
+                className="studio-cfg-switch"
+                onClick={() => setStudioDraftEnabled((prev) => !prev)}
+              >
+                <span />
+              </button>
+            </div>
+
+            {!studioDraftEnabled ? (
+              <div className="studio-cfg-subsection">
+                <div className="studio-config-note">
+                  当前未启用 Studio 助手来源。开启右上角开关并保存后会写入覆盖层、配置双向独立密钥；保持关闭时点击保存会同步停用该来源。
+                </div>
+              </div>
+            ) : (
+              <div className="studio-cfg-subsection">
+                <p className="studio-config-note">{studioStatus.detail}</p>
+                <dl className="studio-kv-grid">
+                  <div>
+                    <dt>当前状态</dt>
+                    <dd>
+                      <span className="studio-status" data-tone={studioStatus.tone}>
+                        {studioStatus.label}
+                      </span>
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>插件覆盖层</dt>
+                    <dd>{studioOverlayEnabled ? '已开启（dsh-superagent-studio）' : '保存后写入'}</dd>
+                  </div>
+                  <div>
+                    <dt>运行时加载</dt>
+                    <dd>{studioInstalled ? '已加载' : '待重启加载'}</dd>
+                  </div>
+                  <div>
+                    <dt>双向密钥</dt>
+                    <dd>{studioConfigured ? '已同步（独立密钥，不复用管理台主密钥）' : '保存后自动同步'}</dd>
+                  </div>
+                </dl>
+              </div>
+            )}
+
+            <div className="studio-cfg-footer">
+              <span className="muted">保存后将同步到项目运行配置并按需重启服务。</span>
+              <div className="studio-cfg-actions">
+                {studioDraftEnabled && studioOverlayEnabled && !studioInstalled ? (
+                  <button
+                    type="button"
+                    disabled={busyBtn === 'restart:studio'}
+                    onClick={() => void restartForStudioSource()}
+                  >
+                    {busyBtn === 'restart:studio' ? '处理中…' : isProfileRunning ? '重启项目以加载' : '启动项目以加载'}
+                  </button>
+                ) : null}
+                <button
+                  type="button"
+                  className="primary"
+                  disabled={busyBtn === 'src:studio'}
+                  onClick={() => void saveStudioSource()}
+                >
+                  {busyBtn === 'src:studio' ? '保存中…' : '保存 Studio 助手配置'}
+                </button>
+              </div>
+            </div>
+          </div>
+        ) : (
         <div className="studio-cfg-card">
           <div className="studio-cfg-card-head">
             <div className="studio-cfg-title-row">
@@ -1282,6 +1441,7 @@ export function ProfileConfigPage({
             </button>
           </div>
         </div>
+        )}
       </div>
 
       {/* 发布流程 / 执行默认值 / 环境与资源 */}

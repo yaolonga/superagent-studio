@@ -4,6 +4,8 @@ import { z } from 'zod'
 import type {
   AssistantApproval,
   AssistantApprovalAction,
+  AssistantDispatchPayload,
+  AssistantOperationSpec,
   AssistantToolTier,
   AssistantUiAction,
 } from '../../../shared/assistant.js'
@@ -23,7 +25,16 @@ import {
   sourceConflicts,
   syncPlugins,
 } from '../profile.js'
+import { defaultDispatchStore, dispatchTaskToProject } from './dispatches.js'
 import { redactSecrets, truncateText } from './store.js'
+import {
+  STUDIO_READ_TOOL_META,
+  STUDIO_WRITE_TOOL_META,
+  buildStudioReadTools,
+  buildStudioWriteTools,
+  executeStudioOperation,
+  resolveStudioOperationSpec,
+} from './studio-ops.js'
 
 const GLOBAL_PAGES = new Set([
   'overview',
@@ -125,6 +136,7 @@ export const ASSISTANT_TOOL_META: Record<string, ToolMeta> = {
   get_project_logs: { tier: 'read', label: '读取日志摘要' },
   list_hub_nodes: { tier: 'read', label: '查询执行器节点' },
   get_system_summary: { tier: 'read', label: '读取系统概况' },
+  list_dispatches: { tier: 'read', label: '查询任务交接单' },
   ui_navigate: { tier: 'ui', label: '跳转页面' },
   ui_switch_tab: { tier: 'ui', label: '切换标签页' },
   ui_highlight: { tier: 'ui', label: '高亮界面区域' },
@@ -132,6 +144,9 @@ export const ASSISTANT_TOOL_META: Record<string, ToolMeta> = {
   ui_prefill_new_project: { tier: 'ui', label: '预填新建项目表单' },
   propose_project_service: { tier: 'write', label: '提议启停或重启项目' },
   propose_sync_plugins: { tier: 'write', label: '提议同步公共插件', approvalAction: 'project_sync_plugins' },
+  propose_dispatch_task: { tier: 'write', label: '提议交接任务到项目', approvalAction: 'task_dispatch' },
+  ...STUDIO_READ_TOOL_META,
+  ...STUDIO_WRITE_TOOL_META,
 }
 
 export const projectIdSchema = z.string().trim().regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/).refine(
@@ -149,6 +164,9 @@ const schemas = {
   }).strict(),
   list_hub_nodes: z.object({}).strict(),
   get_system_summary: z.object({}).strict(),
+  list_dispatches: z.object({
+    projectId: projectIdSchema.optional(),
+  }).strict(),
   ui_navigate: z.object({
     scope: z.enum(['global', 'project']),
     page: z.string().trim().min(1).max(60),
@@ -183,6 +201,13 @@ const schemas = {
   propose_sync_plugins: z.object({
     projectId: projectIdSchema,
     reason: z.string().trim().min(1).max(240),
+  }).strict(),
+  propose_dispatch_task: z.object({
+    projectId: projectIdSchema,
+    title: z.string().trim().min(1).max(160),
+    text: z.string().trim().min(1).max(8000),
+    reason: z.string().trim().min(1).max(240),
+    followupOf: z.string().trim().regex(/^[A-Za-z0-9_-]{6,80}$/).optional(),
   }).strict(),
 }
 
@@ -219,6 +244,7 @@ export function validateAssistantHighlight(selector: string): string {
 
 export interface AssistantToolDeps {
   hub: ExecutionHub | null
+  conversationId?: string
   emitUiAction(action: AssistantUiAction): void
 }
 
@@ -241,7 +267,15 @@ async function assertExistingProject(projectId: string) {
 export async function resolveApprovalSpec(
   toolName: string,
   rawArgs: unknown,
-): Promise<{ action: AssistantApprovalAction; projectId: string; expectedState: string; reason: string } | null> {
+): Promise<{
+  action: AssistantApprovalAction
+  projectId: string
+  projectName: string
+  expectedState?: string
+  reason: string
+  dispatchPayload?: AssistantDispatchPayload
+  operation?: AssistantOperationSpec
+} | null> {
   if (toolName === 'propose_project_service') {
     const args = validateToolArgs('propose_project_service', rawArgs)
     const profile = await assertExistingProject(args.projectId)
@@ -253,6 +287,7 @@ export async function resolveApprovalSpec(
     return {
       action: actionMap[args.action],
       projectId: args.projectId,
+      projectName: profile.alias || profile.name,
       expectedState: profile.health.state,
       reason: args.reason,
     }
@@ -263,25 +298,62 @@ export async function resolveApprovalSpec(
     return {
       action: 'project_sync_plugins',
       projectId: args.projectId,
+      projectName: profile.alias || profile.name,
       expectedState: profile.health.state,
       reason: args.reason,
     }
   }
-  return null
+  if (toolName === 'propose_dispatch_task') {
+    const args = validateToolArgs('propose_dispatch_task', rawArgs)
+    const profile = await assertExistingProject(args.projectId)
+    return {
+      action: 'task_dispatch',
+      projectId: args.projectId,
+      projectName: profile.alias || profile.name,
+      expectedState: profile.health.state,
+      reason: args.reason,
+      dispatchPayload: {
+        title: args.title,
+        text: args.text,
+        ...(args.followupOf ? { followupOf: args.followupOf } : {}),
+      },
+    }
+  }
+  return resolveStudioOperationSpec(toolName, rawArgs)
 }
 
-export async function executeApprovedOperation(approval: AssistantApproval): Promise<{ ok: boolean; message: string }> {
-  await assertExistingProject(approval.projectId)
+export async function executeApprovedOperation(approval: AssistantApproval): Promise<{ ok: boolean; message: string; resultState?: string }> {
+  if (approval.action === 'studio_operation') {
+    return executeStudioOperation(approval.operation)
+  }
+  const profile = await assertExistingProject(approval.projectId)
+  const displayName = approval.projectName || profile.alias || approval.projectId
+  if (approval.action === 'task_dispatch') {
+    const payload = approval.dispatchPayload
+    if (!payload?.title || !payload.text) {
+      return { ok: false, message: `交接审批单 ${approval.id} 缺少任务标题或正文内容。` }
+    }
+    const result = await dispatchTaskToProject({
+      conversationId: approval.conversationId,
+      projectId: approval.projectId,
+      title: payload.title,
+      text: payload.text,
+      followupOf: payload.followupOf,
+      origin: payload.origin,
+    })
+    return { ok: result.ok, message: result.message, resultState: profile.health.state }
+  }
   if (approval.action === 'project_sync_plugins') {
     const result = await syncPlugins(approval.projectId)
     return {
       ok: Boolean(result.ok),
       message: result.ok
-        ? `已同步 ${result.specs?.length ?? 0} 个公共插件到 ${approval.projectId}，请按需重启项目生效。`
-        : `同步插件到 ${approval.projectId} 失败。`,
+        ? `已同步 ${result.specs?.length ?? 0} 个公共插件到「${displayName}」，请按需重启项目生效。`
+        : `同步插件到「${displayName}」失败。`,
+      resultState: profile.health.state,
     }
   }
-  const map: Record<Exclude<AssistantApprovalAction, 'project_sync_plugins'>, 'start' | 'stop' | 'restart'> = {
+  const map: Record<Exclude<AssistantApprovalAction, 'project_sync_plugins' | 'task_dispatch' | 'studio_operation'>, 'start' | 'stop' | 'restart'> = {
     project_start: 'start',
     project_stop: 'stop',
     project_restart: 'restart',
@@ -289,17 +361,29 @@ export async function executeApprovedOperation(approval: AssistantApproval): Pro
   const action = map[approval.action]
   const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
   const result = await serviceAction(approval.projectId, action, { origin: 'user' })
+  const afterState = await overview()
+    .then((ov) => ov.profiles.find((item) => item.name === approval.projectId)?.health.state)
+    .catch(() => undefined)
   if (result.ok && !result.skipped) {
     return {
       ok: true,
-      message: `已${label}项目 ${approval.projectId}${result.verified === false ? '（待进一步确认就绪状态）' : ''}。`,
+      message: `已${label}项目「${displayName}」${result.verified === false ? '（待进一步确认就绪状态）' : ''}。`,
+      ...(afterState ? { resultState: afterState } : {}),
     }
   }
   if (result.skipped) {
-    return { ok: false, message: `已跳过${label}项目 ${approval.projectId}，请检查当前服务状态。` }
+    return {
+      ok: false,
+      message: `已跳过${label}项目「${displayName}」，请检查当前服务状态。`,
+      ...(afterState ? { resultState: afterState } : {}),
+    }
   }
   const detailText = redactSecrets(truncateText(String(result.error || result.output || '未知错误'), 400))
-  return { ok: false, message: `${label}项目 ${approval.projectId} 失败：${detailText}` }
+  return {
+    ok: false,
+    message: `${label}项目「${displayName}」失败：${detailText}`,
+    ...(afterState ? { resultState: afterState } : {}),
+  }
 }
 
 export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
@@ -458,6 +542,26 @@ export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
       },
     },
     {
+      name: 'list_dispatches',
+      label: '查询任务交接单',
+      description: '查询当前全局会话或指定项目已交接的 Studio 任务单及其状态和关联工单号。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: '可选，按项目 ID 过滤' },
+        },
+        additionalProperties: false,
+      },
+      execute: async (_id, raw) => {
+        const args = validateToolArgs('list_dispatches', raw)
+        const dispatches = defaultDispatchStore.listDispatches({
+          ...(deps.conversationId ? { conversationId: deps.conversationId } : {}),
+          ...(args.projectId ? { projectId: args.projectId } : {}),
+        })
+        return textResult({ dispatches: dispatches.slice(0, 20) })
+      },
+    },
+    {
       name: 'ui_navigate',
       label: '跳转页面',
       description: '把用户当前浏览器跳转到指定的 Studio 全局页面或项目页面。仅改变视图，不会修改任何数据。',
@@ -606,6 +710,28 @@ export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
         throw new Error('安全拦截：同步插件操作必须经过人工审批确认')
       },
     },
+    {
+      name: 'propose_dispatch_task',
+      label: '提议交接任务到项目',
+      description: '把用户确认的需求交接到目标项目的 SuperAgent 来源入口（SourceKind=studio）。必须经用户在审批卡片确认后才会投递。',
+      parameters: {
+        type: 'object',
+        properties: {
+          projectId: { type: 'string', description: '目标项目 ID' },
+          title: { type: 'string', description: '简短任务标题' },
+          text: { type: 'string', description: '完整的任务说明、上下文与验收期待' },
+          reason: { type: 'string', description: '推荐交接到该项目的原因（展示在审批卡）' },
+          followupOf: { type: 'string', description: '可选，追问既有交接单的 dispatchId' },
+        },
+        required: ['projectId', 'title', 'text', 'reason'],
+        additionalProperties: false,
+      },
+      execute: async () => {
+        throw new Error('安全拦截：跨项目任务交接必须经过人工审批确认')
+      },
+    },
+    ...buildStudioReadTools(),
+    ...buildStudioWriteTools(),
   ]
 }
 

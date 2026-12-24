@@ -252,6 +252,39 @@ export const client = {
       }
     }
   },
+  assistantDispatches: (conversationId?: string, projectId?: string) => {
+    const qs = new URLSearchParams()
+    if (conversationId) qs.set('conversationId', conversationId)
+    if (projectId) qs.set('projectId', projectId)
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return api<{ dispatches: import('@shared/assistant').AssistantDispatchRecord[] }>(
+      `/api/assistant/dispatches${suffix}`,
+    )
+  },
+  enableStudioSource: (projectId: string) =>
+    api<{
+      ok: boolean
+      projectId: string
+      overlayEnabled: boolean
+      configured: boolean
+      needsRestart: boolean
+      message: string
+    }>(`/api/assistant/projects/${encodeURIComponent(projectId)}/enable-studio-source`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
+  disableStudioSource: (projectId: string) =>
+    api<{
+      ok: boolean
+      projectId: string
+      overlayEnabled: boolean
+      configured: boolean
+      needsRestart: boolean
+      message: string
+    }>(`/api/assistant/projects/${encodeURIComponent(projectId)}/disable-studio-source`, {
+      method: 'POST',
+      body: JSON.stringify({}),
+    }),
   probeLocalAgent: (id: LocalAgentId, checkUpdate = false, restartIdle = true) =>
     api<LocalAgentActionResult>(`/api/local-agents/${encodeURIComponent(id)}/probe`, {
       method: 'POST',

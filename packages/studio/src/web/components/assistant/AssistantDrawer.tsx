@@ -13,6 +13,7 @@ import type {
   AssistantAttachment,
   AssistantConversation,
   AssistantConversationSummary,
+  AssistantDispatchRecord,
   AssistantMessage,
   AssistantModelOption,
   AssistantThinkingLevel,
@@ -40,10 +41,17 @@ import { Icon } from '../Icons'
 import { ModelTreePicker } from './ModelTreePicker'
 import { describeUiAction, executeAssistantUiAction } from './ui-actions'
 
+interface AssistantProjectRef {
+  name: string
+  alias?: string | null
+  health: { state: string }
+}
+
 interface AssistantDrawerProps {
   open: boolean
   width: number
   currentRoute: string
+  projects?: AssistantProjectRef[]
   onResize(width: number, commit?: boolean): void
   onResizingChange(resizing: boolean): void
   onClose(): void
@@ -77,6 +85,17 @@ const APPROVAL_ACTION_LABEL: Record<AssistantApproval['action'], string> = {
   project_stop: '停止项目',
   project_restart: '重启项目',
   project_sync_plugins: '同步公共插件',
+  task_dispatch: '交接任务到项目',
+  studio_operation: 'Studio 管理操作',
+}
+
+const CALLBACK_KIND_LABEL: Record<string, string> = {
+  acknowledgement: '已接收',
+  reply: '回复',
+  artifact: '产物',
+  attention: '待确认',
+  blocker: '阻塞',
+  result: '结果',
 }
 
 const APPROVAL_STATUS_META: Record<AssistantApproval['status'], { label: string; tone: string }> = {
@@ -102,6 +121,7 @@ const TOOL_LABEL: Record<string, string> = {
   get_project_logs: '读取日志摘要',
   list_hub_nodes: '查询执行器节点',
   get_system_summary: '读取系统概况',
+  list_dispatches: '查询任务交接单',
   ui_navigate: '跳转页面',
   ui_switch_tab: '切换标签页',
   ui_highlight: '高亮界面区域',
@@ -109,16 +129,79 @@ const TOOL_LABEL: Record<string, string> = {
   ui_prefill_new_project: '预填新建项目表单',
   propose_project_service: '提议启停项目',
   propose_sync_plugins: '提议同步插件',
+  propose_dispatch_task: '提议交接任务到项目',
+  list_providers: '读取模型提供商',
+  test_provider_model: '测试模型可用性',
+  list_skills: '读取全局技能库',
+  get_skill: '查看技能详情',
+  list_mcps: '读取全局 MCP 库',
+  test_mcp: '测试 MCP 连接',
+  list_templates: '读取工作流模板',
+  list_plugins: '读取已下载插件',
+  propose_save_provider: '提议保存模型提供商',
+  propose_remove_provider: '提议删除模型提供商',
+  propose_set_default_model: '提议设置默认模型',
+  propose_create_skill: '提议创建全局技能',
+  propose_save_skill_file: '提议更新技能文件',
+  propose_delete_skill: '提议删除全局技能',
+  propose_save_mcp: '提议保存 MCP 服务',
+  propose_delete_mcp: '提议删除 MCP 服务',
+  propose_save_template: '提议保存工作流模板',
+  propose_delete_template: '提议删除工作流模板',
+  propose_set_studio_source: '提议配置助手来源',
+  propose_set_project_model: '提议设置项目模型',
+  propose_set_project_alias: '提议修改项目名称',
+  fetch_provider_models: '拉取提供商模型列表',
+  get_profile_skills: '读取项目技能挂载',
+  get_profile_mcps: '读取项目 MCP 挂载',
+  get_profile_shared_env: '读取项目共享变量',
+  get_project_tickets: '读取项目工单列表',
+  get_project_threads: '读取项目触发线程',
+  get_project_settings: '读取项目运行配置',
+  run_doctor: '执行环境体检诊断',
+  search_market_plugins: '搜索插件市场',
+  check_plugin_update: '检查插件更新',
+  list_identities_summary: '读取机器人身份摘要',
+  check_repository: '校验代码仓库连通性',
+  get_port_forward_settings: '读取端口转发配置',
+  check_studio_updates: '检查 Studio 版本更新',
+  propose_save_profile_skills: '提议更新项目技能挂载',
+  propose_save_profile_mcps: '提议更新项目 MCP 挂载',
+  propose_apply_template: '提议应用工作流模板',
+  propose_ticket_action: '提议操作项目工单',
+  propose_download_plugin: '提议下载公共插件',
+  propose_update_plugin: '提议更新公共插件',
+  propose_remove_plugin: '提议移除公共插件',
+  propose_set_port_forward: '提议保存端口转发配置',
+}
+
+const PROJECT_STATE_LABEL: Record<string, string> = {
+  ready: '运行中',
+  running: '运行中',
+  starting: '启动中',
+  stopped: '未启动',
+  down: '已停止',
+  error: '运行异常',
+  unknown: '状态未知',
+}
+
+function formatProjectStateLabel(state?: string): string {
+  if (!state) return '待检查'
+  return PROJECT_STATE_LABEL[state] ?? state
 }
 
 interface AssistantViewContextValue {
   messagesById: Map<string, AssistantMessage>
   approvalsById: Map<string, AssistantApproval>
   toolRecordsById: Map<string, AssistantToolCallRecord>
+  projectsById: Map<string, AssistantProjectRef>
   decidingId: string | null
+  enablingProjectId: string | null
   streaming: boolean
   streamingAssistantId?: string
   onDecideApproval(id: string, decision: 'approve' | 'reject'): void
+  onEnableStudioSource(projectId: string): void
+  onOpenProjectTickets(projectId: string): void
   onResendUser(message: AssistantMessage): void
   onRegenerateAssistant(assistantMessageId: string): void
   onCopyText(text: string): void
@@ -128,9 +211,13 @@ const AssistantViewContext = createContext<AssistantViewContextValue>({
   messagesById: new Map(),
   approvalsById: new Map(),
   toolRecordsById: new Map(),
+  projectsById: new Map(),
   decidingId: null,
+  enablingProjectId: null,
   streaming: false,
   onDecideApproval: () => {},
+  onEnableStudioSource: () => {},
+  onOpenProjectTickets: () => {},
   onResendUser: () => {},
   onRegenerateAssistant: () => {},
   onCopyText: () => {},
@@ -490,40 +577,90 @@ function AssistantMessageView() {
   const {
     messagesById,
     approvalsById,
+    projectsById,
     decidingId,
+    enablingProjectId,
     streaming,
     streamingAssistantId,
     onDecideApproval,
+    onEnableStudioSource,
+    onOpenProjectTickets,
     onRegenerateAssistant,
     onCopyText,
   } = useContext(AssistantViewContext)
 
   const original = messagesById.get(messageId)
   const thinkingActive = Boolean(original?.thinking && streamingAssistantId === messageId && !original.text)
+  const callback = original?.callback
+  const artifactUrl = safeLinkUrl(callback?.artifact?.url)
+  const resolveProjectLabel = (projectId: string, fallback?: string) => {
+    const found = projectsById.get(projectId)
+    return found?.alias || fallback || projectId
+  }
 
   return (
     <MessagePrimitive.Root className="studio-codex-msg is-assistant">
       <div className="studio-codex-assistant-body">
-        {original?.thinking ? (
-          <ThinkingBlock
-            text={original.thinking}
-            durationMs={original.thinkingDurationMs}
-            active={thinkingActive}
-          />
-        ) : null}
+        {callback ? (
+          <div className="studio-assistant-callback">
+            <div className="studio-assistant-callback-meta">
+              <span className="studio-assistant-callback-tag">{CALLBACK_KIND_LABEL[callback.kind] ?? callback.kind}</span>
+              <span title={callback.projectId}>{resolveProjectLabel(callback.projectId)}</span>
+              {callback.ticketId ? <code className="is-mono">#{callback.ticketId}</code> : null}
+              <span className="studio-aui-tool-spacer" />
+              <button
+                type="button"
+                className="studio-assistant-callback-link"
+                onClick={() => onOpenProjectTickets(callback.projectId)}
+              >
+                查看工单
+              </button>
+            </div>
+            <MessagePrimitive.Parts
+              components={{
+                Text: AssistantMarkdownText,
+                tools: {
+                  Fallback: () => null,
+                },
+              }}
+            />
+            {callback.artifact && artifactUrl ? (
+              <a
+                className="studio-assistant-callback-artifact"
+                href={artifactUrl}
+                target="_blank"
+                rel="noreferrer noopener"
+              >
+                <Icon name="file" size={12} />
+                <span>{callback.artifact.fileName}</span>
+                <span className="studio-codex-tool-time">{formatBytes(callback.artifact.size)}</span>
+              </a>
+            ) : null}
+          </div>
+        ) : (
+          <>
+            {original?.thinking ? (
+              <ThinkingBlock
+                text={original.thinking}
+                durationMs={original.thinkingDurationMs}
+                active={thinkingActive}
+              />
+            ) : null}
 
-        {original?.toolCalls?.length ? (
-          <ToolTraceGroup calls={original.toolCalls} />
-        ) : null}
+            {original?.toolCalls?.length ? (
+              <ToolTraceGroup calls={original.toolCalls} />
+            ) : null}
 
-        <MessagePrimitive.Parts
-          components={{
-            Text: AssistantMarkdownText,
-            tools: {
-              Fallback: () => null,
-            },
-          }}
-        />
+            <MessagePrimitive.Parts
+              components={{
+                Text: AssistantMarkdownText,
+                tools: {
+                  Fallback: () => null,
+                },
+              }}
+            />
+          </>
+        )}
 
         {isRunning && !hasContent && !original?.thinking ? (
           <div className="studio-codex-thinking-line">
@@ -544,32 +681,77 @@ function AssistantMessageView() {
           const approval = approvalsById.get(id)
           if (!approval) return null
           const meta = APPROVAL_STATUS_META[approval.status]
+          const displayName = resolveProjectLabel(approval.projectId, approval.projectName)
+          const liveState = projectsById.get(approval.projectId)?.health.state
+          const beforeState = approval.expectedState
+          const afterState = approval.status === 'pending' ? undefined : (liveState || approval.resultState)
+          const isGlobalOp = approval.projectId === 'global'
+          const title = approval.operation?.label || APPROVAL_ACTION_LABEL[approval.action]
+          const isDestructive = Boolean(approval.operation?.destructive)
           return (
             <div key={approval.id} className="studio-assistant-approval">
               <div className="studio-assistant-approval-head">
-                <strong>{APPROVAL_ACTION_LABEL[approval.action]}</strong>
+                <strong>{title}</strong>
                 <span className="studio-status" data-tone={meta.tone}>
                   {meta.label}
                 </span>
               </div>
               <dl>
                 <div>
-                  <dt>项目</dt>
-                  <dd className="is-mono">{approval.projectId}</dd>
+                  <dt>{isGlobalOp ? '作用范围' : '项目'}</dt>
+                  <dd title={isGlobalOp ? undefined : approval.projectId}>{displayName}</dd>
                 </div>
-                {approval.expectedState ? (
+                {!isGlobalOp && (beforeState || afterState) ? (
                   <div>
-                    <dt>当前状态</dt>
-                    <dd>{approval.expectedState}</dd>
+                    <dt>{approval.status === 'pending' ? '当前状态' : afterState ? '状态变化' : '执行前'}</dt>
+                    <dd>
+                      {approval.status === 'pending'
+                        ? formatProjectStateLabel(liveState || beforeState)
+                        : afterState && beforeState && afterState !== beforeState
+                          ? `${formatProjectStateLabel(beforeState)} → ${formatProjectStateLabel(afterState)}`
+                          : formatProjectStateLabel(afterState || beforeState)}
+                    </dd>
                   </div>
                 ) : null}
+                {(approval.operation?.summary ?? []).map((row, idx) => (
+                  <div key={`${row.key}-${idx}`}>
+                    <dt>{row.key}</dt>
+                    <dd>{row.value}</dd>
+                  </div>
+                ))}
                 <div>
                   <dt>原因</dt>
                   <dd>{approval.reason}</dd>
                 </div>
+                {approval.dispatchPayload?.title ? (
+                  <div>
+                    <dt>任务标题</dt>
+                    <dd>{approval.dispatchPayload.title}</dd>
+                  </div>
+                ) : null}
+                {approval.dispatchPayload?.text ? (
+                  <div>
+                    <dt>交接内容</dt>
+                    <dd className="studio-assistant-dispatch-preview">{approval.dispatchPayload.text}</dd>
+                  </div>
+                ) : null}
               </dl>
               {approval.resultMessage ? (
                 <p className="studio-assistant-approval-result">{approval.resultMessage}</p>
+              ) : null}
+              {approval.status === 'failed'
+                && approval.action === 'task_dispatch'
+                && approval.resultMessage?.includes('Studio 助手') ? (
+                <div className="studio-assistant-approval-actions">
+                  <button
+                    type="button"
+                    className="sm"
+                    disabled={enablingProjectId === approval.projectId}
+                    onClick={() => onEnableStudioSource(approval.projectId)}
+                  >
+                    {enablingProjectId === approval.projectId ? '正在启用…' : '启用 Studio 助手来源'}
+                  </button>
+                </div>
               ) : null}
               {approval.status === 'pending' ? (
                 <div className="studio-assistant-approval-actions">
@@ -583,11 +765,11 @@ function AssistantMessageView() {
                   </button>
                   <button
                     type="button"
-                    className="sm primary"
+                    className={isDestructive ? 'sm danger' : 'sm primary'}
                     disabled={decidingId === approval.id}
                     onClick={() => onDecideApproval(approval.id, 'approve')}
                   >
-                    {decidingId === approval.id ? '执行中…' : '确认执行'}
+                    {decidingId === approval.id ? '执行中…' : isDestructive ? '确认删除' : '确认执行'}
                   </button>
                 </div>
               ) : null}
@@ -680,6 +862,7 @@ export function AssistantDrawer({
   open,
   width,
   currentRoute,
+  projects = [],
   onResize,
   onResizingChange,
   onClose,
@@ -731,6 +914,8 @@ export function AssistantDrawer({
   const [draftAttachments, setDraftAttachments] = useState<AssistantAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
   const [decidingId, setDecidingId] = useState<string | null>(null)
+  const [enablingProjectId, setEnablingProjectId] = useState<string | null>(null)
+  const [dispatches, setDispatches] = useState<AssistantDispatchRecord[]>([])
   const [compacting, setCompacting] = useState(false)
   const [ctxMenuOpen, setCtxMenuOpen] = useState(false)
   const [error, setError] = useState('')
@@ -799,6 +984,46 @@ export function AssistantDrawer({
     }, 1500)
     return () => clearInterval(timer)
   }, [serverActiveRun, refreshLists])
+
+  // 当会话存在进行中的跨项目交接单且面板打开时，轻量化轮询以接收异步回推。
+  const activeConversationId = active?.id ?? null
+  useEffect(() => {
+    if (!open || !activeConversationId) return
+    let cancelled = false
+    void client
+      .assistantDispatches(activeConversationId)
+      .then((res) => {
+        if (!cancelled) setDispatches(res.dispatches)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+    }
+  }, [open, activeConversationId, active?.messages.length])
+
+  const hasActiveDispatch = dispatches.some(
+    (item) => item.status === 'queued' || item.status === 'ticket_linked',
+  )
+  useEffect(() => {
+    if (!open || !activeConversationId || !hasActiveDispatch || streaming) return
+    const timer = window.setInterval(() => {
+      void Promise.all([
+        client.assistantConversation(activeConversationId),
+        client.assistantDispatches(activeConversationId),
+      ])
+        .then(([conv, dispRes]) => {
+          setActive((prev) => {
+            if (!prev || prev.id !== conv.id) return prev
+            return prev.updatedAt === conv.updatedAt && prev.messages.length === conv.messages.length
+              ? prev
+              : conv
+          })
+          setDispatches(dispRes.dispatches)
+        })
+        .catch(() => {})
+    }, 5000)
+    return () => clearInterval(timer)
+  }, [open, activeConversationId, hasActiveDispatch, streaming])
 
   useEffect(() => {
     if (!ctxMenuOpen && !thinkMenuOpen) return
@@ -1139,6 +1364,11 @@ export function AssistantDrawer({
         const result = await client.decideAssistantApproval(approvalId, decision)
         setActive(result.conversation)
         void refreshLists().catch(() => {})
+        if (result.approval.action === 'task_dispatch' && result.conversation.id) {
+          void client.assistantDispatches(result.conversation.id)
+            .then((res) => setDispatches(res.dispatches))
+            .catch(() => {})
+        }
         if (decision === 'approve') onReloadOverview()
         onToast(
           result.approval.resultMessage || (decision === 'approve' ? '操作已执行' : '已拒绝该操作'),
@@ -1151,6 +1381,29 @@ export function AssistantDrawer({
       }
     },
     [decidingId, onReloadOverview, onToast, refreshLists],
+  )
+
+  const handleEnableStudioSource = useCallback(
+    async (projectId: string) => {
+      if (enablingProjectId) return
+      setEnablingProjectId(projectId)
+      try {
+        const res = await client.enableStudioSource(projectId)
+        onToast(res.message, false)
+      } catch (reason) {
+        onToast(reason instanceof Error ? reason.message : String(reason), true)
+      } finally {
+        setEnablingProjectId(null)
+      }
+    },
+    [enablingProjectId, onToast],
+  )
+
+  const handleOpenProjectTickets = useCallback(
+    (projectId: string) => {
+      onNavigate(`#/p/${encodeURIComponent(projectId)}/tickets`)
+    },
+    [onNavigate],
   )
 
   const displayMessages = useMemo<AssistantMessage[]>(() => {
@@ -1192,16 +1445,23 @@ export function AssistantDrawer({
       for (const call of msg.toolCalls ?? []) toolRecordsById.set(call.id, call)
     }
     const approvalsById = new Map((active?.approvals ?? []).map((item) => [item.id, item]))
+    const projectsById = new Map(projects.map((item) => [item.name, item]))
     return {
       messagesById,
       approvalsById,
       toolRecordsById,
+      projectsById,
       decidingId,
+      enablingProjectId,
       streaming: streaming || Boolean(active?.activeRun),
       streamingAssistantId: pendingUserText ? STREAM_ASSISTANT_ID : undefined,
       onDecideApproval: (id, decision) => {
         void handleDecideApproval(id, decision)
       },
+      onEnableStudioSource: (projectId) => {
+        void handleEnableStudioSource(projectId)
+      },
+      onOpenProjectTickets: handleOpenProjectTickets,
       onResendUser: handleResendUser,
       onRegenerateAssistant: handleRegenerateAssistant,
       onCopyText: handleCopyText,
@@ -1211,11 +1471,15 @@ export function AssistantDrawer({
     active?.approvals,
     decidingId,
     displayMessages,
+    enablingProjectId,
     handleCopyText,
     handleDecideApproval,
+    handleEnableStudioSource,
+    handleOpenProjectTickets,
     handleRegenerateAssistant,
     handleResendUser,
     pendingUserText,
+    projects,
     streaming,
   ])
 

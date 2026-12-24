@@ -110,7 +110,8 @@ export function ProjectsPage({
           const busy = busyProfiles.get(profile.name)
           const up = isProfileUp(profile.health.state)
           const sources = SOURCE_LIST.filter(
-            (source) => profile.enabledSources?.[source.id] ?? profile[source.id],
+            (source) => profile.enabledSources?.[source.id]
+              ?? (source.id === 'feishu' ? profile.feishu : source.id === 'dingtalk' ? profile.dingtalk : false),
           )
           return (
             <article className="studio-project-row" key={profile.name}>

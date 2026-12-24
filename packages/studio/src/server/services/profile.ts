@@ -477,7 +477,12 @@ export function validateSourcePayload(name: string, payload: any, creating = fal
   const strategy = getSourceStrategy(id)
   if (strategy && payload?.value?.config) {
     const draft = JSON.parse(JSON.stringify(payload.value.config))
-    if (!creating) draft.identityRef ??= readProject(name)[strategy.descriptor.id]?.identityRef
+    if (!creating) {
+      const sid = strategy.descriptor.id
+      if (sid === 'feishu' || sid === 'dingtalk') {
+        draft.identityRef ??= readProject(name)[sid]?.identityRef
+      }
+    }
     const scope = strategy.extractConfigScope(draft)
     strategy.prepareConfig(draft, { runtime: RUNTIME })
     assertNoSourceScopeConflict(name, id, scope)
@@ -520,7 +525,10 @@ export async function profileSource(name: string, port: number | undefined, payl
     }
   }
   if (strategy && incomingValue.enabled !== false) {
-    mergedConfig.identityRef ??= project[strategy.descriptor.id]?.identityRef
+    const sid = strategy.descriptor.id
+    if (sid === 'feishu' || sid === 'dingtalk') {
+      mergedConfig.identityRef ??= project[sid]?.identityRef
+    }
   }
   const scope = strategy?.extractConfigScope(mergedConfig)
   if (strategy && scope && incomingValue.enabled !== false) {

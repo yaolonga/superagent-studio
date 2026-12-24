@@ -139,48 +139,48 @@ export function Sidebar({
         </nav>
 
         <div className="studio-context" hidden={collapsed}>
-          {inProjectsRail && (
-            <div className="studio-segments studio-scope-switch" role="group" aria-label="项目视图切换" data-tour="project-scope">
-              <button
-                type="button"
-                aria-pressed={showProjectMenu}
-                disabled={!projectTarget}
-                title={
-                  projectTarget
-                    ? `进入项目「${profileLabel(targetProfile) || projectTarget}」`
-                    : '暂无项目，请先新建项目'
-                }
-                onClick={() => {
-                  if (!projectTarget) return
-                  if (onDismiss) {
-                    setPreviewScope('project')
-                    return
+          <div className="studio-context-head">
+            {inProjectsRail && (
+              <div className="studio-segments studio-scope-switch" role="group" aria-label="项目视图切换" data-tour="project-scope">
+                <button
+                  type="button"
+                  aria-pressed={showProjectMenu}
+                  disabled={!projectTarget}
+                  title={
+                    projectTarget
+                      ? `进入项目「${profileLabel(targetProfile) || projectTarget}」`
+                      : '暂无项目，请先新建项目'
                   }
-                  if (!project) select(resumeProject(projectTarget), false)
-                }}
-              >
-                当前项目
-              </button>
-              <button
-                type="button"
-                aria-pressed={!showProjectMenu}
-                onClick={() => {
-                  if (onDismiss) {
-                    setPreviewScope('all')
-                    return
-                  }
-                  if (route.kind === 'p' || route.page !== 'projects') {
-                    select('#/g/projects', false)
-                  }
-                }}
-              >
-                全部项目
-              </button>
-            </div>
-          )}
+                  onClick={() => {
+                    if (!projectTarget) return
+                    if (onDismiss) {
+                      setPreviewScope('project')
+                      return
+                    }
+                    if (!project) select(resumeProject(projectTarget), false)
+                  }}
+                >
+                  当前项目
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={!showProjectMenu}
+                  onClick={() => {
+                    if (onDismiss) {
+                      setPreviewScope('all')
+                      return
+                    }
+                    if (route.kind === 'p' || route.page !== 'projects') {
+                      select('#/g/projects', false)
+                    }
+                  }}
+                >
+                  全部项目
+                </button>
+              </div>
+            )}
 
-          {showProjectMenu && activeProject ? (
-            <>
+            {showProjectMenu && activeProject ? (
               <div className="studio-project-switch">
                 <Dropdown
                   aria-label="切换项目"
@@ -210,6 +210,13 @@ export function Sidebar({
                   }}
                 />
               </div>
+            ) : !inProjectsRail ? (
+              <div className="studio-context-heading">{railSection.label}</div>
+            ) : null}
+          </div>
+
+          <div className="studio-context-scroll">
+            {showProjectMenu && activeProject ? (
               <nav className="studio-project-nav" aria-label="项目菜单">
                 {projectSections.map((group) => {
                   const visibleItems = group.items.filter((item) => !item.hidden)
@@ -251,10 +258,7 @@ export function Sidebar({
                   )
                 })}
               </nav>
-            </>
-          ) : (
-            <>
-              {!inProjectsRail && <div className="studio-context-heading">{railSection.label}</div>}
+            ) : (
               <nav aria-label={railSection.label + '菜单'}>
                 {railSection.items.map((item) => (
                   <Fragment key={item.page}>
@@ -274,8 +278,8 @@ export function Sidebar({
                   </Fragment>
                 ))}
               </nav>
-            </>
-          )}
+            )}
+          </div>
         </div>
       </div>
       <div className="studio-sidebar-end">

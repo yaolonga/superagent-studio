@@ -2,6 +2,7 @@ import type { ProfileSummary } from '@shared/types'
 import { resolvePanelUrl } from './navigation'
 import { Icon } from '../components/Icons'
 import { ServiceActions, type ServiceAction } from '../components/ServiceActions'
+import { Status } from '../pages/OverviewPage'
 
 interface PanelControlsProps {
   profile: ProfileSummary
@@ -78,6 +79,7 @@ export function PanelControls({
           </a>
         ) : null}
         <span className="studio-action-divider" aria-hidden="true" />
+        <Status profile={profile} />
         <ServiceActions
           profile={profile}
           busy={busy}

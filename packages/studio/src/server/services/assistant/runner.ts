@@ -23,6 +23,7 @@ import { envHasKey, readProviderKey, readProviders } from '../catalog.js'
 import type { ExecutionHub } from '../execution-hub/hub.js'
 import { readModels } from '../profile.js'
 import { type AssistantStore, redactSecrets, truncateText } from './store.js'
+import { scrubOperationSecrets } from './studio-ops.js'
 import {
   ASSISTANT_TOOL_META,
   buildAssistantTools,
@@ -67,7 +68,9 @@ const SYSTEM_PROMPT = `你是 SuperAgent Studio 的全局管理助手，运行�
 你的职责：
 1. 回答跨项目运行状态、来源健康、守护巡检、日志异常、节点连接和配置冲突问题；先调用只读工具获取真实事实，不要编造状态。
 2. 当用户想查看某页面、切换设置标签、寻找按钮位置、开启引导或新建项目时，优先调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）。
-3. 当用户要求启动、停止、重启项目或同步公共插件时，必须调用 propose_project_service / propose_sync_plugins 生成待审批单，并明确告诉用户在审批卡片点击确认后才会执行；不要假装操作已完成。
+3. 当用户要求管理 Studio（新增/修改/删除模型提供商、设置默认模型、创建/更新/删除全局技能、保存/删除 MCP 服务、保存/删除工作流模板、启停 Studio 助手来源、修改项目模型或显示名称、启停项目、同步插件）时，先用对应的只读工具核实当前状态，再调用相应的 propose_* 工具生成审批卡片，并明确提示用户在卡片中确认后才会执行；不要假装操作已完成。
+4. 当用户希望把任务交给某个项目的 SuperAgent 处理时，先确认目标项目状态（必要时调用 list_projects / list_dispatches），再调用 propose_dispatch_task 生成跨项目任务交接审批单，明确列出目标项目、标题与任务摘要，提示用户点击确认后才会正式投递。
+5. 当用户要求查看某页面、切换设置标签、寻找按钮位置或开启引导时，调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）。
 
 安全原则：
 - 你没有 shell、文件读写或任意网络请求权限，也不要建议通过伪造确认绕过审批。
@@ -280,7 +283,7 @@ function historyToPiMessages(
   return result
 }
 
-function approvalLabel(action: AssistantApproval['action']): string {
+function approvalLabel(action: AssistantApproval['action'], customLabel?: string): string {
   switch (action) {
     case 'project_start':
       return '启动项目'
@@ -290,7 +293,23 @@ function approvalLabel(action: AssistantApproval['action']): string {
       return '重启项目'
     case 'project_sync_plugins':
       return '同步公共插件'
+    case 'task_dispatch':
+      return '交接任务到项目'
+    case 'studio_operation':
+      return customLabel || 'Studio 管理操作'
   }
+}
+
+function sanitizeToolTraceArgs(args: unknown): Record<string, unknown> {
+  if (!args || typeof args !== 'object' || Array.isArray(args)) return {}
+  const copy = { ...(args as Record<string, unknown>) }
+  if ('apiKey' in copy) copy.apiKey = '[REDACTED]'
+  if (copy.headersTemplate && typeof copy.headersTemplate === 'object') {
+    copy.headersTemplate = Object.fromEntries(
+      Object.keys(copy.headersTemplate as Record<string, unknown>).map((k) => [k, '[REDACTED]']),
+    )
+  }
+  return copy
 }
 
 export interface RunAssistantChatInput {
@@ -405,7 +424,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
     input.emit({ type: 'ui_action', action })
   }
 
-  const tools = buildAssistantTools({ hub: input.hub, emitUiAction })
+  const tools = buildAssistantTools({ hub: input.hub, conversationId: conv.id, emitUiAction })
   const systemParts = [SYSTEM_PROMPT]
   if (conv.contextSummary) {
     systemParts.push(`\n以下是此前对话的压缩摘要，请作为背景延续：\n${conv.contextSummary}`)
@@ -438,7 +457,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
         id: toolCall.id,
         name: toolCall.name,
         tier: meta?.tier ?? 'read',
-        args: (args && typeof args === 'object' ? args : {}) as Record<string, unknown>,
+        args: sanitizeToolTraceArgs(args),
         summary: meta?.label ?? toolCall.name,
         status: 'running',
       }
@@ -481,22 +500,27 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
             return { block: true, reason: '不支持的变更提案', terminate: true }
           }
           const approval = input.store.createApproval(conv.id, spec)
+          const targetLabel = approval.projectName || approval.projectId
+          const actionText = approvalLabel(approval.action, approval.operation?.label)
+          const emittedApproval: AssistantApproval = approval.operation
+            ? { ...approval, operation: scrubOperationSecrets(approval.operation) }
+            : approval
           approvalIds.push(approval.id)
           record.status = 'pending_approval'
-          record.resultPreview = `已生成审批单 ${approval.id}（${approvalLabel(approval.action)} ${approval.projectId}）`
+          record.resultPreview = `已生成审批单 ${approval.id}（${actionText}「${targetLabel}」）`
           input.emit({ type: 'tool_end', call: record })
-          input.emit({ type: 'approval', approval })
+          input.emit({ type: 'approval', approval: emittedApproval })
           input.store.appendAudit({
             conversationId: conv.id,
             approvalId: approval.id,
             kind: 'approval_created',
             name: toolCall.name,
             projectId: approval.projectId,
-            summary: `${approvalLabel(approval.action)} ${approval.projectId}：${approval.reason}`,
+            summary: `${actionText}「${targetLabel}」：${approval.reason}`,
           })
           return {
             block: true,
-            reason: `已创建待确认审批单 ${approval.id}（${approvalLabel(approval.action)} ${approval.projectId}）。请明确提示用户在界面审批卡片中点击确认后再执行。`,
+            reason: `已创建待确认审批单 ${approval.id}（${actionText}「${targetLabel}」）。请明确提示用户在界面审批卡片中点击确认后再执行。`,
             terminate: true,
           }
         } catch (error) {
@@ -760,24 +784,28 @@ export async function decideAssistantApproval(
   }
 
   const decidedAt = new Date().toISOString()
+  const targetLabel = approval.projectName || approval.projectId
+  const actionText = approvalLabel(approval.action, approval.operation?.label)
+  const scrubbedOp = scrubOperationSecrets(approval.operation)
   if (decision === 'reject') {
     const updated = store.updateApproval(conversation.id, approval.id, {
       status: 'rejected',
       decidedAt,
       resultMessage: '用户已拒绝本次操作，未做任何变更。',
+      ...(scrubbedOp ? { operation: scrubbedOp } : {}),
     })
     store.appendAudit({
       conversationId: conversation.id,
       approvalId: approval.id,
       kind: 'approval_rejected',
-      name: approval.action,
+      name: approval.operation?.op || approval.action,
       projectId: approval.projectId,
-      summary: `已拒绝：${approvalLabel(approval.action)} ${approval.projectId}`,
+      summary: `已拒绝：${actionText}「${targetLabel}」`,
     })
     const nextConv = store.appendMessage(conversation.id, {
       id: `msg_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       role: 'assistant',
-      text: `已拒绝「${approvalLabel(approval.action)} ${approval.projectId}」，未执行任何变更。`,
+      text: `已拒绝「${actionText} · ${targetLabel}」，未执行任何变更。`,
       createdAt: new Date().toISOString(),
       approvalIds: [approval.id],
     })
@@ -789,9 +817,9 @@ export async function decideAssistantApproval(
     conversationId: conversation.id,
     approvalId: approval.id,
     kind: 'approval_approved',
-    name: approval.action,
+    name: approval.operation?.op || approval.action,
     projectId: approval.projectId,
-    summary: `已批准：${approvalLabel(approval.action)} ${approval.projectId}`,
+    summary: `已批准：${actionText}「${targetLabel}」`,
   })
 
   try {
@@ -799,12 +827,14 @@ export async function decideAssistantApproval(
     const updated = store.updateApproval(conversation.id, approval.id, {
       status: outcome.ok ? 'executed' : 'failed',
       resultMessage: outcome.message,
+      ...(outcome.resultState ? { resultState: outcome.resultState } : {}),
+      ...(scrubbedOp ? { operation: scrubbedOp } : {}),
     })
     store.appendAudit({
       conversationId: conversation.id,
       approvalId: approval.id,
       kind: outcome.ok ? 'approval_executed' : 'approval_failed',
-      name: approval.action,
+      name: approval.operation?.op || approval.action,
       projectId: approval.projectId,
       summary: outcome.message,
     })
@@ -821,19 +851,20 @@ export async function decideAssistantApproval(
     const updated = store.updateApproval(conversation.id, approval.id, {
       status: 'failed',
       resultMessage: message,
+      ...(scrubbedOp ? { operation: scrubbedOp } : {}),
     })
     store.appendAudit({
       conversationId: conversation.id,
       approvalId: approval.id,
       kind: 'approval_failed',
-      name: approval.action,
+      name: approval.operation?.op || approval.action,
       projectId: approval.projectId,
       summary: message,
     })
     const nextConv = store.appendMessage(conversation.id, {
       id: `msg_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
       role: 'assistant',
-      text: `执行「${approvalLabel(approval.action)} ${approval.projectId}」失败：${message}`,
+      text: `执行「${actionText} · ${targetLabel}」失败：${message}`,
       createdAt: new Date().toISOString(),
       approvalIds: [approval.id],
     })

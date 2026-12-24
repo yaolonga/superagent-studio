@@ -55,16 +55,16 @@ function windowsTarget(options) {
   const distro = requested ? distros.find(name => name === requested) : distros[0]
   if (!distro) fail(requested ? 'WSL distro not found: ' + requested : 'No WSL distro is available')
 
-  const home = output('wsl.exe', ['-d', distro, '--', 'sh', '-c', 'printf %s "$HOME"'])
   const configured = options.root ?? process.env.SUPERAGENT_STUDIO_HOME
-  const discovered = configured ? '' : output('wsl.exe', [
-    '-d', distro, '--', 'sh', '-c', 'for p in /home/*/.superagent-studio /root/.superagent-studio; do [ -d "$p" ] && { printf %s "$p"; exit 0; }; done; exit 0',
-  ])
-  const expanded = configured?.startsWith('~/') ? home + configured.slice(1) : configured
-  const root = expanded ?? (discovered || (home + '/.superagent-studio'))
-  const helperPath = output('wsl.exe', ['-d', distro, '--', 'wslpath', '-a', '-u', syncHelper])
-  const sourcePath = output('wsl.exe', ['-d', distro, '--', 'wslpath', '-a', '-u', source])
-  return { command: 'wsl.exe', args: ['-d', distro, '--', 'python3', helperPath, '--root', root, '--source', sourcePath] }
+  const helperPath = output('wsl.exe', ['-d', distro, '--', 'wslpath', '-a', '-u', syncHelper.replaceAll('\\', '/')])
+  const sourcePath = output('wsl.exe', ['-d', distro, '--', 'wslpath', '-a', '-u', source.replaceAll('\\', '/')])
+  const args = ['-d', distro, '--', 'python3', helperPath, '--source', sourcePath]
+  if (configured) {
+    const home = output('wsl.exe', ['-d', distro, '--', 'sh', '-c', 'printf %s "$HOME"'])
+    const expanded = configured.startsWith('~/') ? home + configured.slice(1) : configured
+    args.push('--root', expanded)
+  }
+  return { command: 'wsl.exe', args }
 }
 
 const options = parseArgs(process.argv.slice(2))

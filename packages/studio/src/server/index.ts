@@ -43,6 +43,8 @@ import { syncLocalAgentsFromProviders } from './services/local-agents/index.js'
 import { routeStudioUpdates } from './routes/studio-updates.js'
 import { routeProfileResources } from './routes/profile-resources.js'
 import { routeResourceLibraries } from './routes/resource-libraries.js'
+import { routeStorage } from './routes/storage.js'
+import { startStorageBackgroundScan } from './services/storage/store.js'
 import { ensureBundledSuperagent, latestBootstrapJob, readBootstrapJob, startBootstrapJob } from './services/bootstrap.js'
 import {
   DEFAULT_MARKET_INDEX,
@@ -434,10 +436,18 @@ const server = createServer(async (req, res) => {
       activeMutations++
       ownsMutation = true
     }
+    const resolveHubProjectName = (profileId: string) => {
+      try {
+        return readProject(profileId).alias?.trim() || profileId
+      } catch {
+        return profileId
+      }
+    }
     const handleApiRoutes = async () => {
       if (await routeStudioUpdates(req, res, url, { json, readBody })) return true
-      if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true })) return true
+      if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true, resolveProjectName: resolveHubProjectName })) return true
       if (await routeLocalAgents(req, res, url, { json, readBody })) return true
+      if (await routeStorage(req, res, url, { json, hub: executionHub })) return true
       if (await routeAssistant(req, res, url, { json, readBody, hub: executionHub })) return true
       return false
     }
@@ -1121,12 +1131,15 @@ process.on('uncaughtException', (error) => {
 
 const profileRecovery = new AbortController()
 let portForwarder: PortForwarder | null = null
+let stopStorageScan: (() => void) | null = null
 let portForwardStartupError: string | undefined
 let shuttingDown = false
 const stopManager = () => {
   if (shuttingDown) return
   shuttingDown = true
   profileRecovery.abort()
+  stopStorageScan?.()
+  stopStorageScan = null
   notificationOutbox.stop()
   studioStreamManager.stop()
   void globalImManager.stop().catch(() => {})
@@ -1236,6 +1249,7 @@ server.listen(PORT, HOST, async () => {
       })
       notificationOutbox.start()
       studioStreamManager.start()
+      stopStorageScan = startStorageBackgroundScan(executionHub)
     })
   }
 })

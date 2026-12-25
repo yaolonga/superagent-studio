@@ -14,6 +14,8 @@ import type { AgentConfigAccess } from './management/agent-config-protocol.ts'
 import type { NodeAgentConfigService } from './management/agent-config.ts'
 import { modelTestProviders, runAgentModelTest } from './management/model-test.ts'
 import { AGENT_HOST_PACKAGE, SELF_UPDATE_PROTOCOL_VERSION, checkAgentHostUpdate, type AgentHostSelfUpdateResult, type AgentHostUpdateCheckResult } from './management/self-update.ts'
+import { STORAGE_USAGE_PROTOCOL_VERSION, type NodeStorageUsageSnapshot } from '@superagent-studio/contracts/storage-usage'
+import { scanAgentHostStorageUsage } from './management/storage-usage.ts'
 import { AgentAuthTerminalManager } from './management/auth-terminal.ts'
 import { AGENT_AUTH_TERMINAL_VERSION, splitAgentAuthTerminalOutput, type AgentAuthTerminalEvent } from '@superagent-studio/contracts/agent-auth-terminal'
 import { defaultLocalProviderCatalog } from '../providers/registry.ts'
@@ -187,6 +189,10 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
         if (typeof message?.sessionId === 'string') authTerminal.close(message.sessionId, message.reason)
       })
       peer.onRequest<{ action: 'start' | 'restart' | 'stop' }, NodeLifecycleResult>('node.lifecycle', ({ action }) => options.lifecycle(action))
+      if (host.stateDir) {
+        const nodeStateDir = host.stateDir
+        peer.onRequest<unknown, NodeStorageUsageSnapshot>('node.storage.usage', () => scanAgentHostStorageUsage(nodeStateDir))
+      }
       if (options.selfUpdate) {
         const applySelfUpdate = options.selfUpdate
         peer.onRequest<{ refresh?: boolean } | undefined, AgentHostUpdateCheckResult>('node.selfUpdate.check', params =>
@@ -212,6 +218,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
         ...(testProviders.length ? { agentModelTest: { version: AGENT_MODEL_TEST_VERSION, providers: testProviders } } : {}),
         ...(authProviders ? { agentAuthTerminal: authProviders } : {}),
         ...(options.selfUpdate ? { selfUpdate: { version: SELF_UPDATE_PROTOCOL_VERSION, packageName: AGENT_HOST_PACKAGE } } : {}),
+        ...(host.stateDir ? { storageUsage: { version: STORAGE_USAGE_PROTOCOL_VERSION } } : {}),
       }, 10_000)
       if (ack?.version !== 2) throw new Error('Unsupported Hub version')
       if (transport !== registration) return

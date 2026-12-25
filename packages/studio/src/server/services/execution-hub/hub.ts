@@ -9,6 +9,7 @@ import { WebSocket, WebSocketServer, type RawData } from 'ws'
 import { authenticateHubToken, createHubClient, HubStoreError, listHubClients, revokeHubClient, type HubClientType } from './store.js'
 import { listHubConnectionAddresses } from './connection-addresses.js'
 import { readAgentAuthTerminalCapability, readSelfUpdateCapability, registrationInfo } from './registration.js'
+import { parseNodeStorageUsageSnapshot, readStorageUsageCapability, type NodeStorageUsageSnapshot } from '@superagent-studio/contracts/storage-usage'
 import { configRevisionPattern, HubAgentConfigError, readAgentConfigCapability, routeHubAgentConfig } from './agent-config.js'
 import { HubNodeRpc, HubNodeRpcError } from './node-rpc.js'
 import { AgentModelTestHttpError, MODEL_TEST_WAIT_MS, readModelTestCapability, readModelTestResult } from '../agent-model-test-protocol.js'
@@ -20,6 +21,7 @@ interface HubChannel {
   id: string
   controller: WebSocket
   clientId: string
+  profileId?: string
   relay?: WebSocket
   requested: boolean
   ready: boolean
@@ -141,6 +143,8 @@ export class ExecutionHub {
           if (agentAuthTerminal) nodeInfo.agentAuthTerminal = agentAuthTerminal
           const selfUpdate = readSelfUpdateCapability(message.params.selfUpdate)
           if (selfUpdate) nodeInfo.selfUpdate = selfUpdate
+          const storageUsage = readStorageUsageCapability(message.params.storageUsage)
+          if (storageUsage) nodeInfo.storageUsage = storageUsage
         const previous = this.nodes.get(nodeId)
         if (previous && previous.nodeCredentialId !== credentialId) return socket.close(4003, 'Node already registered')
         if (previous) this.disconnectNode(previous, 'Node reconnected')
@@ -157,6 +161,7 @@ export class ExecutionHub {
           ...(agentModelTest ? { agentModelTestVersion: agentModelTest.version } : {}),
             ...(agentAuthTerminal ? { agentAuthTerminalVersion: agentAuthTerminal.version } : {}),
           ...(selfUpdate ? { selfUpdateVersion: selfUpdate.version } : {}),
+          ...(storageUsage ? { storageUsageVersion: storageUsage.version } : {}),
         } }))
       } catch { socket.close(4002, 'Invalid registration') }
     })
@@ -197,11 +202,15 @@ export class ExecutionHub {
       if (!node.channels.has(id)) return
       if (!channel.requested) {
         if (binary) return socket.close(4002, 'Expected hub.ready v2')
-        let message: { method?: string; params?: { nodeId?: string; version?: number } }
+        let message: { method?: string; params?: { nodeId?: string; version?: number; profileId?: string } }
         try { message = JSON.parse(rawText(data)) } catch { return socket.close(4002, 'Invalid hub.ready') }
         if (message?.method !== 'hub.ready' || message.params?.nodeId !== node.nodeId || message.params.version !== 2) {
           return socket.close(4002, 'Expected hub.ready v2')
         }
+        const profileId = typeof message.params.profileId === 'string'
+          ? message.params.profileId.trim().slice(0, 128) || undefined
+          : undefined
+        if (profileId) channel.profileId = profileId
         channel.requested = true
         node.node.send(JSON.stringify({ jsonrpc: '2.0', method: 'hub.attach', params: {
           channelId: id, clientId: credentialId, ...(secureController ? { secureController: true } : {}),
@@ -268,6 +277,18 @@ export class ExecutionHub {
   }
   attached(nodeId: string, clientId: string) {
     return [...(this.nodes.get(nodeId)?.channels.values() ?? [])].some(channel => channel.ready && channel.clientId === clientId)
+  }
+  attachedProjects(clientId: string): { profileId: string; nodeIds: string[] }[] {
+    const byProject = new Map<string, Set<string>>()
+    for (const node of this.nodes.values()) {
+      for (const channel of node.channels.values()) {
+        if (!channel.ready || channel.clientId !== clientId || !channel.profileId) continue
+        let set = byProject.get(channel.profileId)
+        if (!set) { set = new Set(); byProject.set(channel.profileId, set) }
+        set.add(node.nodeId)
+      }
+    }
+    return [...byProject.entries()].map(([profileId, nodeIds]) => ({ profileId, nodeIds: [...nodeIds] }))
   }
   discoverNodes(token: string | undefined) {
     if (!authenticateHubToken(token, 'superagent')) throw new Error('无效的 SuperAgent Hub 令牌')
@@ -419,6 +440,15 @@ export class ExecutionHub {
       ...(input.registry ? { registry: input.registry } : {}),
     }, { timeoutMs: 190_000 })
   }
+  async storageUsageNode(nodeId: string, signal?: AbortSignal): Promise<NodeStorageUsageSnapshot> {
+    const node = this.nodes.get(nodeId)
+    if (!node?.node || node.node.readyState !== WebSocket.OPEN) throw new Error('执行器节点当前未连接 Hub')
+    if (!node.nodeInfo.storageUsage) throw new Error('该节点 AgentHost 版本暂不支持空间扫描')
+    const reply = await node.rpc.request('node.storage.usage', {}, { timeoutMs: 30_000, signal, cancelOnTimeout: true })
+    const parsed = parseNodeStorageUsageSnapshot(reply)
+    if (!parsed) throw new Error('节点返回了无效的空间扫描结果')
+    return parsed
+  }
   revokeClient(id: string): boolean {
     const client = revokeHubClient(id)
     if (!client) return false
@@ -448,7 +478,12 @@ export class ExecutionHub {
 }
 
 export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url: URL, hub: ExecutionHub,
-  context: { readBody(request: IncomingMessage, limit?: number): Promise<any>; json(res: ServerResponse, status: number, body: unknown): void; managerAuthorized?: boolean }) {
+  context: {
+    readBody(request: IncomingMessage, limit?: number): Promise<any>
+    json(res: ServerResponse, status: number, body: unknown): void
+    managerAuthorized?: boolean
+    resolveProjectName?: (profileId: string) => string | undefined
+  }) {
   const fail = (error: unknown, status = 400) => {
     context.json(res, error instanceof HubStoreError ? 503 : status, { error: error instanceof Error ? error.message : '执行器 Hub 操作失败' })
     return true
@@ -471,9 +506,15 @@ export function routeExecutionHub(req: IncomingMessage, res: ServerResponse, url
       const nodeIds = client.type === 'executor'
         ? nodes.filter(node => node.executorClientId === client.id).map(node => node.nodeId)
         : nodes.filter(node => hub.attached(node.nodeId, client.id)).map(node => node.nodeId)
+      const projects = client.type === 'superagent'
+        ? hub.attachedProjects(client.id).map((entry) => ({
+            ...entry,
+            name: context.resolveProjectName?.(entry.profileId) || entry.profileId,
+          }))
+        : undefined
       return { ...client, connected: client.type === 'executor'
         ? nodes.some(node => node.executorClientId === client.id && node.nodeConnected)
-        : nodeIds.length > 0, nodeIds }
+        : nodeIds.length > 0, nodeIds, ...(projects ? { projects } : {}) }
     })
     const secure = (req.headers['x-forwarded-proto'] ?? '').toString().split(',')[0]?.trim() === 'https'
       || (req.socket as import('node:tls').TLSSocket).encrypted === true

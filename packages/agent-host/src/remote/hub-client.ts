@@ -38,6 +38,7 @@ interface HubClientOptions {
   readonly endpointUrl: string
   readonly token: string
   readonly registry: RemoteNodeRegistry
+  readonly profileId?: string
   readonly pollIntervalMs?: number
   readonly handshakeTimeoutMs?: number
   readonly fetcher?: typeof fetch
@@ -204,7 +205,8 @@ export class HubDiscoveryClient {
         this.retryAt.delete(nodeId)
         this.retryCount.delete(nodeId)
       })
-      transport.send({ jsonrpc: '2.0', method: 'hub.ready', params: { nodeId, version: 2 } })
+      const profileId = this.options.profileId?.trim()
+      transport.send({ jsonrpc: '2.0', method: 'hub.ready', params: { nodeId, version: 2, ...(profileId ? { profileId } : {}) } })
     } catch {
       if (transport) {
         if (this.transports.get(nodeId) === transport) this.transports.delete(nodeId)

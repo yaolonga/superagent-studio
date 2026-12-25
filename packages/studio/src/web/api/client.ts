@@ -1,4 +1,5 @@
 import type { ReleaseWorkflow, ReleaseWorkflowView } from '@shared/release-workflow'
+import type { StorageOverviewResponse } from '@superagent-studio/contracts/storage-usage'
 import type { ProjectActivity, ProjectEvent } from '@shared/project-activity'
 import type { PortForwardSettings, PortForwardSettingsResponse } from '@shared/port-forward'
 import type { AgentDefaultsForm, AgentDefaultsSnapshot, AgentDefaultValues, ProfileAgentDefaultsPreview } from '@shared/agent-defaults'
@@ -127,6 +128,8 @@ export const client = {
       method: 'PUT', body: JSON.stringify({ confirmation }),
     }),
   executionHub: () => api<ExecutionHubResponse>('/api/execution-hub'),
+  storageUsage: () => api<StorageOverviewResponse>('/api/storage'),
+  scanStorageUsage: () => api<StorageOverviewResponse>('/api/storage/scan', { method: 'POST' }),
   testNodeAgentModel: (nodeId: string, executorClientId: string, nodeIncarnation: string, providerId: string,
     input: AgentModelTestRequest, signal: AbortSignal) =>
     api<AgentModelTestResult>(

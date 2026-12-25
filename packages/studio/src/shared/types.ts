@@ -940,6 +940,7 @@ export interface ExecutionHubNode {
     agentModelTest?: import('./agent-model-test.js').AgentModelTestCapability
     agentAuthTerminal?: import('./agent-auth-terminal.js').AgentAuthTerminalCapability
     selfUpdate?: { version: 1; packageName: string }
+    storageUsage?: { version: 1 }
   }
 }
 
@@ -964,6 +965,12 @@ export interface ExecutionHubNodeUpdateResult {
   message: string
 }
 
+export interface ExecutionHubClientProject {
+  profileId: string
+  name?: string
+  nodeIds: string[]
+}
+
 export interface ExecutionHubClient {
   id: string
   name: string
@@ -973,6 +980,7 @@ export interface ExecutionHubClient {
   revokedAt?: string
   connected: boolean
   nodeIds: string[]
+  projects?: ExecutionHubClientProject[]
 }
 
 export interface ExecutionHubResponse {

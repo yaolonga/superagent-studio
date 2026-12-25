@@ -28,6 +28,7 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
     load('remote/management/agent-config-store'), load('remote/management/agent-config'), load('providers/registry'),
   ])
   const dir = mkdtempSync(join(tmpdir(), 'dsh-hub-e2e-'))
+  vi.resetModules()
   vi.stubEnv('SUPERAGENT_MANAGER_HUB_STATE_FILE', join(dir, 'hub.json'))
   const { createHubClient } = await import('../src/server/services/execution-hub/store.js')
   const { ExecutionHub, routeExecutionHub } = await import('../src/server/services/execution-hub/hub.js')
@@ -254,7 +255,10 @@ it.runIf(available)('shares an AgentHost between Profiles and recovers each chan
 }, checkIdleConnection ? 50_000 : 15_000)
 
 it.runIf(available)('节点注册连接只转发获授权的配置，双入口并发保护且掉回执后可以重查', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-hub-config-'))
+  const hubState = join(dir, 'hub.json')
   vi.resetModules() // The Hub store loads its state path at module initialization.
+  vi.stubEnv('SUPERAGENT_MANAGER_HUB_STATE_FILE', hubState)
   const { DatabaseSync } = process.getBuiltinModule('node:sqlite')!
   const [{ registerHubHost }, { ExecutionLedgerStore }, { EndpointOwnership }, { CODEX_CAPABILITIES },
     { NodeAgentConfigStore }, { NodeAgentConfigService }, { defaultLocalProviderCatalog },
@@ -263,9 +267,6 @@ it.runIf(available)('节点注册连接只转发获授权的配置，双入口�
     load('remote/management/agent-config-store'), load('remote/management/agent-config'), load('providers/registry'),
     import('../src/server/services/execution-hub/hub.js'), import('../src/server/services/execution-hub/store.js'),
   ])
-  const dir = mkdtempSync(join(tmpdir(), 'dsh-hub-config-'))
-  const hubState = join(dir, 'hub.json')
-  vi.stubEnv('SUPERAGENT_MANAGER_HUB_STATE_FILE', hubState)
   const server = createServer(async (request, response) => {
     const url = new URL(request.url!, 'http://localhost')
     if (!await routeExecutionHub(request, response, url, hub, {

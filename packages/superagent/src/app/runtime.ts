@@ -740,7 +740,12 @@ export class Runtime extends Service implements SourceHost {
       this.hubDiscoveryKey = undefined
     }
     if (!this.hubDiscovery && hubKey && hub) {
-      const discovery = new HubDiscoveryClient({ endpointUrl: hub.endpointUrl, token: hub.token, registry: this.remoteRegistry })
+      const discovery = new HubDiscoveryClient({
+        endpointUrl: hub.endpointUrl,
+        token: hub.token,
+        registry: this.remoteRegistry,
+        ...(this.machine.profileId ? { profileId: this.machine.profileId } : {}),
+      })
       this.hubDiscovery = discovery
       this.hubDiscoveryKey = hubKey
       discovery.start()

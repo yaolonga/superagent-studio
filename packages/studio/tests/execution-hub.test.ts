@@ -248,10 +248,10 @@ it('registers executor nodes and routes JSON-RPC and binary traffic through per-
   expect(JSON.parse((await pong).data.toString())).toMatchObject({ id: 'heartbeat', result: { version: 2 } })
   expect(hub.listNodes()[0]?.node).toMatchObject({ runningCount: 0, maxConcurrentAttempts: 2, hostname: 'build-host' })
   await vi.waitFor(() => expect(hub.listNodes()).toMatchObject([{ nodeId: 'worker-a', nodeConnected: true, node: { nodeIncarnation: 'inc-1', hostname: 'build-host', platform: 'linux', arch: 'x64', agentHostVersion: '1.2.3', stateDir: '/var/lib/agent-host', providers: [providerSnapshot] } }]))
-  const attach = async (token: string) => {
+  const attach = async (token: string, profileId?: string) => {
     const controller = await connect(`${root}/ws/execution-hub/controller?nodeId=worker-a`, token)
     const attached = receive(node)
-    controller.send(JSON.stringify({ jsonrpc: '2.0', method: 'hub.ready', params: { nodeId: 'worker-a', version: 2 } }))
+    controller.send(JSON.stringify({ jsonrpc: '2.0', method: 'hub.ready', params: { nodeId: 'worker-a', version: 2, ...(profileId ? { profileId } : {}) } }))
     const { params } = JSON.parse((await attached).data.toString())
     const channel = await connect(`${root}/ws/execution-hub/channel?nodeId=worker-a&channelId=${params.channelId}`, executor.token)
     const bound = receive(controller)
@@ -259,10 +259,12 @@ it('registers executor nodes and routes JSON-RPC and binary traffic through per-
     await bound
     return { controller, channel }
   }
-  const { controller, channel } = await attach(superagent.token)
+  const { controller, channel } = await attach(superagent.token, 'jubenrensheng-workbench')
   try {
+    expect(hub.attachedProjects(superagent.id)).toEqual([{ profileId: 'jubenrensheng-workbench', nodeIds: ['worker-a'] }])
     const another = createHubClient({ type: 'superagent', name: 'second' })
     const other = await attach(another.token)
+    expect(hub.attachedProjects(another.id)).toEqual([])
     const incoming = receive(channel)
     controller.send(JSON.stringify({ jsonrpc: '2.0', method: 'runtime.probe', params: {} }))
     expect((await incoming).data.toString()).toContain('runtime.probe')

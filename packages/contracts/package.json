@@ -74,6 +74,10 @@
     "./studio-panel": {
       "types": "./dist/studio-panel.d.ts",
       "default": "./dist/studio-panel.js"
+    },
+    "./storage-usage": {
+      "types": "./dist/storage-usage.d.ts",
+      "default": "./dist/storage-usage.js"
     }
   },
   "files": [

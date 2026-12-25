@@ -31,6 +31,7 @@ vi.mock('../../src/server/infra/dsh-client.js', () => ({
   health: memory.health,
   keyFromEnv: () => '',
   panelToken: () => undefined,
+  panelTokens: () => new Map(),
   readProfilePackage: () => ({ dependencies: {}, bundles: [] }),
 }))
 vi.mock('../../src/server/infra/exec.js', () => ({
@@ -129,7 +130,7 @@ describe('单项目状态查询', () => {
     expect(await projectSummary('missing')).toBeUndefined()
     expect(await projectSummary('orphan')).toMatchObject({ orphan: true, health: { state: 'orphan' } })
     expect(memory.health).toHaveBeenCalledOnce()
-    expect(memory.health).toHaveBeenCalledWith(3210, undefined)
+    expect(memory.health).toHaveBeenCalledWith(3210, null)
     expect((await overview()).profiles[0]).toEqual(summary)
   })
 

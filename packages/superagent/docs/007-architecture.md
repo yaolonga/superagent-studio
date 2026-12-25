@@ -740,6 +740,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/remote-artifact-path.spec.ts` | 输入附件路径限制，禁止访问控制面状态文件及越界路径 |
 | `tests/execution-wsl-windows.spec.ts` | 按需启用的 WSL 控制面与 Windows AgentHost 跨系统工单测试 |
 | `tests/execution-remote-start.spec.ts` | Durable remote start dispatch, ambiguity, and cancellation recovery |
+| `tests/execution-replay.spec.ts` | 托管输入按需恢复与全量回放对照、旧账本重开、终态轮次和隔离性能基准 |
 | `tests/mcp-bridge.spec.ts` | Hosted MCP HTTP bridge normal calls and disconnect cancellation |
 | `tests/execution-codex-runtime.spec.ts` | Codex JSONL decoding, ledger idempotency/fencing, MCP bridge, process-tree cancel, dual-driver routing, and runtime discovery |
 | `tests/execution-claude-runtime.spec.ts` | Claude Code stream-json decoding, CLI/catalog discovery, MCP loopback config without argv token leaks, session resume, timeout/cleanup, and target resolution |
@@ -776,6 +777,8 @@ One SQLite file, `<stateDir>/orchestrator.sqlite`, which only the Store opens.
 | `thread` | Threads: Subscriptions, the Tickets that follow it for context, queued Triggers, the Eval in progress, the count of its expiries and `meta`; the generated columns `active`, set while Triggers are queued or an Eval runs, and `subscribed`, its Source while a Ticket subscribes to it | Engine; Sources write `meta` |
 | `ticket` | Tickets with their Mandate, origin, execution, Assignments, Channels, Inputs and the Threads they follow; the generated columns `open`, set while it has not ended, and `active`, set while Inputs are undelivered or the latest Assignment is pending or running | Engine |
 | `decision` | Decisions, by Thread | Engine |
+| `execution_event` | 本地账本按执行尝试和序号追加的原始事件；远端完整日志仍在相应执行节点 | ExecutionLedgerStore |
+| `execution_event_replay_v1` | 仅恢复时按尝试建立的派生索引。保留回执、轮次、候选结果及每个新增区间末尾的序号和类型。最大序号仅表示已检查到哪里，不证明已读，缺表时可从原事件重建 | LedgerReplay |
 | `effect` | The effect queue: per kind and key, the payload, its order, failed attempts with the last error, and when it is due | Effects; the schema 11 migration queues what earlier versions kept for the main Session |
 | `outbox` | The receipt of each message for a Channel, by id, with the Ticket it is for and its `status`, `pending`, `sent` or `dropped`, kept so an id is never queued twice; for a dropped message, when and why, as the generated column `dropped`, its time, and a reason code. A message that waits has a `reply` effect, which holds its attempts | The Outbox |
 | `kv` | Every other record, by key | The part that names it |

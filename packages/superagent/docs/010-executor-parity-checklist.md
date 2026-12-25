@@ -26,7 +26,7 @@
 | **控制调用并发去重与崩溃恢复**（`callId` 绑定 `attemptId/fence/requestDigest`，崩溃遗留 `pending` 收敛为 `unknown`） | 已实现（`Ledger.beginControlCall` + `ControlToolService.inFlight`） | `tests/execution-phase-a.spec.ts` (`R04`)、`tests/execution-codex-runtime.spec.ts` | MCP Bridge 按单次连接生成请求 UUID；模型语义级重复操作仍依赖领域层幂等键 |
 | **持久化停止与进程树清理**（`stop()` 入队 `hosted-cancel`，撤销控制调用并终止派生子进程） | 已实现（POSIX 下整组 `kill -pgid` 并置 `groupReaped`；`ownedWork='unknown'` 锁工作区禁双写） | `tests/execution-phase-a.spec.ts` (`R01/R02/R05`)、`tests/execution-codex-runtime.spec.ts`、`tests/execution-hosted-codex.spec.ts` | Windows 上 `taskkill /T /F` 未使用 Job Object，父进程提前退出或自行脱离的孙进程仍可能返回 `ownedWork='unknown'` 并锁定工作区；DSH 子代理生命周期由 `tests/background.spec.ts` 独立覆盖 |
 | **配置修订一致性**（Run、StartSpec、AgentRuntime 与真实执行参数保持同源摘要，漂移拒绝启动） | 已实现（`canonicalDigest` + `AgentHost.verifyConfigRevision`） | `tests/execution-phase-b.spec.ts` (`R10`) | 需配合 `runtime.ts` / `DefaultTargetResolver` 使用；关闭 `verifyConfigRevision` 的单测桩可跳过严格校验 |
-| **Watcher 所有权与大事件流恢复**（每次 `await` 后复核 fence/Assignment/turnId；恢复与读投影完整遍历 >500 事件分页） | 已实现（`HostedAttemptWatcher` + `ExecutionLedgerStore.readAllEvents`） | `tests/execution-phase-b.spec.ts` (`R09`)、`tests/execution-phase-a.spec.ts` (`>500` 事件恢复) | 超过数万事件的超长日志尚未做分页性能压测 |
+| **Watcher 所有权与大事件流恢复**（每次 `await` 后复核 fence/Assignment/turnId；启动时按当前委派补读，完整会话仍遍历分页） | 已实现（`HostedAttemptWatcher`、`LedgerReplay`、`ExecutionLedgerStore.readAllEvents`） | `tests/execution-phase-b.spec.ts` (`R09`)、`tests/execution-phase-a.spec.ts`（>500 事件）、`tests/execution-replay.spec.ts`（旧数据、断点、全量对照） | 恢复基准不含远端网络与完整会话投影；单条超长会话仍需单独压测 |
 
 ---
 

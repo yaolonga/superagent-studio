@@ -5,6 +5,7 @@
  */
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
+import { eventFromRow, LedgerReplay } from './ledger-replay.ts'
 // Keep inferred consumer declarations nameable through this public API subpath.
 export type { ExecutionAttempt, StartSpec } from '@superagent-studio/contracts/hosted'
 import { attemptReference, sameAttemptRef } from '@superagent-studio/contracts/hosted'
@@ -110,6 +111,12 @@ function executionError(
 
 /** SQLite-backed durable execution ledger storing runs, fenced attempts, commands, events, inputs, and control calls. */
 export class ExecutionLedgerStore {
+  private replayReader?: LedgerReplay
+
+  get replay(): LedgerReplay {
+    return this.replayReader ??= new LedgerReplay(this.db)
+  }
+
   constructor(private readonly db: DatabaseSync, private readonly maxConcurrentAttempts?: number) {
     if (maxConcurrentAttempts !== undefined && (!Number.isSafeInteger(maxConcurrentAttempts) || maxConcurrentAttempts < 1)) {
       throw new RangeError('maxConcurrentAttempts 必须是正整数')
@@ -420,7 +427,7 @@ export class ExecutionLedgerStore {
     this.db.prepare('UPDATE execution_run SET current_attempt_id = ? WHERE run_id = ?').run(attempt.attemptId, attempt.runId)
   }
 
-  private rowToAttempt(row: Record<string, unknown>): ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec } {
+  private rowToAttemptRef(row: Record<string, unknown>): AttemptRef {
     const scope: ExecutionRun['scope'] = {
       profileId: String(row.profile_id ?? ''),
       ticketId: String(row.ticket_id),
@@ -428,17 +435,24 @@ export class ExecutionLedgerStore {
       ...(row.controller_id ? { controllerId: String(row.controller_id) } : {}),
       ...(row.node_id ? { nodeId: String(row.node_id) } : {}),
     }
-    const storedObservation = JSON.parse(String(row.observation_json)) as AttemptObservation
     return {
       runId: String(row.run_id),
       attemptId: String(row.attempt_id),
       attemptNumber: Number(row.attempt_number),
       fence: Number(row.fence),
       scope,
+    }
+  }
+
+  private rowToAttempt(row: Record<string, unknown>): ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec } {
+    const ref = this.rowToAttemptRef(row)
+    const storedObservation = JSON.parse(String(row.observation_json)) as AttemptObservation
+    return {
+      ...ref,
       nodeIncarnation: String(row.node_incarnation),
       adapterVersion: String(row.adapter_version),
       ...(row.binary_version ? { binaryVersion: String(row.binary_version) } : {}),
-      observation: { ...storedObservation, ref: { ...storedObservation.ref, scope } },
+      observation: { ...storedObservation, ref: { ...storedObservation.ref, scope: ref.scope } },
       createdAt: String(row.created_at),
       cancelled: Number(row.cancelled) === 1,
       ...(row.start_spec_json ? { startSpec: JSON.parse(String(row.start_spec_json)) as StartSpec } : {}),
@@ -453,6 +467,15 @@ export class ExecutionLedgerStore {
   listAttemptsForTicket(ticketId: string): Array<ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }> {
     const rows = this.db.prepare('SELECT * FROM execution_attempt WHERE ticket_id = ? ORDER BY fence ASC').all(ticketId) as Record<string, unknown>[]
     return rows.map(row => this.rowToAttempt(row))
+  }
+
+  /** Only locally recorded streams have evidence to replay. Do not decode old prompts or attachments. */
+  recordedAttempts(ticketId: string, assignmentId: string): AttemptRef[] {
+    const rows = this.db.prepare(`SELECT run_id, attempt_id, attempt_number, fence, ticket_id, assignment_id, profile_id, controller_id, node_id
+      FROM execution_attempt AS a WHERE ticket_id = ? AND assignment_id = ? AND EXISTS (
+        SELECT 1 FROM execution_event AS e WHERE e.attempt_id = a.attempt_id AND e.seq > 0
+      ) ORDER BY fence`).all(ticketId, assignmentId)
+    return rows.map(row => this.rowToAttemptRef(row))
   }
 
   /** Reads attempt history for a workspace list without one SQLite round-trip per Ticket. */
@@ -873,16 +896,7 @@ export class ExecutionLedgerStore {
     const pageRows = rows.slice(0, bounded)
     const firstRow = this.db.prepare('SELECT COALESCE(MIN(seq), 0) AS first_seq FROM execution_event WHERE attempt_id = ?')
       .get(ref.attemptId) as { first_seq: number }
-    const events: ExecutionEvent[] = pageRows.map(row => ({
-      version: 1,
-      eventId: String(row.event_id),
-      ref,
-      seq: Number(row.seq),
-      occurredAt: String(row.occurred_at),
-      recordedAt: String(row.recorded_at),
-      ...(row.native_event_id ? { nativeEventId: String(row.native_event_id) } : {}),
-      payload: JSON.parse(String(row.payload_json)) as ExecutionEventPayload,
-    }))
+    const events = pageRows.map(row => eventFromRow(ref, row))
     const throughSeq = events.at(-1)?.seq ?? afterSeq
     return { ref, firstAvailableSeq: firstRow.first_seq, throughSeq, hasMore, events }
   }

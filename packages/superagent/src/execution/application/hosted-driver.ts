@@ -257,12 +257,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const asg = ticket?.assignments.find(a => a.id === assignmentId)
     if (ticket && asg?.state === 'pending') {
       this.host.engine.assignmentStarted(ticketId, assignmentId)
-      const events = this.host.store.execution.readAllEvents(attempt)
-      const userInputIds = events.flatMap(e => e.payload.kind === 'user.input' ? e.payload.inputIds : [])
-        .filter((id): id is string => typeof id === 'string' && id.length > 0)
       const command = this.host.store.execution.getCommandRecord(`start:${attempt.attemptId}`)?.command
       const candidateIds = command?.kind === 'start' && sameAttemptRef(command.ref, attempt)
-        ? command.initialTurn.inputs.map(input => input.id) : userInputIds
+        ? command.initialTurn.inputs.map(input => input.id) : this.host.store.execution.replay.userInputIds(attempt)
       const deliveredIds = candidateIds.filter(id => ticket.undelivered.includes(id))
       if (deliveredIds.length) {
         this.host.engine.inputsDelivered(ticketId, assignmentId, deliveredIds)

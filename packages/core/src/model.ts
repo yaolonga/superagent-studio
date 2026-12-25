@@ -305,6 +305,11 @@ export type TicketInput =
   /** A fact the main Session gave the ticket from other work: context, which asks for nothing and grants nothing. */
   | { id: string; kind: 'note'; text: string; at: string }
 
+/** Only these Inputs can acquire a first read receipt on the running Assignment, including during recovery. */
+export function awaitsInputRead(input: Extract<TicketInput, { kind: 'trigger' }>, assignmentId: string): boolean {
+  return !input.resolvedAt && !input.readAt && (!input.deliveredTo || input.deliveredTo === assignmentId)
+}
+
 /**
  * How a Policy change bears on a ticket: the rules it was accepted under that changed, with their instruction now, or no
  * longer apply; `proactive: false` once inferred work is no longer accepted, as when the accept mode leaves `auto`; and

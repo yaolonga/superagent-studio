@@ -19,6 +19,7 @@
 
 ## 验收记录
 
+- [P2 工单恢复、多项目总览与调度基准](acceptance/runtime-recovery-performance.md)
 - [Studio 执行工作区与界面性能优化](acceptance/studio-workspaces-ui-performance.md)
 
 ## 包文档

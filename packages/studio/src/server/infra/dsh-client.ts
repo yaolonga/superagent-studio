@@ -4,7 +4,7 @@ import type { RepositoryRef } from '../../shared/repositories.js'
 import { SOURCE_LIST } from '../../shared/sources.js'
 import type { ExecutorKind, ProfileHealth, ProfileModel, ProfileSharedVar, ProjectSourceMeta, TicketWatchdogSummary } from '../../shared/types.js'
 import { LOGS, PATHS, PROFILES, PROJECTS, isPortListening } from './exec.js'
-import { rtExists, rtListDir, rtMkdir, rtReadJson, rtReadText, rtStat, rtWriteText } from './runtime.js'
+import { rtExists, rtListDir, rtReadJson, rtReadText, rtStat, rtWriteTextAtomic } from './runtime.js'
 
 export const listDir = rtListDir
 export const readJson = rtReadJson
@@ -262,31 +262,13 @@ export interface PanelTokenRecord {
   savedAt?: string
 }
 
-function readPersistedPanelTokens(tokensFile: string): Record<string, PanelTokenRecord> {
+function readPersistedPanelTokens(tokensFile: string): Record<string, PanelTokenRecord> | undefined {
   if (!tokensFile || !rtExists(tokensFile)) return {}
   try {
     const raw = rtReadJson<Record<string, PanelTokenRecord>>(tokensFile)
-    return raw && typeof raw === 'object' ? raw : {}
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : undefined
   } catch {
-    return {}
-  }
-}
-
-function savePersistedPanelToken(port: number, entry: PanelTokenRecord, tokensFile: string): void {
-  if (!tokensFile) return
-  try {
-    const dir = posix.dirname(tokensFile)
-    if (dir && !rtExists(dir)) rtMkdir(dir)
-    const map = readPersistedPanelTokens(tokensFile)
-    map[String(port)] = {
-      token: entry.token,
-      host: entry.host || '127.0.0.1',
-      log: entry.log,
-      savedAt: new Date().toISOString(),
-    }
-    rtWriteText(tokensFile, `${JSON.stringify(map, null, 2)}\n`, 0o600)
-  } catch {
-    /* ignore write error on read-only paths */
+    return undefined
   }
 }
 
@@ -294,9 +276,9 @@ export function removePersistedPanelToken(port?: number, tokensFile = PATHS.pane
   if (!port || !tokensFile || !rtExists(tokensFile)) return
   try {
     const map = readPersistedPanelTokens(tokensFile)
-    if (!(String(port) in map)) return
+    if (!map || !(String(port) in map)) return
     delete map[String(port)]
-    rtWriteText(tokensFile, `${JSON.stringify(map, null, 2)}\n`, 0o600)
+    rtWriteTextAtomic(tokensFile, `${JSON.stringify(map, null, 2)}\n`, 0o600)
     invalidatePanelToken(port)
   } catch {
     /* best effort */
@@ -305,7 +287,7 @@ export function removePersistedPanelToken(port?: number, tokensFile = PATHS.pane
 
 let panelTokenCache: {
   key: string
-  byPort: Map<number, { token: string; log: string; host: string } | undefined>
+  byPort: Map<number, { found?: PanelTokenRecord; retryAt?: number }>
 } = {
   key: '',
   byPort: new Map(),
@@ -316,55 +298,98 @@ export function invalidatePanelToken(port: number): void {
   panelTokenCache.byPort.delete(port)
 }
 
-export function panelToken(
-  port?: number,
-  logsDir = LOGS,
-  tokensFile = logsDir === LOGS ? PATHS.panelTokensFile : '',
-): { token: string; log: string; host: string } | undefined {
-  if (!port) return undefined
-  const logsExist = rtExists(logsDir)
-  const entries = logsExist ? rtListDir(logsDir) : []
-  const logsStamp = logsExist ? `${rtStat(logsDir).mtimeMs}:${entries.length}` : 'missing'
-  const tokensStamp = tokensFile && rtExists(tokensFile) ? String(rtStat(tokensFile).mtimeMs) : 'none'
-  const key = `${logsDir}:${tokensFile}:${logsStamp}:${tokensStamp}`
-  if (panelTokenCache.key !== key) panelTokenCache = { key, byPort: new Map() }
-  if (panelTokenCache.byPort.has(port)) return panelTokenCache.byPort.get(port)
+/** 重启前的请求失败不能清掉已刷新的凭据。只让下次查询重查，不在本轮重试 HTTP。 */
+function invalidateDeniedToken(status: number, port: number, found: { token: string }) {
+  if ((status === 401 || status === 403) && panelTokenCache.byPort.get(port)?.found === found) {
+    invalidatePanelToken(port)
+  }
+}
 
+// A log may rotate between directory enumeration, stat and read. Keep the other projects available.
+function panelFileStamp(path: string): number | undefined {
+  try { return rtStat(path).mtimeMs } catch { return undefined }
+}
+
+function findPanelBanners(logsDir: string, entries: ReturnType<typeof rtListDir>, ports: Set<number>) {
   const logs = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith('.log'))
-    .map((entry) => ({ name: entry.name, at: rtStat(posix.join(logsDir, entry.name)).mtimeMs }))
+    .flatMap(({ name }) => {
+      const at = panelFileStamp(posix.join(logsDir, name))
+      return at === undefined ? [] : [{ name, at }]
+    })
     .sort((a, b) => b.at - a.at)
 
-  let found: { token: string; log: string; host: string } | undefined
-  const tokenRe = new RegExp(`http://([^/\\s:]+):${port}/\\?token=([A-Za-z0-9_-]+)`, 'g')
+  const found = new Map<number, PanelTokenRecord>()
   for (const log of logs) {
-    const text = rtReadText(posix.join(logsDir, log.name))
-    const matches = [...text.matchAll(tokenRe)]
-    const lastMatch = matches[matches.length - 1]
-    if (lastMatch) {
-      found = { host: lastMatch[1], token: lastMatch[2], log: log.name }
-      break
+    let text: string
+    try { text = rtReadText(posix.join(logsDir, log.name)) } catch { continue }
+    const banners = text.matchAll(/http:\/\/([^/\s:]+):([1-9]\d*)\/\?token=([A-Za-z0-9_-]+)/g)
+    for (const [, host, portText, token] of banners) {
+      const port = Number(portText)
+      if (!ports.has(port)) continue
+      // 同一端口取最新日志中的最后一条。不要让长期缓存的子串持有整个日志。
+      const prior = found.get(port)
+      if (prior && prior.log !== log.name) continue
+      found.set(port, { host: Buffer.from(host).toString(), token: Buffer.from(token).toString(), log: log.name })
     }
+    if (found.size === ports.size) break
   }
-
-  if (found && tokensFile) {
-    const existing = readPersistedPanelTokens(tokensFile)[String(port)]
-    if (!existing || existing.token !== found.token || existing.host !== found.host) {
-      savePersistedPanelToken(port, found, tokensFile)
-    }
-  } else if (!found && tokensFile) {
-    const saved = readPersistedPanelTokens(tokensFile)[String(port)]
-    if (saved?.token) {
-      found = {
-        token: saved.token,
-        host: saved.host || '127.0.0.1',
-        log: saved.log || '(persisted)',
-      }
-    }
-  }
-
-  panelTokenCache.byPort.set(port, found)
   return found
+}
+
+/** 一轮总览共用日志目录和持久化文件快照，只返回这次请求的端口。 */
+export function panelTokens(
+  ports: readonly (number | undefined)[],
+  logsDir = LOGS,
+  tokensFile = logsDir === LOGS ? PATHS.panelTokensFile : '',
+) {
+  const result = new Map<number, PanelTokenRecord>()
+  const pending = new Set(ports.filter((port): port is number => !!port))
+  if (!pending.size) return result
+  const logsExist = rtExists(logsDir)
+  const entries = logsExist ? rtListDir(logsDir) : []
+  const logsStamp = logsExist ? `${panelFileStamp(logsDir)}:${entries.length}` : 'missing'
+  const cacheKey = () => {
+    const tokensStamp = tokensFile && rtExists(tokensFile) ? String(panelFileStamp(tokensFile)) : 'none'
+    return `${logsDir}:${tokensFile}:${logsStamp}:${tokensStamp}`
+  }
+  const key = cacheKey()
+  if (panelTokenCache.key !== key) panelTokenCache = { key, byPort: new Map() }
+  for (const port of pending) {
+    const cached = panelTokenCache.byPort.get(port)
+    if (!cached || (cached.retryAt !== undefined && cached.retryAt <= Date.now())) continue
+    if (cached.found) result.set(port, cached.found)
+    pending.delete(port)
+  }
+  if (!pending.size) return result
+
+  const banners = findPanelBanners(logsDir, entries, pending)
+  const persisted = readPersistedPanelTokens(tokensFile)
+  let changed = false
+  for (const port of pending) {
+    let found = banners.get(port)
+    const saved = persisted?.[port]
+    if (found && tokensFile && persisted && (saved?.token !== found.token || saved.host !== found.host)) {
+      persisted[port] = { ...found, savedAt: new Date().toISOString() }
+      changed = true
+    } else if (!found && saved?.token) {
+      found = { token: saved.token, host: saved.host || '127.0.0.1', log: saved.log || '(persisted)' }
+    }
+    // 服务可能在扫描后才向同一个日志追加启动记录。空结果只合并短时间内的重复查询。
+    panelTokenCache.byPort.set(port, found ? { found } : { retryAt: Date.now() + 5_000 })
+    if (found) result.set(port, found)
+  }
+  if (changed) {
+    try {
+      rtWriteTextAtomic(tokensFile, `${JSON.stringify(persisted, null, 2)}\n`, 0o600)
+      panelTokenCache.key = cacheKey()
+    } catch { /* A read-only runtime can still use the discovered banners. */ }
+  }
+  return result
+}
+
+export function panelToken(port?: number, logsDir = LOGS, tokensFile = logsDir === LOGS ? PATHS.panelTokensFile : '') {
+  return port ? panelTokens([port], logsDir, tokensFile).get(port) : undefined
 }
 
 function isoTime(value: unknown): string | null | undefined {
@@ -392,12 +417,14 @@ function ticketWatchdogSummary(input: unknown): TicketWatchdogSummary | undefine
 
 export async function health(
   port?: number,
-  known?: { token: string; log: string; host?: string },
+  known?: { token: string; log: string; host?: string } | null,
 ): Promise<ProfileHealth> {
   if (!port) return { state: 'unknown', detail: 'no port in the machine overlay' }
-  const found = known ?? panelToken(port)
+  // null 表示本轮已查但未找到；独立的健康探测仍可自行发现。
+  const found = known === undefined ? panelToken(port) : known
   if (!found) {
     if (isPortListening(port)) {
+      invalidatePanelToken(port)
       return {
         state: 'running',
         detail: '端口正在监听，但缺少启动日志和已保存的面板 token；请重启服务以恢复面板访问',
@@ -418,6 +445,7 @@ export async function health(
       signal: AbortSignal.timeout(3000),
     })
     if (!response.ok) {
+      invalidateDeniedToken(response.status, port, found)
       const detail =
         response.status === 401 || response.status === 403
           ? '面板 token 已失效或管理 API 拒绝访问，请点击「重启」重新生成'
@@ -477,7 +505,10 @@ export async function management(port?: number, logsDir = LOGS): Promise<Managem
       headers: { 'x-orchestrator-request': '1', origin: base, cookie },
       signal: AbortSignal.timeout(8000),
     })
-    if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`)
+    if (!response.ok) {
+      invalidateDeniedToken(response.status, port, found)
+      throw new Error(`${path}: HTTP ${response.status}`)
+    }
     return response.json()
   }
   return { base, token: found.token, cookie, get }

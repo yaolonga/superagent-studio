@@ -2,7 +2,7 @@
  * Startup reconciliation for hosted ticket runs: syncs observed input reads, reconciles
  * recovered active or orphaned attempts, and resumes or settles interrupted assignments.
  */
-import { latestAssignment, liveTicket, runningAssignment, waitsForPerson, type Assignment, type EngineForExecutor, type Ticket } from '@superagent-studio/core'
+import { awaitsInputRead, latestAssignment, liveTicket, runningAssignment, waitsForPerson, type Assignment, type EngineForExecutor, type Ticket } from '@superagent-studio/core'
 import type { Deployment } from '../../../deployment.ts'
 import type { Effects } from '../../../app/effects.ts'
 import type { Store } from '../../../app/store.ts'
@@ -29,19 +29,36 @@ export interface HostedRecoveryContext {
   onError?(ticketId: string, error: unknown): void
 }
 
+/** The Ticket's first read per input is durable. An observation cursor alone cannot prove a domain write committed. */
+export function recoverInputReads(ctx: Pick<HostedRecoveryContext, 'store' | 'engine'>, ticketId: string): Ticket | undefined {
+  const { tickets, execution } = ctx.store
+  let ticket = tickets.get(ticketId)
+  if (!ticket || !liveTicket(ticket)) return
+  const assignment = runningAssignment(ticket)
+  if (!assignment) return ticket
+  const unread = (current: Ticket) => current.inputs.filter(input => input.kind === 'trigger' && awaitsInputRead(input, assignment.id)).map(input => input.id)
+  let ids = unread(ticket)
+  if (!ids.length) return ticket
+  for (const ref of execution.recordedAttempts(ticketId, assignment.id)) {
+    const events = execution.replay.inputEvents(ref, ids)
+    if (!events.length) continue
+    syncObservedInputsRead(ctx, ticketId, events, true)
+    // The Engine may have completed a previously merged ticket or consumed the last missing input.
+    ticket = tickets.get(ticketId)
+    if (!ticket || !liveTicket(ticket) || runningAssignment(ticket)?.id !== assignment.id) return ticket
+    ids = unread(ticket)
+    if (!ids.length) break
+  }
+  return ticket
+}
+
 /** Reconciles all open hosted tickets after host restart. */
 export async function resumeHostedTickets(ctx: HostedRecoveryContext): Promise<void> {
   ctx.store.execution.markPendingControlCallsUnknown()
   ctx.store.execution.markExecutingCommandsUnknown()
   const recoveries: Array<{ ticketId: string; work: Promise<void> }> = []
   for (const ticket of ctx.store.tickets.open()) {
-    for (const att of ctx.store.execution.listAttemptsForTicket(ticket.id)) {
-      const events = ctx.store.execution.readAllEvents(att)
-      const hasNativeConsumed = events.some(e => e.payload.kind === 'input.evidence' && e.payload.receipt.evidence === 'consumed')
-      const allowCompletedFallback = !hasNativeConsumed && events.some(e => e.payload.kind === 'turn.ended' && e.payload.status === 'completed')
-      syncObservedInputsRead(ctx, ticket.id, events, allowCompletedFallback)
-    }
-    const currentTicket = ctx.store.tickets.get(ticket.id)
+    const currentTicket = recoverInputReads(ctx, ticket.id)
     if (!currentTicket || !liveTicket(currentTicket)) continue
     const assignment = runningAssignment(currentTicket)
     if (!assignment) {
@@ -303,17 +320,17 @@ function settleTerminalAttempt(
   const latestTicket = ctx.store.tickets.get(currentTicket.id)
   const latestAsg = latestTicket && latestAssignment(latestTicket)
   if (!latestTicket || !liveTicket(latestTicket) || latestAsg?.id !== assignment.id || latestAsg.state === 'ended') return
-  const events = ctx.store.execution.readAllEvents(attempt).reverse()
-  const lastTurnEvent = events.find(e => e.payload.kind === 'turn.started' || e.payload.kind === 'user.input' || e.payload.kind === 'turn.ended')
-  const turnId = ctx.store.execution.latestDispatchedTurn(attempt)?.id
-    ?? (lastTurnEvent && 'turnId' in lastTurnEvent.payload && (!latestAsg.deliveredAt || lastTurnEvent.occurredAt >= latestAsg.deliveredAt)
-      ? lastTurnEvent.payload.turnId : undefined)
-  const completion = events.find(e => e.payload.kind === 'turn.ended' && e.payload.turnId === turnId)?.payload
-  const lastTurnEnded = completion?.kind === 'turn.ended' ? completion : undefined
+  const ledger = ctx.store.execution
+  let turnId = ledger.latestDispatchedTurn(attempt)?.id
+  if (turnId === undefined) {
+    const last = ledger.replay.lastTurn(attempt)
+    if (last && (!latestAsg.deliveredAt || last.occurredAt >= latestAsg.deliveredAt)) turnId = last.turnId
+  }
   if (hostedHandedOff(latestAsg, turnId)) {
     ctx.engine.turnEnded(currentTicket.id, assignment.id)
     return
   }
+  const lastTurnEnded = turnId === undefined ? undefined : ledger.replay.latestForTurn(attempt, turnId, 'turn.ended')
   if (lastTurnEnded?.status === 'failed' || rec.observation.exit?.kind === 'failure') {
     const summary = (lastTurnEnded?.status === 'failed' ? lastTurnEnded.error?.message : undefined)
       || rec.observation.exit?.error?.message
@@ -322,10 +339,8 @@ function settleTerminalAttempt(
     return
   }
   if (lastTurnEnded?.status === 'completed') {
-    const candidate = events.find(e => e.payload.kind === 'result.candidate' && e.payload.turnId === lastTurnEnded.turnId)
-    const candidateText = candidate?.payload.kind === 'result.candidate'
-      ? candidate.payload.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim()
-      : ''
+    const candidate = ledger.replay.latestForTurn(attempt, lastTurnEnded.turnId, 'result.candidate')
+    const candidateText = candidate?.content.map(c => c.kind === 'text' ? c.text : '').join('\n').trim() ?? ''
     const summary = candidateText || currentHostedReport(latestAsg, lastTurnEnded.turnId)?.summary || 'Hosted execution ended without a status report.'
     settleHostedOutcome(ctx, currentTicket.id, assignment.id, { state: 'waiting', summary }, Boolean(candidateText))
     return

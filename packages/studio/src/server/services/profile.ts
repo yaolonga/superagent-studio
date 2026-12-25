@@ -23,7 +23,10 @@ import {
   keyFromEnv,
   listDir,
   management,
+  type OverlayInfo,
+  type PanelTokenRecord,
   panelToken,
+  panelTokens,
   readLiveSkillEnvFile,
   readOverlay,
   readProfilePackage,
@@ -809,12 +812,10 @@ export async function sourceConflicts(): Promise<ScopeConflict[]> {
   return out
 }
 
-async function readProjectSummary(name: string): Promise<ProfileSummary> {
-  const overlay = readOverlay(name)
+async function readProjectSummary(name: string, overlay: OverlayInfo, found?: PanelTokenRecord): Promise<ProfileSummary> {
   const project = readProject(name)
   const repository = readRepositoryRef(project)
   const pkg = readProfilePackage(name)
-  const found = panelToken(overlay.port)
   const orphan = !rtExists(posix.join(PROJECTS, name, 'project.json'))
   return {
     name,
@@ -839,22 +840,26 @@ async function readProjectSummary(name: string): Promise<ProfileSummary> {
     ...(!orphan && overlay.port ? profileWatchdogView(name) : {}),
     health: orphan
       ? { state: 'orphan', detail: '缺少 project.json：像是删除只完成了一半，删掉它重新创建即可' }
-      : await health(overlay.port, found),
+      : await health(overlay.port, found ?? null),
   }
 }
 
 export async function projectSummary(name: string): Promise<ProfileSummary | undefined> {
   // Keep the same directory membership as overview, including orphaned projects.
   if (!listDir(PROFILES).some(entry => entry.name === name && entry.isDirectory())) return
-  return readProjectSummary(name)
+  const overlay = readOverlay(name)
+  return readProjectSummary(name, overlay, panelToken(overlay.port))
 }
 
 export async function overview(_panelHost = '127.0.0.1'): Promise<OverviewResponse> {
-  const names = listDir(PROFILES)
+  const projects = listDir(PROFILES)
     .filter((entry) => entry.isDirectory())
     .map((entry) => entry.name)
     .sort()
-  const profiles = await Promise.all(names.map(readProjectSummary))
+    .map(name => ({ name, overlay: readOverlay(name) }))
+  const tokens = panelTokens(projects.map(({ overlay }) => overlay.port))
+  const profiles = await Promise.all(projects.map(({ name, overlay }) =>
+    readProjectSummary(name, overlay, overlay.port ? tokens.get(overlay.port) : undefined)))
   return {
     runtime: RUNTIME,
     port: PORT,

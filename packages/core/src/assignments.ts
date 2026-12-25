@@ -1,7 +1,7 @@
 /** What the Executor and its workers report about the Assignments that run tickets. */
 import { randomUUID } from 'node:crypto'
 import { UserError } from './errors.js'
-import { heldReport, latestAssignment, latestReport, liveTicket, priorCoveredInputIds, reportableInputIds, reportFreshness, runningAssignment, uncoveredInputs } from './model.js'
+import { awaitsInputRead, heldReport, latestAssignment, latestReport, liveTicket, priorCoveredInputIds, reportableInputIds, reportFreshness, runningAssignment, uncoveredInputs } from './model.js'
 import type { ReportState, RequirementCheck, Ticket } from './model.js'
 import { EnginePart, type EngineOptions } from './part.js'
 import type { Replies } from './replies.js'
@@ -94,7 +94,7 @@ export class Assignments extends EnginePart {
     if (!liveTicket(ticket) || !assignment || (turn && turn.assignmentId !== assignment.id)) return
     let changed = false
     for (const input of ticket.inputs) {
-      if (input.kind === 'trigger' && !input.resolvedAt && inputIds.includes(input.id) && !input.readAt && (!input.deliveredTo || input.deliveredTo === assignment.id)) {
+      if (input.kind === 'trigger' && awaitsInputRead(input, assignment.id) && inputIds.includes(input.id)) {
         assignment.turnId = turn?.turnId ?? assignment.turnId ?? randomUUID()
         input.readTurnId = assignment.turnId
         input.readAt = at

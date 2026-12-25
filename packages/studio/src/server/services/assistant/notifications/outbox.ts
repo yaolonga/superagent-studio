@@ -18,6 +18,7 @@ export interface NotificationOutboxItem {
   projectId: string
   ticketId?: string
   eventKind: string
+  category?: string
   dispatchId?: string
   incidentId?: string
   level?: number
@@ -129,6 +130,7 @@ export class NotificationOutbox {
     projectId: string
     ticketId?: string
     eventKind: string
+    category?: string
     dispatchId?: string
     incidentId?: string
     level?: number

@@ -69,8 +69,21 @@ export function resolveEffectiveImSettings(
   }
 }
 
-export function parseImSlashCommand(rawText: string): ImSlashCommand | null {
-  const cleaned = rawText.replace(/@\S+\s*/g, '').trim().toLowerCase()
+export function stripBotMentions(rawText: string, botMentionTexts?: string[]): string {
+  if (!botMentionTexts?.length) return rawText.trim()
+  let out = rawText
+  for (const token of botMentionTexts) {
+    if (!token) continue
+    out = out.replaceAll(token, '')
+  }
+  return out.replace(/\s{2,}/g, ' ').trim()
+}
+
+export function parseImSlashCommand(rawText: string, botMentionTexts?: string[]): ImSlashCommand | null {
+  const base = botMentionTexts?.length
+    ? stripBotMentions(rawText, botMentionTexts)
+    : rawText.trim().replace(/^@[^\s/@]+\s+/, '')
+  const cleaned = base.trim().toLowerCase()
   if (/^(?:\/new|新对话|开启新对话|重置对话)$/.test(cleaned)) return 'new'
   if (/^(?:\/compact|压缩上下文|压缩对话)$/.test(cleaned)) return 'compact'
   if (/^(?:\/status|状态|查看状态)$/.test(cleaned)) return 'status'
@@ -89,10 +102,10 @@ function shouldForwardCallbackKind(
   return events.completed
 }
 
-export function parseImShortCodeCommand(rawText: string): ImShortCodeCommand | null {
-  const cleaned = rawText
-    .replace(/@\S+\s*/g, '')
-    .trim()
+export function parseImShortCodeCommand(rawText: string, botMentionTexts?: string[]): ImShortCodeCommand | null {
+  const cleaned = (botMentionTexts?.length
+    ? stripBotMentions(rawText, botMentionTexts)
+    : rawText.trim().replace(/^@[^\s/@]+\s+/, '')).trim()
   const approveMatch = /^(?:确认|批准|通过|同意|approve)\s+([A-Za-z0-9]{4,8})$/i.exec(cleaned)
   if (approveMatch) {
     return { decision: 'approve', code: approveMatch[1]!.toUpperCase() }
@@ -435,7 +448,7 @@ export class GlobalImRouter {
       return
     }
 
-    const cleanText = msg.text.replace(/@\S+\s*/g, '').trim()
+    const cleanText = stripBotMentions(msg.text, msg.botMentionTexts)
     if (!cleanText) return
 
     const effective = resolveEffectiveImSettings(defaults, cfg)
@@ -833,14 +846,14 @@ export class GlobalImRouter {
 
   async forwardCallback(
     dispatch: AssistantDispatchRecord,
-    info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
+    info: { projectId: string; ticketId?: string; kind: string; category?: string; text: string; messageId: string },
   ): Promise<'sent' | 'failed' | 'skipped'> {
     const originKind = dispatch.origin?.kind
     if (originKind !== 'feishu' && originKind !== 'dingtalk') return 'skipped'
     const config = this.deps.configStore.readConfig()
     const cfg = this.getChannelConfig(config, originKind)
     if (!cfg?.enabled) return 'skipped'
-    if (!shouldForwardCallbackKind(config.defaults.callbackEvents, info.kind)) return 'skipped'
+    if (!shouldForwardCallbackKind(config.defaults.callbackEvents, info.category || info.kind)) return 'skipped'
     const chatId = dispatch.origin?.ref
     if (!chatId) return 'skipped'
     const binding = this.deps.configStore.getBinding(originKind, chatId)

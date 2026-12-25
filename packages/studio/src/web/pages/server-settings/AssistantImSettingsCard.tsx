@@ -1,4 +1,5 @@
 import type {
+  AssistantAlertSubscriptions,
   AssistantImAgentDefaults,
   AssistantImChannelStatus,
   AssistantImConfig,
@@ -77,6 +78,8 @@ export function AssistantImSettingsCard({ onToast }: Props) {
     directMessages: true,
     requireMention: true,
   })
+  const [alertSubs, setAlertSubs] = useState<AssistantAlertSubscriptions>({ globalChats: [], projectChats: {} })
+  const [projectAlertText, setProjectAlertText] = useState('')
   const [models, setModels] = useState<AssistantModelOption[]>([])
   const [defaultModelKey, setDefaultModelKey] = useState<string | null>(null)
   const [status, setStatus] = useState<AssistantImChannelStatus | null>(null)
@@ -93,6 +96,13 @@ export function AssistantImSettingsCard({ onToast }: Props) {
   }) => {
     setDefaults(res.config.defaults ?? DEFAULT_AGENT_DEFAULTS)
     setFeishu({ requireMention: true, ...res.config.feishu })
+    const subs = res.config.alertSubscriptions ?? { globalChats: [], projectChats: {} }
+    setAlertSubs(subs)
+    setProjectAlertText(
+      Object.entries(subs.projectChats ?? {})
+        .map(([proj, chats]) => `${proj}: ${chats.join(', ')}`)
+        .join('\n'),
+    )
     setStatus(res.statuses.find((s) => s.kind === 'feishu') ?? null)
     setConflicts(res.conflicts)
     setIdentities(res.feishuIdentities)
@@ -162,10 +172,26 @@ export function AssistantImSettingsCard({ onToast }: Props) {
     void loadUsers(selectedIdentity.id, true)
   }, [loading, selectedIdentity?.id, selectedIdentity?.botReady]) // eslint-disable-line react-hooks/exhaustive-deps
 
+  const parseProjectAlertSubs = (raw: string): Record<string, string[]> => {
+    const out: Record<string, string[]> = {}
+    for (const line of raw.split(/\r?\n/)) {
+      const idx = line.indexOf(':')
+      if (idx <= 0) continue
+      const proj = line.slice(0, idx).trim()
+      const chats = line.slice(idx + 1).split(/[,\s]+/).map((s) => s.trim()).filter(Boolean)
+      if (proj && chats.length) out[proj] = [...new Set(chats)]
+    }
+    return out
+  }
+
   const save = async (target: 'defaults' | 'feishu') => {
     setSaving(true)
     try {
-      const next: AssistantImConfig = { defaults, feishu }
+      const alertSubscriptions: AssistantAlertSubscriptions = {
+        globalChats: alertSubs.globalChats,
+        projectChats: parseProjectAlertSubs(projectAlertText),
+      }
+      const next: AssistantImConfig = { defaults, feishu, alertSubscriptions }
       const res = await client.saveAssistantImConfig(next)
       applyResponse(res)
       if (target === 'defaults') {
@@ -699,6 +725,37 @@ export function AssistantImSettingsCard({ onToast }: Props) {
                       placeholder="留空则继承上方公共提示词"
                       onChange={(e) => setFeishu((prev) => ({ ...prev, systemPromptAddon: e.target.value || undefined }))}
                     />
+                  </div>
+                </div>
+              </details>
+
+              <details className="studio-im-overrides">
+                <summary>
+                  <span>告警订阅（可选，留空不外发 Watchdog 系统告警）</span>
+                  <Icon name="caret" size={12} />
+                </summary>
+                <div className="studio-im-overrides-body">
+                  <div className="field">
+                    <div className="studio-im-field-head"><label>全局系统告警群聊</label></div>
+                    <MultiSelectDropdown
+                      aria-label="全局系统告警群聊"
+                      values={alertSubs.globalChats}
+                      options={chatOptions}
+                      placeholder="留空则不向飞书广播系统告警"
+                      searchPlaceholder="搜索群聊，或输入群 ID（oc_...）后回车…"
+                      onChange={(values) => setAlertSubs((prev) => ({ ...prev, globalChats: values }))}
+                    />
+                  </div>
+                  <div className="field">
+                    <div className="studio-im-field-head"><label>按项目订阅告警（每行：项目ID: 群ID1, 群ID2）</label></div>
+                    <textarea
+                      className="studio-im-addon"
+                      rows={2}
+                      value={projectAlertText}
+                      placeholder={'jubenrensheng-workbench: oc_xxxxxxxx'}
+                      onChange={(e) => setProjectAlertText(e.target.value)}
+                    />
+                    <span className="studio-id-note">仅向此处明确订阅且仍在「允许响应的群聊 / 白名单私聊」内的会话发送告警，避免跨项目泄漏。</span>
                   </div>
                 </div>
               </details>

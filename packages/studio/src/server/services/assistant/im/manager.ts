@@ -97,7 +97,7 @@ export class GlobalImManager {
 
   async onDispatchCallback(
     dispatch: AssistantDispatchRecord,
-    info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
+    info: { projectId: string; ticketId?: string; kind: string; category?: string; text: string; messageId: string },
   ): Promise<'sent' | 'failed' | 'skipped'> {
     return this.router.forwardCallback(dispatch, info)
   }

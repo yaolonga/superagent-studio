@@ -13,7 +13,8 @@ import { buildAssistantTools } from '../src/server/services/assistant/tools.js'
 import { redactRepositorySecrets } from '../src/server/services/repositories/profile.js'
 import { NotificationOutbox } from '../src/server/services/assistant/notifications/outbox.js'
 import { createAssistantImConfigStore } from '../src/server/services/assistant/im/config.js'
-import { GlobalImRouter } from '../src/server/services/assistant/im/router.js'
+import { GlobalImRouter, stripBotMentions } from '../src/server/services/assistant/im/router.js'
+import { shouldRequireApproval } from '../src/server/services/assistant/runner.js'
 
 const dirs: string[] = []
 
@@ -329,5 +330,98 @@ describe('studio source SSE stream handoff & event delivery', () => {
       messageId: 'alert:2:0',
     })).toBe('skipped')
     expect(sentTo).toEqual([])
+  })
+
+  it('enforces P2 contracts: business category filter, smart approval risk levels, strict followupOf, retry messageId preservation, pendingInit, and precise mention stripping', async () => {
+    const { dir, assistant, dispatches } = makeStores()
+    const conv = assistant.createConversation('P2 测试')
+    const keys = dispatches.getOrCreateKeys('proj-p2')
+    expect(keys.pendingInit).toBeUndefined()
+    dispatches.setPendingInit('proj-p2', true)
+    expect(dispatches.getKeys('proj-p2')?.pendingInit).toBe(true)
+    dispatches.setPendingInit('proj-p2', false)
+    expect(dispatches.getKeys('proj-p2')?.pendingInit).toBe(false)
+
+    // followupOf pointing to nonexistent dispatch must throw instead of silently creating a new record
+    expect(() => dispatches.createDispatch({
+      conversationId: conv.id,
+      projectId: 'proj-p2',
+      title: '追问',
+      text: '补一条',
+      followupOf: 'disp_missing1234',
+    })).toThrow(/不存在/)
+
+    // retryDispatchId preserves original messageId for idempotent retry after timeout
+    const original = dispatches.createDispatch({
+      conversationId: conv.id,
+      projectId: 'proj-p2',
+      title: '主任务',
+      text: '初始内容',
+    })
+    const retried = dispatches.createDispatch({
+      conversationId: conv.id,
+      projectId: 'proj-p2',
+      title: '主任务',
+      text: '初始内容',
+      retryDispatchId: original.dispatchId,
+    })
+    expect(retried.dispatchId).toBe(original.dispatchId)
+    expect(retried.messageId).toBe(original.messageId)
+
+    // Smart approval mode must require confirmation for project_restart and hub_node_lifecycle stop/restart
+    expect(shouldRequireApproval('smart', { action: 'project_restart' })).toBe(true)
+    expect(shouldRequireApproval('smart', { action: 'studio_operation', operation: { op: 'hub_node_lifecycle', payload: { action: 'stop' } } })).toBe(true)
+    expect(shouldRequireApproval('smart', { action: 'studio_operation', operation: { op: 'hub_node_lifecycle', payload: { action: 'restart' } } })).toBe(true)
+    expect(shouldRequireApproval('smart', { action: 'studio_operation', operation: { op: 'hub_node_lifecycle', payload: { action: 'start' } } })).toBe(false)
+
+    // stripBotMentions must preserve emails, npm scopes, and non-bot mentions
+    expect(stripBotMentions('@总控机器人 升级 @deepseek-ai/dsh 并通知 dev@example.com 和 @张三', ['@总控机器人', '@_user_1']))
+      .toBe('升级 @deepseek-ai/dsh 并通知 dev@example.com 和 @张三')
+
+    // Business category overrides generic reply kind when filtering IM callbacks
+    const imConfig = createAssistantImConfigStore({ baseDir: dir, useRuntimeStorage: false })
+    imConfig.saveConfig({
+      defaults: { callbackEvents: { completed: false, waiting: true, failed: true } },
+      feishu: {
+        enabled: true,
+        identityRef: 'default',
+        allowUsers: ['ou_owner'],
+        allowChats: ['oc_group_1'],
+        directMessages: true,
+      },
+    })
+    const forwarded: string[] = []
+    const router = new GlobalImRouter({
+      assistantStore: assistant,
+      configStore: imConfig,
+      getHub: () => null,
+      getChannel: () => ({
+        kind: 'feishu',
+        start: async () => {},
+        stop: async () => {},
+        status: () => ({ kind: 'feishu', enabled: true, state: 'ready', detail: '', identityRef: 'default', boundChats: 0 }),
+        sendText: async (_target, text) => { forwarded.push(text); return 'sent' },
+      }),
+    })
+    const dispatchRecord = {
+      ...original,
+      origin: { kind: 'feishu' as const, ref: 'oc_group_1', userId: 'ou_owner' },
+    }
+    expect(await router.forwardCallback(dispatchRecord, {
+      projectId: 'proj-p2',
+      kind: 'reply',
+      category: 'waiting',
+      text: '需要确认分支',
+      messageId: 'm-wait',
+    })).toBe('sent')
+    expect(await router.forwardCallback(dispatchRecord, {
+      projectId: 'proj-p2',
+      kind: 'reply',
+      category: 'completed',
+      text: '已完成',
+      messageId: 'm-done',
+    })).toBe('skipped')
+    expect(forwarded).toHaveLength(1)
+    expect(forwarded[0]).toContain('需要确认分支')
   })
 })

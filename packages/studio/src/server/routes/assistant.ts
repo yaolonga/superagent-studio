@@ -47,6 +47,7 @@ export const notificationOutbox = new NotificationOutbox({
       projectId: item.projectId,
       ...(item.ticketId ? { ticketId: item.ticketId } : {}),
       kind: item.eventKind,
+      ...(item.category ? { category: item.category } : {}),
       text: item.text,
       messageId: item.messageId,
     })
@@ -62,6 +63,7 @@ export const studioStreamManager = new StudioStreamManager(
       projectId: info.projectId,
       ...(info.ticketId ? { ticketId: info.ticketId } : {}),
       eventKind: info.kind,
+      ...(info.category ? { category: info.category } : {}),
       dispatchId: dispatch.dispatchId,
       messageId: info.messageId,
       text: info.text,

@@ -46,9 +46,15 @@ export function parseFeishuInboundEvent(
   if (botIds.appId && event.sender_id === botIds.appId) return null
   if (botIds.botId && event.sender_id === botIds.botId) return null
   const direct = event.chat_type === 'p2p'
-  const mentioned = event.mentions.some(
-    (m) => (botIds.appId && m.id === botIds.appId) || (botIds.botId && m.id === botIds.botId),
-  ) || (event.mentions.length > 0 && !botIds.botId && !botIds.appId)
+  const botMentions = event.mentions.filter(
+    (m) => (botIds.appId && m.id === botIds.appId) || (botIds.botId && m.id === botIds.botId)
+      || (!botIds.botId && !botIds.appId),
+  )
+  const mentioned = botMentions.length > 0
+  const botMentionTexts = botMentions.flatMap((m) => [
+    ...(m.name ? [`@${m.name}`] : []),
+    ...(m.key ? [m.key] : []),
+  ])
   const text = event.mentions.reduce(
     (acc, m) => (m.key && m.name ? acc.replaceAll(m.key, `@${m.name}`) : acc),
     event.content,
@@ -62,6 +68,7 @@ export function parseFeishuInboundEvent(
     mentioned,
     senderId: event.sender_id,
     text,
+    ...(botMentionTexts.length ? { botMentionTexts } : {}),
     receivedAt: Number.isFinite(timeMs) ? new Date(timeMs).toISOString() : new Date().toISOString(),
   }
 }

@@ -37,7 +37,7 @@ import {
   buildStudioWriteTools,
   executeStudioOperation,
   resolveStudioOperationSpec,
-} from './studio-ops.js'
+} from './ops/registry.js'
 
 const GLOBAL_PAGES = new Set([
   'overview',
@@ -404,6 +404,25 @@ async function executeApprovedOperationInner(
   }
   const action = map[approval.action]
   const label = action === 'start' ? '启动' : action === 'stop' ? '停止' : '重启'
+  // 执行前复核目标项目当前运行状态与审批创建时的预期状态，防止状态漂移后盲目执行旧审批。
+  if (approval.expectedState) {
+    const expectedUp = isProfileUp(approval.expectedState)
+    const currentUp = isProfileUp(profile.health.state)
+    if (action === 'start' && !expectedUp && currentUp) {
+      return {
+        ok: false,
+        message: `项目「${displayName}」当前已在运行（审批创建时为 ${approval.expectedState}，现为 ${profile.health.state}），已取消旧的启动操作。`,
+        resultState: profile.health.state,
+      }
+    }
+    if ((action === 'stop' || action === 'restart') && expectedUp && !currentUp) {
+      return {
+        ok: false,
+        message: `项目「${displayName}」当前已停止（审批创建时为 ${approval.expectedState}，现为 ${profile.health.state}），已取消旧的${label}操作。`,
+        resultState: profile.health.state,
+      }
+    }
+  }
   const result = await serviceAction(approval.projectId, action, { origin: 'user' })
   const afterState = await overview()
     .then((ov) => ov.profiles.find((item) => item.name === approval.projectId)?.health.state)

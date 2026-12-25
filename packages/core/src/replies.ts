@@ -44,7 +44,7 @@ export class Replies extends EnginePart {
    * and a person wrote it.
    */
   acknowledgeAccepted(ticketId: string, trigger: Trigger, text: string): void {
-    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', ticketId })
+    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', category: 'acknowledgement', ticketId })
   }
   /** Withdraw a ticket's question for a person from the outbox, unless it went out already. */
   withdrawAttention(attentionId: string): void { this.options.outbox.withdraw(key('attention-reply', attentionId)) }
@@ -60,7 +60,7 @@ export class Replies extends EnginePart {
     const existing = this.options.outbox.status(id)
     if (!existing && !trigger.human) throw new UserError('ackNotPerson')
     // Preserve the automatic or first queued acknowledgement.
-    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', ticketId: ticket.id })
+    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', category: 'acknowledgement', ticketId: ticket.id })
     this.takeUp(ticket, trigger.id)
     this.repo.tickets.save(ticket)
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
@@ -114,14 +114,19 @@ export class Replies extends EnginePart {
     const interaction: OutboundInteraction | undefined = ticket && attention?.options?.length && attention.assignmentId && attention.policyVersion
       ? { ticketId: ticket.id, attentionId: attention.id, assignmentId: attention.assignmentId, policyVersion: attention.policyVersion,
         question: attention.question, options: attention.options.map(option => ({ ...option })) } : undefined
+    const category: 'acknowledgement' | 'completed' | 'waiting' | 'failed' | 'notice' = request.purpose === 'attention'
+      ? 'waiting'
+      : request.purpose === 'blocker'
+        ? (ticket && (latestAssignment(ticket)?.report?.state === 'failed' || Boolean(ticket.delivery)) ? 'failed' : 'waiting')
+        : 'completed'
     // First wording wins, even if a later transport retry would fail validation or requeue attachments.
     if ((!blockerId && !reportId) || !existing) {
-      this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', ...ticket ? { ticketId: ticket.id } : {},
+      this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', category, ...ticket ? { ticketId: ticket.id } : {},
         ...(interaction ? { interaction } : {}), ...(report?.version ? { reportVersion: report.version } : {}),
         ...(report?.version && !report.artifactIds?.length ? { localMarkdown: true } : {}) })
       // Evidence belongs only on the ticket's result channel, never on a questioner's channel.
       if (request.purpose === 'result' && ticket && report?.version) for (const artifactId of report.artifactIds ?? []) {
-        this.options.outbox.send({ id: key('artifact-reply', id, artifactId), channel, text: '', kind: 'reply', ticketId: ticket.id,
+        this.options.outbox.send({ id: key('artifact-reply', id, artifactId), channel, text: '', kind: 'reply', category: 'completed', ticketId: ticket.id,
           artifact: { id: artifactId, parentId: id, reportVersion: report.version } })
       }
     }

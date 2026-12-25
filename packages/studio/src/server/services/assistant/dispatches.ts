@@ -25,6 +25,7 @@ export interface StudioProjectKeys {
   operatorId: string
   streamEpoch?: string
   lastEventSeq?: number
+  pendingInit?: boolean
   updatedAt: string
 }
 
@@ -49,6 +50,7 @@ export interface StudioDispatchStore {
   getOrCreateKeys(projectId: string): StudioProjectKeys
   setLastEventSeq(projectId: string, seq: number, epoch?: string): void
   resetStreamCursor(projectId: string, epoch: string): void
+  setPendingInit(projectId: string, pending: boolean): void
   listDispatches(filter?: { conversationId?: string; projectId?: string }): AssistantDispatchRecord[]
   getDispatch(dispatchId: string): AssistantDispatchRecord | null
   createDispatch(input: {
@@ -57,6 +59,7 @@ export interface StudioDispatchStore {
     title: string
     text: string
     followupOf?: string
+    retryDispatchId?: string
     origin?: AssistantDispatchOrigin
   }): AssistantDispatchRecord
   updateDispatch(dispatchId: string, patch: Partial<AssistantDispatchRecord>): AssistantDispatchRecord
@@ -196,6 +199,15 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
     writeJsonAtomic(keysFile, map)
   }
 
+  const setPendingInit = (projectId: string, pending: boolean): void => {
+    const safe = assertProjectId(projectId)
+    const map = readJson<Record<string, StudioProjectKeys>>(keysFile, {})
+    const existing = map[safe]
+    if (!existing || Boolean(existing.pendingInit) === pending) return
+    map[safe] = { ...existing, pendingInit: pending, updatedAt: new Date().toISOString() }
+    writeJsonAtomic(keysFile, map)
+  }
+
   const readAllDispatches = (): Record<string, AssistantDispatchRecord> =>
     readJson<Record<string, AssistantDispatchRecord>>(dispatchesFile, {})
 
@@ -221,10 +233,26 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
     const safeConv = assertSafeId(input.conversationId, '会话 ID')
     const safeProj = assertProjectId(input.projectId)
     const map = readAllDispatches()
+    if (input.retryDispatchId) {
+      const retryId = assertSafeId(input.retryDispatchId, '交接 ID')
+      const target = map[retryId]
+      if (!target) throw new Error(`待重试的交接单不存在：${retryId}`)
+      if (target.projectId !== safeProj || target.conversationId !== safeConv) {
+        throw new Error('重试交接 ID 与当前会话或项目不匹配')
+      }
+      // 重试保留原 messageId，以便项目侧按幂等键去重，避免网络超时后重复建单。
+      const next: AssistantDispatchRecord = { ...target, status: 'queued', error: undefined, updatedAt: now }
+      map[retryId] = next
+      writeJsonAtomic(dispatchesFile, map)
+      return next
+    }
     const dispatchId = input.followupOf ? assertSafeId(input.followupOf, '交接 ID') : `disp_${randomUUID().replace(/-/g, '').slice(0, 14)}`
     const existing = map[dispatchId]
     const messageId = `msg_${randomUUID().replace(/-/g, '').slice(0, 14)}`
-    if (existing && input.followupOf) {
+    if (input.followupOf) {
+      if (!existing) {
+        throw new Error(`追问目标交接单不存在：${dispatchId}`)
+      }
       if (existing.projectId !== safeProj || existing.conversationId !== safeConv) {
         throw new Error('追问目标交接 ID 与当前会话或项目不匹配')
       }
@@ -299,6 +327,7 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
     getOrCreateKeys,
     setLastEventSeq,
     resetStreamCursor,
+    setPendingInit,
     listDispatches,
     getDispatch,
     createDispatch,
@@ -368,6 +397,7 @@ export async function provisionStudioSourceForProject(
   const overlay = readOverlay(safeId)
 
   if (!overlay.port || !isPortListening(overlay.port)) {
+    store.setPendingInit(safeId, true)
     return {
       ok: true,
       projectId: safeId,
@@ -380,6 +410,7 @@ export async function provisionStudioSourceForProject(
 
   const client = await management(overlay.port)
   if (!client) {
+    store.setPendingInit(safeId, true)
     return {
       ok: true,
       projectId: safeId,
@@ -393,6 +424,7 @@ export async function provisionStudioSourceForProject(
   const settings = await client.get('settings')
   const studioEntry = (settings?.sources ?? []).find((item: any) => item.id === 'studio')
   if (!studioEntry?.installed) {
+    store.setPendingInit(safeId, true)
     return {
       ok: true,
       projectId: safeId,
@@ -441,6 +473,7 @@ export async function provisionStudioSourceForProject(
     })
   }
 
+  store.setPendingInit(safeId, false)
   streamHooks?.onEnabled(safeId)
 
   return {
@@ -458,6 +491,7 @@ export async function disableStudioSourceForProject(
 ): Promise<ProvisionStudioSourceResult> {
   const safeId = assertProjectId(projectId)
   const overlayResult = setSourceOverlayRow(safeId, 'studio', false)
+  defaultDispatchStore.setPendingInit(safeId, false)
   const overlay = readOverlay(safeId)
   let runtimeLoaded = false
 
@@ -498,6 +532,7 @@ export async function dispatchTaskToProject(input: {
   title: string
   text: string
   followupOf?: string
+  retryDispatchId?: string
   origin?: AssistantDispatchOrigin
   dispatchStore?: StudioDispatchStore
 }): Promise<{ ok: boolean; dispatch?: AssistantDispatchRecord; message: string; needsEnable?: boolean; needsRestart?: boolean }> {
@@ -565,6 +600,7 @@ export async function dispatchTaskToProject(input: {
     title: input.title,
     text: input.text,
     followupOf: input.followupOf,
+    retryDispatchId: input.retryDispatchId,
     origin: input.origin ?? { kind: 'studio', ref: input.conversationId, userId: keys.operatorId },
   })
 
@@ -630,7 +666,14 @@ export async function dispatchTaskToProject(input: {
       message: `已将任务「${dispatch.title}」交接到项目 ${safeId}（交接单 ${dispatch.dispatchId}），项目完成评估与执行后会回推到此会话。`,
     }
   } catch (error) {
-    const errText = redactSecrets(truncateText(error instanceof Error ? error.message : String(error), 300))
+    const isTimeout = error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError')
+    const rawMsg = error instanceof Error ? error.message : String(error)
+    const errText = redactSecrets(truncateText(
+      isTimeout
+        ? `投递请求超时（项目可能已接单；保留原 messageId=${dispatch.messageId}，可安全幂等重试）`
+        : rawMsg,
+      300,
+    ))
     const updated = store.updateDispatch(dispatch.dispatchId, { status: 'failed', error: errText })
     return { ok: false, dispatch: updated, message: `投递到项目 ${safeId} 时网络异常：${errText}` }
   }
@@ -643,7 +686,7 @@ export interface StudioCallbackHandleResult {
 
 export type StudioCallbackListener = (
   dispatch: AssistantDispatchRecord,
-  info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
+  info: { projectId: string; ticketId?: string; kind: string; category?: string; text: string; messageId: string },
 ) => void | Promise<void>
 
 export type StudioAlertListener = (
@@ -744,6 +787,7 @@ export function handleStudioStreamEvent(
   }
 
   const ticketId = typeof data.ticketId === 'string' && data.ticketId.trim() ? data.ticketId.trim() : undefined
+  const category = typeof data.category === 'string' && data.category.trim() ? data.category.trim() : undefined
   const reportVersion = typeof data.reportVersion === 'string' && data.reportVersion.trim() ? data.reportVersion.trim() : undefined
   const rawArtifact = data.artifact && typeof data.artifact === 'object' ? (data.artifact as Record<string, unknown>) : undefined
   const artifact = rawArtifact && typeof rawArtifact.id === 'string' && typeof rawArtifact.fileName === 'string'
@@ -796,7 +840,14 @@ export function handleStudioStreamEvent(
   })
 
   if (onCallback) {
-    void Promise.resolve(onCallback(recorded.dispatch, { projectId, ticketId, kind, text, messageId })).catch((error) => {
+    void Promise.resolve(onCallback(recorded.dispatch, {
+      projectId,
+      ticketId,
+      kind,
+      ...(category ? { category } : {}),
+      text,
+      messageId,
+    })).catch((error) => {
       console.error('[assistant-im] 回推消息转发失败：', error instanceof Error ? error.message : error)
     })
   }

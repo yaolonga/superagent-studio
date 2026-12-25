@@ -27,9 +27,10 @@ import type { ExecutionHub } from '../execution-hub/hub.js'
 import { readModels } from '../profile.js'
 import { isVisionCapableModel } from './screenshot.js'
 import { type AssistantStore, redactSecrets, truncateText } from './store.js'
-import { scrubOperationSecrets } from './studio-ops.js'
-import { redactProxyUrl } from './studio-ops-admin.js'
-import { sanitizeSharedEnvPayload, sanitizeSourceValuePayload } from './studio-ops-advanced.js'
+import { approvalModeLabel, normalizeApprovalMode, shouldRequireApproval } from './approval/policy.js'
+import { scrubOperationSecrets } from './ops/registry.js'
+import { redactProxyUrl, sanitizeSharedEnvPayload, sanitizeSourceValuePayload } from './ops/shared.js'
+export { approvalModeLabel, normalizeApprovalMode, shouldRequireApproval }
 import {
   ASSISTANT_TOOL_META,
   buildAssistantTools,
@@ -47,7 +48,6 @@ const MAX_IMAGE_BYTES = 2 * 1024 * 1024
 const MAX_TEXT_ATTACHMENT_CHARS = 12_000
 const SUPPORTED_APIS = new Set(['openai-completions', 'openai-responses', 'anthropic-messages'])
 const THINKING_LEVELS = new Set<AssistantThinkingLevel>(['off', 'low', 'medium', 'high'])
-const APPROVAL_MODES = new Set<AssistantApprovalMode>(['ask', 'smart', 'full'])
 const ALLOWED_IMAGE_MIME = new Set(['image/png', 'image/jpeg', 'image/webp', 'image/gif'])
 
 interface ActiveRun {
@@ -103,32 +103,6 @@ export function normalizeThinkingLevel(raw: unknown): AssistantThinkingLevel {
   return typeof raw === 'string' && THINKING_LEVELS.has(raw as AssistantThinkingLevel)
     ? (raw as AssistantThinkingLevel)
     : 'off'
-}
-
-export function normalizeApprovalMode(raw: unknown): AssistantApprovalMode {
-  return typeof raw === 'string' && APPROVAL_MODES.has(raw as AssistantApprovalMode)
-    ? (raw as AssistantApprovalMode)
-    : 'ask'
-}
-
-export function approvalModeLabel(mode: AssistantApprovalMode): string {
-  switch (mode) {
-    case 'smart':
-      return '帮我批准'
-    case 'full':
-      return '完全访问权限'
-    default:
-      return '请求批准'
-  }
-}
-
-export function shouldRequireApproval(
-  mode: AssistantApprovalMode,
-  spec: { action: AssistantApproval['action']; operation?: { destructive?: boolean } },
-): boolean {
-  if (mode === 'ask') return true
-  if (mode === 'full') return false
-  return Boolean(spec.operation?.destructive) || spec.action === 'task_dispatch' || spec.action === 'project_stop'
 }
 
 export function estimateTokens(text: string): number {

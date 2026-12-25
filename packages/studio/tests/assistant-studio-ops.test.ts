@@ -1,10 +1,35 @@
 import { describe, expect, it } from 'vitest'
-import { STUDIO_WRITE_OPS, buildStudioWriteTools, resolveStudioOperationSpec, scrubOperationSecrets } from '../src/server/services/assistant/studio-ops.js'
-import { redactProxyUrl } from '../src/server/services/assistant/studio-ops-admin.js'
-import { normalizeApprovalMode, shouldRequireApproval } from '../src/server/services/assistant/runner.js'
+import {
+  STUDIO_OP_DOMAINS,
+  STUDIO_READ_TOOL_META,
+  STUDIO_WRITE_OPS,
+  buildStudioReadTools,
+  buildStudioWriteTools,
+  resolveStudioOperationSpec,
+  scrubOperationSecrets,
+} from '../src/server/services/assistant/ops/registry.js'
+import { redactProxyUrl } from '../src/server/services/assistant/ops/shared.js'
+import { normalizeApprovalMode, shouldRequireApproval } from '../src/server/services/assistant/approval/policy.js'
 import { ASSISTANT_TOOL_META } from '../src/server/services/assistant/tools.js'
 
 describe('studio assistant management operations', () => {
+  it('organizes all 54 write ops and 49 read tools cleanly across 5 domains with no duplicates', () => {
+    const domainOps = Object.values(STUDIO_OP_DOMAINS).flat()
+    expect(domainOps.length).toBe(54)
+    expect(new Set(domainOps.map((def) => def.op)).size).toBe(54)
+    expect(new Set(domainOps.map((def) => def.toolName)).size).toBe(54)
+    expect(STUDIO_WRITE_OPS.length).toBe(54)
+
+    const readTools = buildStudioReadTools()
+    expect(readTools.length).toBe(49)
+    expect(new Set(readTools.map((tool) => tool.name)).size).toBe(49)
+    expect(Object.keys(STUDIO_READ_TOOL_META).length).toBe(49)
+    for (const tool of readTools) {
+      expect(STUDIO_READ_TOOL_META[tool.name]?.tier).toBe('read')
+      expect(ASSISTANT_TOOL_META[tool.name]?.tier).toBe('read')
+    }
+  })
+
   it('registers all write ops under write tier and blocks direct execution', async () => {
     const tools = buildStudioWriteTools()
     expect(tools.length).toBe(STUDIO_WRITE_OPS.length)

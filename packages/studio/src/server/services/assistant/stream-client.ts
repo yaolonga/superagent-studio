@@ -6,6 +6,7 @@ import {
   type StudioDispatchStore,
   defaultDispatchStore,
   handleStudioStreamEvent,
+  provisionStudioSourceForProject,
   setStudioStreamHooks,
   signStudioPayload,
 } from './dispatches.js'
@@ -21,6 +22,7 @@ interface ProjectStreamWorker {
 
 export class StudioStreamManager {
   private readonly workers = new Map<string, ProjectStreamWorker>()
+  private readonly initInFlight = new Set<string>()
   private reconcileTimer: ReturnType<typeof setInterval> | null = null
   private stopped = true
 
@@ -92,6 +94,15 @@ export class StudioStreamManager {
         if (!enabled || !overlay.port || !isPortListening(overlay.port)) continue
         const keys = this.dispatchStore.getKeys(entry.name)
         if (!keys?.ingestSecret) continue
+        if (keys.pendingInit && !this.initInFlight.has(entry.name)) {
+          this.initInFlight.add(entry.name)
+          void provisionStudioSourceForProject(entry.name, {
+            dispatchStore: this.dispatchStore,
+            requireAlreadyEnabled: true,
+          })
+            .catch(() => undefined)
+            .finally(() => { this.initInFlight.delete(entry.name) })
+        }
         activeProjects.add(entry.name)
         this.ensureProject(entry.name)
       }

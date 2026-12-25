@@ -24,6 +24,7 @@ export interface StudioStreamEvent {
   seq: number
   messageId: string
   kind: string
+  category?: string
   dispatchId?: string
   conversationId?: string
   projectId: string
@@ -212,6 +213,7 @@ export async function sendStudio(
   bus.publish({
     messageId: message.id,
     kind: message.kind,
+    ...(message.category ? { category: message.category } : {}),
     dispatchId,
     conversationId,
     projectId,
@@ -264,6 +266,7 @@ export async function sendStudioArtifact(
   bus.publish({
     messageId: message.id,
     kind: 'artifact',
+    category: 'completed',
     dispatchId,
     conversationId,
     projectId,

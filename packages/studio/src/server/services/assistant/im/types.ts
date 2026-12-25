@@ -10,6 +10,8 @@ export interface NormalizedImMessage {
   senderId: string
   senderName?: string
   text: string
+  /** 仅包含实际 @ 本机器人的文本标记（例如 "@总控机器人"），供精确清洗，避免误删邮箱或 @scope/pkg。 */
+  botMentionTexts?: string[]
   receivedAt: string
 }
 

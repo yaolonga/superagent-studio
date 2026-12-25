@@ -74,6 +74,8 @@ export interface Executor {
 /** A message for a Channel; `ticketId` names the Ticket it is for, when there is one. */
 export interface OutboundMessage {
   id: string; channel: ChannelRef; text: string; kind: 'acknowledgement' | 'reply' | 'notice'; ticketId?: string
+  /** Optional business classification preserved for downstream IM filters (e.g. Feishu callback toggles). */
+  category?: 'acknowledgement' | 'completed' | 'waiting' | 'failed' | 'notice'
   interaction?: OutboundInteraction
   reportVersion?: string
   /** Versioned text without structured attachments can still use local Markdown media. */

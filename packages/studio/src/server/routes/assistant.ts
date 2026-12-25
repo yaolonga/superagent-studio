@@ -12,11 +12,12 @@ import {
 import {
   defaultDispatchStore,
   disableStudioSourceForProject,
-  handleStudioSourceCallback,
   provisionStudioSourceForProject,
 } from '../services/assistant/dispatches.js'
+import { StudioStreamManager } from '../services/assistant/stream-client.js'
 import { createAssistantStore } from '../services/assistant/store.js'
 import { GlobalImManager } from '../services/assistant/im/manager.js'
+import { readScreenshotFile } from '../services/assistant/screenshot.js'
 
 interface RouteHelpers {
   json(res: ServerResponse, status: number, body: unknown): void
@@ -26,6 +27,11 @@ interface RouteHelpers {
 
 const defaultStore = createAssistantStore()
 export const globalImManager = new GlobalImManager(defaultStore)
+export const studioStreamManager = new StudioStreamManager(
+  defaultStore,
+  defaultDispatchStore,
+  (dispatch, info) => globalImManager.onDispatchCallback(dispatch, info),
+)
 
 function sendSse(res: ServerResponse, event: AssistantSseEvent): void {
   if (res.writableEnded || res.destroyed) return
@@ -34,25 +40,6 @@ function sendSse(res: ServerResponse, event: AssistantSseEvent): void {
   } catch {
     /* client detached; keep background run alive */
   }
-}
-
-export async function routeAssistantCallback(
-  req: IncomingMessage,
-  res: ServerResponse,
-  url: URL,
-  helpers: Pick<RouteHelpers, 'json' | 'readBody'>,
-): Promise<boolean> {
-  if (url.pathname !== '/api/assistant/callbacks/studio-source' || req.method !== 'POST') return false
-  const body = await helpers.readBody(req, 512 * 1024)
-  const outcome = handleStudioSourceCallback(
-    typeof req.headers.authorization === 'string' ? req.headers.authorization : undefined,
-    body,
-    defaultStore,
-    defaultDispatchStore,
-    (dispatch, info) => globalImManager.onDispatchCallback(dispatch, info),
-  )
-  helpers.json(res, outcome.status, outcome.body)
-  return true
 }
 
 export async function routeAssistant(
@@ -113,6 +100,24 @@ export async function routeAssistant(
     const projectId = decodeURIComponent(disableStudioSourceMatch[1]!)
     const result = await disableStudioSourceForProject(projectId)
     helpers.json(res, 200, result)
+    return true
+  }
+
+  const screenshotMatch = /^\/api\/assistant\/screenshots\/([^/]+)$/.exec(url.pathname)
+  if (screenshotMatch && req.method === 'GET') {
+    const id = decodeURIComponent(screenshotMatch[1]!)
+    const buf = readScreenshotFile(id)
+    if (!buf) {
+      helpers.json(res, 404, { error: '截图不存在或已过期清理' })
+      return true
+    }
+    res.writeHead(200, {
+      'content-type': 'image/png',
+      'content-length': String(buf.byteLength),
+      'cache-control': 'private, max-age=3600',
+      'x-content-type-options': 'nosniff',
+    })
+    res.end(buf)
     return true
   }
 

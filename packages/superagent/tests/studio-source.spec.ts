@@ -1,4 +1,5 @@
-import type { IncomingHttpHeaders } from 'node:http'
+import type { IncomingHttpHeaders, ServerResponse } from 'node:http'
+import { EventEmitter } from 'node:events'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -10,12 +11,13 @@ import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { redactSourceConfig, sourceSecretStatus } from '../src/sources/secrets.ts'
-import { StudioConfigSchema, sendStudio, sendStudioArtifact, studioKind } from '../src/sources/studio/index.ts'
-import { handleStudioIngest, signStudioIngestBody } from '../src/sources/studio/ingress.ts'
+import { StudioConfigSchema, StudioEventBus, sendStudio, sendStudioArtifact, studioKind } from '../src/sources/studio/index.ts'
+import { handleStudioIngest, handleStudioStream, signStudioIngestBody } from '../src/sources/studio/ingress.ts'
 
 function createHarness(configOverrides: Record<string, unknown> = {}, allowed = [{ id: 'studio-owner', name: 'Studio 控制台' }]) {
   const dir = mkdtempSync(join(tmpdir(), 'superagent-studio-src-'))
   const store = new Store(join(dir, 'db.sqlite'))
+  const bus = new StudioEventBus(join(dir, 'studio-events.json'))
   onTestFinished(() => {
     store.close()
     rmSync(dir, { recursive: true, force: true })
@@ -26,9 +28,7 @@ function createHarness(configOverrides: Record<string, unknown> = {}, allowed = 
       studio: {
         enabled: true,
         config: {
-          callbackUrl: 'http://127.0.0.1:3091/api/assistant/callbacks/studio-source',
           ingestSecret: 'ingest-secret-test-123456',
-          callbackToken: 'callback-token-test-654321',
           allowedProjectId: 'demo-proj',
           ...configOverrides,
         },
@@ -49,7 +49,7 @@ function createHarness(configOverrides: Record<string, unknown> = {}, allowed = 
   const outbox = { send: () => {}, status: () => undefined, withdraw: () => {} }
   const engine = new Engine({ repo: store, scope: sources, policy: () => settingsPolicy(store.settings(), sources), assessor, executor, outbox })
   const receive = (trigger: Trigger) => engine.receive(trigger)
-  return { store, sources, engine, receive, assessor }
+  return { dir, store, bus, sources, engine, receive, assessor }
 }
 
 const samplePayload = (overrides: Record<string, unknown> = {}) => ({
@@ -60,27 +60,17 @@ const samplePayload = (overrides: Record<string, unknown> = {}) => ({
   operatorId: 'studio-owner',
   title: '添加导出提示',
   text: '请在导出完成后展示成功提示文案',
-  origin: { kind: 'studio', ref: 'conv_abcdef1234', userId: 'studio-owner' },
+  origin: { kind: 'studio', ref: 'conv_abcdef1234', userId: 'studio-owner', replyMessageId: 'om_reply_1' },
   ...overrides,
 })
 
-describe('studio source', () => {
-  it('redacts secret fields and rejects non-loopback callback URLs', () => {
-    const redacted = redactSourceConfig(
-      { callbackUrl: 'http://127.0.0.1:3091/cb', ingestSecret: 'sec1', callbackToken: 'tok1' },
-      studioKind.fields,
-    )
+describe('studio source (SSE stream mode)', () => {
+  it('redacts ingestSecret and enforces strict stream config schema', () => {
+    const redacted = redactSourceConfig({ ingestSecret: 'sec1', allowedProjectId: 'demo-proj' }, studioKind.fields)
     expect(redacted.ingestSecret).toBe('')
-    expect(redacted.callbackToken).toBe('')
-    expect(sourceSecretStatus({ ingestSecret: 'sec1', callbackToken: '' }, studioKind.fields)).toEqual({
-      ingestSecret: true,
-      callbackToken: false,
-    })
-
-    expect(() => StudioConfigSchema.parse({ callbackUrl: 'https://example.com/cb' })).toThrow()
-    expect(() => StudioConfigSchema.parse({ callbackUrl: 'http://user:pass@127.0.0.1:3091/cb' })).toThrow()
-    expect(StudioConfigSchema.parse({ callbackUrl: 'http://127.0.0.1:3091/api/assistant/callbacks/studio-source' }).callbackUrl)
-      .toContain('127.0.0.1')
+    expect(sourceSecretStatus({ ingestSecret: 'sec1' }, studioKind.fields)).toEqual({ ingestSecret: true })
+    expect(StudioConfigSchema.parse({ ingestSecret: 'sec1', allowedProjectId: 'demo-proj' }).acceptFollowups).toBe(true)
+    expect(() => StudioConfigSchema.parse({ callbackUrl: 'http://127.0.0.1:3091/cb' })).toThrow()
   })
 
   it('verifies HMAC signatures, timestamp window, project binding, and idempotency', async () => {
@@ -110,7 +100,7 @@ describe('studio source', () => {
       'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, wrongRaw),
     }, wrongRaw)).status).toBe(403)
 
-    // Valid request -> stored, explicit gate admission
+    // Valid request -> stored, explicit gate admission (including replyMessageId)
     const ok = await handleStudioIngest({ sources: h.sources, receive: h.receive }, {
       'x-studio-timestamp': ts,
       'x-studio-signature': sig,
@@ -172,18 +162,8 @@ describe('studio source', () => {
     expect(await invoke('127.0.0.1')).toMatchObject({ status: 200, body: { status: 'stored' } })
   })
 
-  it('delivers outbound replies and artifact metadata callbacks and maps 410 to gone', async () => {
-    const calls: { url: string; init: RequestInit }[] = []
-    const mockFetch = (async (url: string | URL | Request, init?: RequestInit) => {
-      calls.push({ url: String(url), init: init ?? {} })
-      return new Response(JSON.stringify({ ok: true }), { status: 200 })
-    }) as typeof fetch
-
-    const cfg = {
-      callbackUrl: 'http://127.0.0.1:3091/api/assistant/callbacks/studio-source',
-      callbackToken: 'tok-abc',
-      timeoutMs: 5000,
-    }
+  it('buffers replies and artifacts in StudioEventBus and streams replay + live SSE frames with HMAC auth', async () => {
+    const h = createHarness()
     const message = {
       id: 'out_1',
       channel: {
@@ -196,20 +176,45 @@ describe('studio source', () => {
       ticketId: 't-1',
       reportVersion: 'v2',
     }
-    expect(await sendStudio(message, cfg, mockFetch)).toBe('sent')
-    expect((calls[0]!.init.headers as Record<string, string>).authorization).toBe('Bearer tok-abc')
+    expect(await sendStudio(message, h.bus)).toBe('sent')
+
+    const chunks: string[] = []
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 0,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code: number) { res.statusCode = code },
+      flushHeaders() {},
+      write(chunk: string) { chunks.push(chunk); return true },
+    })
+    const ts = String(Date.now())
+    const badSig = handleStudioStream(
+      { sources: h.sources, bus: h.bus },
+      { 'x-studio-timestamp': ts, 'x-studio-signature': `v1=${'0'.repeat(64)}` },
+      new URL('http://127.0.0.1:3082/orchestrator/sources/studio/stream?after=0'),
+      res as unknown as ServerResponse,
+    )
+    expect(badSig).toMatchObject({ status: 401 })
+
+    const ok = handleStudioStream(
+      { sources: h.sources, bus: h.bus },
+      { 'x-studio-timestamp': ts, 'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, 'STREAM:0') },
+      new URL('http://127.0.0.1:3082/orchestrator/sources/studio/stream?after=0'),
+      res as unknown as ServerResponse,
+    )
+    expect(ok).toBe('streaming')
+    expect(res.statusCode).toBe(200)
+    expect(chunks.join('')).toContain('id: 1')
+    expect(chunks.join('')).toContain('已完成处理')
 
     const artifactResult = await sendStudioArtifact(
       { ...message, id: 'art_out_1', artifact: { id: 'a-1', parentId: 'out_1', reportVersion: 'v2' } },
       { fileName: 'report.pdf', size: 1024, path: '/tmp/report.pdf' },
-      cfg,
-      mockFetch,
+      h.bus,
     )
     expect(artifactResult).toEqual({ state: 'sent', externalId: 'a-1' })
-    const artifactBody = JSON.parse(String(calls[1]!.init.body))
-    expect(artifactBody.artifact.url).toBe('/panel/demo-proj/orchestrator/api/tickets/t-1/artifacts/a-1?version=v2')
-
-    const goneFetch = (async () => new Response('gone', { status: 410 })) as typeof fetch
-    expect(await sendStudio(message, cfg, goneFetch)).toBe('gone')
+    expect(chunks.join('')).toContain('id: 2')
+    expect(chunks.join('')).toContain('/panel/demo-proj/orchestrator/api/tickets/t-1/artifacts/a-1?version=v2')
+    res.emit('close')
   })
 })

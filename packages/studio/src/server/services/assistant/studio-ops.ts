@@ -622,7 +622,7 @@ export const STUDIO_WRITE_OPS: readonly StudioWriteOpDef[] = [
       const p = await resolveProjectLabel(args.projectId)
       return { projectId: p.name, projectName: p.alias || p.name, expectedState: p.state }
     },
-    summarize: (args) => [{ key: '目标动作', value: args.enabled ? '启用并同步双向密钥' : '停用 Studio 助手来源' }],
+    summarize: (args) => [{ key: '目标动作', value: args.enabled ? '启用并同步签名密钥（SSE 事件流）' : '停用 Studio 助手来源' }],
     toPayload: (args) => ({ ...args }),
     execute: async (payload) => {
       const res = payload.enabled

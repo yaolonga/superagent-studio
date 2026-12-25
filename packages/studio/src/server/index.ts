@@ -27,7 +27,8 @@ import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
-import { globalImManager, routeAssistant, routeAssistantCallback } from './routes/assistant.js'
+import { globalImManager, routeAssistant, studioStreamManager } from './routes/assistant.js'
+import { configureScreenshotContext } from './services/assistant/screenshot.js'
 import { configureApprovalSelfMutationBypass } from './services/assistant/studio-ops-admin.js'
 import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
 import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
@@ -76,6 +77,7 @@ import {
   listDingtalkChats,
   listDingtalkUsers,
   listFeishuChats,
+  listFeishuUsers,
   probeDingtalk,
   probeFeishu,
   saveDingtalkApp,
@@ -390,15 +392,6 @@ const server = createServer(async (req, res) => {
       if (await routeExecutionHub(req, res, url, executionHub, { json, readBody })) return
     }
 
-    // Studio source callback is authenticated by per-project callback token, not Manager UI credentials.
-    if (url.pathname === '/api/assistant/callbacks/studio-source' && req.method === 'POST') {
-      if (studioUpdateInProgress()) {
-        json(res, 503, { error: 'Studio is updating, retry later' })
-        return
-      }
-      if (await routeAssistantCallback(req, res, url, { json, readBody })) return
-    }
-
     if (!authed(req)) {
       json(res, 401, { error: 'unauthorized' })
       return
@@ -523,7 +516,11 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'POST' && url.pathname === '/api/bootstrap/init') {
       const input = await readBody(req)
-      json(res, 200, startBootstrapJob({ withLark: Boolean(input.withLark), upgradeNode: input.upgradeNode === true }))
+      json(res, 200, startBootstrapJob({
+        withLark: Boolean(input.withLark),
+        withBrowser: Boolean(input.withBrowser),
+        upgradeNode: input.upgradeNode === true,
+      }))
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/bootstrap/latest') {
@@ -655,6 +652,12 @@ const server = createServer(async (req, res) => {
     }
     if (req.method === 'GET' && url.pathname === '/api/feishu/chats') {
       json(res, 200, await listFeishuChats(url.searchParams.get('id')))
+      return
+    }
+    if (req.method === 'GET' && url.pathname === '/api/feishu/users') {
+      const rawChatIds = url.searchParams.get('chatIds') || ''
+      const chatIds = rawChatIds ? rawChatIds.split(',').map((s) => s.trim()).filter(Boolean) : undefined
+      json(res, 200, await listFeishuUsers(url.searchParams.get('id'), chatIds))
       return
     }
     if (req.method === 'GET' && url.pathname === '/api/dingtalk/chats') {
@@ -1097,6 +1100,7 @@ const stopManager = () => {
   if (shuttingDown) return
   shuttingDown = true
   profileRecovery.abort()
+  studioStreamManager.stop()
   void globalImManager.stop().catch(() => {})
   localAgentAuthTerminal.close()
   remoteAgentAuthTerminal.close()
@@ -1129,6 +1133,10 @@ const listenError = (error: Error) => {
 server.once('error', listenError)
 server.listen(PORT, HOST, async () => {
   server.off('error', listenError)
+  configureScreenshotContext({
+    getBaseUrl: () => `http://${HOST === '0.0.0.0' || HOST === '::' ? '127.0.0.1' : HOST}:${PORT}`,
+    getToken: () => accessToken.get(),
+  })
   const encodedToken = encodeURIComponent(accessToken.get())
   console.log(`SuperAgent Studio: ${localServerUrl(listener)}/?token=${encodedToken}`)
   if (HOST === '0.0.0.0' || HOST === '::') {
@@ -1198,6 +1206,7 @@ server.listen(PORT, HOST, async () => {
       void globalImManager.start().catch((error) => {
         console.error('[assistant-im] 启动失败：', error instanceof Error ? error.message : error)
       })
+      studioStreamManager.start()
     })
   }
 })

@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import type {
+  AssistantImAgentDefaults,
   AssistantImConfig,
   AssistantImFeishuConfig,
   AssistantImKind,
@@ -42,17 +43,48 @@ export interface AssistantImConfigStore {
   saveConfig(input: unknown): AssistantImConfig
   getBinding(kind: AssistantImKind, chatId: string): ImChatBinding | null
   saveBinding(binding: Omit<ImChatBinding, 'updatedAt'>): ImChatBinding
+  deleteBinding(kind: AssistantImKind, chatId: string): boolean
   countBindings(kind: AssistantImKind): number
+}
+
+const CONTEXT_WINDOW_MIN = 8_192
+const CONTEXT_WINDOW_MAX = 1_000_000
+
+function clampInt(raw: unknown, fallback: number, min: number, max: number): number {
+  const num = Number(raw)
+  if (!Number.isFinite(num)) return fallback
+  return Math.min(max, Math.max(min, Math.round(num)))
+}
+
+export function defaultImAgentDefaults(): AssistantImAgentDefaults {
+  return {
+    thinkingLevel: 'off',
+    contextWindow: 128_000,
+    autoCompact: true,
+    maxReplyChars: 3_800,
+    slashCommandsEnabled: true,
+    allowRemoteApproval: true,
+    approvalTtlMinutes: 30,
+    processingHintSeconds: 5,
+    rateLimitPerMinute: 20,
+    callbackEvents: {
+      completed: true,
+      failed: true,
+      waiting: true,
+    },
+  }
 }
 
 export function defaultImConfig(): AssistantImConfig {
   return {
+    defaults: defaultImAgentDefaults(),
     feishu: {
       enabled: false,
       identityRef: 'default',
       allowUsers: [],
       allowChats: [],
       directMessages: true,
+      requireMention: true,
     },
   }
 }
@@ -71,6 +103,39 @@ function normalizeIdList(raw: unknown): string[] {
   return out
 }
 
+export function normalizeImAgentDefaults(raw: unknown): AssistantImAgentDefaults {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const base = defaultImAgentDefaults()
+  const modelKeyRaw = typeof src.modelKey === 'string' && src.modelKey.trim() ? src.modelKey.trim().slice(0, 180) : undefined
+  const thinkingRaw = typeof src.thinkingLevel === 'string' && THINKING_LEVELS.has(src.thinkingLevel as AssistantThinkingLevel)
+    ? (src.thinkingLevel as AssistantThinkingLevel)
+    : base.thinkingLevel
+  const addonRaw = typeof src.systemPromptAddon === 'string' && src.systemPromptAddon.trim()
+    ? src.systemPromptAddon.trim().slice(0, 1_500)
+    : undefined
+  const cbSrc = src.callbackEvents && typeof src.callbackEvents === 'object' && !Array.isArray(src.callbackEvents)
+    ? (src.callbackEvents as Record<string, unknown>)
+    : {}
+  return {
+    ...(modelKeyRaw ? { modelKey: modelKeyRaw } : {}),
+    thinkingLevel: thinkingRaw,
+    contextWindow: clampInt(src.contextWindow, base.contextWindow, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX),
+    autoCompact: src.autoCompact !== false,
+    maxReplyChars: clampInt(src.maxReplyChars, base.maxReplyChars, 500, 12_000),
+    ...(addonRaw ? { systemPromptAddon: addonRaw } : {}),
+    slashCommandsEnabled: src.slashCommandsEnabled !== false,
+    allowRemoteApproval: src.allowRemoteApproval !== false,
+    approvalTtlMinutes: clampInt(src.approvalTtlMinutes, base.approvalTtlMinutes, 5, 180),
+    processingHintSeconds: clampInt(src.processingHintSeconds, base.processingHintSeconds, 0, 60),
+    rateLimitPerMinute: clampInt(src.rateLimitPerMinute, base.rateLimitPerMinute, 0, 120),
+    callbackEvents: {
+      completed: cbSrc.completed !== false,
+      failed: cbSrc.failed !== false,
+      waiting: cbSrc.waiting !== false,
+    },
+  }
+}
+
 export function normalizeImFeishuConfig(raw: unknown): AssistantImFeishuConfig {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   const identityRefRaw = String(src.identityRef ?? 'default').trim() || 'default'
@@ -79,22 +144,34 @@ export function normalizeImFeishuConfig(raw: unknown): AssistantImFeishuConfig {
   }
   const thinkingRaw = typeof src.thinkingLevel === 'string' ? src.thinkingLevel : undefined
   const modelKeyRaw = typeof src.modelKey === 'string' && src.modelKey.trim() ? src.modelKey.trim().slice(0, 180) : undefined
+  const contextRaw = src.contextWindow !== undefined && src.contextWindow !== null && src.contextWindow !== ''
+    ? clampInt(src.contextWindow, 128_000, CONTEXT_WINDOW_MIN, CONTEXT_WINDOW_MAX)
+    : undefined
+  const autoCompactRaw = typeof src.autoCompact === 'boolean' ? src.autoCompact : undefined
+  const addonRaw = typeof src.systemPromptAddon === 'string' && src.systemPromptAddon.trim()
+    ? src.systemPromptAddon.trim().slice(0, 1_500)
+    : undefined
   return {
     enabled: Boolean(src.enabled),
     identityRef: identityRefRaw,
     allowUsers: normalizeIdList(src.allowUsers),
     allowChats: normalizeIdList(src.allowChats),
     directMessages: src.directMessages !== false,
+    requireMention: src.requireMention !== false,
     ...(modelKeyRaw ? { modelKey: modelKeyRaw } : {}),
     ...(thinkingRaw && THINKING_LEVELS.has(thinkingRaw as AssistantThinkingLevel)
       ? { thinkingLevel: thinkingRaw as AssistantThinkingLevel }
       : {}),
+    ...(contextRaw !== undefined ? { contextWindow: contextRaw } : {}),
+    ...(autoCompactRaw !== undefined ? { autoCompact: autoCompactRaw } : {}),
+    ...(addonRaw ? { systemPromptAddon: addonRaw } : {}),
   }
 }
 
 export function normalizeImConfig(raw: unknown): AssistantImConfig {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   return {
+    defaults: normalizeImAgentDefaults(src.defaults),
     feishu: normalizeImFeishuConfig(src.feishu),
   }
 }
@@ -181,6 +258,15 @@ export function createAssistantImConfigStore(options: ImConfigStoreOptions = {})
     return next
   }
 
+  const deleteBinding = (kind: AssistantImKind, chatId: string): boolean => {
+    const key = `${kind}:${chatId}`
+    const map = readAllBindings()
+    if (!(key in map)) return false
+    delete map[key]
+    writeJsonAtomic(bindingsFile, map)
+    return true
+  }
+
   const countBindings = (kind: AssistantImKind): number =>
     Object.values(readAllBindings()).filter((item) => item.kind === kind).length
 
@@ -189,6 +275,7 @@ export function createAssistantImConfigStore(options: ImConfigStoreOptions = {})
     saveConfig,
     getBinding,
     saveBinding,
+    deleteBinding,
     countBindings,
   }
 }

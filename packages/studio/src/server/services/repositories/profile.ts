@@ -27,8 +27,16 @@ export function redactRepositorySecrets<T>(value: T): T {
   if (!value || typeof value !== 'object') return value
   const out: Record<string, unknown> = {}
   for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
-    if (/token|secret|password|authorization/i.test(key)) {
-      out[key] = item ? '••••••' : item
+    if (
+      key === 'secrets'
+      && item
+      && typeof item === 'object'
+      && !Array.isArray(item)
+      && Object.values(item as Record<string, unknown>).every((v) => typeof v === 'boolean')
+    ) {
+      out[key] = { ...(item as Record<string, boolean>) }
+    } else if (/token|secret|password|authorization/i.test(key)) {
+      out[key] = typeof item === 'boolean' ? item : item ? '••••••' : item
     } else {
       out[key] = redactRepositorySecrets(item)
     }

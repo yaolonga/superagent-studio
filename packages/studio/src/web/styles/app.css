@@ -1108,11 +1108,16 @@ pre {
   border-bottom: 1px solid var(--dsw-alias-border-l2);
   align-items: start;
 }
+.check > .dot {
+  justify-self: center;
+  margin-top: 6px;
+}
 .check:last-child {
   border-bottom: 0;
 }
 .check .title {
   font-size: 13px;
+  line-height: 1.5;
 }
 .check .detail {
   font: 12px / 1.5 var(--ds-font-family-code);

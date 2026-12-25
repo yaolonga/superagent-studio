@@ -72,7 +72,8 @@ import { MasterSessionMonitor } from './master-health.ts'
 import { SemanticWatchdog } from './watchdog/semantic.ts'
 import { CiTrials } from './ci-trial/index.ts'
 import { feishuSettings } from '../sources/feishu/index.ts'
-import { handleStudioIngest } from '../sources/studio/ingress.ts'
+import { StudioEventBus, bindStudioEventBus } from '../sources/studio/channel.ts'
+import { handleStudioIngest, handleStudioStream } from '../sources/studio/ingress.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
 import { Settings } from './settings.ts'
@@ -145,6 +146,7 @@ export class Runtime extends Service implements SourceHost {
   private readonly directClients: DirectClientPool
   private hubDiscovery?: HubDiscoveryClient
   private hubDiscoveryKey?: string
+  private readonly studioBus: StudioEventBus
   constructor(ctx: Context, readonly machine: Machine, restart: () => void) {
     super(ctx, 'orchestrator')
     const runtime = this
@@ -158,6 +160,8 @@ export class Runtime extends Service implements SourceHost {
       const report = (error: unknown) => { ctx.logger.warn('dsh-superagent: %s', String(error)) }
       const store = opened = this.store = new Store(join(machine.stateDir, 'orchestrator.sqlite'), report)
       const artifacts = this.artifacts = new ArtifactStore(store.db, join(machine.stateDir, 'remote-artifacts'))
+      this.studioBus = new StudioEventBus(join(machine.stateDir, 'studio-events.json'))
+      bindStudioEventBus(this.studioBus)
       const setup = this.setup = new Setup({ context: ctx, machine, lifetime: this.lifetime, restart })
       const deployed = () => setup.configured()
         ? environmentOf({ deployment: setup.deployment, sources: this.sources, settings: store.settings() }) : undefined
@@ -795,6 +799,11 @@ export class Runtime extends Service implements SourceHost {
       actOnManagement: (query, signal) => runtime.remoteRegistry.actOnManagement(query, signal),
       directClients: () => runtime.directClients.statuses(runtime.store.settings().executor.remoteServer),
       hubNodes: (): HubNodeInventoryItem[] => runtime.hubDiscovery?.listInventory() ?? [],
+      streamStudio: (headers, url, res) => {
+        const bus = runtime.studioBus
+        if (!bus) return { status: 404, body: { error: 'Studio event stream bus unavailable' } }
+        return handleStudioStream({ sources, bus }, headers, url, res)
+      },
       ingestStudio: async (headers, rawBody) => {
         const outcome = await handleStudioIngest({
           sources,
@@ -804,9 +813,9 @@ export class Runtime extends Service implements SourceHost {
           },
         }, headers, rawBody)
         if (outcome.status === 200) {
-          const instance = sources.instance<{ callbackUrl?: string; ingestSecret?: string; callbackToken?: string }>('studio')
-          if (instance?.enabled && instance.config.callbackUrl && instance.config.ingestSecret && instance.config.callbackToken) {
-            sources.healthEntries(['studio']).get('studio')?.set({ state: 'ready', detail: 'Studio handoff channel ready', at: new Date().toISOString() })
+          const instance = sources.instance<{ ingestSecret?: string }>('studio')
+          if (instance?.enabled && instance.config.ingestSecret) {
+            sources.healthEntries(['studio']).get('studio')?.set({ state: 'ready', detail: 'Studio handoff stream ready', at: new Date().toISOString() })
           }
         }
         return outcome
@@ -827,6 +836,7 @@ export class Runtime extends Service implements SourceHost {
       this.executor.dispose()
       this.sessions.dispose()
       for (const dispose of this.disposers.reverse()) dispose()
+      bindStudioEventBus(undefined)
       await this.ctx.sessionPersistence.flush()
     } finally {
       await this.stopRemoteConnections()

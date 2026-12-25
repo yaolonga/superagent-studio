@@ -257,6 +257,7 @@ export const STUDIO_HUB_WRITE_OPS: readonly StudioWriteOpDef[] = [
       type: 'object',
       properties: {
         withLark: { type: 'boolean', description: '可选，是否一并安装飞书 CLI（lark-cli）' },
+        withBrowser: { type: 'boolean', description: '可选，是否一并安装无头浏览器与中文字体（chromium + fonts-noto-cjk）' },
         upgradeNode: { type: 'boolean', description: '可选，是否仅升级内置 Node 运行时' },
         reason: { type: 'string', description: '操作原因' },
       },
@@ -265,18 +266,30 @@ export const STUDIO_HUB_WRITE_OPS: readonly StudioWriteOpDef[] = [
     },
     schema: z.object({
       withLark: z.boolean().optional(),
+      withBrowser: z.boolean().optional(),
       upgradeNode: z.boolean().optional(),
       reason: z.string().trim().min(1).max(240),
     }).strict(),
     buildTarget: globalTarget,
     summarize: (args) => [{
       key: '任务类型',
-      value: args.upgradeNode ? '升级内置 Node 运行时' : (args.withLark ? '初始化运行时（含 lark-cli）' : '初始化基础运行时'),
+      value: args.upgradeNode
+        ? '升级内置 Node 运行时'
+        : [
+            '初始化运行时',
+            args.withLark ? '含 lark-cli' : '',
+            args.withBrowser ? '含无头浏览器' : '',
+          ].filter(Boolean).join('（') + (args.withLark || args.withBrowser ? '）' : ''),
     }],
-    toPayload: (args) => ({ withLark: Boolean(args.withLark), upgradeNode: Boolean(args.upgradeNode) }),
+    toPayload: (args) => ({
+      withLark: Boolean(args.withLark),
+      withBrowser: Boolean(args.withBrowser),
+      upgradeNode: Boolean(args.upgradeNode),
+    }),
     execute: async (payload) => {
       const job = startBootstrapJob({
         withLark: Boolean(payload.withLark),
+        withBrowser: Boolean(payload.withBrowser),
         upgradeNode: Boolean(payload.upgradeNode),
       })
       return {

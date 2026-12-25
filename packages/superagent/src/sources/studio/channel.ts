@@ -1,31 +1,116 @@
-/** Studio outbound channel: delivers replies and artifact metadata back to the originating Studio conversation. */
+/** Studio outbound channel: buffers replies and artifact metadata in a durable cursor-based SSE event bus. */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 import type { ArtifactDelivery, OutboundArtifact, OutboundMessage } from '@superagent-studio/core'
 import type { ChannelLink } from '../kind.ts'
 import { studioTriggerId } from './trigger.ts'
 
-export interface StudioChannelConfig {
-  callbackUrl: string
-  callbackToken: string
-  timeoutMs: number
+export interface StudioEventArtifact {
+  id: string
+  fileName: string
+  size: number
+  url: string
 }
 
-let activeConfigReader: (() => StudioChannelConfig | undefined) | undefined
-
-export function bindStudioConfigReader(reader: (() => StudioChannelConfig | undefined) | undefined): void {
-  activeConfigReader = reader
+export interface StudioStreamEvent {
+  seq: number
+  messageId: string
+  kind: string
+  dispatchId: string
+  conversationId: string
+  projectId: string
+  thread?: string
+  text: string
+  at: string
+  ticketId?: string
+  reportVersion?: string
+  interaction?: unknown
+  artifact?: StudioEventArtifact
 }
 
-export function isLoopbackCallbackUrl(value: string): boolean {
-  if (!value.trim()) return true
-  try {
-    const parsed = new URL(value)
-    if (parsed.protocol !== 'http:') return false
-    if (parsed.username || parsed.password) return false
-    const host = parsed.hostname.toLowerCase()
-    return host === '127.0.0.1' || host === 'localhost' || host === '[::1]' || host === '::1'
-  } catch {
-    return false
+interface PersistedStudioEvents {
+  nextSeq: number
+  events: StudioStreamEvent[]
+}
+
+const MAX_BUFFERED_EVENTS = 500
+
+export class StudioEventBus {
+  private nextSeq = 1
+  private events: StudioStreamEvent[] = []
+  private readonly listeners = new Set<(event: StudioStreamEvent) => void>()
+
+  constructor(private readonly filePath?: string) {
+    this.load()
   }
+
+  private load(): void {
+    if (!this.filePath || !existsSync(this.filePath)) return
+    try {
+      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedStudioEvents>
+      if (Array.isArray(parsed.events)) {
+        this.events = parsed.events
+          .filter((item): item is StudioStreamEvent => Boolean(item && typeof item.seq === 'number' && typeof item.messageId === 'string'))
+          .slice(-MAX_BUFFERED_EVENTS)
+      }
+      const maxSeq = this.events.reduce((max, item) => Math.max(max, item.seq), 0)
+      this.nextSeq = typeof parsed.nextSeq === 'number' && parsed.nextSeq > maxSeq ? Math.floor(parsed.nextSeq) : maxSeq + 1
+    } catch {
+      this.events = []
+      this.nextSeq = 1
+    }
+  }
+
+  private persist(): void {
+    if (!this.filePath) return
+    try {
+      mkdirSync(dirname(this.filePath), { recursive: true })
+      const tmp = `${this.filePath}.tmp`
+      writeFileSync(tmp, `${JSON.stringify({ nextSeq: this.nextSeq, events: this.events })}\n`, { mode: 0o600 })
+      renameSync(tmp, this.filePath)
+    } catch {
+      /* keep in-memory delivery alive */
+    }
+  }
+
+  publish(payload: Omit<StudioStreamEvent, 'seq'>): StudioStreamEvent {
+    const event: StudioStreamEvent = { ...payload, seq: this.nextSeq++ }
+    this.events.push(event)
+    if (this.events.length > MAX_BUFFERED_EVENTS) {
+      this.events = this.events.slice(-MAX_BUFFERED_EVENTS)
+    }
+    this.persist()
+    for (const listener of this.listeners) {
+      try {
+        listener(event)
+      } catch {
+        /* listener isolation */
+      }
+    }
+    return event
+  }
+
+  since(afterSeq: number): StudioStreamEvent[] {
+    const cursor = Number.isFinite(afterSeq) && afterSeq >= 0 ? Math.floor(afterSeq) : 0
+    return this.events.filter((item) => item.seq > cursor)
+  }
+
+  subscribe(listener: (event: StudioStreamEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => {
+      this.listeners.delete(listener)
+    }
+  }
+}
+
+let activeEventBus: StudioEventBus | undefined
+
+export function bindStudioEventBus(bus: StudioEventBus | undefined): void {
+  activeEventBus = bus
+}
+
+export function studioEventBus(): StudioEventBus | undefined {
+  return activeEventBus
 }
 
 export function studioLink(address: Record<string, string>): ChannelLink {
@@ -36,66 +121,35 @@ export function studioLink(address: Record<string, string>): ChannelLink {
   }
 }
 
-async function postStudioCallback(
-  config: StudioChannelConfig,
-  payload: Record<string, unknown>,
-  fetchImpl: typeof fetch = fetch,
-): Promise<'sent' | 'gone'> {
-  if (!config.callbackUrl || !config.callbackToken) {
-    throw new Error('Studio callback URL or token is not configured')
-  }
-  if (!isLoopbackCallbackUrl(config.callbackUrl)) {
-    throw new Error('Studio callback URL must target loopback HTTP')
-  }
-  const response = await fetchImpl(config.callbackUrl, {
-    method: 'POST',
-    headers: {
-      'content-type': 'application/json',
-      authorization: `Bearer ${config.callbackToken}`,
-    },
-    body: JSON.stringify(payload),
-    signal: AbortSignal.timeout(config.timeoutMs || 10_000),
-  })
-  if (response.status === 200 || response.status === 204) return 'sent'
-  if (response.status === 404 || response.status === 410) return 'gone'
-  const detail = await response.text().catch(() => '')
-  throw new Error(`Studio callback failed with HTTP ${response.status}${detail ? `: ${detail.slice(0, 200)}` : ''}`)
-}
-
 export async function sendStudio(
   message: OutboundMessage,
-  config: StudioChannelConfig | undefined = activeConfigReader?.(),
-  fetchImpl: typeof fetch = fetch,
-): Promise<'sent' | 'gone' | 'unknown'> {
-  if (!config) throw new Error('Studio source config is unavailable')
+  bus: StudioEventBus | undefined = activeEventBus,
+): Promise<'sent' | 'gone'> {
+  if (!bus) throw new Error('Studio event stream bus is unavailable')
   const { dispatchId, conversationId, projectId } = message.channel.address
   if (!dispatchId || !conversationId || !projectId) return 'gone'
-  return postStudioCallback(
-    config,
-    {
-      messageId: message.id,
-      kind: message.kind,
-      dispatchId,
-      conversationId,
-      projectId,
-      thread: message.channel.thread,
-      text: message.text,
-      at: new Date().toISOString(),
-      ...(message.ticketId ? { ticketId: message.ticketId } : {}),
-      ...(message.reportVersion ? { reportVersion: message.reportVersion } : {}),
-      ...(message.interaction ? { interaction: message.interaction } : {}),
-    },
-    fetchImpl,
-  )
+  bus.publish({
+    messageId: message.id,
+    kind: message.kind,
+    dispatchId,
+    conversationId,
+    projectId,
+    thread: message.channel.thread,
+    text: message.text,
+    at: new Date().toISOString(),
+    ...(message.ticketId ? { ticketId: message.ticketId } : {}),
+    ...(message.reportVersion ? { reportVersion: message.reportVersion } : {}),
+    ...(message.interaction ? { interaction: message.interaction } : {}),
+  })
+  return 'sent'
 }
 
 export async function sendStudioArtifact(
   message: OutboundMessage,
   artifact: OutboundArtifact,
-  config: StudioChannelConfig | undefined = activeConfigReader?.(),
-  fetchImpl: typeof fetch = fetch,
+  bus: StudioEventBus | undefined = activeEventBus,
 ): Promise<ArtifactDelivery> {
-  if (!config) throw new Error('Studio source config is unavailable')
+  if (!bus) throw new Error('Studio event stream bus is unavailable')
   const { dispatchId, conversationId, projectId } = message.channel.address
   if (!dispatchId || !conversationId || !projectId) return { state: 'gone' }
   const reportVersion = message.artifact?.reportVersion ?? message.reportVersion ?? ''
@@ -104,27 +158,23 @@ export async function sendStudioArtifact(
   const proxyUrl = ticketId && reportVersion && artifactId
     ? `/panel/${encodeURIComponent(projectId)}/orchestrator/api/tickets/${encodeURIComponent(ticketId)}/artifacts/${encodeURIComponent(artifactId)}?version=${encodeURIComponent(reportVersion)}`
     : ''
-  const state = await postStudioCallback(
-    config,
-    {
-      messageId: message.id,
-      kind: 'artifact',
-      dispatchId,
-      conversationId,
-      projectId,
-      thread: message.channel.thread,
-      text: `已生成产物：${artifact.fileName}（${artifact.size} 字节）`,
-      at: new Date().toISOString(),
-      ...(ticketId ? { ticketId } : {}),
-      ...(reportVersion ? { reportVersion } : {}),
-      artifact: {
-        id: artifactId,
-        fileName: artifact.fileName,
-        size: artifact.size,
-        url: proxyUrl,
-      },
+  bus.publish({
+    messageId: message.id,
+    kind: 'artifact',
+    dispatchId,
+    conversationId,
+    projectId,
+    thread: message.channel.thread,
+    text: `已生成产物：${artifact.fileName}（${artifact.size} 字节）`,
+    at: new Date().toISOString(),
+    ...(ticketId ? { ticketId } : {}),
+    ...(reportVersion ? { reportVersion } : {}),
+    artifact: {
+      id: artifactId,
+      fileName: artifact.fileName,
+      size: artifact.size,
+      url: proxyUrl,
     },
-    fetchImpl,
-  )
-  return state === 'gone' ? { state: 'gone' } : { state: 'sent', ...(artifactId ? { externalId: artifactId } : {}) }
+  })
+  return { state: 'sent', ...(artifactId ? { externalId: artifactId } : {}) }
 }

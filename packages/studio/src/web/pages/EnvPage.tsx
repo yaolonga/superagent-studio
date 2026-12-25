@@ -55,6 +55,7 @@ export function EnvPage({
   const [tab, setTab] = useState(initialTab)
   const [bootJob, setBootJob] = useState<BootstrapJobState | null>(null)
   const [bootWithLark, setBootWithLark] = useState(true)
+  const [bootWithBrowser, setBootWithBrowser] = useState(false)
   const [startingBoot, setStartingBoot] = useState(false)
   const [proxyCfg, setProxyCfg] = useState<ProxyConfigResponse | null>(null)
   const [proxyInput, setProxyInput] = useState('')
@@ -169,7 +170,9 @@ export function EnvPage({
     }
     setStartingBoot(true)
     try {
-      const job = await client.startBootstrap(upgradeNode ? { upgradeNode } : { withLark: bootWithLark })
+      const job = await client.startBootstrap(
+        upgradeNode ? { upgradeNode } : { withLark: bootWithLark, withBrowser: bootWithBrowser },
+      )
       setBootJob(job)
       onToast(upgradeNode ? '正在升级内置 Node，请查看实时日志…' : '已启动环境初始化，请查看实时日志…')
     } catch (error: any) {
@@ -422,15 +425,26 @@ export function EnvPage({
               <code className="mono">wsl --install -d Ubuntu-22.04</code> 并完成 Ubuntu 初始化后再点击上方按钮。
             </div>
           ) : (
-            <label className="row" style={{ fontSize: 13, gap: 6, cursor: 'pointer', userSelect: 'none' }}>
-              <input
-                type="checkbox"
-                checked={bootWithLark}
-                disabled={bootJob?.status === 'running'}
-                onChange={(e) => setBootWithLark(e.target.checked)}
-              />
-              <span>同时安装飞书 CLI（@larksuite/cli，仅启用飞书来源时需要）</span>
-            </label>
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+              <label className="row" style={{ fontSize: 13, gap: 6, cursor: 'pointer', userSelect: 'none' }}>
+                <input
+                  type="checkbox"
+                  checked={bootWithLark}
+                  disabled={bootJob?.status === 'running'}
+                  onChange={(e) => setBootWithLark(e.target.checked)}
+                />
+                <span>同时安装飞书 CLI（@larksuite/cli，仅启用飞书来源时需要）</span>
+              </label>
+              <label className="row" style={{ fontSize: 13, gap: 6, cursor: 'pointer', userSelect: 'none' }}>
+                <input
+                  type="checkbox"
+                  checked={bootWithBrowser}
+                  disabled={bootJob?.status === 'running'}
+                  onChange={(e) => setBootWithBrowser(e.target.checked)}
+                />
+                <span>同时安装无头浏览器与中文字体（Chromium + Noto CJK，供 Linux 服务器无头截图使用）</span>
+              </label>
+            </div>
           )}
           {bootJob ? (
             <pre

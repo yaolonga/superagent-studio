@@ -9,10 +9,32 @@ export type AssistantImKind = 'feishu' | 'dingtalk'
 export interface AssistantImBinding {
   kind: AssistantImKind
   chatId: string
+  chatName?: string
   userId?: string
   displayName?: string
   lastMessageId?: string
   direct: boolean
+}
+
+export interface AssistantImCallbackEvents {
+  completed: boolean
+  failed: boolean
+  waiting: boolean
+}
+
+export interface AssistantImAgentDefaults {
+  modelKey?: string
+  thinkingLevel: AssistantThinkingLevel
+  contextWindow: number
+  autoCompact: boolean
+  maxReplyChars: number
+  systemPromptAddon?: string
+  slashCommandsEnabled: boolean
+  allowRemoteApproval: boolean
+  approvalTtlMinutes: number
+  processingHintSeconds: number
+  rateLimitPerMinute: number
+  callbackEvents: AssistantImCallbackEvents
 }
 
 export interface AssistantImFeishuConfig {
@@ -21,11 +43,16 @@ export interface AssistantImFeishuConfig {
   allowUsers: string[]
   allowChats: string[]
   directMessages: boolean
+  requireMention?: boolean
   modelKey?: string
   thinkingLevel?: AssistantThinkingLevel
+  contextWindow?: number
+  autoCompact?: boolean
+  systemPromptAddon?: string
 }
 
 export interface AssistantImConfig {
+  defaults: AssistantImAgentDefaults
   feishu: AssistantImFeishuConfig
 }
 
@@ -73,6 +100,17 @@ export type AssistantUiAction =
       }
     }
 
+export interface AssistantScreenshotMeta {
+  id: string
+  url: string
+  route: string
+  width: number
+  height: number
+  fullPage: boolean
+  size: number
+  createdAt: string
+}
+
 export interface AssistantToolCallRecord {
   id: string
   name: string
@@ -82,6 +120,7 @@ export interface AssistantToolCallRecord {
   status: 'running' | 'ok' | 'blocked' | 'pending_approval' | 'error'
   resultPreview?: string
   durationMs?: number
+  screenshot?: AssistantScreenshotMeta
 }
 
 export type AssistantApprovalAction =
@@ -187,6 +226,7 @@ export interface AssistantMessage {
   uiActions?: AssistantUiAction[]
   approvalIds?: string[]
   callback?: AssistantCallbackMeta
+  screenshots?: AssistantScreenshotMeta[]
   error?: string
 }
 
@@ -256,6 +296,7 @@ export type AssistantSseEvent =
   | { type: 'tool_start'; call: AssistantToolCallRecord }
   | { type: 'tool_end'; call: AssistantToolCallRecord }
   | { type: 'ui_action'; action: AssistantUiAction }
+  | { type: 'screenshot'; screenshot: AssistantScreenshotMeta }
   | { type: 'approval'; approval: AssistantApproval }
   | { type: 'usage'; usage: AssistantUsage }
   | { type: 'done'; conversation: AssistantConversation }

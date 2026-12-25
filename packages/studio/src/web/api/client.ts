@@ -356,6 +356,15 @@ export const client = {
     api<FeishuChatsResponse>(
       `/api/feishu/chats${identityRef ? `?id=${encodeURIComponent(identityRef)}` : ''}`,
     ),
+  feishuUsers: (identityRef?: string | null, chatIds?: string[]) => {
+    const qs = new URLSearchParams()
+    if (identityRef) qs.set('id', identityRef)
+    if (chatIds?.length) qs.set('chatIds', chatIds.join(','))
+    const suffix = qs.toString() ? `?${qs.toString()}` : ''
+    return api<{ ok: boolean; users: { id: string; name: string; chatName?: string }[]; error?: string }>(
+      `/api/feishu/users${suffix}`,
+    )
+  },
   dingtalkChats: () => api<FeishuChatsResponse>('/api/dingtalk/chats'),
   dingtalkUsers: () => api<{ ok: boolean; users: { id: string; name: string }[] }>('/api/dingtalk/users'),
   discoverDingtalkChat: (identityRef?: string | null) =>
@@ -402,7 +411,7 @@ export const client = {
   cancelGithubDevice: (id: string) => api(`/api/identity/github/device/${id}`, { method: 'DELETE' }),
 
   saveFeishuApp: (appId: string, appSecret: string, identityRef?: string, label?: string) =>
-    api<{ id: string; ok: boolean; detail: string }>('/api/identity/feishu', {
+    api<{ id: string; ok: boolean; labelOnly?: boolean; detail: string }>('/api/identity/feishu', {
       method: 'POST',
       body: JSON.stringify({ appId, appSecret, identityRef, label }),
     }),
@@ -579,7 +588,7 @@ export const client = {
       method: 'POST',
       body: JSON.stringify({ id }),
     }),
-  startBootstrap: (options: { withLark?: boolean; upgradeNode?: boolean }) =>
+  startBootstrap: (options: { withLark?: boolean; withBrowser?: boolean; upgradeNode?: boolean }) =>
     api<BootstrapJobState>('/api/bootstrap/init', {
       method: 'POST',
       body: JSON.stringify(options),

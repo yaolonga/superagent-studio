@@ -34,6 +34,7 @@ export class GlobalImManager {
       initial.feishu,
       (msg) => this.router.handleInbound(msg),
       () => this.configStore.countBindings('feishu'),
+      (action) => this.router.handleCardAction(action),
     )
   }
 

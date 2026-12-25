@@ -383,16 +383,15 @@ export function ProfileConfigPage({
   const studioConfigured = Boolean(
     studioInstalled
     && studioEntry?.value?.enabled
-    && studioEntry?.secrets?.ingestSecret
-    && studioEntry?.secrets?.callbackToken,
+    && studioEntry?.secrets?.ingestSecret,
   )
   const studioStatus = studioConfigured
-    ? { label: '已就绪', tone: 'good' as const, detail: '双向独立密钥已配置，可直接接收全局助手确认后的任务交接。' }
+    ? { label: '已就绪', tone: 'good' as const, detail: '独立签名密钥已同步，Studio 通过 SSE 事件流实时接收项目回复。' }
     : studioInstalled
-      ? { label: '待同步密钥', tone: 'attention' as const, detail: '插件已加载，点击「保存 Studio 助手配置」自动生成并下发双向密钥。' }
+      ? { label: '待同步密钥', tone: 'attention' as const, detail: '插件已加载，点击「保存 Studio 助手配置」自动生成并下发签名密钥。' }
       : studioOverlayEnabled
         ? { label: '待重启生效', tone: 'attention' as const, detail: '已写入覆盖层，请重启本项目一次以加载 dsh-superagent-studio 插件。' }
-        : { label: '未启用', tone: 'quiet' as const, detail: '默认关闭。启用并保存后会写入覆盖层并尝试同步双向密钥。' }
+        : { label: '未启用', tone: 'quiet' as const, detail: '默认关闭。启用并保存后会写入覆盖层并自动同步签名密钥。' }
   const isProfileRunning = profile.health.state === 'ready' || profile.health.state === 'running' || profile.health.state === 'starting'
 
   const saveStudioSource = async () => {
@@ -1064,8 +1063,8 @@ export function ProfileConfigPage({
                     <dd>{studioInstalled ? '已加载' : '待重启加载'}</dd>
                   </div>
                   <div>
-                    <dt>双向密钥</dt>
-                    <dd>{studioConfigured ? '已同步（独立密钥，不复用管理台主密钥）' : '保存后自动同步'}</dd>
+                    <dt>通信方式</dt>
+                    <dd>{studioConfigured ? '已同步（HMAC 签名 · SSE 单向事件流）' : '保存后自动同步'}</dd>
                   </div>
                 </dl>
               </div>

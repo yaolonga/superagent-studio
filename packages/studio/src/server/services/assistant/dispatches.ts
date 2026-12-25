@@ -1,4 +1,4 @@
-import { createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHmac, randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
@@ -9,7 +9,7 @@ import type {
 } from '../../../shared/assistant.js'
 import { SOURCE_BY_ID } from '../../../shared/sources.js'
 import { management, readOverlay } from '../../infra/dsh-client.js'
-import { PATHS, PORT, RUNTIME, isPortListening } from '../../infra/exec.js'
+import { PATHS, RUNTIME, isPortListening } from '../../infra/exec.js'
 import { IS_WIN_HOST, WSL_INFO, rtExists, rtMkdir, rtReadText, rtRemoveFileSync, rtWriteText, toHostPath } from '../../infra/runtime.js'
 import { setSourceOverlayRow } from '../profile.js'
 import { bundledSourceAvailable } from '../sources/availability.js'
@@ -22,9 +22,20 @@ const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 
 export interface StudioProjectKeys {
   ingestSecret: string
-  callbackToken: string
   operatorId: string
+  lastEventSeq?: number
   updatedAt: string
+}
+
+export interface StudioStreamHooks {
+  onEnabled(projectId: string): void
+  onDisabled(projectId: string): void
+}
+
+let streamHooks: StudioStreamHooks | null = null
+
+export function setStudioStreamHooks(hooks: StudioStreamHooks | null): void {
+  streamHooks = hooks
 }
 
 export interface DispatchStoreOptions {
@@ -35,6 +46,7 @@ export interface DispatchStoreOptions {
 export interface StudioDispatchStore {
   getKeys(projectId: string): StudioProjectKeys | null
   getOrCreateKeys(projectId: string): StudioProjectKeys
+  setLastEventSeq(projectId: string, seq: number): void
   listDispatches(filter?: { conversationId?: string; projectId?: string }): AssistantDispatchRecord[]
   getDispatch(dispatchId: string): AssistantDispatchRecord | null
   createDispatch(input: {
@@ -60,14 +72,24 @@ function assertProjectId(projectId: string): string {
   return projectId
 }
 
-function safeEqual(left: string, right: string): boolean {
-  const a = Buffer.from(left)
-  const b = Buffer.from(right)
-  return a.length === b.length && timingSafeEqual(a, b)
-}
-
 export function signStudioPayload(secret: string, timestamp: string, rawBody: string): string {
   return `v1=${createHmac('sha256', secret).update(`${timestamp}.${rawBody}`).digest('hex')}`
+}
+
+/** 仅透传目标插件 `StudioOriginSchema.strict()` 接受的字段；`replyMessageId` 仅留在 Studio 本地用于回调回复。 */
+export function buildStudioWireOrigin(origin?: AssistantDispatchOrigin): {
+  kind: string
+  ref: string
+  userId?: string
+  displayName?: string
+} | undefined {
+  if (!origin) return undefined
+  return {
+    kind: origin.kind,
+    ref: origin.ref,
+    ...(origin.userId ? { userId: origin.userId } : {}),
+    ...(origin.displayName ? { displayName: origin.displayName } : {}),
+  }
 }
 
 export function createStudioDispatchStore(options: DispatchStoreOptions = {}): StudioDispatchStore {
@@ -129,16 +151,26 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
     const safe = assertProjectId(projectId)
     const map = readJson<Record<string, StudioProjectKeys>>(keysFile, {})
     const existing = map[safe]
-    if (existing?.ingestSecret && existing.callbackToken) return existing
+    if (existing?.ingestSecret) return existing
     const next: StudioProjectKeys = {
       ingestSecret: randomBytes(32).toString('base64url'),
-      callbackToken: randomBytes(32).toString('base64url'),
       operatorId: DEFAULT_OPERATOR_ID,
+      lastEventSeq: 0,
       updatedAt: new Date().toISOString(),
     }
     map[safe] = next
     writeJsonAtomic(keysFile, map)
     return next
+  }
+
+  const setLastEventSeq = (projectId: string, seq: number): void => {
+    const safe = assertProjectId(projectId)
+    const nextSeq = Number.isFinite(seq) && seq >= 0 ? Math.floor(seq) : 0
+    const map = readJson<Record<string, StudioProjectKeys>>(keysFile, {})
+    const existing = map[safe]
+    if (!existing || (existing.lastEventSeq ?? 0) >= nextSeq) return
+    map[safe] = { ...existing, lastEventSeq: nextSeq, updatedAt: new Date().toISOString() }
+    writeJsonAtomic(keysFile, map)
   }
 
   const readAllDispatches = (): Record<string, AssistantDispatchRecord> =>
@@ -242,6 +274,7 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
   return {
     getKeys,
     getOrCreateKeys,
+    setLastEventSeq,
     listDispatches,
     getDispatch,
     createDispatch,
@@ -286,7 +319,7 @@ export interface ProvisionStudioSourceResult {
 
 export async function provisionStudioSourceForProject(
   projectId: string,
-  options: { dispatchStore?: StudioDispatchStore; callbackPort?: number } = {},
+  options: { dispatchStore?: StudioDispatchStore } = {},
 ): Promise<ProvisionStudioSourceResult> {
   const safeId = assertProjectId(projectId)
   if (!bundledSourceAvailable(RUNTIME, SOURCE_BY_ID.studio)) {
@@ -296,7 +329,6 @@ export async function provisionStudioSourceForProject(
   const keys = store.getOrCreateKeys(safeId)
   const overlayResult = setSourceOverlayRow(safeId, 'studio', true)
   const overlay = readOverlay(safeId)
-  const callbackUrl = `http://127.0.0.1:${options.callbackPort ?? PORT}/api/assistant/callbacks/studio-source`
 
   if (!overlay.port || !isPortListening(overlay.port)) {
     return {
@@ -305,7 +337,7 @@ export async function provisionStudioSourceForProject(
       overlayEnabled: true,
       configured: false,
       needsRestart: true,
-      message: `已为项目 ${safeId} 启用 Studio 助手来源覆盖层，启动项目后将自动下发签名密钥与回调配置。`,
+      message: `已为项目 ${safeId} 启用 Studio 助手来源覆盖层，启动项目后将自动下发签名密钥并建立 SSE 事件流。`,
     }
   }
 
@@ -337,12 +369,9 @@ export async function provisionStudioSourceForProject(
   }
 
   const nextConfig = {
-    callbackUrl,
     ingestSecret: keys.ingestSecret,
-    callbackToken: keys.callbackToken,
     allowedProjectId: safeId,
     acceptFollowups: true,
-    timeoutMs: 10_000,
   }
   await putProjectSetting(client, 'source:studio', {
     value: { enabled: true, config: nextConfig },
@@ -365,13 +394,15 @@ export async function provisionStudioSourceForProject(
     })
   }
 
+  streamHooks?.onEnabled(safeId)
+
   return {
     ok: true,
     projectId: safeId,
     overlayEnabled: true,
     configured: true,
     needsRestart: false,
-    message: `项目 ${safeId} 的 Studio 助手来源已启用并完成双向密钥配置。`,
+    message: `项目 ${safeId} 的 Studio 助手来源已启用并完成签名密钥同步（SSE 事件流模式）。`,
   }
 }
 
@@ -399,6 +430,8 @@ export async function disableStudioSourceForProject(
       }
     }
   }
+
+  streamHooks?.onDisabled(safeId)
 
   return {
     ok: true,
@@ -449,11 +482,10 @@ export async function dispatchTaskToProject(input: {
   }
 
   const keys = store.getOrCreateKeys(safeId)
-  const hasSecrets = Boolean(studioEntry.secrets?.ingestSecret && studioEntry.secrets?.callbackToken)
+  const hasSecret = Boolean(studioEntry.secrets?.ingestSecret)
   const currentAllowed = settings?.blocks?.policy?.value?.sources?.studio?.allowed ?? []
   const hasOperator = Array.isArray(currentAllowed) && currentAllowed.some((entry: any) => entry?.id === keys.operatorId)
-  const expectedCallback = `http://127.0.0.1:${PORT}/api/assistant/callbacks/studio-source`
-  if (!studioEntry.value?.enabled || !hasSecrets || !hasOperator || studioEntry.value?.config?.callbackUrl !== expectedCallback) {
+  if (!studioEntry.value?.enabled || !hasSecret || !hasOperator) {
     const sync = await provisionStudioSourceForProject(safeId, { dispatchStore: store })
     if (!sync.configured) {
       return {
@@ -463,6 +495,7 @@ export async function dispatchTaskToProject(input: {
       }
     }
   }
+  streamHooks?.onEnabled(safeId)
 
   const dispatch = store.createDispatch({
     conversationId: input.conversationId,
@@ -473,6 +506,7 @@ export async function dispatchTaskToProject(input: {
     origin: input.origin ?? { kind: 'studio', ref: input.conversationId, userId: keys.operatorId },
   })
 
+  const wireOrigin = buildStudioWireOrigin(dispatch.origin)
   const payload = {
     dispatchId: dispatch.dispatchId,
     messageId: dispatch.messageId,
@@ -483,7 +517,7 @@ export async function dispatchTaskToProject(input: {
     text: input.text.trim(),
     at: new Date().toISOString(),
     ...(input.followupOf ? { followUp: true } : {}),
-    ...(dispatch.origin ? { origin: dispatch.origin } : {}),
+    ...(wireOrigin ? { origin: wireOrigin } : {}),
   }
   const rawBody = JSON.stringify(payload)
   const timestamp = String(Date.now())
@@ -503,7 +537,14 @@ export async function dispatchTaskToProject(input: {
     })
     const body = (await response.json().catch(() => ({}))) as Record<string, unknown>
     if (!response.ok) {
-      const errText = redactSecrets(truncateText(String(body.error ?? `HTTP ${response.status}`), 300))
+      const issues = Array.isArray(body.issues)
+        ? body.issues
+            .map((item: any) => `${item?.path || ''}: ${item?.message || ''}`.replace(/^:\s*/, ''))
+            .filter(Boolean)
+            .join('; ')
+        : ''
+      const rawErr = `${String(body.error ?? `HTTP ${response.status}`)}${issues ? ` (${issues})` : ''}`
+      const errText = redactSecrets(truncateText(rawErr, 360))
       const updated = store.updateDispatch(dispatch.dispatchId, { status: 'failed', error: errText })
       return { ok: false, dispatch: updated, message: `投递到项目 ${safeId} 失败：${errText}` }
     }
@@ -543,17 +584,15 @@ export type StudioCallbackListener = (
   info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
 ) => void | Promise<void>
 
-export function handleStudioSourceCallback(
-  authorizationHeader: string | undefined,
+export function handleStudioStreamEvent(
+  expectedProjectId: string,
   rawPayload: unknown,
   assistantStore: AssistantStore,
   dispatchStore: StudioDispatchStore = defaultDispatchStore,
   onCallback?: StudioCallbackListener,
 ): StudioCallbackHandleResult {
-  const bearer = /^Bearer\s+(.+)$/i.exec(String(authorizationHeader ?? '').trim())?.[1]?.trim() ?? ''
-  if (!bearer) return { status: 401, body: { error: 'Missing bearer callback token' } }
   if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
-    return { status: 400, body: { error: 'Invalid callback payload' } }
+    return { status: 400, body: { error: 'Invalid stream event payload' } }
   }
   const data = rawPayload as Record<string, unknown>
   const messageId = String(data.messageId ?? '').trim()
@@ -564,17 +603,10 @@ export function handleStudioSourceCallback(
   const text = truncateText(redactSecrets(String(data.text ?? '').trim()), 16_000)
 
   if (!messageId || !dispatchId || !conversationId || !projectId || !text) {
-    return { status: 400, body: { error: 'Missing required callback fields' } }
+    return { status: 400, body: { error: 'Missing required event fields' } }
   }
-
-  let keys: StudioProjectKeys | null
-  try {
-    keys = dispatchStore.getKeys(projectId)
-  } catch {
-    return { status: 400, body: { error: 'Invalid projectId' } }
-  }
-  if (!keys?.callbackToken || !safeEqual(bearer, keys.callbackToken)) {
-    return { status: 403, body: { error: 'Invalid project callback token' } }
+  if (projectId !== expectedProjectId) {
+    return { status: 403, body: { error: 'Stream project ownership mismatch' } }
   }
 
   const dispatch = dispatchStore.getDispatch(dispatchId)

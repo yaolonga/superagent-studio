@@ -13,6 +13,7 @@ import type {
   AssistantMessage,
   AssistantModelOption,
   AssistantModelsResponse,
+  AssistantScreenshotMeta,
   AssistantSseEvent,
   AssistantThinkingLevel,
   AssistantToolCallRecord,
@@ -24,6 +25,7 @@ import { RUNTIME, proxyEnv } from '../../infra/exec.js'
 import { envHasKey, readProviderKey, readProviders } from '../catalog.js'
 import type { ExecutionHub } from '../execution-hub/hub.js'
 import { readModels } from '../profile.js'
+import { isVisionCapableModel } from './screenshot.js'
 import { type AssistantStore, redactSecrets, truncateText } from './store.js'
 import { scrubOperationSecrets } from './studio-ops.js'
 import { redactProxyUrl } from './studio-ops-admin.js'
@@ -72,7 +74,7 @@ const SYSTEM_PROMPT = `你是 SuperAgent Studio 的全局管理助手，运行�
 
 你的职责：
 1. 回答跨项目运行状态、来源健康、守护巡检、日志异常、节点连接和配置冲突问题；先调用只读工具获取真实事实，不要编造状态。
-2. 当用户想查看某页面、切换设置标签、寻找按钮位置、开启引导或新建项目时，优先调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）。
+2. 当用户想查看某页面、切换设置标签、寻找按钮位置、开启引导或新建项目时，优先调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）；当用户要求截取某个 Studio 页面或查看界面截图（包括从飞书远程请求或关闭浏览器场景）时，调用 capture_studio_page（仅支持 Studio 内部 hash 路由）。
 3. 当用户要求管理 Studio（模型提供商、默认模型、全局技能/MCP/工作流模板及其批量操作、市场索引源、项目技能/MCP/共享变量/发布流程/消息来源/模型提供商同步/智能体默认参数、远程 Hub 节点启停/自更新/吊销客户端、本机智能体 CLI 安装/配置/默认参数/备份还原、飞书钉钉群探测、创建/移除项目、允许名单、代理/反代/监听配置、清理归档、运行时初始化、Studio 版本升级、启停项目、同步插件）时，先用对应的只读工具核实当前状态，再调用相应的 propose_* 工具生成审批卡片，并明确提示用户在卡片中确认后才会执行；不要假装操作已完成。
 4. 当用户希望把任务交给某个项目的 SuperAgent 处理时，先确认目标项目状态（必要时调用 list_projects / list_dispatches），再调用 propose_dispatch_task 生成跨项目任务交接审批单，明确列出目标项目、标题与任务摘要，提示用户点击确认后才会正式投递。
 5. 当用户要求查看某页面、切换设置标签、寻找按钮位置或开启引导时，调用对应的 UI 语义动作工具（ui_navigate / ui_switch_tab / ui_highlight / ui_start_tour / ui_prefill_new_project）。
@@ -358,12 +360,15 @@ export interface RunAssistantChatInput {
   forceApprovalMode?: AssistantApprovalMode
   contextWindow?: number
   autoCompact?: boolean
+  systemPromptAddon?: string
+  approvalTtlMs?: number
   attachments?: unknown
   truncateFromMessageId?: string
   currentRoute?: string
   store: AssistantStore
   hub: ExecutionHub | null
   emit(event: AssistantSseEvent): void
+  onScreenshotFile?(meta: AssistantScreenshotMeta, file: { hostPath: string; runtimePath: string }): void
 }
 
 export async function runAssistantChat(input: RunAssistantChatInput): Promise<AssistantConversation> {
@@ -415,7 +420,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
       .map((m) => formatTextWithAttachments(m.text, m.attachments))
       .join('\n')
     const estimatedBeforeSend = estimateTokens(
-      `${SYSTEM_PROMPT}\n${conv.contextSummary ?? ''}\n${preHistoryText}\n${formatTextWithAttachments(text, attachments)}`,
+      `${SYSTEM_PROMPT}\n${input.systemPromptAddon ?? ''}\n${conv.contextSummary ?? ''}\n${preHistoryText}\n${formatTextWithAttachments(text, attachments)}`,
     )
     if (estimatedBeforeSend >= Math.floor(contextWindow * 0.8)) {
       try {
@@ -431,7 +436,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
   const piModel = buildPiModel(selected.provider, selected.modelId, {
     reasoning: thinkingLevel !== 'off',
     contextWindow,
-    hasImages,
+    hasImages: hasImages || isVisionCapableModel(selected.modelId),
   })
 
   const compactedCount = Math.min(conv.compactedCount ?? 0, conv.messages.length)
@@ -462,6 +467,8 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
   const callById = new Map<string, AssistantToolCallRecord>()
   const callStartMs = new Map<string, number>()
   const uiActions: AssistantUiAction[] = []
+  const screenshots: AssistantScreenshotMeta[] = []
+  const screenshotByCallId = new Map<string, AssistantScreenshotMeta>()
   const approvalIds: string[] = []
   let assistantText = ''
   let thinkingText = ''
@@ -481,7 +488,15 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
   const tools = buildAssistantTools({
     hub: input.hub,
     conversationId: conv.id,
+    fallbackRoute: input.currentRoute,
+    modelId: selected.modelId,
     emitUiAction,
+    onScreenshot: (meta, file, toolCallId) => {
+      screenshots.push(meta)
+      screenshotByCallId.set(toolCallId, meta)
+      input.emit({ type: 'screenshot', screenshot: meta })
+      input.onScreenshotFile?.(meta, file)
+    },
     executeAuthorizedWrite: async (toolCallId, toolName) => {
       const approval = autoApprovedByCallId.get(toolCallId)
       if (!approval) {
@@ -536,6 +551,9 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
         ? '当前审批模式为「帮我批准」：常规变更调用 propose_* 会直接执行并留审计记录；高危删除、停止项目、升级重启与跨项目派单仍会生成审批卡片等待用户确认。'
         : '当前审批模式为「请求批准」：所有 propose_* 变更工具都会生成审批卡片，必须提示用户确认后才会执行。'
   const systemParts = [SYSTEM_PROMPT, `\n${approvalHint}`]
+  if (input.systemPromptAddon?.trim()) {
+    systemParts.push(`\n补充指令（渠道与回复风格）：\n${input.systemPromptAddon.trim().slice(0, 1500)}`)
+  }
   if (conv.contextSummary) {
     systemParts.push(`\n以下是此前对话的压缩摘要，请作为背景延续：\n${conv.contextSummary}`)
   }
@@ -610,7 +628,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
             return { block: true, reason: '不支持的变更提案', terminate: true }
           }
           const needsApproval = shouldRequireApproval(approvalMode, spec)
-          const approval = input.store.createApproval(conv.id, spec)
+          const approval = input.store.createApproval(conv.id, spec, { ttlMs: input.approvalTtlMs })
           const targetLabel = approval.projectName || approval.projectId
           const actionText = approvalLabel(approval.action, approval.operation?.label)
           approvalIds.push(approval.id)
@@ -688,6 +706,8 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
         record.status = isError ? 'error' : 'ok'
         if (started !== undefined) record.durationMs = Math.max(0, Date.now() - started)
         record.resultPreview = truncateText(previewText, 2000)
+        const shotMeta = screenshotByCallId.get(toolCall.id)
+        if (shotMeta) record.screenshot = shotMeta
         input.emit({ type: 'tool_end', call: record })
       }
       if (meta && (meta.tier === 'read' || meta.tier === 'ui')) {
@@ -786,6 +806,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
     ...(thinkingText.trim() ? { thinking: thinkingText.trim(), thinkingDurationMs } : {}),
     ...(toolCalls.length ? { toolCalls } : {}),
     ...(uiActions.length ? { uiActions } : {}),
+    ...(screenshots.length ? { screenshots } : {}),
     ...(approvalIds.length ? { approvalIds } : {}),
     ...(errorMessage ? { error: errorMessage } : {}),
   }

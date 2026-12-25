@@ -17,6 +17,7 @@ import type {
   AssistantDispatchRecord,
   AssistantMessage,
   AssistantModelOption,
+  AssistantScreenshotMeta,
   AssistantThinkingLevel,
   AssistantToolCallRecord,
   AssistantUiAction,
@@ -42,6 +43,54 @@ import { Icon } from '../Icons'
 import { SourceIcon } from '../SourceIcon'
 import { ModelTreePicker } from './ModelTreePicker'
 import { describeUiAction, executeAssistantUiAction } from './ui-actions'
+
+type HistoryChannel = 'studio' | 'feishu' | 'dingtalk'
+
+const HISTORY_CHANNELS: HistoryChannel[] = ['studio', 'feishu', 'dingtalk']
+const HISTORY_CHANNEL_META: Record<HistoryChannel, { label: string; short: string }> = {
+  studio: { label: 'Studio 控制台', short: 'Studio' },
+  feishu: { label: '飞书', short: '飞书' },
+  dingtalk: { label: '钉钉', short: '钉钉' },
+}
+
+function conversationChannel(item: AssistantConversationSummary): HistoryChannel {
+  return item.imBinding?.kind ?? 'studio'
+}
+
+function conversationWho(item: AssistantConversationSummary): { text: string; title: string } {
+  const binding = item.imBinding
+  if (!binding) {
+    return { text: 'Studio 控制台', title: '网页端 Studio 控制台对话' }
+  }
+  if (binding.direct) {
+    const who = binding.displayName || binding.userId || '未知用户'
+    return {
+      text: `私聊 · ${who}`,
+      title: `私聊用户：${who}${binding.displayName && binding.userId ? `（${binding.userId}）` : ''}`,
+    }
+  }
+  const group = binding.chatName || binding.chatId.slice(-8)
+  const speaker = binding.displayName || (binding.userId ? binding.userId.slice(0, 10) : '')
+  return {
+    text: `群聊 · ${group}${speaker ? ` · ${speaker}` : ''}`,
+    title: `群聊：${binding.chatName || binding.chatId}${speaker ? ` / 最近发言：${speaker}` : ''}`,
+  }
+}
+
+function formatHistoryTime(iso: string): string {
+  const ms = Date.parse(iso)
+  if (!Number.isFinite(ms)) return ''
+  const diff = Date.now() - ms
+  if (diff < 60_000) return '刚刚'
+  if (diff < 3_600_000) return `${Math.floor(diff / 60_000)} 分钟前`
+  if (diff < 86_400_000) return `${Math.floor(diff / 3_600_000)} 小时前`
+  if (diff < 172_800_000) return '昨天'
+  const d = new Date(ms)
+  const now = new Date()
+  const mm = String(d.getMonth() + 1).padStart(2, '0')
+  const dd = String(d.getDate()).padStart(2, '0')
+  return d.getFullYear() === now.getFullYear() ? `${mm}-${dd}` : `${d.getFullYear()}-${mm}-${dd}`
+}
 
 interface AssistantProjectRef {
   name: string
@@ -157,6 +206,7 @@ const TOOL_LABEL: Record<string, string> = {
   ui_highlight: '高亮界面区域',
   ui_start_tour: '启动功能引导',
   ui_prefill_new_project: '预填新建项目表单',
+  capture_studio_page: '无头截取 Studio 页面',
   propose_project_service: '提议启停项目',
   propose_sync_plugins: '提议同步插件',
   propose_dispatch_task: '提议交接任务到项目',
@@ -767,6 +817,29 @@ function AssistantMessageView() {
           </div>
         ) : null}
 
+        {original?.screenshots?.length ? (
+          <div className="studio-assistant-screenshots">
+            {original.screenshots.map((shot) => (
+              <a
+                key={shot.id}
+                href={shot.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="studio-assistant-shot-card"
+                title={`在新标签查看原图（${shot.route} · ${shot.width}×${shot.height}）`}
+              >
+                <img src={shot.url} alt={`页面截图 ${shot.route}`} loading="lazy" />
+                <div className="studio-assistant-shot-meta">
+                  <span className="mono">{shot.route}</span>
+                  <span>
+                    {shot.width}×{shot.height} · {Math.max(1, Math.round(shot.size / 1024))} KB
+                  </span>
+                </div>
+              </a>
+            ))}
+          </div>
+        ) : null}
+
         {(original?.approvalIds ?? []).map((id) => {
           const approval = approvalsById.get(id)
           if (!approval) return null
@@ -1017,6 +1090,7 @@ export function AssistantDrawer({
   const [streamText, setStreamText] = useState('')
   const [streamTools, setStreamTools] = useState<AssistantToolCallRecord[]>([])
   const [streamUiActions, setStreamUiActions] = useState<AssistantUiAction[]>([])
+  const [streamScreenshots, setStreamScreenshots] = useState<AssistantScreenshotMeta[]>([])
   const [liveUsage, setLiveUsage] = useState<AssistantUsage | null>(null)
   const [draftAttachments, setDraftAttachments] = useState<AssistantAttachment[]>([])
   const [dragOver, setDragOver] = useState(false)
@@ -1027,6 +1101,29 @@ export function AssistantDrawer({
   const [ctxMenuOpen, setCtxMenuOpen] = useState(false)
   const [error, setError] = useState('')
   const [showHistory, setShowHistory] = useState(false)
+  const [historyFilter, setHistoryFilter] = useState<'all' | HistoryChannel>('all')
+
+  const historyCounts = useMemo(() => {
+    const counts: Record<HistoryChannel, number> = { studio: 0, feishu: 0, dingtalk: 0 }
+    for (const item of conversations) counts[conversationChannel(item)] += 1
+    return counts
+  }, [conversations])
+
+  const historyFilterTabs = useMemo<Array<'all' | HistoryChannel>>(() => {
+    const tabs: Array<'all' | HistoryChannel> = ['all', 'studio', 'feishu']
+    if (historyCounts.dingtalk > 0 || historyFilter === 'dingtalk') tabs.push('dingtalk')
+    return tabs
+  }, [historyCounts.dingtalk, historyFilter])
+
+  const historyGroups = useMemo(() => {
+    const ordered = historyFilter === 'all' ? HISTORY_CHANNELS : [historyFilter]
+    return ordered
+      .map((kind) => ({
+        kind,
+        items: conversations.filter((item) => conversationChannel(item) === kind),
+      }))
+      .filter((group) => group.items.length > 0)
+  }, [conversations, historyFilter])
 
   const fileInputRef = useRef<HTMLInputElement>(null)
   const approvalTriggerRef = useRef<HTMLButtonElement>(null)
@@ -1051,6 +1148,41 @@ export function AssistantDrawer({
     setConversations(convRes.conversations)
     return convRes.conversations
   }, [])
+
+  // 当面板打开且当前会话是 IM 会话或包含待审批项时，定期静默同步远端状态（飞书审批/过期/新消息）。
+  const activeId = active?.id ?? null
+  const activeShouldPoll = Boolean(
+    open && active && !streaming && (active.imBinding || active.approvals.some((a) => a.status === 'pending')),
+  )
+  useEffect(() => {
+    if (!activeId || !activeShouldPoll) return
+    let alive = true
+    const sync = async () => {
+      if (!alive || document.visibilityState !== 'visible') return
+      try {
+        const fresh = await client.assistantConversation(activeId)
+        if (!alive) return
+        const prev = activeRef.current
+        if (!prev || prev.id !== fresh.id) return
+        const approvalSig = (c: AssistantConversation) => c.approvals.map((a) => `${a.id}:${a.status}`).join(',')
+        if (
+          fresh.updatedAt !== prev.updatedAt
+          || fresh.messages.length !== prev.messages.length
+          || approvalSig(fresh) !== approvalSig(prev)
+        ) {
+          setActive(fresh)
+          void refreshLists().catch(() => {})
+        }
+      } catch {
+        /* ignore transient poll error */
+      }
+    }
+    const timer = window.setInterval(() => { void sync() }, 4_000)
+    return () => {
+      alive = false
+      window.clearInterval(timer)
+    }
+  }, [activeId, activeShouldPoll, refreshLists])
 
   useEffect(() => {
     if (initializedRef.current) return
@@ -1136,7 +1268,7 @@ export function AssistantDrawer({
   }, [open, activeConversationId, hasActiveDispatch, streaming])
 
   useEffect(() => {
-    if (!ctxMenuOpen && !thinkMenuOpen && !approvalMenuOpen) return
+    if (!ctxMenuOpen && !thinkMenuOpen && !approvalMenuOpen && !showHistory) return
     const onPointer = (event: PointerEvent) => {
       const target = event.target as Node
       if (ctxMenuOpen && !ctxTriggerRef.current?.contains(target) && !ctxMenuRef.current?.contains(target)) {
@@ -1151,9 +1283,13 @@ export function AssistantDrawer({
     }
     const onKey = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
-        setCtxMenuOpen(false)
-        setThinkMenuOpen(false)
-        setApprovalMenuOpen(false)
+        if (ctxMenuOpen || thinkMenuOpen || approvalMenuOpen) {
+          setCtxMenuOpen(false)
+          setThinkMenuOpen(false)
+          setApprovalMenuOpen(false)
+          return
+        }
+        setShowHistory(false)
       }
     }
     window.addEventListener('pointerdown', onPointer, true)
@@ -1162,7 +1298,7 @@ export function AssistantDrawer({
       window.removeEventListener('pointerdown', onPointer, true)
       window.removeEventListener('keydown', onKey, true)
     }
-  }, [ctxMenuOpen, thinkMenuOpen, approvalMenuOpen])
+  }, [ctxMenuOpen, thinkMenuOpen, approvalMenuOpen, showHistory])
 
   const changeApprovalMode = (mode: AssistantApprovalMode) => {
     setApprovalMode(mode)
@@ -1305,6 +1441,7 @@ export function AssistantDrawer({
       setStreamText('')
       setStreamTools([])
       setStreamUiActions([])
+      setStreamScreenshots([])
 
       let conversation = activeRef.current
       try {
@@ -1365,6 +1502,9 @@ export function AssistantDrawer({
                   onToast,
                 })
                 break
+              case 'screenshot':
+                setStreamScreenshots((prev) => [...prev, event.screenshot])
+                break
               case 'approval':
                 setActive((prev) =>
                   prev
@@ -1405,6 +1545,7 @@ export function AssistantDrawer({
         setStreamText('')
         setStreamTools([])
         setStreamUiActions([])
+        setStreamScreenshots([])
       }
     },
     [
@@ -1551,6 +1692,7 @@ export function AssistantDrawer({
         ...(streamThinking ? { thinking: streamThinking } : {}),
         ...(streamTools.length ? { toolCalls: streamTools } : {}),
         ...(streamUiActions.length ? { uiActions: streamUiActions } : {}),
+        ...(streamScreenshots.length ? { screenshots: streamScreenshots } : {}),
       })
     }
     return base
@@ -1562,6 +1704,7 @@ export function AssistantDrawer({
     streamThinking,
     streamTools,
     streamUiActions,
+    streamScreenshots,
   ])
 
   const viewContextValue = useMemo<AssistantViewContextValue>(() => {
@@ -1681,8 +1824,12 @@ export function AssistantDrawer({
       <div className="studio-assistant-panel">
         <header className="studio-assistant-head">
           <div className="studio-assistant-title">
-            <Icon name="sparkles" size={15} />
-            <h2>{active?.title && active.title !== '新对话' ? active.title : 'Studio 助手'}</h2>
+            <span className="studio-assistant-title-icon">
+              <SourceIcon id={active?.imBinding?.kind ?? 'studio'} size={15} />
+            </span>
+            <h2 title={active?.title || 'Studio 助手'}>
+              {active?.title && active.title !== '新对话' ? active.title : 'Studio 助手'}
+            </h2>
             {isBusy ? <span className="studio-codex-live-dot" title="后台运行中" /> : null}
           </div>
           <div className="studio-assistant-head-actions">
@@ -1692,9 +1839,15 @@ export function AssistantDrawer({
               title="历史会话"
               aria-label="历史会话"
               aria-pressed={showHistory}
-              onClick={() => setShowHistory((prev) => !prev)}
+              onClick={() => {
+                setShowHistory((prev) => {
+                  const next = !prev
+                  if (next) void refreshLists().catch(() => {})
+                  return next
+                })
+              }}
             >
-              <Icon name="logs" size={15} />
+              <Icon name="history" size={15} />
             </button>
             <button
               type="button"
@@ -1718,54 +1871,132 @@ export function AssistantDrawer({
           </div>
         </header>
 
-        {showHistory ? (
-          <div className="studio-assistant-history">
-            <div className="studio-assistant-history-head">
-              <span>历史会话（{conversations.length}）</span>
-              <button type="button" className="sm" onClick={() => void createNewConversation()}>
-                新建
-              </button>
+        <div className="studio-assistant-body">
+          {showHistory ? (
+            <div className="studio-assistant-history" role="dialog" aria-label="历史会话">
+              <div className="studio-assistant-history-head">
+                <span className="studio-hist-head-label">
+                  <Icon name="history" size={15} />
+                  历史会话
+                  <span className="studio-hist-count">{conversations.length}</span>
+                </span>
+                <button
+                  type="button"
+                  className="studio-hist-close"
+                  title="关闭历史会话（返回对话）"
+                  aria-label="关闭历史会话"
+                  onClick={() => setShowHistory(false)}
+                >
+                  <Icon name="close" size={15} />
+                </button>
+              </div>
+              {conversations.length ? (
+                <>
+                  <div className="studio-hist-filters" role="tablist" aria-label="按来源筛选会话">
+                    {historyFilterTabs.map((tabKey) => {
+                      const count = tabKey === 'all' ? conversations.length : historyCounts[tabKey]
+                      const selected = historyFilter === tabKey
+                      return (
+                        <button
+                          key={tabKey}
+                          type="button"
+                          role="tab"
+                          aria-selected={selected}
+                          className={`studio-hist-filter${selected ? ' is-active' : ''}`}
+                          onClick={() => setHistoryFilter(tabKey)}
+                        >
+                          {tabKey !== 'all' ? <SourceIcon id={tabKey} size={14} /> : null}
+                          <span>{tabKey === 'all' ? '全部' : HISTORY_CHANNEL_META[tabKey].short}</span>
+                          <span className="studio-hist-filter-count">{count}</span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                  <div className="studio-hist-scroll">
+                    {historyGroups.length ? (
+                      <div className="studio-hist-groups">
+                        {historyGroups.map((group) => (
+                          <section key={group.kind} className="studio-hist-group">
+                            {historyFilter === 'all' ? (
+                              <div className="studio-hist-group-head">
+                                <SourceIcon id={group.kind} size={14} />
+                                <span>{HISTORY_CHANNEL_META[group.kind].label}</span>
+                                <span className="studio-hist-filter-count">{group.items.length}</span>
+                              </div>
+                            ) : null}
+                            <ul>
+                              {group.items.map((item) => {
+                                const kind = conversationChannel(item)
+                                const who = conversationWho(item)
+                                const displayTitle = item.title?.trim() || '未命名会话'
+                                const relTime = formatHistoryTime(item.updatedAt)
+                                return (
+                                  <li
+                                    key={item.id}
+                                    className={`studio-hist-row${active?.id === item.id ? ' is-active' : ''}`}
+                                  >
+                                    <button
+                                      type="button"
+                                      className="studio-assistant-history-item"
+                                      onClick={() => void openConversation(item.id)}
+                                    >
+                                      <span className={`studio-hist-icon-box is-${kind}`} aria-hidden="true">
+                                        <SourceIcon id={kind} size={16} />
+                                      </span>
+                                      <span className="studio-hist-body">
+                                        <span className="studio-hist-title-row">
+                                          <strong title={displayTitle}>{displayTitle}</strong>
+                                          {relTime ? (
+                                            <time dateTime={item.updatedAt}>{relTime}</time>
+                                          ) : null}
+                                        </span>
+                                        <span className="studio-hist-who" title={who.title}>
+                                          {who.text}
+                                        </span>
+                                        <span className="studio-hist-meta">
+                                          <span>{item.messageCount} 条消息</span>
+                                          {item.activeRun ? (
+                                            <span className="studio-hist-badge is-live">
+                                              <span className="studio-codex-live-dot" />
+                                              生成中
+                                            </span>
+                                          ) : null}
+                                          {item.pendingApprovals > 0 ? (
+                                            <span className="studio-hist-badge is-warn">
+                                              {item.pendingApprovals} 待确认
+                                            </span>
+                                          ) : null}
+                                        </span>
+                                      </span>
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="studio-hist-delete"
+                                      title="删除会话"
+                                      aria-label={`删除会话 ${displayTitle}`}
+                                      onClick={() => void removeConversation(item.id)}
+                                    >
+                                      <Icon name="trash" size={15} />
+                                    </button>
+                                  </li>
+                                )
+                              })}
+                            </ul>
+                          </section>
+                        ))}
+                      </div>
+                    ) : (
+                      <p className="studio-hist-empty">当前来源暂无历史会话</p>
+                    )}
+                  </div>
+                </>
+              ) : (
+                <div className="studio-hist-scroll">
+                  <p className="studio-hist-empty">暂无历史会话</p>
+                </div>
+              )}
             </div>
-            {conversations.length ? (
-              <ul>
-                {conversations.map((item) => (
-                  <li key={item.id} className={active?.id === item.id ? 'is-active' : undefined}>
-                    <button
-                      type="button"
-                      className="studio-assistant-history-item"
-                      onClick={() => void openConversation(item.id)}
-                    >
-                      <strong>
-                        {item.imBinding ? (
-                          <span style={{ display: 'inline-flex', alignItems: 'center', marginRight: 5, verticalAlign: '-2px' }}>
-                            <SourceIcon id={item.imBinding.kind} size={12} />
-                          </span>
-                        ) : null}
-                        {item.title}
-                      </strong>
-                      <small>
-                        {item.messageCount} 条消息
-                        {item.activeRun ? ' · 生成中' : ''}
-                        {item.pendingApprovals > 0 ? ` · ${item.pendingApprovals} 待确认` : ''}
-                      </small>
-                    </button>
-                    <button
-                      type="button"
-                      className="studio-icon-action"
-                      title="删除会话"
-                      aria-label={`删除会话 ${item.title}`}
-                      onClick={() => void removeConversation(item.id)}
-                    >
-                      <Icon name="trash" size={13} />
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="muted">暂无历史会话</p>
-            )}
-          </div>
-        ) : null}
+          ) : null}
 
         <AssistantViewContext.Provider value={viewContextValue}>
           <AssistantRuntimeProvider runtime={runtime}>
@@ -2113,6 +2344,7 @@ export function AssistantDrawer({
             </ThreadPrimitive.Root>
           </AssistantRuntimeProvider>
         </AssistantViewContext.Provider>
+        </div>
       </div>
     </aside>
   )

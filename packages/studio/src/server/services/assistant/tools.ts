@@ -7,6 +7,7 @@ import type {
   AssistantDispatchOrigin,
   AssistantDispatchPayload,
   AssistantOperationSpec,
+  AssistantScreenshotMeta,
   AssistantToolTier,
   AssistantUiAction,
 } from '../../../shared/assistant.js'
@@ -27,6 +28,7 @@ import {
   syncPlugins,
 } from '../profile.js'
 import { defaultDispatchStore, dispatchTaskToProject } from './dispatches.js'
+import { captureStudioPageScreenshot, isVisionCapableModel } from './screenshot.js'
 import { redactSecrets, truncateText } from './store.js'
 import {
   STUDIO_READ_TOOL_META,
@@ -143,6 +145,7 @@ export const ASSISTANT_TOOL_META: Record<string, ToolMeta> = {
   ui_highlight: { tier: 'ui', label: '高亮界面区域' },
   ui_start_tour: { tier: 'ui', label: '启动功能引导' },
   ui_prefill_new_project: { tier: 'ui', label: '预填新建项目表单' },
+  capture_studio_page: { tier: 'read', label: '无头截取 Studio 页面' },
   propose_project_service: { tier: 'write', label: '提议启停或重启项目' },
   propose_sync_plugins: { tier: 'write', label: '提议同步公共插件', approvalAction: 'project_sync_plugins' },
   propose_dispatch_task: { tier: 'write', label: '提议交接任务到项目', approvalAction: 'task_dispatch' },
@@ -186,6 +189,13 @@ const schemas = {
   }).strict(),
   ui_start_tour: z.object({
     mode: z.enum(['studio', 'superagent']),
+  }).strict(),
+  capture_studio_page: z.object({
+    route: z.string().trim().max(300).optional(),
+    fullPage: z.boolean().optional(),
+    width: z.number().int().min(800).max(1920).optional(),
+    height: z.number().int().min(600).max(1200).optional(),
+    waitMs: z.number().int().min(300).max(5000).optional(),
   }).strict(),
   ui_prefill_new_project: z.object({
     name: z.string().trim().max(64).optional(),
@@ -246,7 +256,10 @@ export function validateAssistantHighlight(selector: string): string {
 export interface AssistantToolDeps {
   hub: ExecutionHub | null
   conversationId?: string
+  fallbackRoute?: string
+  modelId?: string
   emitUiAction(action: AssistantUiAction): void
+  onScreenshot?: (meta: AssistantScreenshotMeta, file: { hostPath: string; runtimePath: string }, toolCallId: string) => void
   /**
    * 仅当审批模式允许直接执行且 `beforeToolCall` 已签发单次授权句柄时由 runner 注入。
    * 未注入时全部写工具仍无条件抛出安全拦截。
@@ -663,6 +676,60 @@ export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
         const args = validateToolArgs('ui_start_tour', raw)
         deps.emitUiAction({ type: 'start_tour', mode: args.mode })
         return textResult({ ok: true, startedTour: args.mode })
+      },
+    },
+    {
+      name: 'capture_studio_page',
+      label: '无头截取 Studio 页面',
+      description: '使用服务端无头浏览器截取 Studio 内部页面的 PNG 截图（关闭浏览器或从飞书调用时同样可用）。仅允许 Studio 内部 hash 路由（例如 #/g/projects、#/g/server-settings、#/p/<项目ID>/config）。',
+      parameters: {
+        type: 'object',
+        properties: {
+          route: { type: 'string', description: 'Studio 内部 hash 路由，留空则截取当前路由或 #/g/projects' },
+          fullPage: { type: 'boolean', description: '是否截取完整滚动页面，默认 false' },
+          width: { type: 'integer', minimum: 800, maximum: 1920, description: '视口宽度，默认 1440' },
+          height: { type: 'integer', minimum: 600, maximum: 1200, description: '视口高度，默认 900' },
+          waitMs: { type: 'integer', minimum: 300, maximum: 5000, description: '页面加载后额外等待渲染毫秒数，默认 1200' },
+        },
+        additionalProperties: false,
+      },
+      execute: async (toolCallId, raw) => {
+        const args = validateToolArgs('capture_studio_page', raw)
+        const result = await captureStudioPageScreenshot({
+          route: args.route,
+          fallbackRoute: deps.fallbackRoute,
+          fullPage: args.fullPage,
+          width: args.width,
+          height: args.height,
+          waitMs: args.waitMs,
+        })
+        deps.onScreenshot?.(
+          result.meta,
+          { hostPath: result.hostPath, runtimePath: result.runtimePath },
+          toolCallId,
+        )
+        const vision = Boolean(deps.modelId && isVisionCapableModel(deps.modelId))
+        const summary = JSON.stringify({
+          ok: true,
+          id: result.meta.id,
+          route: result.meta.route,
+          url: result.meta.url,
+          width: result.meta.width,
+          height: result.meta.height,
+          fullPage: result.meta.fullPage,
+          sizeBytes: result.meta.size,
+          deliveredToClient: true,
+          visionAttached: vision,
+        }, null, 2)
+        return {
+          content: vision
+            ? [
+                { type: 'text' as const, text: summary },
+                { type: 'image' as const, data: result.base64, mimeType: 'image/png' },
+              ]
+            : [{ type: 'text' as const, text: summary }],
+          details: result.meta,
+        }
       },
     },
     {

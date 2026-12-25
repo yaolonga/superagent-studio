@@ -1,8 +1,9 @@
 /** HMAC-authenticated loopback ingress handler for Studio global assistant task handoffs. */
 import { createHmac, timingSafeEqual } from 'node:crypto'
-import type { IncomingHttpHeaders } from 'node:http'
+import type { IncomingHttpHeaders, ServerResponse } from 'node:http'
 import { threadKey, type ReceiveResult, type Trigger } from '@superagent-studio/core'
 import type { SourceRegistry } from '../registry.ts'
+import type { StudioEventBus } from './channel.ts'
 import type { StudioConfig } from './index.ts'
 import { SOURCE, StudioIngestPayloadSchema, studioTrigger } from './trigger.ts'
 
@@ -103,4 +104,78 @@ export async function handleStudioIngest(
       threadKey: key,
     },
   }
+}
+
+export interface StudioStreamDeps {
+  sources: Pick<SourceRegistry, 'kind' | 'instance'>
+  bus: StudioEventBus
+  now?: () => number
+}
+
+export function handleStudioStream(
+  deps: StudioStreamDeps,
+  headers: IncomingHttpHeaders,
+  url: URL,
+  res: ServerResponse,
+): { status: number; body: Record<string, unknown> } | 'streaming' {
+  if (!deps.sources.kind(SOURCE)) {
+    return { status: 404, body: { error: 'Studio source is not installed' } }
+  }
+  const instance = deps.sources.instance<StudioConfig>(SOURCE)
+  if (!instance?.enabled) {
+    return { status: 403, body: { error: 'Studio source is disabled' } }
+  }
+  const { ingestSecret } = instance.config
+  if (!ingestSecret) {
+    return { status: 403, body: { error: 'Studio source ingestSecret is not configured' } }
+  }
+
+  const rawAfter = url.searchParams.get('after') ?? '0'
+  const afterSeq = /^\d+$/.test(rawAfter) ? Number(rawAfter) : 0
+  const timestamp = headerValue(headers, 'x-studio-timestamp').trim()
+  const signature = headerValue(headers, 'x-studio-signature').trim()
+  if (!/^\d{10,16}$/.test(timestamp) || !/^v1=[0-9a-f]{64}$/i.test(signature)) {
+    return { status: 401, body: { error: 'Missing or malformed Studio signature headers' } }
+  }
+  const tsMs = timestamp.length <= 10 ? Number(timestamp) * 1000 : Number(timestamp)
+  const currentMs = (deps.now ?? Date.now)()
+  if (!Number.isFinite(tsMs) || Math.abs(currentMs - tsMs) > STUDIO_SIGNATURE_WINDOW_MS) {
+    return { status: 401, body: { error: 'Studio request timestamp expired' } }
+  }
+  const expected = signStudioIngestBody(ingestSecret, timestamp, `STREAM:${afterSeq}`)
+  if (!safeEqualHex(expected.toLowerCase(), signature.toLowerCase())) {
+    return { status: 401, body: { error: 'Invalid Studio signature' } }
+  }
+
+  res.writeHead(200, {
+    'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-cache, no-transform',
+    connection: 'keep-alive',
+    'x-accel-buffering': 'no',
+  })
+  res.flushHeaders?.()
+
+  const writeEvent = (event: { seq: number }) => {
+    if (res.writableEnded || res.destroyed) return
+    res.write(`id: ${event.seq}\nevent: studio\ndata: ${JSON.stringify(event)}\n\n`)
+  }
+
+  for (const event of deps.bus.since(afterSeq)) {
+    writeEvent(event)
+  }
+
+  const unsubscribe = deps.bus.subscribe(writeEvent)
+  const keepalive = setInterval(() => {
+    if (res.writableEnded || res.destroyed) return
+    res.write(': keepalive\n\n')
+  }, 20_000)
+  keepalive.unref?.()
+
+  const cleanup = () => {
+    clearInterval(keepalive)
+    unsubscribe()
+  }
+  res.once('close', cleanup)
+  res.once('error', cleanup)
+  return 'streaming'
 }

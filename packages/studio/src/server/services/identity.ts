@@ -674,13 +674,41 @@ export async function saveFeishuApp(
   const id = String(appId ?? '').trim()
   const secret = String(appSecret ?? '').trim()
   if (!/^cli_[A-Za-z0-9]+$/.test(id)) throw new Error('App ID 应以 cli_ 开头')
-  if (!secret) throw new Error('App Secret 为空，无法初始化（已有配置可留空不改）')
   const targetId = resolveOrCreateIdentityId(
     identityRef,
     label,
     readNamedIndex(FEISHU_IDENTITIES_FILE).map((i) => i.id),
   )
   const target = resolveFeishuTarget(targetId, label)
+  const larkFile = posix.join(target.configDir, 'config.json')
+  if (!secret) {
+    let existingAppId: string | null = null
+    if (identityRef && rtExists(larkFile)) {
+      try {
+        const cfg = JSON.parse(rtReadText(larkFile))
+        existingAppId = cfg.apps?.[0]?.appId ?? null
+      } catch {
+        /* ignore */
+      }
+    }
+    if (!existingAppId) {
+      throw new Error('新增或首次配置飞书机器人时必须填写 App Secret')
+    }
+    if (existingAppId !== id) {
+      throw new Error('更换 App ID 时必须同时填写新的 App Secret')
+    }
+    const nextLabel = String(label ?? '').trim()
+    if (target.isDefault) {
+      if (nextLabel && nextLabel !== target.label) {
+        throw new Error('默认飞书机器人名称固定，如需自定义名称请新增飞书机器人')
+      }
+      invalidateIdentity()
+      return { id: target.id, ok: true, labelOnly: true, detail: '凭证未修改' }
+    }
+    upsertNamedIndex(FEISHU_IDENTITIES_FILE, target.id, nextLabel || target.label)
+    invalidateIdentity()
+    return { id: target.id, ok: true, labelOnly: true, detail: '已更新身份名称，凭证未修改' }
+  }
   ensureFeishuWrapper(target)
   const larkBot = target.cliPath
   if (!rtExists(larkBot)) throw new Error('lark-bot 未安装')
@@ -701,7 +729,6 @@ export async function saveFeishuApp(
     if (error?.message?.startsWith('飞书凭证校验失败')) throw error
   }
 
-  const larkFile = posix.join(target.configDir, 'config.json')
   if (rtExists(larkFile)) {
     try {
       rtWriteBuffer(`${larkFile}.bak`, rtReadBuffer(larkFile), 0o600)
@@ -1415,6 +1442,68 @@ export async function listFeishuChats(identityRef?: string | null): Promise<Feis
     }))
     .filter((item) => /^oc_[A-Za-z0-9]+$/.test(item.chatId))
   return { ok: true, chats, next: payload.page_token ?? payload.data?.page_token ?? null }
+}
+
+/** 从机器人已加入的群成员中汇总飞书用户（复用 im:chat:readonly 权限，不额外申请通讯录权限）。 */
+export async function listFeishuUsers(
+  identityRef?: string | null,
+  chatIds?: string[],
+): Promise<{ ok: boolean; users: { id: string; name: string; chatName?: string }[]; error?: string }> {
+  const larkBot = resolveFeishuTarget(identityRef).cliPath
+  if (!rtExists(larkBot)) return { ok: false, users: [], error: 'lark-bot 未安装' }
+
+  const chatRes = await listFeishuChats(identityRef)
+  if (!chatRes.ok) {
+    return { ok: false, users: [], error: chatRes.error ?? '未能读取飞书群列表' }
+  }
+  const filterSet = chatIds?.length ? new Set(chatIds.filter((id) => /^oc_[A-Za-z0-9]+$/.test(id))) : null
+  const targets = chatRes.chats
+    .filter((chat) => !filterSet || filterSet.has(chat.chatId))
+    .slice(0, 10)
+
+  if (!targets.length) {
+    return { ok: true, users: [] }
+  }
+
+  const usersById = new Map<string, { id: string; name: string; chatName?: string }>()
+  let lastError: string | undefined
+
+  for (const chat of targets) {
+    const params = JSON.stringify({ member_id_type: 'open_id', page_size: 100 })
+    const result = await run(
+      larkBot,
+      ['api', 'GET', `/open-apis/im/v1/chats/${chat.chatId}/members`, '--params', params],
+      15_000,
+    )
+    const text = result.stdout || result.stderr
+    const brace = text.indexOf('{')
+    if (brace < 0) {
+      lastError = text.slice(0, 240) || '输出不是 JSON'
+      continue
+    }
+    try {
+      const payload = JSON.parse(text.slice(brace))
+      if (payload.ok === false || (typeof payload.code === 'number' && payload.code !== 0)) {
+        lastError = payload.error?.message ?? payload.msg ?? `错误 ${payload.code}`
+        continue
+      }
+      const items: any[] = payload.data?.items ?? payload.items ?? []
+      for (const item of items) {
+        const id = String(item.member_id ?? item.open_id ?? item.id ?? '').trim()
+        if (!id || !/^[A-Za-z0-9._-]+$/.test(id)) continue
+        const name = String(item.name ?? item.member_name ?? id).trim() || id
+        if (!usersById.has(id)) {
+          usersById.set(id, { id, name, ...(chat.name ? { chatName: chat.name } : {}) })
+        }
+      }
+    } catch {
+      lastError = '解析群成员响应失败'
+    }
+  }
+
+  const users = [...usersById.values()].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+  if (!users.length && lastError) return { ok: false, users: [], error: lastError }
+  return { ok: true, users }
 }
 
 export async function probeFeishu(identityRef?: string | null): Promise<FeishuProbeResponse> {

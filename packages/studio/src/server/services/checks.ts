@@ -10,6 +10,7 @@ import { readRepositoryRef } from './repositories/profile.js'
 import { repositoryKey } from './repositories/normalize.js'
 import { checkRepositoryAccess } from './identity.js'
 import { listLocalAgents } from './local-agents/index.js'
+import { findHeadlessBrowserExecutable } from './assistant/screenshot.js'
 
 const du = async (path: string, env: Record<string, string | undefined>): Promise<string> => {
   const result = await run('du', ['-sh', path], 30_000, env)
@@ -156,6 +157,14 @@ async function collect(runtime: string, options: { perProfile: boolean; only?: s
     rtExists(bundleLib) ? 'ok' : 'fail',
     rtExists(bundleLib) ? '已拉取并构建（lib/index.js 就绪）' : '尚未拉取或构建，创建 profile 会失败',
     rtExists(bundleLib) ? undefined : '在「安装引导」页点击「一键初始化运行环境」自动构建',
+  )
+  const browserPath = findHeadlessBrowserExecutable()
+  add(
+    'runtime-browser',
+    '无头浏览器（可选，助手截图依赖）',
+    browserPath ? 'ok' : 'warn',
+    browserPath || '未检测到 Chrome / Edge / Chromium（助手无头截图工具暂不可用）',
+    browserPath ? undefined : 'Linux: sudo apt install -y chromium fonts-noto-cjk；或在初始化环境勾选「无头浏览器与中文字体」',
   )
   add(
     'runtime-git',

@@ -94,6 +94,7 @@ export interface HttpHost {
   directClients?(): ApiResponse<'GET execution/direct-clients'>
   hubNodes?(): HubNodeInventoryItem[]
   ingestStudio?(headers: IncomingHttpHeaders, rawBody: Buffer): Promise<{ status: number; body: Record<string, unknown> }>
+  streamStudio?(headers: IncomingHttpHeaders, url: URL, res: ServerResponse): { status: number; body: Record<string, unknown> } | 'streaming'
 }
 /**
  * Represents a client-facing 400 or 404 error raised during management route parsing or lookup.
@@ -476,6 +477,22 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
             ? await runtime.ingestStudio(req.headers, rawBody)
             : { status: 404, body: { error: 'Studio source ingress unavailable' } }
           json(res, outcome.status, outcome.body)
+        } catch (error) {
+          if (res.destroyed) return
+          if (res.headersSent) res.destroy(); else json(res, ...failure(error))
+        }
+        return
+      }
+      if (url.pathname === '/orchestrator/sources/studio/stream' && req.method === 'GET') {
+        if (!localOrigin(req, ctx.webServer.port) || !isLoopbackSocket(req)) {
+          json(res, 403, { error: 'Loopback request required' }); return
+        }
+        try {
+          await runtime.ready
+          const outcome = runtime.streamStudio
+            ? runtime.streamStudio(req.headers, url, res)
+            : { status: 404, body: { error: 'Studio source stream unavailable' } }
+          if (outcome !== 'streaming') json(res, outcome.status, outcome.body)
         } catch (error) {
           if (res.destroyed) return
           if (res.headersSent) res.destroy(); else json(res, ...failure(error))

@@ -77,6 +77,13 @@ const PATHS = {
       <path d="M14 3v4h4M9 12h6M9 16h4" />
     </>
   ),
+  history: (
+    <>
+      <path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8" />
+      <path d="M3 3v5h5" />
+      <path d="M12 7v5l3 2" />
+    </>
+  ),
   caret: <path d="M9 6l6 6-6 6" />,
   refresh: (
     <>

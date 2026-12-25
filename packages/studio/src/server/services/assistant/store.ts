@@ -55,6 +55,7 @@ export interface AssistantStore {
   createApproval(
     conversationId: string,
     input: Omit<AssistantApproval, 'id' | 'conversationId' | 'status' | 'createdAt' | 'expiresAt'>,
+    options?: { ttlMs?: number },
   ): AssistantApproval
   updateApproval(
     conversationId: string,
@@ -258,17 +259,21 @@ export function createAssistantStore(options: AssistantStoreOptions = {}): Assis
   const createApproval = (
     conversationId: string,
     input: Omit<AssistantApproval, 'id' | 'conversationId' | 'status' | 'createdAt' | 'expiresAt'>,
+    options?: { ttlMs?: number },
   ): AssistantApproval => {
     const conv = getConversation(conversationId)
     if (!conv) throw new Error('会话不存在')
     const now = Date.now()
+    const ttlMs = typeof options?.ttlMs === 'number' && Number.isFinite(options.ttlMs)
+      ? Math.min(180 * 60 * 1000, Math.max(5 * 60 * 1000, Math.round(options.ttlMs)))
+      : APPROVAL_TTL_MS
     const approval: AssistantApproval = {
       ...input,
       id: `op_${randomUUID().replace(/-/g, '').slice(0, 14)}`,
       conversationId,
       status: 'pending',
       createdAt: new Date(now).toISOString(),
-      expiresAt: new Date(now + APPROVAL_TTL_MS).toISOString(),
+      expiresAt: new Date(now + ttlMs).toISOString(),
     }
     conv.approvals.push(approval)
     saveConversation(conv)

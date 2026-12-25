@@ -62,16 +62,21 @@ export function latestBootstrapJob(): BootstrapJobState | null {
 }
 
 export function startBootstrapJob(
-  opts: { withLark?: boolean; upgradeNode?: boolean } = {},
+  opts: { withLark?: boolean; withBrowser?: boolean; upgradeNode?: boolean } = {},
 ): BootstrapJobState {
   if (IS_WIN_HOST && !WSL_INFO.available) {
     throw new Error('尚未检测到 WSL2，请先在 Windows 管理员 PowerShell 中运行：wsl --install -d Ubuntu-22.04')
   }
   const upgradeNode = opts.upgradeNode === true
   const withLark = !upgradeNode && Boolean(opts.withLark)
+  const withBrowser = !upgradeNode && Boolean(opts.withBrowser)
   const existing = latestBootstrapJob()
   if (existing && existing.status === 'running') {
-    if (existing.upgradeNode !== upgradeNode || existing.withLark !== withLark) {
+    if (
+      existing.upgradeNode !== upgradeNode
+      || existing.withLark !== withLark
+      || Boolean(existing.withBrowser) !== withBrowser
+    ) {
       throw new Error('已有运行环境任务正在执行，请等待完成后再操作')
     }
     return existing
@@ -88,6 +93,7 @@ export function startBootstrapJob(
     id,
     status: 'running',
     withLark,
+    withBrowser,
     upgradeNode,
     startedAt: new Date().toISOString(),
     endedAt: null,
@@ -106,6 +112,7 @@ export function startBootstrapJob(
   const args = [runtimeScript, '--root', PATHS.root]
   if (upgradeNode) args.push('--upgrade-node')
   if (withLark) args.push('--with-lark')
+  if (withBrowser) args.push('--with-browser')
 
   const pEnv = proxyEnv()
   const runEnv: Record<string, string> = Object.keys(pEnv).length

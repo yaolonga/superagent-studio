@@ -9,6 +9,7 @@ export const StudioOriginSchema = z.object({
   ref: z.string().trim().min(1).max(200),
   userId: z.string().trim().max(120).optional(),
   displayName: z.string().trim().max(120).optional(),
+  replyMessageId: z.string().trim().max(160).optional(),
 }).strict()
 export type StudioOrigin = z.infer<typeof StudioOriginSchema>
 

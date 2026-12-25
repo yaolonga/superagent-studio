@@ -249,13 +249,17 @@ export function IdentityPage({
     setBusy('fs-save')
     try {
       const res = await client.saveFeishuApp(fsAppId.trim(), fsSecret.trim(), fsTargetRef, fsLabel.trim() || undefined)
-      if (res.ok) onMarkPendingRestart(feishuProfileNames, '飞书凭证已更新')
-      onToast(
-        res.ok
-          ? '飞书机器人已就绪；请重启已启用飞书的项目使新凭证生效'
-          : '已写入配置，但机器人未就绪（看下方输出）',
-        !res.ok,
-      )
+      if (res.labelOnly) {
+        onToast('已更新飞书机器人名称（凭证未修改）')
+      } else {
+        if (res.ok) onMarkPendingRestart(feishuProfileNames, '飞书凭证已更新')
+        onToast(
+          res.ok
+            ? '飞书机器人已就绪；请重启已启用飞书的项目使新凭证生效'
+            : '已写入配置，但机器人未就绪（看下方输出）',
+          !res.ok,
+        )
+      }
       setFsSecret('')
       const fresh = await client.identity(true)
       onIdentityUpdated(fresh)
@@ -1012,7 +1016,7 @@ export function IdentityPage({
             <li className="studio-id-step">
               <span className="studio-id-step-num">2</span>
               <div className="studio-id-step-body">
-                <strong>启用机器人能力并配置长连接事件</strong>
+                <strong>启用机器人能力并配置长连接事件与卡片回调</strong>
                 <div className="studio-id-actions">
                   <a className="btn sm" href={feishuAppUrl('bot')} target="_blank" rel="noopener noreferrer">
                     <Icon name="external" size={13} />
@@ -1031,13 +1035,31 @@ export function IdentityPage({
                     }}
                   >
                     <Icon name="copy" size={13} />
-                    复制事件名
+                    复制消息事件
+                  </button>
+                  <button
+                    type="button"
+                    className="sm"
+                    onClick={async () => {
+                      await copyToClipboard('card.action.trigger')
+                      onToast('已复制回调名 card.action.trigger')
+                    }}
+                  >
+                    <Icon name="copy" size={13} />
+                    复制卡片回调
                   </button>
                 </div>
                 <div>
-                  在「应用能力 → 机器人」确认已添加能力，并在「事件与回调」选择<b>「使用长连接接收事件」</b>、添加{' '}
-                  <code>im.message.receive_v1</code>。若提示未检测到连接，先启动一次已开启飞书的项目再保存。
+                  在「应用能力 → 机器人」确认已添加能力，并在「事件与回调」完成两处长连接配置：
                 </div>
+                <ul className="studio-id-scope-list">
+                  <li>
+                    <b>事件配置（必选）</b>：选择「使用长连接接收事件」，添加 <code>im.message.receive_v1</code>。若提示未检测到连接，先启动一次已开启飞书的项目（或启用全局助手飞书接入）再保存。
+                  </li>
+                  <li>
+                    <b>回调配置（全局助手推荐）</b>：选择「使用长连接接收回调」，添加 <code>card.action.trigger</code>（卡片回传交互），用于点击飞书审批卡片里的「确认执行 / 取消」按钮。未配置时仍可回复 <code>确认 短码</code> / <code>取消 短码</code> 审批。
+                  </li>
+                </ul>
               </div>
             </li>
 

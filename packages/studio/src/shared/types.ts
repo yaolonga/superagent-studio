@@ -528,6 +528,7 @@ export interface BootstrapJobState {
   id: string
   status: 'running' | 'done' | 'failed'
   withLark: boolean
+  withBrowser?: boolean
   upgradeNode: boolean
   startedAt: string
   endedAt: string | null

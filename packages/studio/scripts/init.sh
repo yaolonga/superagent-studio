@@ -3,6 +3,7 @@
 #
 #   bash scripts/init.sh                 # 建骨架 + 缺什么装什么（Node / DSH / gh / Studio 内置 SuperAgent）
 #   bash scripts/init.sh --with-lark     # 同时安装飞书 CLI (@larksuite/cli)
+#   bash scripts/init.sh --with-browser  # 同时安装无头浏览器与中文字体（Chromium + Noto CJK，供无头截图使用）
 #   bash scripts/init.sh --check         # 只报告
 #   bash scripts/init.sh --upgrade       # 只刷新 shims（不动配置和数据）
 #   bash scripts/init.sh --upgrade-node  # 仅升级内置 Node / npm，保留其他工具与系统 Node
@@ -19,6 +20,7 @@ ROOT="${SUPERAGENT_STUDIO_HOME:-$HOME/.superagent-studio}"
 DSH_VERSION="${DSH_VERSION:-0.2.1-rc.3}"
 GH_VERSION="${GH_VERSION:-2.83.1}"
 WITH_LARK="${WITH_LARK:-0}"
+WITH_BROWSER="${WITH_BROWSER:-0}"
 
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -26,6 +28,7 @@ while [ $# -gt 0 ]; do
     --upgrade) MODE=upgrade; shift ;;
     --upgrade-node) MODE=upgrade-node; shift ;;
     --with-lark) WITH_LARK=1; shift ;;
+    --with-browser) WITH_BROWSER=1; shift ;;
     --root) ROOT="$2"; shift 2 ;;
     --root=*) ROOT="${1#--root=}"; shift ;;
     -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
@@ -308,6 +311,50 @@ else
     run_with_proxy_fallback "$NODE_BIN" "$NPM_CLI" \
       install --global --prefix "$ROOT/toolchain/lark" @larksuite/cli 2>&1 | tail -5 | sed 's/^/  /'
     [ -x "$LARK_BIN" ] && ok "lark-cli $("$LARK_BIN" --version 2>/dev/null | tail -1)"
+  fi
+fi
+
+# Headless browser + CJK fonts (optional, installed when --with-browser is passed).
+SYS_BROWSER="$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable || true)"
+if [ -n "$SYS_BROWSER" ]; then
+  ok "无头浏览器（复用系统：$SYS_BROWSER）"
+else
+  no "无头浏览器（可选，Linux 服务器无头截图需要 chromium + fonts-noto-cjk）"
+  if [ "$MODE" = install ] && [ "$WITH_BROWSER" = "1" ]; then
+    say ""
+    say "== 安装无头浏览器与中文字体 =="
+    SUDO_CMD=""
+    if [ "$(id -u)" -ne 0 ]; then
+      if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+        SUDO_CMD="sudo -n"
+      else
+        warn "当前用户无免密 sudo 权限，跳过系统包安装；请手动执行："
+        warn "  sudo apt install -y chromium fonts-noto-cjk"
+        SUDO_CMD="__SKIP__"
+      fi
+    fi
+    if [ "$SUDO_CMD" != "__SKIP__" ]; then
+      if command -v apt-get >/dev/null 2>&1; then
+        run_with_proxy_fallback sh -c "${SUDO_CMD} DEBIAN_FRONTEND=noninteractive apt-get update -qq && ${SUDO_CMD} DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends chromium fonts-noto-cjk" 2>&1 | tail -8 | sed 's/^/  /' \
+          || warn "apt-get 安装 chromium 失败，请手动执行：sudo apt install -y chromium fonts-noto-cjk（Ubuntu 可尝试 chromium-browser）"
+      elif command -v dnf >/dev/null 2>&1; then
+        run_with_proxy_fallback ${SUDO_CMD:+$SUDO_CMD }dnf install -y chromium google-noto-sans-cjk-fonts 2>&1 | tail -8 | sed 's/^/  /' \
+          || warn "dnf 安装 chromium 失败，请手动安装 chromium 与中文字体"
+      elif command -v yum >/dev/null 2>&1; then
+        run_with_proxy_fallback ${SUDO_CMD:+$SUDO_CMD }yum install -y chromium google-noto-sans-cjk-fonts 2>&1 | tail -8 | sed 's/^/  /' \
+          || warn "yum 安装 chromium 失败，请手动安装 chromium 与中文字体"
+      elif command -v apk >/dev/null 2>&1; then
+        run_with_proxy_fallback ${SUDO_CMD:+$SUDO_CMD }apk add --no-cache chromium font-noto-cjk 2>&1 | tail -8 | sed 's/^/  /' \
+          || warn "apk 安装 chromium 失败，请手动执行：apk add chromium font-noto-cjk"
+      elif [ "$(uname -s)" = "Darwin" ] && command -v brew >/dev/null 2>&1; then
+        brew install --cask chromium 2>&1 | tail -8 | sed 's/^/  /' \
+          || warn "brew 安装 chromium 失败，请手动安装 Chrome / Chromium"
+      else
+        warn "未识别系统包管理器，请手动安装 Chromium 与中文字体（或设置环境变量 STUDIO_SCREENSHOT_BROWSER）"
+      fi
+      SYS_BROWSER="$(command -v chromium || command -v chromium-browser || command -v google-chrome || command -v google-chrome-stable || true)"
+      [ -n "$SYS_BROWSER" ] && ok "无头浏览器已就绪：$SYS_BROWSER"
+    fi
   fi
 fi
 

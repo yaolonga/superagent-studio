@@ -27,7 +27,7 @@ function newToken() {
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   return `dsh_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`
 }
-const typeLabel = (type: ClientType) => (type === 'executor' ? '远程执行器' : 'SuperAgent')
+const typeLabel = (type: ClientType) => (type === 'executor' ? '远程执行器' : '项目接入')
 
 function ExecutionHeader({ page, children }: { page: ExecutionPage; children?: ReactNode }) {
   return (
@@ -61,7 +61,7 @@ function ExecutionHeader({ page, children }: { page: ExecutionPage; children?: R
 
 export function ExecutionHubPage({ page, ...actions }: Props) {
   if (page !== 'agents') {
-    return <HubClients key={page} page={page} onToast={actions.onToast} onConfirm={actions.onConfirm} />
+    return <HubClients page={page} onToast={actions.onToast} onConfirm={actions.onConfirm} />
   }
   return (
     <div className="page-stack">
@@ -130,6 +130,12 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
     const timer = window.setInterval(() => void load(), 5000)
     return () => clearInterval(timer)
   }, [load])
+
+  useEffect(() => {
+    setCreating(false)
+    setViewing(null)
+    setDraft((current) => ({ ...current, type: tab }))
+  }, [tab])
 
   const clientsByType = useMemo(() => clients.filter((item) => item.type === tab), [clients, tab])
   const activeAddress = useMemo(
@@ -279,7 +285,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
               setCreating(true)
             }}
           >
-            新增节点
+            {tab === 'executor' ? '新增节点' : '新增接入'}
           </button>
         </ExecutionHeader>
         {settings && (
@@ -321,7 +327,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
         )}
         <div className="scroll-pane hub-client-list" id="execution-panel" role="tabpanel" aria-labelledby={`tab-${page}`}>
           {!clientsByType.length ? (
-            <p className="muted hub-empty">暂无客户端</p>
+            <p className="muted hub-empty">{tab === 'executor' ? '暂无远程执行器节点' : '暂无项目接入凭据'}</p>
           ) : (
             <>
               {clientsByType.map((item) => {
@@ -344,6 +350,11 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                         </span>
                         <span className="hub-client-count">{displayedNodes.length} 个节点</span>
                         {!expanded[item.id] && item.type === 'executor' && <AgentPreview nodes={displayedNodes} />}
+                        {!expanded[item.id] && item.type === 'superagent' && item.projects && item.projects.length > 0 && (
+                          <span className="hub-project-preview">
+                            接入项目：{item.projects.map((p) => p.name || p.profileId).join('、')}
+                          </span>
+                        )}
                       </button>
                       <div className="actions">
                         <button type="button" onClick={() => setViewing(item)}>查看连接配置</button>
@@ -370,18 +381,40 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
                             <p className="hub-node-empty">等待节点连接</p>
                           )
                         ) : (
-                          <div className="hub-linked-nodes">
-                            {displayedNodes.length ? (
-                              displayedNodes.map((node) => (
-                                <span className="hub-linked-node" key={node.nodeId}>
-                                  <i className={`hub-node-indicator ${node.nodeConnected ? 'online' : ''}`} />
-                                  {node.node.ip || node.node.hostname}
-                                  <code>{node.nodeId}</code>
-                                </span>
-                              ))
-                            ) : (
-                              <span className="muted">—</span>
-                            )}
+                          <div className="hub-linked-sections">
+                            <div className="hub-linked-section">
+                              <span className="hub-linked-label">接入的项目</span>
+                              <div className="hub-linked-nodes">
+                                {item.projects?.length ? (
+                                  item.projects.map((proj) => (
+                                    <span className="hub-linked-node" key={proj.profileId} title={proj.profileId}>
+                                      <Icon name="folder" size={13} />
+                                      <span>{proj.name || proj.profileId}</span>
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="muted">
+                                    {item.connected ? '暂未上报项目名称（重启项目加载新版后自动显示）' : '暂无在线项目'}
+                                  </span>
+                                )}
+                              </div>
+                            </div>
+                            <div className="hub-linked-section">
+                              <span className="hub-linked-label">已连接的远程执行器节点</span>
+                              <div className="hub-linked-nodes">
+                                {displayedNodes.length ? (
+                                  displayedNodes.map((node) => (
+                                    <span className="hub-linked-node" key={node.nodeId}>
+                                      <i className={`hub-node-indicator ${node.nodeConnected ? 'online' : ''}`} />
+                                      <span>{node.node.ip || node.node.hostname}</span>
+                                      <code>{node.nodeId}</code>
+                                    </span>
+                                  ))
+                                ) : (
+                                  <span className="muted">暂无连接节点</span>
+                                )}
+                              </div>
+                            </div>
                           </div>
                         )}
                       </div>
@@ -398,7 +431,7 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
         <div className="modal open">
           <div className="modal-card">
             <div className="modal-head">
-              <h2>新增节点</h2>
+              <h2>{draft.type === 'executor' ? '新增节点' : '新增项目接入'}</h2>
               <span className="spacer" />
               <button
                 type="button"
@@ -411,24 +444,29 @@ function HubClients({ page, onToast, onConfirm }: HubProps) {
               </button>
             </div>
             <div className="modal-body-scroll hub-modal-body">
+              {draft.type === 'superagent' && (
+                <p className="muted" style={{ margin: '0 0 12px', fontSize: 12.5 }}>
+                  为 SuperAgent 项目生成连接凭据，用于通过 Hub 调用远程执行器；可按项目独立创建，也可多项目共用。
+                </p>
+              )}
               <div className="form-2col">
                 <div className="field">
-                  <label htmlFor="hub-client-name">客户端名称</label>
+                  <label htmlFor="hub-client-name">{draft.type === 'executor' ? '节点凭据名称' : '项目接入名称'}</label>
                   <input
                     id="hub-client-name"
                     value={draft.name}
                     onChange={(event) => setDraft({ ...draft, name: event.target.value })}
-                    placeholder="例如：WSL 远程执行器"
+                    placeholder={draft.type === 'executor' ? '例如：WSL 远程执行器' : '例如：剧本人生项目'}
                   />
                 </div>
                 <div className="field">
-                  <label htmlFor="hub-client-type">客户端类型</label>
+                  <label htmlFor="hub-client-type">接入类型</label>
                   <Dropdown
                     id="hub-client-type"
                     value={draft.type}
                     options={[
                       { value: 'executor', label: '远程执行器' },
-                      { value: 'superagent', label: 'SuperAgent' },
+                      { value: 'superagent', label: '项目接入（SuperAgent）' },
                     ]}
                     onChange={(value) => setDraft({ ...draft, type: value as ClientType })}
                   />

@@ -422,7 +422,15 @@ export function EnvLocalAgents({
   }
 
   if (loading && !data) {
-    return <div className="skeleton">正在检测本机智能体…</div>
+    return (
+      <>
+        <div className="local-agent-toolbar">
+          <strong>当前运行环境</strong>
+          <span className="muted">正在检测本机智能体…</span>
+        </div>
+        <div className="skeleton">正在检测本机智能体…</div>
+      </>
+    )
   }
 
   if (loadError && !data) {

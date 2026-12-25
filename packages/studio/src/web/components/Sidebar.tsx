@@ -14,6 +14,7 @@ import { Icon } from './Icons'
 
 export const dotClass = (state?: string) => String(state ?? 'unknown').replace(/[^a-z]/g, '')
 export const profileLabel = (profile?: Pick<ProfileSummary, 'name' | 'alias'> | null) => profile?.alias || profile?.name || ''
+const ALL_PROJECTS_VALUE = '__studio_all_projects__'
 
 interface SidebarProps {
   route: RouteState
@@ -89,8 +90,8 @@ export function Sidebar({
   const inProjectsRail = railSection.id === 'projects'
   const showProjectMenu = inProjectsRail && (previewScope ? previewScope === 'project' : Boolean(project)) && Boolean(projectTarget)
   const activeProject = project ?? projectTarget
-  const targetProfile = profiles.find((p) => p.name === projectTarget)
   const activeProfile = profiles.find((p) => p.name === activeProject)
+  const switchValue = showProjectMenu && activeProject ? activeProject : ALL_PROJECTS_VALUE
   const runningCount =
     activeProfile && isProfileUp(activeProfile.health.state) ? (activeProfile.health.running ?? 0) : 0
 
@@ -140,79 +141,60 @@ export function Sidebar({
 
         <div className="studio-context" hidden={collapsed}>
           <div className="studio-context-head">
-            {inProjectsRail && (
-              <div className="studio-segments studio-scope-switch" role="group" aria-label="项目视图切换" data-tour="project-scope">
-                <button
-                  type="button"
-                  aria-pressed={showProjectMenu}
-                  disabled={!projectTarget}
-                  title={
-                    projectTarget
-                      ? `进入项目「${profileLabel(targetProfile) || projectTarget}」`
-                      : '暂无项目，请先新建项目'
-                  }
-                  onClick={() => {
-                    if (!projectTarget) return
-                    if (onDismiss) {
-                      setPreviewScope('project')
-                      return
-                    }
-                    if (!project) select(resumeProject(projectTarget), false)
-                  }}
-                >
-                  当前项目
-                </button>
-                <button
-                  type="button"
-                  aria-pressed={!showProjectMenu}
-                  onClick={() => {
-                    if (onDismiss) {
-                      setPreviewScope('all')
-                      return
-                    }
-                    if (route.kind === 'p' || route.page !== 'projects') {
-                      select('#/g/projects', false)
-                    }
-                  }}
-                >
-                  全部项目
-                </button>
-              </div>
-            )}
-
-            {showProjectMenu && activeProject ? (
-              <div className="studio-project-switch">
+            {inProjectsRail ? (
+              <div className="studio-project-switch" data-tour="project-scope">
                 <Dropdown
-                  aria-label="切换项目"
+                  aria-label="切换项目范围"
                   variant="project"
-                  value={activeProject}
-                  placeholder={profileLabel(profiles.find((p) => p.name === activeProject)) || activeProject}
+                  value={switchValue}
+                  placeholder="全部项目"
                   searchable={profiles.length > 4}
-                  searchPlaceholder="搜索项目名称或 ID"
-                  options={profiles.map((profile) => ({
-                    value: profile.name,
-                    label: profileLabel(profile),
-                    sub: [profile.alias && profile.name, profile.port && '端口 ' + profile.port]
-                      .filter(Boolean)
-                      .join(' · '),
-                    icon: (
-                      <span
-                        className="studio-project-mark"
-                        data-online={isProfileUp(profile.health.state)}
-                      >
-                        <Icon name="folder" size={18} />
-                      </span>
-                    ),
-                  }))}
+                  searchPlaceholder="搜索项目名称或端口"
+                  options={[
+                    {
+                      value: ALL_PROJECTS_VALUE,
+                      label: '全部项目',
+                      sub: profiles.length ? `${profiles.length} 个项目` : undefined,
+                      divider: profiles.length > 0,
+                      icon: (
+                        <span className="studio-project-mark is-all">
+                          <Icon name={railSection.icon} size={17} />
+                        </span>
+                      ),
+                    },
+                    ...profiles.map((profile) => ({
+                      value: profile.name,
+                      label: profileLabel(profile),
+                      sub: profile.port ? `端口 ${profile.port}` : undefined,
+                      icon: (
+                        <span
+                          className="studio-project-mark"
+                          data-online={isProfileUp(profile.health.state)}
+                        >
+                          <Icon name="folder" size={18} />
+                        </span>
+                      ),
+                    })),
+                  ]}
                   onChange={(name) => {
+                    if (name === ALL_PROJECTS_VALUE) {
+                      if (onDismiss) {
+                        setPreviewScope('all')
+                        return
+                      }
+                      if (route.kind === 'p' || route.page !== 'projects') {
+                        select('#/g/projects', false)
+                      }
+                      return
+                    }
                     select(resumeProject(name), false)
                     onDismiss?.()
                   }}
                 />
               </div>
-            ) : !inProjectsRail ? (
+            ) : (
               <div className="studio-context-heading">{railSection.label}</div>
-            ) : null}
+            )}
           </div>
 
           <div className="studio-context-scroll">

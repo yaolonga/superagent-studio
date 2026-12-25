@@ -1357,6 +1357,7 @@ pre {
 }
 .hub-page-card > .card-head {
   flex: none;
+  min-height: 36px;
 }
 .hub-addresses {
   display: flex;
@@ -1366,7 +1367,7 @@ pre {
   gap: 8px 10px;
   min-height: 44px;
   padding: 6px 12px;
-  margin: 0 0 10px;
+  margin: 0 0 12px;
   border: 1px solid var(--dsw-alias-border-l2);
   border-radius: 9px;
   background: color-mix(in srgb, var(--dsw-alias-label-primary) 3%, var(--dsw-alias-bg-layer-1));
@@ -1434,6 +1435,7 @@ pre {
   gap: 10px;
   min-height: 0;
   overflow-y: auto;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 .hub-client {
@@ -1504,6 +1506,29 @@ pre {
   padding: 12px 16px;
   color: var(--dsw-alias-label-tertiary);
   font-size: 12px;
+}
+.hub-linked-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.hub-linked-section {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+}
+.hub-linked-label {
+  flex: none;
+  min-width: 148px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+.hub-project-preview {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  padding-left: 12px;
+  border-left: 1px solid var(--dsw-alias-border-l2);
 }
 .hub-linked-nodes {
   display: flex;

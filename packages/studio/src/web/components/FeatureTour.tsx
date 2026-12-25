@@ -56,7 +56,7 @@ export const STUDIO_TOUR_STEPS: readonly TourStep[] = [
     fallbackSelector: '[data-tour="rail-projects"]',
     route: '#/g/projects',
     description:
-      '在「全部项目」中新建、启停或监控所有项目。点击任意项目进入项目工作台后，可通过顶部「当前项目 / 全部项目」切换器快速往返。',
+      '在「全部项目」中新建、启停或监控所有项目。可通过顶部项目下拉切换器在「全部项目」和任意项目工作台之间快速切换。',
   },
   {
     id: 'resources',

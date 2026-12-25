@@ -31,6 +31,7 @@ import { TodoPage } from './pages/TodoPage'
 
 // Keep the shell small. Each management/project surface is loaded only when its route is opened.
 const ProjectMonitorPage = lazy(() => import('./pages/ProjectMonitorPage').then(module => ({ default: module.ProjectMonitorPage })))
+const FlowMapPage = lazy(() => import('./pages/flow-map/FlowMapPage').then(module => ({ default: module.FlowMapPage })))
 const EnvPage = lazy(() => import('./pages/EnvPage').then(module => ({ default: module.EnvPage })))
 const ExecutionHubPage = lazy(() => import('./pages/ExecutionHubPage').then(module => ({ default: module.ExecutionHubPage })))
 const FaqPage = lazy(() => import('./pages/FaqPage').then(module => ({ default: module.FaqPage })))
@@ -42,6 +43,7 @@ const ProfileConfigPage = lazy(() => import('./pages/ProfileConfigPage').then(mo
 const ProfileOverviewPage = lazy(() => import('./pages/ProfileOverviewPage').then(module => ({ default: module.ProfileOverviewPage })))
 const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then(module => ({ default: module.ProjectsPage })))
 const ServerSettingsPage = lazy(() => import('./pages/ServerSettingsPage').then(module => ({ default: module.ServerSettingsPage })))
+const StoragePage = lazy(() => import('./pages/storage/StoragePage').then(module => ({ default: module.StoragePage })))
 const TemplatesPage = lazy(() => import('./pages/TemplatesPage').then(module => ({ default: module.TemplatesPage })))
 const McpsPage = lazy(() => import('./pages/mcps/McpsPage').then(module => ({ default: module.McpsPage })))
 const SkillsPage = lazy(() => import('./pages/skills/SkillsPage').then(module => ({ default: module.SkillsPage })))
@@ -89,6 +91,15 @@ export function App() {
   const [tourMode, setTourMode] = useState<TourMode>('studio')
   const [assistantOpen, setAssistantOpen] = useState(false)
   const [assistantMounted, setAssistantMounted] = useState(false)
+  const [assistantConvRequest, setAssistantConvRequest] = useState<{ id?: string; seq: number } | null>(null)
+  const openAssistantConversation = useCallback((conversationId?: string) => {
+    setAssistantMounted(true)
+    setAssistantOpen(true)
+    if (conversationId) {
+      setAssistantConvRequest({ id: conversationId, seq: Date.now() })
+    }
+  }, [])
+  const clearAssistantConvRequest = useCallback(() => setAssistantConvRequest(null), [])
   const [assistantWidth, setAssistantWidth] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('studio-assistant-width'))
@@ -432,7 +443,7 @@ export function App() {
   const breadcrumbs = routeBreadcrumbs(route, instanceName)
   const isProjectOverview = route.kind === 'p' && route.page === 'overview'
   const showWorkspace = !!panelView(route)
-  const dashboard = route.kind === 'g' && ['overview', 'todos', 'project-monitor'].includes(route.page)
+  const dashboard = route.kind === 'g' && ['overview', 'flow-map', 'todos', 'project-monitor'].includes(route.page)
   const activity = useProjectActivity(overview?.profiles ?? [], !!overview && dashboard)
   const todos = collectTodos(overview?.profiles ?? [], activity, conflicts, pendingRestart, doctor)
   const coverage = activityCoverage(overview?.profiles ?? [], activity)
@@ -668,7 +679,7 @@ export function App() {
         ) : null}
 
         <div ref={mainBodyRef} className={`main-body${showWorkspace ? ' plain' : ''}`} aria-busy={!!activeBusy}>
-          {overview && <ProjectFrames profiles={overview.profiles} route={route} proxy={panelProxyEnabled} revisions={readyRevision} appearance={appearance} navigate={navigate} />}
+          {overview && <ProjectFrames profiles={overview.profiles} route={route} proxy={panelProxyEnabled} revisions={readyRevision} appearance={appearance} navigate={navigate} onOpenAssistant={openAssistantConversation} />}
           {!showWorkspace && pendingRestart.size ? (
             <div className="banner">
               <span>
@@ -746,6 +757,8 @@ export function App() {
                 />
               ) : route.page === 'server-settings' ? (
                 <ServerSettingsPage onToast={showToast} onConfirm={askConfirm} />
+              ) : route.page === 'storage' ? (
+                <StoragePage onToast={showToast} />
               ) : route.page === 'doctor' || route.page === 'bootstrap' || route.page === 'updates' ? (
                 <EnvPage
                   initialTab={route.page}
@@ -781,6 +794,16 @@ export function App() {
                   busyProfiles={busyProfiles}
                   onServiceAction={handleServiceAction}
                   onRemoveProfile={handleRemoveProfile}
+                />
+              ) : route.page === 'flow-map' ? (
+                <FlowMapPage
+                  profiles={overview.profiles}
+                  activity={activity}
+                  todos={todos}
+                  coverage={coverage}
+                  onNavigate={(hash) => navigate(hash)}
+                  onOpenAssistant={openAssistantConversation}
+                  onToast={showToast}
                 />
               ) : route.page === 'project-monitor' ? (
                 <ProjectMonitorPage profiles={overview.profiles} activity={activity} coverage={coverage} />
@@ -904,6 +927,8 @@ export function App() {
             width={assistantWidth}
             currentRoute={location.hash || '#/g/overview'}
             projects={overview?.profiles ?? []}
+            requestedConversation={assistantConvRequest}
+            onRequestedConversationHandled={clearAssistantConvRequest}
             onResize={handleAssistantResize}
             onResizingChange={setAssistantResizing}
             onClose={() => setAssistantOpen(false)}

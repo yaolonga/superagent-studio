@@ -8,6 +8,7 @@ export interface DropdownOption {
   sub?: string
   icon?: ReactNode
   disabled?: boolean
+  divider?: boolean
 }
 
 interface DropdownProps {
@@ -198,6 +199,7 @@ export function Dropdown({
             {filtered.map((option, index) => (
               <div key={option.value + ':' + index} id={listId + '-' + index} role="option" className="dd-item"
                 aria-selected={option.value === value} aria-disabled={option.disabled} data-active={option === active}
+                data-divider={option.divider && index < filtered.length - 1 ? 'true' : undefined}
                 title={option.sub ? option.label + ' · ' + option.sub : option.label}
                 onMouseMove={() => { if (!option.disabled && option !== active) setHighlight(option.value) }}
                 onMouseDown={event => event.preventDefault()} onClick={() => choose(option)}>

@@ -22,7 +22,7 @@ interface Section {
 export const executionTabs = [
   { page: 'agents', label: '本机智能体' },
   { page: 'execution-hub', label: '远程执行器' },
-  { page: 'superagent-clients', label: 'SuperAgent 接入' },
+  { page: 'superagent-clients', label: '项目接入' },
 ] as const
 
 export type ExecutionPage = (typeof executionTabs)[number]['page']
@@ -32,6 +32,7 @@ export function isExecutionPage(page: string): page is ExecutionPage {
 
 export const globalSections: readonly (Section & { id: GlobalSection })[] = [
   { id: 'workspace', label: '工作台', icon: 'overview', items: [
+    { page: 'flow-map', label: '流转地图', icon: 'compass' },
     { page: 'overview', label: '总览', icon: 'overview' },
     { page: 'todos', label: '全部待办', icon: 'inbox' },
   ] },
@@ -50,6 +51,7 @@ export const globalSections: readonly (Section & { id: GlobalSection })[] = [
   { id: 'management', label: '管理', icon: 'config', items: [
     { page: 'server-settings', label: '服务器配置', icon: 'server' },
     { page: 'identity', label: '身份与渠道', icon: 'identity' },
+    { page: 'storage', label: '存储空间', icon: 'storage' },
     { page: 'doctor', label: '环境与更新', icon: 'doctor', aliases: ['bootstrap', 'updates'] },
   ] },
 ]
@@ -155,7 +157,7 @@ export function parseHash(hash = location.hash): RouteState {
     }
   }
   const globalPage = scope === 'g' && identity && (identity === 'new' || identity === 'faq' || globalSections.some((s) => s.items.some((item) => itemMatches(identity, item))))
-  return { kind: 'g', page: globalPage ? identity : 'overview' }
+  return { kind: 'g', page: globalPage ? identity : 'flow-map' }
 }
 
 export function projectHref(name: string, page = 'overview', tail?: string, query?: Record<string, string>) {

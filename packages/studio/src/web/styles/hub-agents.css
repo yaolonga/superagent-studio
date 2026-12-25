@@ -312,7 +312,10 @@
   flex-wrap: wrap;
 }
 .hub-page-card > .hub-local-list {
+  display: flex;
+  flex-direction: column;
   min-width: 0;
+  scrollbar-gutter: stable;
   overscroll-behavior: contain;
 }
 @media (max-width: 720px) {

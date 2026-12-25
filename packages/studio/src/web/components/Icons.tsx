@@ -256,6 +256,12 @@ const PATHS = {
       <path d="M4 14h6v6M20 10h-6V4M14 10l7-7M3 21l7-7" />
     </>
   ),
+  storage: (
+    <>
+      <rect x="3" y="4" width="18" height="16" rx="2" />
+      <path d="M3 14h18M7 17h.01M11 17h.01M15 17h3" />
+    </>
+  ),
 } as const
 
 export type IconName = keyof typeof PATHS

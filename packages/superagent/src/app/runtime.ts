@@ -73,7 +73,7 @@ import { SemanticWatchdog } from './watchdog/semantic.ts'
 import { CiTrials } from './ci-trial/index.ts'
 import { feishuSettings } from '../sources/feishu/index.ts'
 import { StudioEventBus, bindStudioEventBus, sendStudioAlert } from '../sources/studio/channel.ts'
-import { handleStudioIngest, handleStudioStream } from '../sources/studio/ingress.ts'
+import { handleStudioIngest, handleStudioStream, handleStudioStreamAck } from '../sources/studio/ingress.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
 import { Settings } from './settings.ts'
@@ -821,6 +821,11 @@ export class Runtime extends Service implements SourceHost {
           }
         }
         return outcome
+      },
+      ackStudioStream: (headers, rawBody) => {
+        const bus = runtime.studioBus
+        if (!bus) return { status: 404, body: { error: 'Studio event stream bus unavailable' } }
+        return handleStudioStreamAck({ sources, bus }, headers, rawBody)
       },
       ingestStudio: async (headers, rawBody) => {
         const outcome = await handleStudioIngest({

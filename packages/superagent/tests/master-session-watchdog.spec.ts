@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { Agent, AgentStatus } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { afterEach, describe, expect, it } from 'vitest'
+import { canDeliverResult } from '@superagent-studio/core'
 import { HealthBoard } from '../src/infra/health.ts'
 import { MasterSessionMonitor } from '../src/app/master-health.ts'
 import { Store } from '../src/app/store.ts'
@@ -270,6 +271,80 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
       expect(watchdog.tick(true)).toEqual([])
       expect(watchdog.status?.active).toEqual([])
       expect(watchdog.status?.recent.find(i => i.kind === 'report_unanswered')?.resolution).toBe('report replied')
+    } finally {
+      store.close()
+    }
+  })
+
+  it('detects and auto-requeues unanswered ready reports even after ticket ended completed (ordinary and post-review)', () => {
+    let clock = Date.parse('2026-12-24T16:00:00Z')
+    const store = makeStore()
+    try {
+      const saveEndedReadyTicket = (id: string, approvedReview: boolean) => {
+        const ticket = {
+          id,
+          title: `Task ${id}`,
+          decisionId: `d-${id}`,
+          origin: { triggerId: `trg-${id}`, triggerIds: [`trg-${id}`] },
+          mandate: { strength: 'explicit' as const, policyVersion: 'pv1', basis: { source: 'studio', scope: {}, row: 'dispatch', sender: 'Studio', via: 'addressed' as const, addressed: 'direct' as const }, actor: { source: 'studio', id: 'studio-owner' }, scope: 'task' },
+          channels: [{ source: 'studio', thread: `studio:c1:${id}`, address: { dispatchId: id, conversationId: 'c1', projectId: 'proj-a' } }],
+          assignments: [{
+            id: `a-${id}`,
+            state: 'ended' as const,
+            createdAt: new Date(clock - 15 * 60_000).toISOString(),
+            startedAt: new Date(clock - 14 * 60_000).toISOString(),
+            endedAt: new Date(clock - 10 * 60_000).toISOString(),
+            report: {
+              state: 'ready' as const,
+              summary: `Completed ${id}`,
+              at: new Date(clock - 10 * 60_000).toISOString(),
+              version: `ver-${id}`,
+              assignmentId: `a-${id}`,
+              coveredInputIds: [],
+              originTriggerIds: [`trg-${id}`],
+            },
+          }],
+          ...(approvedReview ? { review: { state: 'approved' as const, at: new Date(clock - 9 * 60_000).toISOString(), reportVersion: `ver-${id}` } } : {}),
+          ended: { by: 'executor' as const, outcome: 'completed' as const, at: new Date(clock - 9 * 60_000).toISOString() },
+          inputs: [],
+          undelivered: [],
+          createdAt: new Date(clock - 15 * 60_000).toISOString(),
+          updatedAt: new Date(clock - 9 * 60_000).toISOString(),
+        }
+        expect(canDeliverResult(ticket)).toBe(true)
+        store.tickets.save(ticket)
+      }
+
+      saveEndedReadyTicket('t-ordinary', false)
+      saveEndedReadyTicket('t-reviewed', true)
+
+      const relays: Array<{ id: string; text: string }> = []
+      const watchdog = new Watchdog({
+        store,
+        health: new HealthBoard().claim('watchdog'),
+        paused: () => false,
+        relay: (id, text) => relays.push({ id, text }),
+        now: () => clock,
+      })
+
+      const findings = watchdog.tick(true)
+      expect(findings.filter(f => f.kind === 'report_unanswered').map(f => f.ticketId).sort()).toEqual(['t-ordinary', 't-reviewed'])
+      expect(relays.map(r => r.id).sort()).toEqual([
+        'report-requeue:t-ordinary:a-t-ordinary:ver-t-ordinary:0',
+        'report-requeue:t-reviewed:a-t-reviewed:ver-t-reviewed:0',
+      ])
+
+      // Reply written for both closes both incidents with 'report replied'
+      for (const id of ['t-ordinary', 't-reviewed']) {
+        store.db.prepare('INSERT INTO outbox (id, value) VALUES (?, ?)').run(
+          `reply-${id}`,
+          JSON.stringify({ id: `reply-${id}`, ticketId: id, reportVersion: `ver-${id}`, kind: 'reply', status: 'sent' }),
+        )
+      }
+      clock += 60_000
+      expect(watchdog.tick(true)).toEqual([])
+      expect(watchdog.status?.active).toEqual([])
+      expect(watchdog.status?.recent.filter(i => i.kind === 'report_unanswered').every(i => i.resolution === 'report replied')).toBe(true)
     } finally {
       store.close()
     }

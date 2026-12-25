@@ -123,7 +123,8 @@ export class StudioStreamManager {
       const afterSeq = keys.lastEventSeq ?? 0
       const timestamp = String(Date.now())
       const signature = signStudioPayload(keys.ingestSecret, timestamp, `STREAM:${afterSeq}`)
-      const response = await fetch(`${client.base}/orchestrator/sources/studio/stream?after=${afterSeq}`, {
+      const epochQuery = keys.streamEpoch ? `&epoch=${encodeURIComponent(keys.streamEpoch)}` : ''
+      const response = await fetch(`${client.base}/orchestrator/sources/studio/stream?after=${afterSeq}${epochQuery}`, {
         method: 'GET',
         headers: {
           accept: 'text/event-stream',
@@ -154,7 +155,7 @@ export class StudioStreamManager {
         while (boundary >= 0) {
           const block = buffer.slice(0, boundary)
           buffer = buffer.slice(boundary + 2)
-          this.processSseBlock(worker.projectId, block)
+          await this.processSseBlock(worker.projectId, client.base, keys.ingestSecret, block)
           boundary = buffer.indexOf('\n\n')
         }
       }
@@ -166,18 +167,75 @@ export class StudioStreamManager {
     this.scheduleReconnect(worker, Date.now() - startedAt)
   }
 
-  private processSseBlock(projectId: string, block: string): void {
+  private async ackEvent(base: string, secret: string, epoch: string, seq: number): Promise<void> {
+    if (!epoch || seq <= 0) return
+    try {
+      const rawBody = JSON.stringify({ epoch, seq })
+      const timestamp = String(Date.now())
+      const signature = signStudioPayload(secret, timestamp, rawBody)
+      await fetch(`${base}/orchestrator/sources/studio/stream/ack`, {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'x-studio-timestamp': timestamp,
+          'x-studio-signature': signature,
+        },
+        body: rawBody,
+        signal: AbortSignal.timeout(5_000),
+      })
+    } catch {
+      /* 确认失败不回滚已落盘消息，下次重连/后续确认会推进 ackedSeq */
+    }
+  }
+
+  private async processSseBlock(projectId: string, base: string, secret: string, block: string): Promise<void> {
     const lines = block.split(/\r?\n/)
-    let dataLines: string[] = []
+    let eventName = 'message'
+    const dataLines: string[] = []
     for (const line of lines) {
       if (!line || line.startsWith(':')) continue
-      if (line.startsWith('data:')) {
+      if (line.startsWith('event:')) {
+        eventName = line.slice(6).trim()
+      } else if (line.startsWith('data:')) {
         dataLines.push(line.slice(5).trimStart())
       }
     }
     if (!dataLines.length) return
     try {
       const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+      if (eventName === 'stream_meta' || eventName === 'stream_reset') {
+        const epoch = typeof parsed.epoch === 'string' ? parsed.epoch.trim() : ''
+        if (epoch) {
+          if (eventName === 'stream_reset') {
+            this.dispatchStore.resetStreamCursor(projectId, epoch)
+            this.assistantStore.appendAudit({
+              conversationId: 'system',
+              kind: 'system_alert',
+              name: 'studio_stream_reset',
+              projectId,
+              summary: `检测到 ${projectId} 事件队列已重建（新 epoch=${epoch.slice(0, 8)}），已重置游标重新同步。`,
+            })
+          } else {
+            const current = this.dispatchStore.getKeys(projectId)
+            if (current?.streamEpoch !== epoch) {
+              this.dispatchStore.setLastEventSeq(projectId, current?.lastEventSeq ?? 0, epoch)
+            }
+          }
+        }
+        return
+      }
+      if (eventName === 'stream_gap') {
+        const expectedAfter = Number(parsed.expectedAfter ?? 0)
+        const minSeq = Number(parsed.minSeq ?? 0)
+        this.assistantStore.appendAudit({
+          conversationId: 'system',
+          kind: 'system_alert',
+          name: 'studio_stream_gap',
+          projectId,
+          summary: `检测到 ${projectId} 事件序号缺口：期望 >${expectedAfter}，服务端最小可用序号为 ${minSeq}。`,
+        })
+        return
+      }
       const outcome = handleStudioStreamEvent(
         projectId,
         parsed,
@@ -188,7 +246,11 @@ export class StudioStreamManager {
       )
       const seq = typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) ? Math.floor(parsed.seq) : 0
       if (seq > 0 && (outcome.status === 200 || outcome.status === 404 || outcome.status === 410 || outcome.status === 403)) {
-        this.dispatchStore.setLastEventSeq(projectId, seq)
+        const currentEpoch = this.dispatchStore.getKeys(projectId)?.streamEpoch
+        this.dispatchStore.setLastEventSeq(projectId, seq, currentEpoch)
+        if (currentEpoch) {
+          await this.ackEvent(base, secret, currentEpoch, seq)
+        }
       }
     } catch {
       /* ignore malformed SSE frame */

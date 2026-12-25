@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { type IncomingMessage, type ServerResponse, createServer } from 'node:http'
 import { networkInterfaces } from 'node:os'
@@ -27,9 +28,10 @@ import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
-import { globalImManager, routeAssistant, studioStreamManager } from './routes/assistant.js'
+import { globalImManager, notificationOutbox, routeAssistant, studioStreamManager } from './routes/assistant.js'
 import { configureScreenshotContext } from './services/assistant/screenshot.js'
 import { configureApprovalSelfMutationBypass } from './services/assistant/studio-ops-admin.js'
+import { configureAssistantMutationGuard } from './services/assistant/tools.js'
 import { attachLocalAgentAuthTerminal, createLocalAgentAuthTerminalManager } from './services/local-agents/auth-terminal.js'
 import { AgentDefaultsConflict } from './services/local-agents/shared/execution-defaults.js'
 import { previewProfileAgentDefaults, syncProfileAgentDefaults } from './services/profile/agent-defaults.js'
@@ -292,12 +294,29 @@ function renderLoginPage(invalidToken: boolean): string {
 }
 
 let activeMutations = 0
+const mutationContext = new AsyncLocalStorage<{ ownsMutation: boolean }>()
+
 configureApprovalSelfMutationBypass((fn) => {
-  activeMutations = Math.max(0, activeMutations - 1)
+  const owns = mutationContext.getStore()?.ownsMutation === true
+  if (owns) activeMutations = Math.max(0, activeMutations - 1)
   try {
     return fn()
   } finally {
-    activeMutations++
+    if (owns) activeMutations++
+  }
+})
+configureAssistantMutationGuard(async (_opName, fn) => {
+  if (studioUpdateInProgress()) {
+    throw new Error('管理台正在更新，暂不能修改配置或启动其他操作，请等待更新完成')
+  }
+  if (mutationContext.getStore()?.ownsMutation === true) {
+    return fn()
+  }
+  activeMutations++
+  try {
+    return await mutationContext.run({ ownsMutation: true }, fn)
+  } finally {
+    activeMutations = Math.max(0, activeMutations - 1)
   }
 })
 configureStudioUpdateGuard(() => {
@@ -415,10 +434,18 @@ const server = createServer(async (req, res) => {
       activeMutations++
       ownsMutation = true
     }
-    if (await routeStudioUpdates(req, res, url, { json, readBody })) return
-    if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true })) return
-    if (await routeLocalAgents(req, res, url, { json, readBody })) return
-    if (await routeAssistant(req, res, url, { json, readBody, hub: executionHub })) return
+    const handleApiRoutes = async () => {
+      if (await routeStudioUpdates(req, res, url, { json, readBody })) return true
+      if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true })) return true
+      if (await routeLocalAgents(req, res, url, { json, readBody })) return true
+      if (await routeAssistant(req, res, url, { json, readBody, hub: executionHub })) return true
+      return false
+    }
+    if (ownsMutation) {
+      if (await mutationContext.run({ ownsMutation: true }, handleApiRoutes)) return
+    } else if (await handleApiRoutes()) {
+      return
+    }
 
     /* ---------- System & Overview ---------- */
     if (url.pathname === '/api/port-forward-settings' && (req.method === 'GET' || req.method === 'PUT')) {
@@ -1100,6 +1127,7 @@ const stopManager = () => {
   if (shuttingDown) return
   shuttingDown = true
   profileRecovery.abort()
+  notificationOutbox.stop()
   studioStreamManager.stop()
   void globalImManager.stop().catch(() => {})
   localAgentAuthTerminal.close()
@@ -1206,6 +1234,7 @@ server.listen(PORT, HOST, async () => {
       void globalImManager.start().catch((error) => {
         console.error('[assistant-im] 启动失败：', error instanceof Error ? error.message : error)
       })
+      notificationOutbox.start()
       studioStreamManager.start()
     })
   }

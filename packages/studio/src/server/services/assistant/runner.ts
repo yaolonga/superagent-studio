@@ -382,86 +382,92 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
     throw new Error('当前会话正在生成回复，请等待完成或先点击停止')
   }
 
-  let conv = input.store.getConversation(input.conversationId)
-  if (!conv) throw new Error('会话不存在')
-
-  if (input.truncateFromMessageId) {
-    conv = input.store.truncateMessagesFrom(conv.id, input.truncateFromMessageId)
-  }
-
-  const selected = resolveSelectedModel(input.modelKey || conv.modelKey)
-  const thinkingLevel = normalizeThinkingLevel(input.thinkingLevel ?? conv.thinkingLevel)
-  const approvalMode = input.forceApprovalMode
-    ? normalizeApprovalMode(input.forceApprovalMode)
-    : normalizeApprovalMode(input.approvalMode ?? conv.approvalMode)
-  const defaultDispatchOrigin: AssistantDispatchOrigin | undefined = conv.imBinding
-    ? {
-        kind: conv.imBinding.kind,
-        ref: conv.imBinding.chatId,
-        ...(conv.imBinding.userId ? { userId: conv.imBinding.userId } : {}),
-        ...(conv.imBinding.displayName ? { displayName: conv.imBinding.displayName } : {}),
-        ...(conv.imBinding.lastMessageId ? { replyMessageId: conv.imBinding.lastMessageId } : {}),
-      }
-    : undefined
-  const contextWindow = normalizeContextWindow(input.contextWindow ?? conv.contextWindow)
-  const autoCompact = input.autoCompact ?? conv.autoCompact ?? true
-  conv.modelKey = selected.key
-  conv.thinkingLevel = thinkingLevel
-  conv.approvalMode = approvalMode
-  conv.contextWindow = contextWindow
-  conv.autoCompact = autoCompact
-  input.store.saveConversation(conv)
-
-  // 发送前估算上下文占用；开启自动压缩且超过窗口 80%（且有足够早期消息）时先自动压缩。
-  const preCompactedCount = Math.min(conv.compactedCount ?? 0, conv.messages.length)
-  if (autoCompact && conv.messages.length - preCompactedCount > 4) {
-    const preHistoryText = conv.messages
-      .slice(preCompactedCount)
-      .map((m) => formatTextWithAttachments(m.text, m.attachments))
-      .join('\n')
-    const estimatedBeforeSend = estimateTokens(
-      `${SYSTEM_PROMPT}\n${input.systemPromptAddon ?? ''}\n${conv.contextSummary ?? ''}\n${preHistoryText}\n${formatTextWithAttachments(text, attachments)}`,
-    )
-    if (estimatedBeforeSend >= Math.floor(contextWindow * 0.8)) {
-      try {
-        conv = await compactAssistantConversation(input.store, conv.id, selected.key, true)
-        if (conv.lastUsage) input.emit({ type: 'usage', usage: conv.lastUsage })
-      } catch {
-        /* 压缩失败不阻断本轮正常对话 */
-      }
-    }
-  }
-
-  const hasImages = attachments.some((item) => item.kind === 'image')
-  const piModel = buildPiModel(selected.provider, selected.modelId, {
-    reasoning: thinkingLevel !== 'off',
-    contextWindow,
-    hasImages: hasImages || isVisionCapableModel(selected.modelId),
-  })
-
-  const compactedCount = Math.min(conv.compactedCount ?? 0, conv.messages.length)
-  const history = historyToPiMessages(conv.messages, compactedCount, piModel)
-
-  const userMessage: AssistantMessage = {
-    id: `msg_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
-    role: 'user',
-    text,
-    createdAt: new Date().toISOString(),
-    ...(attachments.length ? { attachments } : {}),
-  }
-  input.store.appendMessage(conv.id, userMessage)
+  // 在自动压缩和任何异步步骤之前就占用运行锁，避免并发压缩/运行冲突。
+  const preCheck = input.store.getConversation(input.conversationId)
+  if (!preCheck) throw new Error('会话不存在')
 
   const assistantMessageId = `msg_${randomUUID().replace(/-/g, '').slice(0, 12)}`
   const controller = new AbortController()
   const startedAt = new Date().toISOString()
-  activeRuns.set(conv.id, { controller, assistantMessageId, startedAt })
+  activeRuns.set(input.conversationId, { controller, assistantMessageId, startedAt })
 
-  input.emit({
-    type: 'meta',
-    conversationId: conv.id,
-    userMessageId: userMessage.id,
-    assistantMessageId,
-  })
+  try {
+    let conv: AssistantConversation = preCheck
+    if (input.truncateFromMessageId) {
+      conv = input.store.truncateMessagesFrom(conv.id, input.truncateFromMessageId)
+    }
+
+    const selected = resolveSelectedModel(input.modelKey || conv.modelKey)
+    const thinkingLevel = normalizeThinkingLevel(input.thinkingLevel ?? conv.thinkingLevel)
+    const approvalMode = input.forceApprovalMode
+      ? normalizeApprovalMode(input.forceApprovalMode)
+      : normalizeApprovalMode(input.approvalMode ?? conv.approvalMode)
+    const defaultDispatchOrigin: AssistantDispatchOrigin | undefined = conv.imBinding
+      ? {
+          kind: conv.imBinding.kind,
+          ref: conv.imBinding.chatId,
+          ...(conv.imBinding.userId ? { userId: conv.imBinding.userId } : {}),
+          ...(conv.imBinding.displayName ? { displayName: conv.imBinding.displayName } : {}),
+          ...(conv.imBinding.lastMessageId ? { replyMessageId: conv.imBinding.lastMessageId } : {}),
+        }
+      : undefined
+    const contextWindow = normalizeContextWindow(input.contextWindow ?? conv.contextWindow)
+    const autoCompact = input.autoCompact ?? conv.autoCompact ?? true
+    const freshConv = input.store.getConversation(conv.id)
+    if (!freshConv) throw new Error('会话不存在')
+    conv = freshConv
+    conv.modelKey = selected.key
+    conv.thinkingLevel = thinkingLevel
+    conv.approvalMode = approvalMode
+    conv.contextWindow = contextWindow
+    conv.autoCompact = autoCompact
+    input.store.saveConversation(conv)
+
+    // 发送前估算上下文占用；开启自动压缩且超过窗口 80%（且有足够早期消息）时先自动压缩。
+    const preCompactedCount = Math.min(conv.compactedCount ?? 0, conv.messages.length)
+    if (autoCompact && conv.messages.length - preCompactedCount > 4) {
+      const preHistoryText = conv.messages
+        .slice(preCompactedCount)
+        .map((m) => formatTextWithAttachments(m.text, m.attachments))
+        .join('\n')
+      const estimatedBeforeSend = estimateTokens(
+        `${SYSTEM_PROMPT}\n${input.systemPromptAddon ?? ''}\n${conv.contextSummary ?? ''}\n${preHistoryText}\n${formatTextWithAttachments(text, attachments)}`,
+      )
+      if (estimatedBeforeSend >= Math.floor(contextWindow * 0.8)) {
+        try {
+          conv = await compactAssistantConversation(input.store, conv.id, selected.key, true)
+          if (conv.lastUsage) input.emit({ type: 'usage', usage: conv.lastUsage })
+        } catch {
+          /* 压缩失败不阻断本轮正常对话 */
+        }
+      }
+    }
+
+    const hasImages = attachments.some((item) => item.kind === 'image')
+    const piModel = buildPiModel(selected.provider, selected.modelId, {
+      reasoning: thinkingLevel !== 'off',
+      contextWindow,
+      hasImages: hasImages || isVisionCapableModel(selected.modelId),
+    })
+
+    const compactedCount = Math.min(conv.compactedCount ?? 0, conv.messages.length)
+    const history = historyToPiMessages(conv.messages, compactedCount, piModel)
+
+    const userMessage: AssistantMessage = {
+      id: `msg_${randomUUID().replace(/-/g, '').slice(0, 12)}`,
+      role: 'user',
+      text,
+      createdAt: new Date().toISOString(),
+      ...(attachments.length ? { attachments } : {}),
+    }
+    input.store.appendMessage(conv.id, userMessage)
+
+    input.emit({
+      type: 'meta',
+      conversationId: conv.id,
+      userMessageId: userMessage.id,
+      assistantMessageId,
+    })
 
   const toolCalls: AssistantToolCallRecord[] = []
   const callById = new Map<string, AssistantToolCallRecord>()
@@ -771,7 +777,6 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
   } finally {
     controller.signal.removeEventListener('abort', onAbort)
     unsubscribe()
-    activeRuns.delete(conv.id)
   }
 
   if (thinkingStartedMs !== null && thinkingDurationMs === undefined) {
@@ -820,6 +825,9 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
   input.emit({ type: 'usage', usage: finalUsage })
   input.emit({ type: 'done', conversation: saved })
   return saved
+  } finally {
+    activeRuns.delete(input.conversationId)
+  }
 }
 
 export async function compactAssistantConversation(
@@ -841,6 +849,8 @@ export async function compactAssistantConversation(
 
   const targetEnd = conv.messages.length - keepRecent
   const slice = conv.messages.slice(startIdx, targetEnd)
+  const sliceIds = slice.map((m) => m.id)
+  const prevCompactedCount = conv.compactedCount ?? 0
   const transcript = slice
     .map((m) => `[${m.role === 'user' ? '用户' : '助手'}] ${truncateText(m.text, 800)}`)
     .join('\n')
@@ -897,23 +907,35 @@ export async function compactAssistantConversation(
     )
   }
 
-  conv.contextSummary = summary
-  conv.compactedCount = targetEnd
-  const contextWindow = normalizeContextWindow(conv.contextWindow)
-  const keptText = conv.messages
+  // 压缩完成后重新读取最新会话并校验范围未被并发修改，仅局部更新摘要字段，绝不覆盖并发消息或审批状态。
+  const latest = store.getConversation(conversationId)
+  if (!latest) throw new Error('会话在压缩期间已被删除')
+  const latestCompacted = latest.compactedCount ?? 0
+  const rangeStillValid =
+    latestCompacted === prevCompactedCount
+    && latest.messages.length >= targetEnd
+    && sliceIds.every((id, offset) => latest.messages[startIdx + offset]?.id === id)
+  if (!rangeStillValid) {
+    return latest
+  }
+
+  latest.contextSummary = summary
+  latest.compactedCount = targetEnd
+  const contextWindow = normalizeContextWindow(latest.contextWindow)
+  const keptText = latest.messages
     .slice(targetEnd)
     .map((m) => formatTextWithAttachments(m.text, m.attachments))
     .join('\n')
   const totalTokens = estimateTokens(`${SYSTEM_PROMPT}\n${summary}\n${keptText}`)
-  conv.lastUsage = {
+  latest.lastUsage = {
     input: totalTokens,
     output: 0,
     totalTokens,
     contextWindow,
   }
-  const saved = store.saveConversation(conv)
+  const saved = store.saveConversation(latest)
   store.appendAudit({
-    conversationId: conv.id,
+    conversationId: latest.id,
     kind: 'context_compacted',
     name: 'compact_context',
     summary: `压缩 ${slice.length} 条历史消息，保留最近 ${keepRecent} 条（估算 ${totalTokens} tokens）`,

@@ -98,8 +98,8 @@ export class GlobalImManager {
   async onDispatchCallback(
     dispatch: AssistantDispatchRecord,
     info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
-  ): Promise<void> {
-    await this.router.forwardCallback(dispatch, info)
+  ): Promise<'sent' | 'failed' | 'skipped'> {
+    return this.router.forwardCallback(dispatch, info)
   }
 
   async onSystemAlert(info: {
@@ -110,7 +110,7 @@ export class GlobalImManager {
     ticketId?: string
     text: string
     messageId: string
-  }): Promise<void> {
-    await this.router.forwardSystemAlert(info)
+  }): Promise<'sent' | 'failed' | 'skipped'> {
+    return this.router.forwardSystemAlert(info)
   }
 }

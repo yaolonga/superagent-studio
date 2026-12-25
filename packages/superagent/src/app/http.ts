@@ -95,6 +95,7 @@ export interface HttpHost {
   hubNodes?(): HubNodeInventoryItem[]
   ingestStudio?(headers: IncomingHttpHeaders, rawBody: Buffer): Promise<{ status: number; body: Record<string, unknown> }>
   streamStudio?(headers: IncomingHttpHeaders, url: URL, res: ServerResponse): { status: number; body: Record<string, unknown> } | 'streaming'
+  ackStudioStream?(headers: IncomingHttpHeaders, rawBody: Buffer): { status: number; body: Record<string, unknown> }
 }
 /**
  * Represents a client-facing 400 or 404 error raised during management route parsing or lookup.
@@ -493,6 +494,23 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
             ? runtime.streamStudio(req.headers, url, res)
             : { status: 404, body: { error: 'Studio source stream unavailable' } }
           if (outcome !== 'streaming') json(res, outcome.status, outcome.body)
+        } catch (error) {
+          if (res.destroyed) return
+          if (res.headersSent) res.destroy(); else json(res, ...failure(error))
+        }
+        return
+      }
+      if (url.pathname === '/orchestrator/sources/studio/stream/ack' && req.method === 'POST') {
+        if (!localOrigin(req, ctx.webServer.port) || !isLoopbackSocket(req)) {
+          json(res, 403, { error: 'Loopback request required' }); return
+        }
+        try {
+          await runtime.ready
+          const rawBody = await readRawBody(req, 16 * 1024)
+          const outcome = runtime.ackStudioStream
+            ? runtime.ackStudioStream(req.headers, rawBody)
+            : { status: 404, body: { error: 'Studio source stream ack unavailable' } }
+          json(res, outcome.status, outcome.body)
         } catch (error) {
           if (res.destroyed) return
           if (res.headersSent) res.destroy(); else json(res, ...failure(error))

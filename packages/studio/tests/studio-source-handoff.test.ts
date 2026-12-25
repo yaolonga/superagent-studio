@@ -11,6 +11,9 @@ import {
 import { createAssistantStore } from '../src/server/services/assistant/store.js'
 import { buildAssistantTools } from '../src/server/services/assistant/tools.js'
 import { redactRepositorySecrets } from '../src/server/services/repositories/profile.js'
+import { NotificationOutbox } from '../src/server/services/assistant/notifications/outbox.js'
+import { createAssistantImConfigStore } from '../src/server/services/assistant/im/config.js'
+import { GlobalImRouter } from '../src/server/services/assistant/im/router.js'
 
 const dirs: string[] = []
 
@@ -220,5 +223,111 @@ describe('studio source SSE stream handoff & event delivery', () => {
       body: { ok: true, duplicate: true },
     })
     expect(alerts).toHaveLength(1)
+  })
+
+  it('persists failed IM notifications in NotificationOutbox, retries with backoff, supports manual retry, and isolates alert subscriptions', async () => {
+    const { dir, assistant, dispatches } = makeStores()
+    let nowMs = Date.parse('2026-12-25T02:00:00Z')
+    let calls = 0
+    const outbox = new NotificationOutbox({
+      baseDir: dir,
+      useRuntimeStorage: false,
+      now: () => nowMs,
+      maxAttempts: 2,
+      deliver: async () => {
+        calls += 1
+        return calls >= 2 ? 'sent' : 'failed'
+      },
+    })
+    outbox.enqueue({
+      id: 'cb:proj-a:m1',
+      kind: 'dispatch_callback',
+      projectId: 'proj-a',
+      eventKind: 'reply',
+      dispatchId: 'disp-1',
+      messageId: 'm1',
+      text: 'PR ready',
+    })
+    expect(await outbox.drainOnce()).toBe(1)
+    expect(outbox.get('cb:proj-a:m1')?.status).toBe('retrying')
+    // Not due yet
+    expect(await outbox.drainOnce()).toBe(0)
+    // Backoff elapsed -> retry succeeds
+    nowMs += 10_000
+    expect(await outbox.drainOnce()).toBe(1)
+    expect(outbox.get('cb:proj-a:m1')?.status).toBe('sent')
+
+    // Exhausted retries become failed, manual retry recovers
+    calls = -10
+    outbox.enqueue({
+      id: 'cb:proj-a:m2',
+      kind: 'dispatch_callback',
+      projectId: 'proj-a',
+      eventKind: 'reply',
+      dispatchId: 'disp-1',
+      messageId: 'm2',
+      text: 'Second',
+    })
+    await outbox.drainOnce()
+    nowMs += 10_000
+    await outbox.drainOnce()
+    expect(outbox.get('cb:proj-a:m2')?.status).toBe('failed')
+    calls = 10
+    outbox.retry('cb:proj-a:m2')
+    await outbox.drainOnce()
+    expect(outbox.get('cb:proj-a:m2')?.status).toBe('sent')
+
+    // Cursor epoch reset
+    dispatches.getOrCreateKeys('proj-a')
+    dispatches.setLastEventSeq('proj-a', 42, 'epoch-1')
+    expect(dispatches.getKeys('proj-a')).toMatchObject({ lastEventSeq: 42, streamEpoch: 'epoch-1' })
+    dispatches.resetStreamCursor('proj-a', 'epoch-2')
+    expect(dispatches.getKeys('proj-a')).toMatchObject({ lastEventSeq: 0, streamEpoch: 'epoch-2' })
+
+    // Alert subscriptions must NOT leak to unsubscribed allowChats or historical DM bindings
+    const imConfig = createAssistantImConfigStore({ baseDir: dir, useRuntimeStorage: false })
+    imConfig.saveConfig({
+      feishu: {
+        enabled: true,
+        identityRef: 'default',
+        allowUsers: ['ou_admin'],
+        allowChats: ['oc_group_a', 'oc_group_b'],
+        directMessages: true,
+      },
+      alertSubscriptions: {
+        globalChats: [],
+        projectChats: { 'proj-a': ['oc_group_a'] },
+      },
+    })
+    imConfig.saveBinding({ kind: 'feishu', chatId: 'oc_dm_old', conversationId: 'conv-dm', direct: true, lastUserId: 'ou_removed' })
+    const sentTo: string[] = []
+    const router = new GlobalImRouter({
+      assistantStore: assistant,
+      configStore: imConfig,
+      getHub: () => null,
+      getChannel: () => ({
+        kind: 'feishu',
+        start: async () => {},
+        stop: async () => {},
+        status: () => ({ kind: 'feishu', enabled: true, state: 'ready', detail: '', identityRef: 'default', boundChats: 0 }),
+        sendText: async (target) => { sentTo.push(target.chatId); return 'sent' },
+      }),
+    })
+    expect(await router.forwardSystemAlert({
+      projectId: 'proj-a',
+      kind: 'master_stopped',
+      text: 'boom',
+      messageId: 'alert:1:0',
+    })).toBe('sent')
+    expect(sentTo).toEqual(['oc_group_a'])
+
+    sentTo.length = 0
+    expect(await router.forwardSystemAlert({
+      projectId: 'proj-b',
+      kind: 'master_stopped',
+      text: 'boom b',
+      messageId: 'alert:2:0',
+    })).toBe('skipped')
+    expect(sentTo).toEqual([])
   })
 })

@@ -750,6 +750,13 @@ export class GlobalImRouter {
       })
       return
     }
+    const cardBinding = this.deps.configStore.getBinding(action.kind, action.chatId)
+    if (cardBinding?.direct && !cfg.directMessages) {
+      return
+    }
+    if (cardBinding && !cardBinding.direct && !cfg.allowChats.includes(action.chatId)) {
+      return
+    }
 
     const decision = action.value.decision === 'approve' || action.value.decision === 'reject'
       ? action.value.decision
@@ -827,20 +834,34 @@ export class GlobalImRouter {
   async forwardCallback(
     dispatch: AssistantDispatchRecord,
     info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
-  ): Promise<void> {
+  ): Promise<'sent' | 'failed' | 'skipped'> {
     const originKind = dispatch.origin?.kind
-    if (originKind !== 'feishu' && originKind !== 'dingtalk') return
+    if (originKind !== 'feishu' && originKind !== 'dingtalk') return 'skipped'
     const config = this.deps.configStore.readConfig()
-    if (!shouldForwardCallbackKind(config.defaults.callbackEvents, info.kind)) return
+    const cfg = this.getChannelConfig(config, originKind)
+    if (!cfg?.enabled) return 'skipped'
+    if (!shouldForwardCallbackKind(config.defaults.callbackEvents, info.kind)) return 'skipped'
     const chatId = dispatch.origin?.ref
-    if (!chatId) return
-    const channel = this.deps.getChannel(originKind)
-    if (!channel) return
+    if (!chatId) return 'skipped'
     const binding = this.deps.configStore.getBinding(originKind, chatId)
+    // 投递前复核当前渠道开关与白名单，避免已移除群聊或已撤销私聊继续收到结果回推。
+    if (binding?.direct) {
+      const userId = dispatch.origin?.userId || binding.lastUserId
+      if (!cfg.directMessages || !userId || !cfg.allowUsers.includes(userId)) return 'skipped'
+    } else if (binding) {
+      if (!cfg.allowChats.includes(chatId)) return 'skipped'
+    } else {
+      const inChats = cfg.allowChats.includes(chatId)
+      const userId = dispatch.origin?.userId
+      const allowedDirect = Boolean(cfg.directMessages && userId && cfg.allowUsers.includes(userId))
+      if (!inChats && !allowedDirect) return 'skipped'
+    }
+    const channel = this.deps.getChannel(originKind)
+    if (!channel) return 'skipped'
     const replyMessageId = dispatch.origin?.replyMessageId || binding?.lastMessageId
     const header = `【项目回推 · ${info.projectId}${info.ticketId ? ` · #${info.ticketId}` : ''}】`
     const body = truncateText(redactSecrets(`${header}\n${info.text}`), config.defaults.maxReplyChars)
-    await channel.sendText(
+    return await channel.sendText(
       { chatId, replyMessageId },
       body,
       `im-cb-${info.messageId}`,
@@ -855,24 +876,32 @@ export class GlobalImRouter {
     ticketId?: string
     text: string
     messageId: string
-  }): Promise<void> {
+  }): Promise<'sent' | 'failed' | 'skipped'> {
     const config = this.deps.configStore.readConfig()
-    if (!config.feishu.enabled || !config.defaults.callbackEvents.failed) return
+    if (!config.feishu.enabled || !config.defaults.callbackEvents.failed) return 'skipped'
     const channel = this.deps.getChannel('feishu')
-    if (!channel) return
+    if (!channel) return 'skipped'
+    // 仅投递到明确订阅的群聊/私聊，不再广播到所有 allowChats 或历史私聊绑定。
+    const subs = config.alertSubscriptions
+    const subscribedIds = new Set<string>([
+      ...(subs?.globalChats ?? []),
+      ...(subs?.projectChats?.[info.projectId] ?? []),
+    ])
+    if (!subscribedIds.size) return 'skipped'
     const targets = new Map<string, string | undefined>()
-    for (const chatId of config.feishu.allowChats) {
-      if (chatId) targets.set(chatId, undefined)
-    }
-    const bindings = this.deps.configStore.listBindings('feishu')
-    for (const binding of bindings) {
-      if (targets.has(binding.chatId)) {
-        if (!targets.get(binding.chatId) && binding.lastMessageId) targets.set(binding.chatId, binding.lastMessageId)
-      } else if (binding.direct && targets.size < 5) {
-        targets.set(binding.chatId, binding.lastMessageId)
+    for (const chatId of subscribedIds) {
+      if (!chatId) continue
+      const binding = this.deps.configStore.getBinding('feishu', chatId)
+      if (binding?.direct) {
+        if (!config.feishu.directMessages || !binding.lastUserId || !config.feishu.allowUsers.includes(binding.lastUserId)) {
+          continue
+        }
+        targets.set(chatId, binding.lastMessageId)
+      } else if (config.feishu.allowChats.includes(chatId)) {
+        targets.set(chatId, binding?.lastMessageId)
       }
     }
-    if (!targets.size) return
+    if (!targets.size) return 'skipped'
     const label = info.kind === 'master_stopped'
       ? '主会话异常停止'
       : info.kind === 'master_stalled'
@@ -882,12 +911,18 @@ export class GlobalImRouter {
           : `巡检告警 (${info.kind})`
     const header = `【项目告警 · ${info.projectId} · ${label}${info.ticketId ? ` · #${info.ticketId}` : ''}】`
     const body = truncateText(redactSecrets(`${header}\n${info.text}`), config.defaults.maxReplyChars)
+    let anySent = false
+    let anyFailed = false
     for (const [chatId, replyMessageId] of targets) {
-      await channel.sendText(
+      const status = await channel.sendText(
         { chatId, replyMessageId },
         body,
         `im-alert-${info.projectId}-${info.messageId}-${chatId}`,
       )
+      if (status === 'sent') anySent = true
+      else if (status === 'failed') anyFailed = true
     }
+    if (anyFailed) return 'failed'
+    return anySent ? 'sent' : 'skipped'
   }
 }

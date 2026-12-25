@@ -733,6 +733,33 @@ function AssistantMessageView() {
   const thinkingActive = Boolean(original?.thinking && streamingAssistantId === messageId && !original.text)
   const callback = original?.callback
   const artifactUrl = safeLinkUrl(callback?.artifact?.url)
+  const [downloadingArtifact, setDownloadingArtifact] = useState(false)
+  const [artifactError, setArtifactError] = useState('')
+  const downloadArtifact = async () => {
+    if (!artifactUrl || !callback?.artifact) return
+    setArtifactError('')
+    setDownloadingArtifact(true)
+    try {
+      const response = await fetch(artifactUrl, {
+        headers: { 'x-orchestrator-request': '1' },
+      })
+      if (!response.ok) {
+        const body = await response.json().catch(() => ({} as { error?: string }))
+        throw new Error(body.error || `HTTP ${response.status}`)
+      }
+      const blob = await response.blob()
+      const objectUrl = URL.createObjectURL(blob)
+      const link = document.createElement('a')
+      link.href = objectUrl
+      link.download = callback.artifact.fileName
+      link.click()
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 1000)
+    } catch (error) {
+      setArtifactError(error instanceof Error ? error.message : String(error))
+    } finally {
+      setDownloadingArtifact(false)
+    }
+  }
   const resolveProjectLabel = (projectId: string, fallback?: string) => {
     const found = projectsById.get(projectId)
     return found?.alias || fallback || projectId
@@ -765,16 +792,21 @@ function AssistantMessageView() {
               }}
             />
             {callback.artifact && artifactUrl ? (
-              <a
-                className="studio-assistant-callback-artifact"
-                href={artifactUrl}
-                target="_blank"
-                rel="noreferrer noopener"
-              >
-                <Icon name="file" size={12} />
-                <span>{callback.artifact.fileName}</span>
-                <span className="studio-codex-tool-time">{formatBytes(callback.artifact.size)}</span>
-              </a>
+              <>
+                <button
+                  type="button"
+                  className="studio-assistant-callback-artifact"
+                  disabled={downloadingArtifact}
+                  onClick={() => void downloadArtifact()}
+                >
+                  <Icon name="file" size={12} />
+                  <span>{callback.artifact.fileName}</span>
+                  <span className="studio-codex-tool-time">{formatBytes(callback.artifact.size)}</span>
+                </button>
+                {artifactError ? (
+                  <p role="alert" className="studio-assistant-error">下载失败：{artifactError}</p>
+                ) : null}
+              </>
             ) : null}
           </div>
         ) : (

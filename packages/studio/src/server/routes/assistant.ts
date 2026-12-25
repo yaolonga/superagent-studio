@@ -17,6 +17,7 @@ import {
 import { StudioStreamManager } from '../services/assistant/stream-client.js'
 import { createAssistantStore } from '../services/assistant/store.js'
 import { GlobalImManager } from '../services/assistant/im/manager.js'
+import { NotificationOutbox } from '../services/assistant/notifications/outbox.js'
 import { readScreenshotFile } from '../services/assistant/screenshot.js'
 
 interface RouteHelpers {
@@ -27,11 +28,58 @@ interface RouteHelpers {
 
 const defaultStore = createAssistantStore()
 export const globalImManager = new GlobalImManager(defaultStore)
+export const notificationOutbox = new NotificationOutbox({
+  deliver: async (item) => {
+    if (item.kind === 'system_alert') {
+      return globalImManager.onSystemAlert({
+        projectId: item.projectId,
+        kind: item.eventKind,
+        ...(item.incidentId ? { incidentId: item.incidentId } : {}),
+        ...(item.level !== undefined ? { level: item.level } : {}),
+        ...(item.ticketId ? { ticketId: item.ticketId } : {}),
+        text: item.text,
+        messageId: item.messageId,
+      })
+    }
+    const dispatch = item.dispatchId ? defaultDispatchStore.getDispatch(item.dispatchId) : null
+    if (!dispatch) return 'skipped'
+    return globalImManager.onDispatchCallback(dispatch, {
+      projectId: item.projectId,
+      ...(item.ticketId ? { ticketId: item.ticketId } : {}),
+      kind: item.eventKind,
+      text: item.text,
+      messageId: item.messageId,
+    })
+  },
+})
 export const studioStreamManager = new StudioStreamManager(
   defaultStore,
   defaultDispatchStore,
-  (dispatch, info) => globalImManager.onDispatchCallback(dispatch, info),
-  (alert) => globalImManager.onSystemAlert(alert),
+  (dispatch, info) => {
+    notificationOutbox.enqueue({
+      id: `cb:${info.projectId}:${info.messageId}`,
+      kind: 'dispatch_callback',
+      projectId: info.projectId,
+      ...(info.ticketId ? { ticketId: info.ticketId } : {}),
+      eventKind: info.kind,
+      dispatchId: dispatch.dispatchId,
+      messageId: info.messageId,
+      text: info.text,
+    })
+  },
+  (alert) => {
+    notificationOutbox.enqueue({
+      id: `alert:${alert.projectId}:${alert.messageId}`,
+      kind: 'system_alert',
+      projectId: alert.projectId,
+      ...(alert.ticketId ? { ticketId: alert.ticketId } : {}),
+      eventKind: alert.kind,
+      ...(alert.incidentId ? { incidentId: alert.incidentId } : {}),
+      ...(alert.level !== undefined ? { level: alert.level } : {}),
+      messageId: alert.messageId,
+      text: alert.text,
+    })
+  },
 )
 
 function sendSse(res: ServerResponse, event: AssistantSseEvent): void {
@@ -59,6 +107,23 @@ export async function routeAssistant(
   if (url.pathname === '/api/assistant/audit' && req.method === 'GET') {
     const limit = Number(url.searchParams.get('limit') || 60) || 60
     helpers.json(res, 200, { entries: defaultStore.listAudit(limit) })
+    return true
+  }
+
+  if (url.pathname === '/api/assistant/notifications' && req.method === 'GET') {
+    helpers.json(res, 200, { items: notificationOutbox.list() })
+    return true
+  }
+
+  const retryNotificationMatch = /^\/api\/assistant\/notifications\/([^/]+)\/retry$/.exec(url.pathname)
+  if (retryNotificationMatch && req.method === 'POST') {
+    const id = decodeURIComponent(retryNotificationMatch[1]!)
+    const item = notificationOutbox.retry(id)
+    if (!item) {
+      helpers.json(res, 404, { error: '通知记录不存在' })
+      return true
+    }
+    helpers.json(res, 200, { item })
     return true
   }
 

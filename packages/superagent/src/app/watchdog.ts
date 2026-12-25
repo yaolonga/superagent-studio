@@ -1,5 +1,5 @@
 /** A separate timer inspects current obligations, even when an orchestration pass fails. */
-import { heldReport, latestAssignment, pendingAttentions, reportFreshness, ticketStage, uncoveredInputs, type Ticket } from '@superagent-studio/core'
+import { canDeliverResult, heldReport, latestAssignment, pendingAttentions, reportFreshness, ticketStage, uncoveredInputs, type Ticket } from '@superagent-studio/core'
 import type { HealthEntry } from '../infra/health.ts'
 import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
@@ -43,6 +43,58 @@ function latestTime(...values: (string | undefined)[]): string | undefined {
     }
   }
   return best
+}
+
+const MAX_UNANSWERED_LOOKBACK_MS = 7 * 24 * 60 * 60_000
+
+/**
+ * Inspects recently ended (`completed`/`merged`) tickets too, because ordinary tasks (and post-review tasks)
+ * without tracked PRs end immediately upon `ready` — before the main Session necessarily replies to the caller.
+ */
+export function unansweredCompletedFindings(
+  store: Store,
+  nowMs: number,
+  thresholds: WatchdogThresholds = DEFAULT_THRESHOLDS,
+): WatchdogFinding[] {
+  const reportUnansweredMs = thresholds.reportUnansweredMs ?? DEFAULT_THRESHOLDS.reportUnansweredMs!
+  const oldestAllowed = new Date(nowMs - MAX_UNANSWERED_LOOKBACK_MS).toISOString()
+  const rows = store.db.prepare(
+    `SELECT value FROM ticket
+     WHERE value -> '$.ended' IS NOT NULL
+       AND value ->> '$.ended.outcome' IN ('completed', 'merged')
+       AND value ->> '$.ended.at' >= ?
+     ORDER BY value ->> '$.updatedAt' DESC
+     LIMIT 200`,
+  ).all(oldestAllowed) as Array<{ value: string }>
+  const findings: WatchdogFinding[] = []
+  for (const row of rows) {
+    let ticket: Ticket
+    try {
+      ticket = JSON.parse(row.value) as Ticket
+    } catch {
+      continue
+    }
+    const assignment = latestAssignment(ticket)
+    const report = assignment?.report
+    if (!assignment || !report || report.state !== 'ready' || !report.version) continue
+    if (!canDeliverResult(ticket)) continue
+    if (reportFreshness(ticket) !== 'current') continue
+    if (ticket.review?.state === 'pending' || ticket.review?.state === 'rejected') continue
+    if (ageMs(report.at, nowMs) < reportUnansweredMs) continue
+    const replied = store.db.prepare(
+      `SELECT 1 FROM outbox WHERE value ->> '$.ticketId' = ? AND value ->> '$.reportVersion' = ? LIMIT 1`,
+    ).get(ticket.id, report.version)
+    if (replied) continue
+    findings.push({
+      ticketId: ticket.id,
+      assignmentId: assignment.id,
+      key: `report_unanswered:${ticket.id}:${assignment.id}:${report.version}`,
+      evidenceId: report.version,
+      kind: 'report_unanswered',
+      detail: `Completed ticket's ready report has no outbound reply recorded after ${Math.round(ageMs(report.at, nowMs) / 60_000)}m.`,
+    })
+  }
+  return findings
 }
 
 /** Pure inspection of open tickets against Watchdog thresholds. */
@@ -279,14 +331,22 @@ export class Watchdog {
     const { store, thresholds = DEFAULT_THRESHOLDS } = this.host
     const tickets = store.tickets.open()
     const masterFindings = this.host.checkMaster?.(nowMs, thresholds.deliveryFailingMs) ?? []
-    const findings = [...masterFindings, ...patrolFindings(tickets, nowMs, thresholds, store), ...backlog(store, nowMs, thresholds.deliveryFailingMs)]
+    const findings = [
+      ...masterFindings,
+      ...patrolFindings(tickets, nowMs, thresholds, store),
+      ...unansweredCompletedFindings(store, nowMs, thresholds),
+      ...backlog(store, nowMs, thresholds.deliveryFailingMs),
+    ]
     const alerts: Incident[] = []
     const requeueReport = (incident: Incident): string | undefined => {
       if (!incident.ticketId || !incident.evidenceId) return undefined
       const ticket = store.tickets.get(incident.ticketId)
       const assignment = ticket && latestAssignment(ticket)
       const report = assignment?.report
-      if (!ticket || ticket.ended || !report || report.state !== 'ready' || report.version !== incident.evidenceId) return undefined
+      if (!ticket || !report || report.state !== 'ready' || report.version !== incident.evidenceId) return undefined
+      if (!canDeliverResult(ticket) || reportFreshness(ticket) !== 'current') return undefined
+      if (ticket.review?.state === 'pending' || ticket.review?.state === 'rejected') return undefined
+      if (ticket.ended && ticket.ended.outcome !== 'completed' && ticket.ended.outcome !== 'merged') return undefined
       const base = JSON.parse(resultRelay(ticket, 'ready', report.summary).text) as Record<string, unknown>
       return JSON.stringify({
         ...base,

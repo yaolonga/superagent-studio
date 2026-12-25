@@ -343,7 +343,27 @@ export async function resolveApprovalSpec(
   return resolveStudioOperationSpec(toolName, rawArgs)
 }
 
+type MutationGuardRunner = <T>(opName: string, fn: () => Promise<T>) => Promise<T>
+let runGuardedMutation: MutationGuardRunner = async (_opName, fn) => fn()
+
+/**
+ * 统一托管所有变更执行入口（Web 审批、IM 审批、智能/完全访问自动执行）的升级互斥检查与 `activeMutations` 计数。
+ */
+export function configureAssistantMutationGuard(runner: MutationGuardRunner): void {
+  runGuardedMutation = runner
+}
+
 export async function executeApprovedOperation(
+  approval: AssistantApproval,
+  hub?: ExecutionHub | null,
+): Promise<{ ok: boolean; message: string; resultState?: string }> {
+  const opName = approval.action === 'studio_operation'
+    ? (approval.operation?.op ?? 'studio_operation')
+    : approval.action
+  return runGuardedMutation(opName, () => executeApprovedOperationInner(approval, hub))
+}
+
+async function executeApprovedOperationInner(
   approval: AssistantApproval,
   hub?: ExecutionHub | null,
 ): Promise<{ ok: boolean; message: string; resultState?: string }> {

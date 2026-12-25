@@ -23,6 +23,7 @@ const PROJECT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*$/
 export interface StudioProjectKeys {
   ingestSecret: string
   operatorId: string
+  streamEpoch?: string
   lastEventSeq?: number
   updatedAt: string
 }
@@ -46,7 +47,8 @@ export interface DispatchStoreOptions {
 export interface StudioDispatchStore {
   getKeys(projectId: string): StudioProjectKeys | null
   getOrCreateKeys(projectId: string): StudioProjectKeys
-  setLastEventSeq(projectId: string, seq: number): void
+  setLastEventSeq(projectId: string, seq: number, epoch?: string): void
+  resetStreamCursor(projectId: string, epoch: string): void
   listDispatches(filter?: { conversationId?: string; projectId?: string }): AssistantDispatchRecord[]
   getDispatch(dispatchId: string): AssistantDispatchRecord | null
   createDispatch(input: {
@@ -163,13 +165,34 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
     return next
   }
 
-  const setLastEventSeq = (projectId: string, seq: number): void => {
+  const setLastEventSeq = (projectId: string, seq: number, epoch?: string): void => {
     const safe = assertProjectId(projectId)
     const nextSeq = Number.isFinite(seq) && seq >= 0 ? Math.floor(seq) : 0
     const map = readJson<Record<string, StudioProjectKeys>>(keysFile, {})
     const existing = map[safe]
-    if (!existing || (existing.lastEventSeq ?? 0) >= nextSeq) return
-    map[safe] = { ...existing, lastEventSeq: nextSeq, updatedAt: new Date().toISOString() }
+    if (!existing) return
+    const epochChanged = Boolean(epoch && epoch !== existing.streamEpoch)
+    if (!epochChanged && (existing.lastEventSeq ?? 0) >= nextSeq) return
+    map[safe] = {
+      ...existing,
+      ...(epoch ? { streamEpoch: epoch } : {}),
+      lastEventSeq: Math.max(epochChanged ? 0 : (existing.lastEventSeq ?? 0), nextSeq),
+      updatedAt: new Date().toISOString(),
+    }
+    writeJsonAtomic(keysFile, map)
+  }
+
+  const resetStreamCursor = (projectId: string, epoch: string): void => {
+    const safe = assertProjectId(projectId)
+    const map = readJson<Record<string, StudioProjectKeys>>(keysFile, {})
+    const existing = map[safe]
+    if (!existing) return
+    map[safe] = {
+      ...existing,
+      streamEpoch: epoch,
+      lastEventSeq: 0,
+      updatedAt: new Date().toISOString(),
+    }
     writeJsonAtomic(keysFile, map)
   }
 
@@ -275,6 +298,7 @@ export function createStudioDispatchStore(options: DispatchStoreOptions = {}): S
     getKeys,
     getOrCreateKeys,
     setLastEventSeq,
+    resetStreamCursor,
     listDispatches,
     getDispatch,
     createDispatch,
@@ -319,7 +343,7 @@ export interface ProvisionStudioSourceResult {
 
 export async function provisionStudioSourceForProject(
   projectId: string,
-  options: { dispatchStore?: StudioDispatchStore } = {},
+  options: { dispatchStore?: StudioDispatchStore; requireAlreadyEnabled?: boolean } = {},
 ): Promise<ProvisionStudioSourceResult> {
   const safeId = assertProjectId(projectId)
   if (!bundledSourceAvailable(RUNTIME, SOURCE_BY_ID.studio)) {
@@ -327,6 +351,19 @@ export async function provisionStudioSourceForProject(
   }
   const store = options.dispatchStore ?? defaultDispatchStore
   const keys = store.getOrCreateKeys(safeId)
+  if (options.requireAlreadyEnabled) {
+    const currentOverlay = readOverlay(safeId)
+    if (!currentOverlay.sources?.studio) {
+      return {
+        ok: false,
+        projectId: safeId,
+        overlayEnabled: false,
+        configured: false,
+        needsRestart: false,
+        message: `项目 ${safeId} 的「Studio 助手」来源已停用，派单不会自动重新启用。请先在项目设置中手动启用。`,
+      }
+    }
+  }
   const overlayResult = setSourceOverlayRow(safeId, 'studio', true)
   const overlay = readOverlay(safeId)
 
@@ -365,6 +402,16 @@ export async function provisionStudioSourceForProject(
       message: overlayResult.changed
         ? `已写入 dsh-superagent-studio 覆盖层，请重启项目 ${safeId} 一次以加载该来源插件。`
         : `项目 ${safeId} 尚未加载 studio 来源插件，请确认已同步运行时包并重启该项目。`,
+    }
+  }
+  if (options.requireAlreadyEnabled && !studioEntry.value?.enabled) {
+    return {
+      ok: false,
+      projectId: safeId,
+      overlayEnabled: true,
+      configured: false,
+      needsRestart: false,
+      message: `项目 ${safeId} 的「Studio 助手」来源已停用，派单不会自动重新启用。请先在项目设置中手动启用。`,
     }
   }
 
@@ -485,14 +532,29 @@ export async function dispatchTaskToProject(input: {
   const hasSecret = Boolean(studioEntry.secrets?.ingestSecret)
   const currentAllowed = settings?.blocks?.policy?.value?.sources?.studio?.allowed ?? []
   const hasOperator = Array.isArray(currentAllowed) && currentAllowed.some((entry: any) => entry?.id === keys.operatorId)
-  if (!studioEntry.value?.enabled || !hasSecret || !hasOperator) {
-    const sync = await provisionStudioSourceForProject(safeId, { dispatchStore: store })
+  // 严格区分三种状态：已停用 / 首次待初始化密钥 / 操作员授权已撤销。
+  // 派单绝不越权重新启用来源或将已撤销的操作员重新加入允许名单。
+  if (!studioEntry.value?.enabled) {
+    return {
+      ok: false,
+      needsEnable: true,
+      message: `项目 ${safeId} 的「Studio 助手」来源已停用，派单不会自动重新启用。请先在项目设置中手动启用。`,
+    }
+  }
+  if (!hasSecret) {
+    const sync = await provisionStudioSourceForProject(safeId, { dispatchStore: store, requireAlreadyEnabled: true })
     if (!sync.configured) {
       return {
         ok: false,
         needsRestart: sync.needsRestart,
         message: sync.message,
       }
+    }
+  }
+  if (!hasOperator) {
+    return {
+      ok: false,
+      message: `操作员 ${keys.operatorId} 不在项目 ${safeId} 的 Studio 来源允许名单中（可能已被撤销），派单不会自动恢复授权。请先在项目策略中重新授权。`,
     }
   }
   streamHooks?.onEnabled(safeId)

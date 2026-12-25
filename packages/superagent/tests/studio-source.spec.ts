@@ -12,7 +12,7 @@ import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { redactSourceConfig, sourceSecretStatus } from '../src/sources/secrets.ts'
 import { StudioConfigSchema, StudioEventBus, sendStudio, sendStudioAlert, sendStudioArtifact, studioKind } from '../src/sources/studio/index.ts'
-import { handleStudioIngest, handleStudioStream, signStudioIngestBody } from '../src/sources/studio/ingress.ts'
+import { handleStudioIngest, handleStudioStream, handleStudioStreamAck, signStudioIngestBody } from '../src/sources/studio/ingress.ts'
 
 function createHarness(configOverrides: Record<string, unknown> = {}, allowed = [{ id: 'studio-owner', name: 'Studio 控制台' }]) {
   const dir = mkdtempSync(join(tmpdir(), 'superagent-studio-src-'))
@@ -233,5 +233,90 @@ describe('studio source (SSE stream mode)', () => {
     expect(chunks.join('')).toContain('id: 3')
     expect(chunks.join('')).toContain('system_alert')
     res.emit('close')
+  })
+
+  it('retains all 501+ unacked events, supports epoch reset, gap detection, HMAC ack pruning, and throws on persist failure', async () => {
+    const h = createHarness()
+    for (let i = 1; i <= 501; i++) {
+      await sendStudio({
+        id: `out_bulk_${i}`,
+        kind: 'reply',
+        ticketId: 't-bulk',
+        text: `event_${i}`,
+        channel: { source: 'studio', thread: 'studio:c1:d1', address: { dispatchId: 'd1', conversationId: 'c1', projectId: 'demo-proj' } },
+      }, h.bus)
+    }
+    const all = h.bus.since(0)
+    expect(all).toHaveLength(501)
+    expect(all[0]!.text).toBe('event_1')
+    expect(all[500]!.text).toBe('event_501')
+
+    // Wrong epoch ack -> 409
+    const ts = String(Date.now())
+    const badAckRaw = Buffer.from(JSON.stringify({ epoch: 'stale-epoch', seq: 450 }))
+    expect(handleStudioStreamAck({ sources: h.sources, bus: h.bus }, {
+      'x-studio-timestamp': ts,
+      'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, badAckRaw),
+    }, badAckRaw).status).toBe(409)
+
+    // Valid ack prunes only acked events older than retention window while keeping all unacked (451..501)
+    const okAckRaw = Buffer.from(JSON.stringify({ epoch: h.bus.epoch, seq: 450 }))
+    expect(handleStudioStreamAck({ sources: h.sources, bus: h.bus }, {
+      'x-studio-timestamp': ts,
+      'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, okAckRaw),
+    }, okAckRaw)).toEqual({ status: 200, body: { ok: true, epoch: h.bus.epoch, ackedSeq: 450 } })
+    expect(h.bus.since(450)).toHaveLength(51)
+    expect(h.bus.minSeq).toBeGreaterThan(1)
+
+    // Client with stale epoch receives stream_reset and full replay from 0
+    const resetChunks: string[] = []
+    const resetRes = Object.assign(new EventEmitter(), {
+      statusCode: 0,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code: number) { this.statusCode = code },
+      flushHeaders() {},
+      write(chunk: string) { resetChunks.push(chunk); return true },
+    })
+    handleStudioStream(
+      { sources: h.sources, bus: h.bus },
+      { 'x-studio-timestamp': ts, 'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, 'STREAM:999') },
+      new URL('http://127.0.0.1:3082/orchestrator/sources/studio/stream?after=999&epoch=old-epoch'),
+      resetRes as unknown as ServerResponse,
+    )
+    expect(resetChunks.join('')).toContain('event: stream_reset')
+    expect(resetChunks.join('')).toContain('event_501')
+    resetRes.emit('close')
+
+    // Client with skipped cursor on same epoch receives stream_gap
+    const gapChunks: string[] = []
+    const gapRes = Object.assign(new EventEmitter(), {
+      statusCode: 0,
+      writableEnded: false,
+      destroyed: false,
+      writeHead(code: number) { this.statusCode = code },
+      flushHeaders() {},
+      write(chunk: string) { gapChunks.push(chunk); return true },
+    })
+    handleStudioStream(
+      { sources: h.sources, bus: h.bus },
+      { 'x-studio-timestamp': ts, 'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, 'STREAM:1') },
+      new URL(`http://127.0.0.1:3082/orchestrator/sources/studio/stream?after=1&epoch=${encodeURIComponent(h.bus.epoch)}`),
+      gapRes as unknown as ServerResponse,
+    )
+    expect(gapChunks.join('')).toContain('event: stream_gap')
+    gapRes.emit('close')
+
+    // Persist failure must throw instead of silently returning sent, and roll back nextSeq
+    const unwritable = new StudioEventBus(join(tmpdir(), `nonexistent-parent-${Date.now()}\0bad`, 'events.json'))
+    const seqBefore = unwritable.nextSeq
+    await expect(sendStudio({
+      id: 'out_fail',
+      kind: 'reply',
+      text: 'should fail',
+      channel: { source: 'studio', thread: 'studio:c1:d1', address: { dispatchId: 'd1', conversationId: 'c1', projectId: 'demo-proj' } },
+    }, unwritable)).rejects.toThrow()
+    expect(unwritable.nextSeq).toBe(seqBefore)
+    expect(unwritable.since(0)).toHaveLength(0)
   })
 })

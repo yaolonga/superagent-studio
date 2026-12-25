@@ -131,7 +131,8 @@ export function handleStudioStream(
   }
 
   const rawAfter = url.searchParams.get('after') ?? '0'
-  const afterSeq = /^\d+$/.test(rawAfter) ? Number(rawAfter) : 0
+  const requestedAfter = /^\d+$/.test(rawAfter) ? Number(rawAfter) : 0
+  const clientEpoch = (url.searchParams.get('epoch') ?? '').trim()
   const timestamp = headerValue(headers, 'x-studio-timestamp').trim()
   const signature = headerValue(headers, 'x-studio-signature').trim()
   if (!/^\d{10,16}$/.test(timestamp) || !/^v1=[0-9a-f]{64}$/i.test(signature)) {
@@ -142,7 +143,7 @@ export function handleStudioStream(
   if (!Number.isFinite(tsMs) || Math.abs(currentMs - tsMs) > STUDIO_SIGNATURE_WINDOW_MS) {
     return { status: 401, body: { error: 'Studio request timestamp expired' } }
   }
-  const expected = signStudioIngestBody(ingestSecret, timestamp, `STREAM:${afterSeq}`)
+  const expected = signStudioIngestBody(ingestSecret, timestamp, `STREAM:${requestedAfter}`)
   if (!safeEqualHex(expected.toLowerCase(), signature.toLowerCase())) {
     return { status: 401, body: { error: 'Invalid Studio signature' } }
   }
@@ -154,6 +155,14 @@ export function handleStudioStream(
     'x-accel-buffering': 'no',
   })
   res.flushHeaders?.()
+
+  const meta = deps.bus.meta()
+  const epochChanged = Boolean(clientEpoch && clientEpoch !== meta.epoch)
+  const afterSeq = epochChanged ? 0 : requestedAfter
+  res.write(`event: ${epochChanged ? 'stream_reset' : 'stream_meta'}\ndata: ${JSON.stringify(meta)}\n\n`)
+  if (!epochChanged && afterSeq > 0 && meta.minSeq > afterSeq + 1) {
+    res.write(`event: stream_gap\ndata: ${JSON.stringify({ expectedAfter: afterSeq, minSeq: meta.minSeq, nextSeq: meta.nextSeq, epoch: meta.epoch })}\n\n`)
+  }
 
   const writeEvent = (event: { seq: number }) => {
     if (res.writableEnded || res.destroyed) return
@@ -178,4 +187,52 @@ export function handleStudioStream(
   res.once('close', cleanup)
   res.once('error', cleanup)
   return 'streaming'
+}
+
+export function handleStudioStreamAck(
+  deps: StudioStreamDeps,
+  headers: IncomingHttpHeaders,
+  rawBody: Buffer,
+): { status: number; body: Record<string, unknown> } {
+  if (!deps.sources.kind(SOURCE)) {
+    return { status: 404, body: { error: 'Studio source is not installed' } }
+  }
+  const instance = deps.sources.instance<StudioConfig>(SOURCE)
+  if (!instance?.enabled) {
+    return { status: 403, body: { error: 'Studio source is disabled' } }
+  }
+  const { ingestSecret } = instance.config
+  if (!ingestSecret) {
+    return { status: 403, body: { error: 'Studio source ingestSecret is not configured' } }
+  }
+  const timestamp = headerValue(headers, 'x-studio-timestamp').trim()
+  const signature = headerValue(headers, 'x-studio-signature').trim()
+  if (!/^\d{10,16}$/.test(timestamp) || !/^v1=[0-9a-f]{64}$/i.test(signature)) {
+    return { status: 401, body: { error: 'Missing or malformed Studio signature headers' } }
+  }
+  const tsMs = timestamp.length <= 10 ? Number(timestamp) * 1000 : Number(timestamp)
+  const currentMs = (deps.now ?? Date.now)()
+  if (!Number.isFinite(tsMs) || Math.abs(currentMs - tsMs) > STUDIO_SIGNATURE_WINDOW_MS) {
+    return { status: 401, body: { error: 'Studio request timestamp expired' } }
+  }
+  const expected = signStudioIngestBody(ingestSecret, timestamp, rawBody)
+  if (!safeEqualHex(expected.toLowerCase(), signature.toLowerCase())) {
+    return { status: 401, body: { error: 'Invalid Studio signature' } }
+  }
+  let parsed: { epoch?: unknown; seq?: unknown }
+  try {
+    parsed = JSON.parse(rawBody.toString('utf8')) as { epoch?: unknown; seq?: unknown }
+  } catch {
+    return { status: 400, body: { error: 'The request body is not JSON' } }
+  }
+  const epoch = typeof parsed.epoch === 'string' ? parsed.epoch.trim() : ''
+  const seq = typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) ? Math.floor(parsed.seq) : -1
+  if (!epoch || seq < 0) {
+    return { status: 400, body: { error: 'Invalid ack payload' } }
+  }
+  if (epoch !== deps.bus.epoch) {
+    return { status: 409, body: { error: 'Stream epoch mismatch', ...deps.bus.meta() } }
+  }
+  const ackedSeq = deps.bus.ack(seq)
+  return { status: 200, body: { ok: true, epoch: deps.bus.epoch, ackedSeq } }
 }

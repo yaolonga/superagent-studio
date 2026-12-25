@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { homedir } from 'node:os'
 import { dirname, join, posix } from 'node:path'
 import type {
+  AssistantAlertSubscriptions,
   AssistantImAgentDefaults,
   AssistantImConfig,
   AssistantImFeishuConfig,
@@ -169,11 +170,30 @@ export function normalizeImFeishuConfig(raw: unknown): AssistantImFeishuConfig {
   }
 }
 
+export function normalizeAlertSubscriptions(raw: unknown): AssistantAlertSubscriptions {
+  const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
+  const rawProjects = src.projectChats && typeof src.projectChats === 'object' && !Array.isArray(src.projectChats)
+    ? (src.projectChats as Record<string, unknown>)
+    : {}
+  const projectChats: Record<string, string[]> = {}
+  for (const [projectId, list] of Object.entries(rawProjects)) {
+    const safeProj = projectId.trim()
+    if (!safeProj) continue
+    const normalized = normalizeIdList(list)
+    if (normalized.length) projectChats[safeProj] = normalized
+  }
+  return {
+    globalChats: normalizeIdList(src.globalChats),
+    projectChats,
+  }
+}
+
 export function normalizeImConfig(raw: unknown): AssistantImConfig {
   const src = raw && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {}
   return {
     defaults: normalizeImAgentDefaults(src.defaults),
     feishu: normalizeImFeishuConfig(src.feishu),
+    alertSubscriptions: normalizeAlertSubscriptions(src.alertSubscriptions),
   }
 }
 

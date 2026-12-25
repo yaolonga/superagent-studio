@@ -1,5 +1,6 @@
-/** Studio outbound channel: buffers replies and artifact metadata in a durable cursor-based SSE event bus. */
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+/** Studio outbound channel: durable, ack-gated cursor-based SSE event bus (never drops unacked events). */
+import { randomUUID } from 'node:crypto'
+import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname } from 'node:path'
 import type { ArtifactDelivery, OutboundArtifact, OutboundMessage } from '@superagent-studio/core'
 import type { ChannelLink } from '../kind.ts'
@@ -37,14 +38,19 @@ export interface StudioStreamEvent {
 }
 
 interface PersistedStudioEvents {
+  epoch: string
+  ackedSeq: number
   nextSeq: number
   events: StudioStreamEvent[]
 }
 
-const MAX_BUFFERED_EVENTS = 500
+/** 仅保留最近已确认（acked）的事件供短暂回放；未确认事件永不丢弃。 */
+const MAX_RETAINED_ACKED_EVENTS = 100
 
 export class StudioEventBus {
-  private nextSeq = 1
+  private _epoch: string = randomUUID()
+  private _ackedSeq = 0
+  private _nextSeq = 1
   private events: StudioStreamEvent[] = []
   private readonly listeners = new Set<(event: StudioStreamEvent) => void>()
 
@@ -52,42 +58,92 @@ export class StudioEventBus {
     this.load()
   }
 
+  get epoch(): string { return this._epoch }
+  get ackedSeq(): number { return this._ackedSeq }
+  get nextSeq(): number { return this._nextSeq }
+  get minSeq(): number { return this.events[0]?.seq ?? this._nextSeq }
+
+  meta() {
+    return {
+      epoch: this._epoch,
+      ackedSeq: this._ackedSeq,
+      minSeq: this.minSeq,
+      nextSeq: this._nextSeq,
+    }
+  }
+
   private load(): void {
     if (!this.filePath || !existsSync(this.filePath)) return
     try {
       const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedStudioEvents>
+      if (typeof parsed.epoch === 'string' && parsed.epoch.trim()) {
+        this._epoch = parsed.epoch.trim()
+      }
       if (Array.isArray(parsed.events)) {
         this.events = parsed.events
           .filter((item): item is StudioStreamEvent => Boolean(item && typeof item.seq === 'number' && typeof item.messageId === 'string'))
-          .slice(-MAX_BUFFERED_EVENTS)
+          .sort((a, b) => a.seq - b.seq)
       }
       const maxSeq = this.events.reduce((max, item) => Math.max(max, item.seq), 0)
-      this.nextSeq = typeof parsed.nextSeq === 'number' && parsed.nextSeq > maxSeq ? Math.floor(parsed.nextSeq) : maxSeq + 1
+      this._nextSeq = typeof parsed.nextSeq === 'number' && parsed.nextSeq > maxSeq ? Math.floor(parsed.nextSeq) : maxSeq + 1
+      const rawAck = typeof parsed.ackedSeq === 'number' && Number.isFinite(parsed.ackedSeq) ? Math.floor(parsed.ackedSeq) : 0
+      this._ackedSeq = Math.max(0, Math.min(rawAck, this._nextSeq - 1))
+      this.pruneAcked()
     } catch {
+      this._epoch = randomUUID()
+      this._ackedSeq = 0
+      this._nextSeq = 1
       this.events = []
-      this.nextSeq = 1
     }
+  }
+
+  private pruneAcked(): void {
+    const acked: StudioStreamEvent[] = []
+    const unacked: StudioStreamEvent[] = []
+    for (const item of this.events) {
+      if (item.seq <= this._ackedSeq) acked.push(item)
+      else unacked.push(item)
+    }
+    const keptAcked = acked.slice(-MAX_RETAINED_ACKED_EVENTS)
+    this.events = [...keptAcked, ...unacked]
   }
 
   private persist(): void {
     if (!this.filePath) return
+    mkdirSync(dirname(this.filePath), { recursive: true })
+    const tmp = `${this.filePath}.${randomUUID().slice(0, 8)}.tmp`
     try {
-      mkdirSync(dirname(this.filePath), { recursive: true })
-      const tmp = `${this.filePath}.tmp`
-      writeFileSync(tmp, `${JSON.stringify({ nextSeq: this.nextSeq, events: this.events })}\n`, { mode: 0o600 })
+      const payload: PersistedStudioEvents = {
+        epoch: this._epoch,
+        ackedSeq: this._ackedSeq,
+        nextSeq: this._nextSeq,
+        events: this.events,
+      }
+      writeFileSync(tmp, `${JSON.stringify(payload)}\n`, { mode: 0o600 })
       renameSync(tmp, this.filePath)
-    } catch {
-      /* keep in-memory delivery alive */
+    } catch (error) {
+      try {
+        if (existsSync(tmp)) unlinkSync(tmp)
+      } catch {
+        /* ignore cleanup failure */
+      }
+      throw error
     }
   }
 
   publish(payload: Omit<StudioStreamEvent, 'seq'>): StudioStreamEvent {
-    const event: StudioStreamEvent = { ...payload, seq: this.nextSeq++ }
-    this.events.push(event)
-    if (this.events.length > MAX_BUFFERED_EVENTS) {
-      this.events = this.events.slice(-MAX_BUFFERED_EVENTS)
+    const prevNextSeq = this._nextSeq
+    const prevEvents = this.events
+    const event: StudioStreamEvent = { ...payload, seq: this._nextSeq++ }
+    this.events = [...this.events, event]
+    this.pruneAcked()
+    try {
+      this.persist()
+    } catch (error) {
+      this._nextSeq = prevNextSeq
+      this.events = prevEvents
+      throw error
     }
-    this.persist()
     for (const listener of this.listeners) {
       try {
         listener(event)
@@ -96,6 +152,23 @@ export class StudioEventBus {
       }
     }
     return event
+  }
+
+  ack(seq: number): number {
+    const clamped = Math.max(0, Math.min(Math.floor(Number(seq) || 0), this._nextSeq - 1))
+    if (clamped <= this._ackedSeq) return this._ackedSeq
+    const prevAck = this._ackedSeq
+    const prevEvents = this.events
+    this._ackedSeq = clamped
+    this.pruneAcked()
+    try {
+      this.persist()
+    } catch (error) {
+      this._ackedSeq = prevAck
+      this.events = prevEvents
+      throw error
+    }
+    return this._ackedSeq
   }
 
   since(afterSeq: number): StudioStreamEvent[] {

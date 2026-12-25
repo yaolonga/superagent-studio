@@ -51,9 +51,17 @@ export interface AssistantImFeishuConfig {
   systemPromptAddon?: string
 }
 
+export interface AssistantAlertSubscriptions {
+  /** 接收所有项目系统级告警（如主会话停止/卡死）的群聊或已授权私聊会话 ID。 */
+  globalChats: string[]
+  /** 仅接收指定项目告警的会话 ID 映射。 */
+  projectChats: Record<string, string[]>
+}
+
 export interface AssistantImConfig {
   defaults: AssistantImAgentDefaults
   feishu: AssistantImFeishuConfig
+  alertSubscriptions?: AssistantAlertSubscriptions
 }
 
 export interface AssistantImChannelStatus {

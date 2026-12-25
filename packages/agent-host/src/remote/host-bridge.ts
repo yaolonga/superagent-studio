@@ -50,6 +50,7 @@ export interface RemoteHostBridgeConfig {
   readonly probeGit?: (refresh?: boolean) => Promise<NodeGitStatus> | NodeGitStatus
   readonly listActiveAttempts?: () => RemoteAttemptSummary[]
   readonly runningCount?: () => number
+  readonly maxConcurrentAttempts?: number
   readonly removeWorkspace?: (params: WorkspaceRemoveParams) => Promise<WorkspaceRemoveResult> | WorkspaceRemoveResult
   readonly lifecycle?: (action: 'start' | 'restart' | 'stop') => Promise<NodeLifecycleResult> | NodeLifecycleResult
   readonly preview?: BindManagementPreview
@@ -156,6 +157,7 @@ export class RemoteHostBridge {
       ...(this.transport.binary ? { artifactUploadVersion: ARTIFACT_UPLOAD_VERSION } : {}),
       activeAttempts: this.config.listActiveAttempts?.() ?? [],
       runningCount: this.config.runningCount?.(),
+      maxConcurrentAttempts: this.config.maxConcurrentAttempts,
     }
     const result = await this.peer.request<HostToControlRequests['node.hello']['params'], HostToControlRequests['node.hello']['result']>(
       'node.hello',
@@ -174,7 +176,11 @@ export class RemoteHostBridge {
       this.stopHeartbeat()
       this.heartbeatTimer = setInterval(() => {
         try {
-          this.peer.notify<HeartbeatNotification>('heartbeat', { sentAt: new Date().toISOString(), runningCount: this.config.runningCount?.() })
+          this.peer.notify<HeartbeatNotification>('heartbeat', {
+            sentAt: new Date().toISOString(),
+            runningCount: this.config.runningCount?.(),
+            maxConcurrentAttempts: this.config.maxConcurrentAttempts,
+          })
         } catch {
           this.close(1011, 'Heartbeat send failed')
         }

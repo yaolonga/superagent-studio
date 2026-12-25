@@ -27,8 +27,10 @@ export function DispatchRecord({ route, preview = false }: { route: TicketExecut
   }
   rows.push([t('dispatchInputs'), [...sources.map(id => valueLabel(t, 'source', id)),
     t(strength === 'explicit' ? 'executionRoutingExplicit' : 'executionRoutingInferred'), ...(requireImages ? [t('dispatchImages')] : [])].join(' · ')],
-  [t('dispatchAssessor'), assessor ? `${modelLabel(assessor)} (${t(assessor.source === 'configured' ? 'dispatchConfigured' : 'dispatchInherited')})` : t('dispatchSkipped')],
-  [t('dispatchElapsed'), `${elapsedMs} ms`])
+  [t('dispatchAssessor'), assessor ? `${modelLabel(assessor)} (${t(assessor.source === 'configured' ? 'dispatchConfigured' : 'dispatchInherited')})` : t('dispatchSkipped')])
+  if (trace.queueMs !== undefined) rows.push([t('dispatchQueued'), `${trace.queueMs} ms`])
+  rows.push([t('dispatchElapsed'), `${elapsedMs} ms`])
+  if (trace.modelMs !== undefined) rows.push([t('dispatchModelTime'), `${trace.modelMs} ms`])
   return <div className="dt-dispatch-record">
     <KeyValues rows={rows} />
     {([false, true] as const).map(excluded => {

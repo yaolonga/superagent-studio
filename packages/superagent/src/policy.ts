@@ -189,6 +189,7 @@ export const ExecutorConfigSchema = z.object({
   prepare: z.string().max(LIMITS.prepareCommand).default(''),
   blockedCommands: z.array(CommandNameSchema).default([]),
   reviewGate: z.boolean().default(false),
+  manualReviewOnly: z.boolean().optional(),
   allowInternalSubagents: z.boolean().optional(),
   worktreeTtlDays: z.number().int().min(0).max(365).default(7),
   watchdogMinutes: z.number().int().min(0).max(1440).default(10),
@@ -205,7 +206,7 @@ export const ExecutorConfigSchema = z.object({
   ...agentConfigurations.profileOptions,
   managerAgentDefaults: agentConfigurations.snapshots.optional(),
   remoteServer: RemoteServerSchema.optional(),
-}).strict()
+}).strict().transform(value => value.manualReviewOnly ? { ...value, reviewGate: true } : value)
 export const SourceInstanceSchema = z.object({ enabled: z.boolean().default(true), config: z.record(z.string(), z.unknown()).default({}) }).strict()
 export const SettingsSchema = z.object({
   paused: z.boolean().default(false),
@@ -306,6 +307,7 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
   }
   return {
     version, paused: settings.paused, evalTimeoutMs: settings.eval.timeoutSeconds * 1000, reviewGate: settings.executor.reviewGate,
+    manualReviewOnly: settings.executor.manualReviewOnly,
     gate(trigger: Trigger, thread, tickets) {
       if (!trigger.human) return machineGate(trigger)
       const scope = listened(sources, trigger.source, trigger.meta)

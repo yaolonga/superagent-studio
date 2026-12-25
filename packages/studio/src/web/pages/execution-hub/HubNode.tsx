@@ -93,7 +93,7 @@ interface NodeProps {
 }
 
 export function HubNode({ node, busy, updateInfo, checkingUpdate, onCheckUpdate, onApplyUpdate, onAction, onConfigure, onTest, onLogin }: NodeProps) {
-  const { hostname, ip, platform, arch, agentHostVersion, providers } = node.node
+  const { hostname, ip, platform, arch, agentHostVersion, providers, runningCount, maxConcurrentAttempts } = node.node
   const displayName = ip || hostname
   const preview = node.nodeConnected && node.node.previewConnectionId
     ? new URLSearchParams({ nodeId: node.nodeId, connection: node.node.previewConnectionId }) : null
@@ -110,6 +110,10 @@ export function HubNode({ node, busy, updateInfo, checkingUpdate, onCheckUpdate,
         <span>{systems.get(platform) ?? platform} · {arch}</span>
         <span>AgentHost {agentHostVersion}</span>
         <span>{providers.length} 个智能体</span>
+        {node.nodeConnected && <span title="所有项目共用的执行名额，数据来自节点上次心跳">
+          并发 {runningCount ?? '未知'} / {maxConcurrentAttempts ?? '上限未知'}
+          {runningCount !== undefined && maxConcurrentAttempts !== undefined && runningCount >= maxConcurrentAttempts && ' · 已满'}
+        </span>}
         {!node.nodeConnected && <span>最近在线 {new Date(node.nodeSeenAt).toLocaleString('zh-CN')}</span>}
         <div className="hub-node-actions">
           <button type="button" disabled={!preview}

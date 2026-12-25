@@ -276,6 +276,10 @@ it('按节点显示健康、模型和负载，路由配置只保存目标身份�
   expect(server.settings.executor.routing.targets.find(t => t.kind === 'hosted-agent' && t.nodeId === 'alpha')).toEqual({
     id: expect.any(String), kind: 'hosted-agent', providerId: 'gemini', nodeId: 'alpha', strategy: { kind: 'fixed' },
   })
+  primary.runningCount = 4
+  primary.maxConcurrentAttempts = 4
+  await remount()
+  expect(targets()[2]).toContain('节点并发 4 / 4 · 已满')
   primary.status = 'offline'
   server.remoteNodes[1]!.providers[1]!.probe.authentication = 'required'
   await remount()
@@ -387,7 +391,7 @@ it('工单展开派工记录只显示历史模型与实际回退原因，旧工�
   await mount()
   expect(text()).toContain(zh['executionRouteFallback.output-truncated'])
   expect(text()).not.toContain(zh.dispatchRecord)
-  ticket.executionRoute.trace = { elapsedMs: 56, sources: ['github'], requireImages: false, strength: 'explicit',
+  ticket.executionRoute.trace = { elapsedMs: 56, queueMs: 0, modelMs: 31, sources: ['github'], requireImages: false, strength: 'explicit',
     assessor: { source: 'configured', provider: 'old', model: 'frozen', reasoningEffort: 'high' },
     candidates: [{ targetId: 'local', nodeId: 'self', providerId: 'codex', excluded: 'probe-timeout' }] }
   await remount()
@@ -395,6 +399,9 @@ it('工单展开派工记录只显示历史模型与实际回退原因，旧工�
   expect(text()).not.toContain('old / frozen')
   await click(zh.dispatchRecord)
   expect(text()).toContain('old / frozen · high')
+  expect(text()).toContain(zh.dispatchQueued)
+  expect(text()).toContain('31 ms')
+  expect(text()).toContain('56 ms')
   expect(text()).toContain(zh['routingStatus.probe-timeout'])
 })
 

@@ -100,6 +100,8 @@ export class AgentHost implements ExecutionGateway {
   }
 
   runningCount(): number {
+    const reserved = this.config.ledger.nodeRunningCount()
+    if (reserved !== undefined) return reserved
     let count = 0
     for (const active of this.sessions.values()) if (active.turn) count++
     return count
@@ -368,6 +370,8 @@ export class AgentHost implements ExecutionGateway {
       }
     }
     const runtime = await this.config.resolveRuntime(spec.target.runtimeId, spec)
+    if (!this.config.ledger.isCurrentAttempt(ref)) return
+    if (this.closed) throw new Error('AgentHost stopped before opening the session')
     const adapter = runtime ? this.config.registry.get(runtime.providerId, runtime.connection) : undefined
     if (!runtime || !adapter) {
       const error: ExecutionError = { code: 'ADAPTER_UNAVAILABLE', message: `No adapter for provider ${spec.target.providerId}`, phase: 'start', retryable: false }
@@ -430,7 +434,7 @@ export class AgentHost implements ExecutionGateway {
         const obsNow: AttemptObservation = cancelledObs ?? {
           ...obs,
           state: 'terminal',
-          ownedWork: 'confirmed-stopped',
+          ownedWork: 'unknown',
           exit: { kind: 'cancelled', at: nowIso(), error: { code: 'CANCELLED', message: stopReason, phase: 'stop', retryable: false } },
         }
         const terminal = { ...obsNow, ...configRevision, state: 'terminal' as const }

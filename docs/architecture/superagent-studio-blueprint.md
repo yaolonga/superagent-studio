@@ -2,7 +2,7 @@
 
 > **现行方向** · 用一个 Studio 管理多个独立 DSH Profile。沿用 DeepSeek 的 SuperAgent 插件架构和项目页面，让一项工作从收到请求、授权、执行、跟进一直到验收和回告都有据可查。
 >
-> **读法** · 第 1–3 节记录方向和现状，第 4–6 节列出差距及目标行为，第 7–9 节供排期、验证和新需求评审使用。首轮 P0 的实现与验证边界见第 7 节。后续阶段和指标是建议。
+> **读法** · 第 1–3 节记录方向和现状，第 4–6 节列出差距及目标行为，第 7–9 节供排期、验证和新需求评审使用。P0、P1 的实现与验证边界见第 7 节。P2 和运营指标是建议。
 
 ## 1. 这个产品解决谁的什么问题
 
@@ -118,10 +118,10 @@ Core 与 Contracts 保持宿主无关，目的是让不同执行路径共用业�
 | P0 · 授权一致性 | Core 按原始接单依据和当前策略判定允许、待复核或已撤销。策略、来源配置变化和启动恢复时重查，暂停的委派须显式重试 | 插件复用判定，另查仓库、节点及运行代次。允许原执行者取消，禁止过期执行者继续派工。[领域判定](../../packages/core/src/authorization.ts) · [远端命令](../../packages/superagent/src/app/remote-execution-authorization.ts) · [交付守卫](../../packages/superagent/src/app/delivery/authorization.ts) |
 | P0 · 必需附件 | 飞书、钉钉和 Studio 的可识别附件逐项记录准备结果。必需项失败阻塞该次输入，可选项缺失写入提示。工单详情分开展示输入材料和输出回执 | 内置与托管 Worker 共用[输入准备](../../packages/superagent/src/execution/application/attachments.ts)。[来源下载](../../packages/superagent/src/sources/inbound-media.ts)负责限次重试；[工单详情](../../packages/superagent/src/app/views/tickets.ts)按报告版本和正文关联产物 |
 | P0 · 工单写入 | 工作区分支绑定改由 Engine 在事务内读取最新工单、核验当前委派和运行身份。交付服务不再用旧快照覆盖整张工单 | [工作区身份](../../packages/superagent/src/execution/application/workspace-identity.ts)提供当前代次、围栏和目录校验；[Engine](../../packages/core/src/engine.ts)只合入允许的绑定；[交付服务](../../packages/superagent/src/app/delivery/service.ts)复核最新事实 |
-| P1 · 长任务追问 | 内置 DSH 支持 steer。当前托管 Codex、Claude Code 和通用 ACP 多在下一轮消费，订阅直达后仍可能等待 | 面板显示等待原因、时间和已消费证据。实时输入按 Provider 能力和实测开放。取消走独立控制路径。[能力声明](../../packages/agent-host/src/providers/shared/cli-capabilities.ts) · [托管驱动](../../packages/superagent/src/execution/application/hosted-driver.ts) |
-| P1 · 总管与审查 | 主会话具备接单工具和审查工具。插件策略的 `reviewGate` 默认关闭，远端 PR 或已发布产物有专门的证据复核路径 | Router 判定归属和授权，Worker 执行，Reviewer 按报告版本独立核验。先区分工具权限、审查记录与人工决策，再评估是否需要专门会话。[主会话工具](../../packages/superagent/src/app/tools/main.ts) · [审查证据](../../packages/superagent/src/app/review-evidence.ts) |
-| P1 · 批量选路 | 同批次顺序等待慢选路时，后续任务可能被拖住。规则匹配与模型选路成本差异大 | 先记录队列等待和选路耗时。跨独立线程做有界并发，同线程保序，保留 `prepareAcceptance → planDispatch → decide` 的复核与幂等。[评估](../../packages/superagent/src/app/assessment.ts) · [路由策略](../../packages/superagent/src/execution/application/route-policy.ts) |
-| P1 · 节点容量 | Profile 内置与托管执行共享 WorkerSlots。节点上报负载可供选路参考，跨 Profile 同时发起仍需要统一容量裁决 | 由 AgentHost 对直连与 Hub 请求统一预留和释放名额，项目端负责等待与公平重试。旧节点明确展示能力范围。[项目槽位](../../packages/superagent/src/execution/application/slots.ts) · [执行服务](../../packages/superagent/src/execution/application/execution-service.ts) |
+| P1 · 长任务追问 | 订阅消息直达原工单。工单页按消息展示收到、待投递原因、送达、读取轮次和处置，旧记录缺证据时明确标注 | 内置 DSH 支持 steer；托管执行器仍按实际能力在轮次间接收补充。送达不代表已读，已读不代表已采纳。[输入展示](../../packages/superagent/src/client/ticket.tsx) · [托管驱动](../../packages/superagent/src/execution/application/hosted-driver.ts) |
+| P1 · 总管与审查 | 默认沿用原验收策略。可开启 `manualReviewOnly`，由工单面板验收；主会话负责派工和通过后的回告，Worker 只能提交报告 | 宿主绑定审查入口，Core 在提交时复核权限与报告版本。远端 PR、已发布产物按需复核证据。入口标识不代表实名身份，也没有额外启动审查模型。[主会话工具](../../packages/superagent/src/app/tools/main.ts) · [审查证据](../../packages/superagent/src/app/review-evidence.ts) |
+| P1 · 批量选路 | 同一主会话的派单与评估工具共享 4 个选路名额。独立任务可先完成，关联同一触发、线程或目标工单的决策保序，返回值按输入顺序对应 | 每项独立复核和提交。派工记录分开显示工具排队时间、选路时间及其中的模型耗时。[队列](../../packages/superagent/src/app/tools/route-queue.ts) · [路由策略](../../packages/superagent/src/execution/application/route-policy.ts) |
+| P1 · 节点容量 | 独立 AgentHost 按节点账本统一受理两种直连和 Hub 的启动与下一轮输入。Studio 和项目页面展示心跳负载，旧节点缺上限时不推算空位 | 项目 `WorkerSlots` 与节点上限分别生效。满载时保留原命令排队，上一轮未结束或回执不明时继续保护工作区。[节点账本](../../packages/agent-host/src/ledger.ts) · [控制面等待](../../packages/superagent/src/execution/application/hosted/capacity.ts) |
 | P2 · 历史增长 | 恢复时扫描未结工单的执行事件。长期活跃线程会累积决策和输入，影响程度待测 | 先测回放成本。按结果引入消费水位、增量回放和索引，旧数据可全量重建，逐单比对结果。[托管恢复](../../packages/superagent/src/execution/application/hosted/recovery.ts) · [执行器对齐清单](../../packages/superagent/docs/010-executor-parity-checklist.md) |
 
 ### 授权判定与操作边界
@@ -179,6 +179,21 @@ Core 与 Contracts 保持宿主无关，目的是让不同执行路径共用业�
 **验证边界**：以上为 Windows 本地领域、存储、模拟渠道和页面组件测试。真实 IM 群收件、远端节点掉线重连和多项目并发仍需环境联调。Studio 附件交接的数量与大小见[共享契约](../../packages/contracts/src/studio-handoff.ts)，不支持的格式会在受理前提示。
 
 **升级与回退**：新增字段可选，附件状态使用项目 KV，旧工单无需批量改写。升级前暂停写入，保存项目 SQLite 一致性快照、`studio-attachments/`、`studio-events.json`，以及 Studio 助手会话、交接单、通知队列和游标的同批快照。回退时一并恢复匹配的 Studio、内置运行包和数据。外发过的消息、PR 和远端执行须先对账；旧运行包不具备新增的授权和附件检查，不要带着待复核委派直接恢复执行。
+
+### P1 实现与验收记录
+
+| 操作 | 应看到的结果 | 本地回归入口 |
+| --- | --- | --- |
+| 在执行中的订阅线程补充要求，随后断开再连接原节点 | 原工单保留补充要求，能区分等待下一轮、节点满载、断线、暂停、授权和材料问题。展开「输入记录」可查看有证据的投递、读取及处置时间，读取标记可查看对应轮次。历史缺失不补造事实 | [工单面板](../../packages/superagent/tests/panel-ticket-review.spec.tsx) · [托管执行](../../packages/superagent/tests/execution-hosted-resilience.spec.ts) |
+| 在项目执行器的「运行保护与 CI」开启「仅限人工验收」 | 自动开启「交付前验收」。主会话可以接单，不能关闭人工限制、通过或打回报告。可操作的待审报告进入 Studio 待办，点开定位原项目工单。新追问暂扣旧报告；通过后通知主会话继续回告，打回必须写明原因。历史补审不重复回告 | [审查权限和证据](../../packages/superagent/tests/review-evidence.spec.ts) · [追问与审查](../../packages/superagent/tests/review-gate.spec.ts) · [待办定位](../../packages/studio/tests/workbench/activity.test.ts) |
+| 同批提交慢模型选路、独立规则匹配和同线程操作 | 独立任务无需等最慢项就能派工；同线程、同目标工单依赖不越序。每批 1–20 项，评估工具保留单项调用。工具排队从进入选路队列开始计时，模型时间已包含在选路时间中，不重复相加 | [并发与顺序](../../packages/superagent/tests/route-batch.spec.ts) · [派工记录](../../packages/superagent/tests/execution-routing.spec.ts) |
+| 在 AgentHost「运行与连接」把共享并发上限设为 1，重启该节点后用两个项目同时派工 | 仅一个任务获准启动。满载的项目保留原命令、让出项目名额；取消未获准启动的任务无需等远端进程。已接单的任务断线不释放名额，确认空闲或停止后其他项目可继续 | [配置说明](../../packages/agent-host/README.md) · [节点多通道争用](../../packages/agent-host/tests/execution-node-capacity.spec.ts) · [Hub 负载](../../packages/studio/tests/execution-hub.test.ts) |
+
+**运行边界**：默认关闭「仅限人工验收」。关闭它不会连带关闭「交付前验收」。验收历史记录入口、报告版本和核验过的证据指纹（若有）；未注明入口的旧记录显示未知。输入读取依据当前执行器的消费证据或既有轮次完成判定，不能据此推断模型理解了需求，也不保证每个 CLI 都能在轮中插话。
+
+**排队与恢复**：独立节点未设置 `maxConcurrentAttempts` 时默认 4。准备工作区、正在执行、未确认停止均占位。`NODE_CAPACITY_EXHAUSTED` 表示没有新名额；`ATTEMPT_BUSY` 表示上一轮尚未确认结束，仍需保护原工作区。明确拒绝时按原编号错峰重试，初期每次等待约 3–6 秒，一分钟后约 10–20 秒，不保证跨项目严格先来先服务。回执丢失时按未确认处理，不能据后续满载回执认定旧进程已停。心跳仅用于展示和选路参考，以节点实际受理为准。验证使用本地临时数据库、模拟执行器和回环连接，真实多机吞吐、长时间公平性和真实渠道送达仍需环境验收。
+
+**升级与回退**：先暂停新增派工，核对在途命令、工作区写入者和交付回执。除 P0 快照外，保存 AgentHost 配置、节点状态目录及账本的一致性快照。先更新各控制端的 Studio 和随包运行时，确认项目已加载新运行时，再独立更新共享 AgentHost；旧控制端可能把满载当成执行失败。回退前再次对账，避免重放已执行的命令；恢复与旧版本匹配的配置和数据，特别是旧版严格配置校验可能不接受的新字段。人工验收仍有待办或停止未确认时，不要用旧版本直接恢复派工。
 
 ## 8. 如何验证产品在变好
 

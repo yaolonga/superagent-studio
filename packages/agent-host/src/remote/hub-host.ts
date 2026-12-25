@@ -54,6 +54,7 @@ interface Attachment { channelId: string; clientId: string; secureController?: t
 
 export function registerHubHost(options: RegistrationOptions): () => Promise<void> {
   const { host, hub, ownership, bridges, delays } = options
+  const load = () => ({ runningCount: host.runningCount?.(), maxConcurrentAttempts: host.maxConcurrentAttempts })
   const endpoint = new URL('/ws/execution-hub/node', hub.endpointUrl).toString()
   // The Hub registration and each forwarded project are separate authority domains.
   const limits = {
@@ -204,6 +205,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       const { nodeId, nodeIncarnation, hostname, ip, platform, arch, agentHostVersion, stateDir } = host
       const ack = await peer.request<unknown, { version: number; managementPreviewVersion?: number; agentConfigVersion?: number; agentModelTestVersion?: number; agentAuthTerminalVersion?: number }>('hub.register', {
         version: 2, nodeId, nodeIncarnation, hostname, ...(ip ? { ip } : {}), platform, arch, agentHostVersion, stateDir, providers,
+        ...load(),
         ...(hubPreview ? { managementPreviewVersion: MANAGEMENT_PREVIEW_VERSION } : {}),
         ...(gitStatus ? { gitStatus } : {}),
         ...(configBinding?.capability.providers.length ? { agentConfig: configBinding.capability } : {}),
@@ -223,7 +225,7 @@ export function registerHubHost(options: RegistrationOptions): () => Promise<voi
       failures = 0
       options.onStatus?.({ state: 'connected', connectedAt: new Date().toISOString() })
       heartbeat = setInterval(() => {
-        void peer.request('hub.ping', {}, 10_000).catch(() => {
+        void peer.request('hub.ping', load(), 10_000).catch(() => {
           if (transport === registration) peer.close(4008, 'Hub heartbeat timeout')
         })
       }, 15_000)

@@ -6,7 +6,7 @@ import { reasonText, threadKey, type Assessor, type AssessmentOutcome, type Cand
 import { AdmissionDirectionSchema, RuleAssessmentSchema, assessmentOutcome, directionAllowed, type Settings } from '../policy.ts'
 import { checkedImText } from '../infra/text.ts'
 import type { Commands } from '../infra/commands.ts'
-import type { ExecutionRouter } from '../execution/application/route-policy.ts'
+import type { ExecutionRouter, QueuedAcceptance } from '../execution/application/route-policy.ts'
 import type { Deployment } from '../deployment.ts'
 import { admissionContext } from '../sources/admission-context.ts'
 import { readRepositoryPath } from '../sources/repo/github/read.ts'
@@ -271,13 +271,15 @@ export class MasterAssessor implements Assessor {
       return textPage(read.resource, body, read.offset, 4000)
   }
   /** Converts the assessment into an outcome under current settings and passes it to `Engine.decide` for policy verification. */
-  async decide(triggerId: string, result: z.infer<typeof AssessmentSchema>, signal?: AbortSignal): Promise<{ state: string; ticket_id?: string; reason: string }> {
+  async decide(triggerId: string, result: z.infer<typeof AssessmentSchema>, signal?: AbortSignal,
+    queued?: QueuedAcceptance): Promise<{ state: string; ticket_id?: string; reason: string }> {
     const { candidate } = this.evalFor(triggerId)
     signal?.throwIfAborted()
+    if (queued && queued.evalId !== candidate.evalId) throw new Error(FINISHED)
     let outcome: AssessmentOutcome = assessmentOutcome(result, this.host.settings(), candidate.strength)
     if (outcome.kind === 'accept' && outcome.acknowledgement) outcome = { ...outcome, acknowledgement: checkedImText(outcome.acknowledgement) }
     const decision = outcome.kind === 'accept'
-      ? (await this.host.router.accept(this.host.engine, triggerId, { ...outcome, evalId: candidate.evalId }, signal)).decision
+      ? (await this.host.router.accept(this.host.engine, triggerId, { ...outcome, evalId: candidate.evalId }, signal, queued)).decision
       : this.host.engine.decide(triggerId, { ...outcome, evalId: candidate.evalId })
     return { state: decision.kind, ...(decision.ticketId ? { ticket_id: decision.ticketId } : {}), reason: reasonText(decision.reason) }
   }

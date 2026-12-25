@@ -20,13 +20,13 @@ import { TextCache } from '../src/app/cache.ts'
 import { KV } from '../src/kv.ts'
 import { githubState } from '../src/sources/repo/github/state.ts'
 import { repoThreadId } from '../src/sources/repo/github/trigger.ts'
-import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/policy.ts'
+import { SettingsSchema, policyVersion, settingsPolicy, type SettingsOrigin } from '../src/policy.ts'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { feishuKind } from '../src/sources/feishu/index.ts'
 import { githubKind, pollRound } from '../src/sources/repo/index.ts'
 import { studioEventBus, studioKind, studioTrigger } from '../src/sources/studio/index.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
-import { UserError, key, runningAssignment, said, threadKey, waitsForPerson, type Trigger } from '@superagent-studio/core'
+import { UserError, authorizeTicket, key, runningAssignment, said, threadKey, waitsForPerson, type Trigger } from '@superagent-studio/core'
 import { feishuTrigger } from '../src/sources/feishu/index.ts'
 import { feishuChannel } from '../src/sources/feishu/trigger.ts'
 import { commentTrigger, githubChannel } from '../src/sources/repo/github/trigger.ts'
@@ -1092,9 +1092,11 @@ it('waits for setup without the agent\'s GitHub CLI: the panel works, and nothin
   expect((await api('GET', 'state')).body).toMatchObject({ setup: { problem: { place: 'github' }, accounts: null, machine: { stateDir: directory } } })
   expect(overviewOf(next).problems[0]).toEqual({ kind: 'setup', ...next.setupProblem })
   await receive(feishu('30', '@bot 修一下'), next)
-  // A retry waits for setup instead of launching a worker that cannot run, and no report reaches the orchestrator.
-  await next.engine.retryTicket(ticket.id)
-  expect(next.store.tickets.get(ticket.id)!.assignments.map(item => item.state)).toEqual(['ended', 'pending'])
+  // The original Feishu Source is not registered on this incomplete restart. Retry must revalidate the original authority.
+  const held = next.store.tickets.get(ticket.id)!
+  expect(authorizeTicket(held, settingsPolicy(next.store.settings(), next.sources))).toEqual({ state: 'review', reason: 'sourceUnavailable' })
+  expect(() => next.engine.retryTicket(ticket.id)).toThrow(new UserError('mandateRevoked'))
+  expect(next.store.tickets.get(ticket.id)!.assignments).toEqual(held.assignments)
   expect(controller.create).not.toHaveBeenCalled()
   expect(deliveries).not.toHaveBeenCalled()
   // A save that changes nothing records nothing; any other save runs setup again, since it may be the fix, and so does a

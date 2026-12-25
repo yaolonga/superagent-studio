@@ -9,6 +9,7 @@ import { Assignments } from '@superagent-studio/core/assignments'
 import { KV } from '../src/kv.ts'
 import type { Ticket } from '@superagent-studio/core'
 import { HostedAgentDriver } from '../src/execution/application/hosted-driver.ts'
+import { capacityWait } from '../src/execution/application/hosted/capacity.ts'
 import { hostedObservations, recordHostedObservations } from '../src/execution/application/hosted/observations.ts'
 import { failHostedAssignment, hostedHandedOff, settleHostedOutcome } from '../src/execution/application/hosted/outcome.ts'
 import { formatExternalAgentTurnPrompt } from '@superagent-studio/agent-host/providers/shared/turn-prompt'
@@ -432,6 +433,126 @@ describe('workspace writer reconciliation', () => {
     expect(report).not.toHaveBeenCalled()
     expect(store.execution.getAttempt(old.attemptId)?.observation.ownedWork).toBe('unknown')
     expect(slots.used()).toBe(0)
+  })
+})
+
+describe('shared node capacity', () => {
+  const full = async (cmd: ExecutionCommand): Promise<CommandReceipt> => ({
+    commandId: cmd.commandId, ref: cmd.ref, requestDigest: 'full', state: 'rejected',
+    error: { code: 'NODE_CAPACITY_EXHAUSTED', retryable: true, phase: cmd.kind === 'start' ? 'start' : 'input', message: 'Full' },
+  })
+
+  it.each(['start', 'submit'] as const)('retries the same %s after restart without occupying a slot or acknowledging an input', async kind => {
+    const first = kind === 'start' ? fixtureWithInitialInput() : fixture()
+    first.dispatch.mockImplementationOnce(full)
+    if (kind === 'start') driver.start(first.ticket, first.ticket.assignments[0]!)
+    else queueInput('initial')
+    effects.start()
+    await effects.idle()
+    expect(first.dispatch).toHaveBeenCalledOnce()
+    const command = first.dispatch.mock.calls[0]![0]
+    expect(command.kind).toBe(kind)
+    expect(first.slots.used()).toBe(0)
+    expect(first.report).not.toHaveBeenCalled()
+    expect(store.tickets.get('ticket')?.delivery).toBeUndefined()
+    expect(store.tickets.get('ticket')?.undelivered).toEqual(['initial'])
+    expect(capacityWait(store.execution, command.ref)).toMatchObject({ nodeId: 'node', kind })
+    const next = await reopenController()
+    const reconcile = vi.spyOn(next.gateway, 'reconcile')
+    await driver.resume()
+    effects.start()
+    await effects.idle()
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(next.dispatch).not.toHaveBeenCalled()
+    expect(next.slots.used()).toBe(0)
+    await vi.advanceTimersByTimeAsync(20_001)
+    await effects.idle()
+    expect(next.dispatch).toHaveBeenCalledExactlyOnceWith(command)
+    expect(capacityWait(store.execution, command.ref)).toBeUndefined()
+    expect(next.slots.used()).toBe(1)
+    expect(store.execution.listAttemptsForTicket('ticket')).toHaveLength(1)
+    expect(store.tickets.get('ticket')?.undelivered).toEqual([])
+    expect(store.execution.getCommandRecord(command.commandId)?.status).toBe('settled')
+  })
+
+  it('keeps the previous writer protected across restart while the next turn is refused as busy', async () => {
+    const first = fixture()
+    first.dispatch.mockImplementationOnce(async cmd => ({ ...await full(cmd), state: 'rejected',
+      error: { code: 'ATTEMPT_BUSY', phase: 'input', retryable: true, message: 'previous turn' } }))
+    queueInput('follow-up')
+    effects.start()
+    await effects.idle()
+    const command = first.dispatch.mock.calls[0]![0]
+    expect(capacityWait(store.execution, command.ref)).toMatchObject({ kind: 'submit', previousTurn: true })
+    expect(first.slots.used()).toBe(1)
+    expect(store.execution.getAttempt(command.ref.attemptId)?.observation.ownedWork).toBe('active')
+    expect(store.tickets.get('ticket')?.undelivered).toEqual(['follow-up'])
+    const next = await reopenController()
+    await driver.resume()
+    expect(next.slots.used()).toBe(1)
+    effects.start()
+    await vi.advanceTimersByTimeAsync(20_001)
+    await effects.idle()
+    expect(next.dispatch).toHaveBeenCalledExactlyOnceWith(command)
+    expect(store.tickets.get('ticket')?.undelivered).toEqual([])
+    expect(store.execution.getCommandRecord(command.commandId)?.status).toBe('settled')
+  })
+
+  it('keeps a follow-up queued while a replacement start has not reached the node', async () => {
+    const { ticket, dispatch, gateway } = fixtureWithInitialInput()
+    ticket.assignments[0]!.state = 'running'
+    store.tickets.save(ticket)
+    dispatch.mockImplementationOnce(full)
+    const reconcile = vi.spyOn(gateway, 'reconcile')
+    driver.start(ticket, ticket.assignments[0]!)
+    effects.start()
+    await effects.idle()
+    const command = dispatch.mock.calls[0]![0]
+    expect(capacityWait(store.execution, command.ref)?.kind).toBe('start')
+    queueInput('follow-up')
+    await effects.idle()
+    expect(reconcile).not.toHaveBeenCalled()
+    expect(store.tickets.get('ticket')?.delivery).toBeUndefined()
+    expect(store.tickets.get('ticket')?.undelivered).toEqual(['initial', 'follow-up'])
+    await vi.advanceTimersByTimeAsync(6500)
+    await effects.idle()
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    expect(dispatch).toHaveBeenLastCalledWith(command)
+    expect(store.tickets.get('ticket')?.undelivered).toEqual(['follow-up'])
+  })
+
+  it('cancels an unadmitted start locally without waiting for a nonexistent writer', async () => {
+    const { ticket, dispatch, slots } = fixtureWithInitialInput()
+    dispatch.mockImplementationOnce(full)
+    driver.start(ticket, ticket.assignments[0]!)
+    effects.start()
+    await effects.idle()
+    const command = dispatch.mock.calls[0]![0]
+    ticket.assignments[0]!.state = 'ended'
+    store.tickets.save(ticket)
+    driver.stop(ticket, ticket.assignments[0]!, 'cancelled')
+    await vi.advanceTimersByTimeAsync(20_001)
+    await effects.idle()
+    expect(dispatch).toHaveBeenCalledOnce()
+    expect(slots.used()).toBe(0)
+    expect(effects.pending('hosted-cancel')).toBe(false)
+    expect(store.execution.getAttempt(command.ref.attemptId)).toMatchObject({ cancelled: true,
+      observation: { state: 'terminal', ownedWork: 'confirmed-stopped' } })
+  })
+
+  it('does not drop ownership if an ambiguous start is later refused for capacity', async () => {
+    const { ticket, dispatch, slots } = fixtureWithInitialInput()
+    dispatch.mockRejectedValueOnce(new Error('lost receipt')).mockImplementationOnce(full)
+    driver.start(ticket, ticket.assignments[0]!)
+    effects.start()
+    await effects.idle()
+    await vi.advanceTimersByTimeAsync(5100)
+    await effects.idle()
+    const command = dispatch.mock.calls[0]![0]
+    expect(dispatch).toHaveBeenCalledTimes(2)
+    expect(slots.used()).toBe(1)
+    expect(store.execution.getCommandRecord(command.commandId)?.status).toBe('unknown')
+    expect(store.tickets.get('ticket')?.undelivered).toEqual(['initial'])
   })
 })
 

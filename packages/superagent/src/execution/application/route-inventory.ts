@@ -112,6 +112,7 @@ export class RouteInventory {
       candidates.push({ ...base, agent: label(provider.title) ?? target.providerId, providerId: target.providerId,
         health: node ? 'online' : 'available', authentication: runtime.authentication === 'known-valid' ? 'known-valid' : 'unknown',
         nodeRunning: node?.runningCount ?? null,
+        nodeCapacity: node?.maxConcurrentAttempts ?? null,
         capabilities: {
           inputModes: local.inputModes.filter(mode => caps.inputModes.includes(mode)),
           resume: local.resume.filter(mode => caps.resume.includes(mode)),

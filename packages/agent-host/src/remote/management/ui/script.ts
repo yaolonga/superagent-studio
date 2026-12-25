@@ -762,6 +762,7 @@ function loadConfig(c) {
   config = c
   $('stateDir').value = c.stateDir || ''
   $('nodeId').value = c.nodeId || ''
+  $('maxConcurrentAttempts').value = c.maxConcurrentAttempts ?? ''
   $('listenEnabled').checked = !!c.listen && c.listen.enabled !== false
   $('serversEnabled').checked = c.serversEnabled ?? !!c.servers?.length
   $('hubEnabled').checked = !!c.hub && c.hub.enabled !== false
@@ -857,6 +858,9 @@ async function save() {
       ...config, stateDir: $('stateDir').value.trim(), nodeId: $('nodeId').value,
       servers: collectServers(), serversEnabled: $('serversEnabled').checked,
     }
+    const limit = $('maxConcurrentAttempts').value
+    if (limit) next.maxConcurrentAttempts = Number(limit)
+    else delete next.maxConcurrentAttempts
     if (config.listen || $('listenEnabled').checked || $('listenToken').value.trim()) {
       next.listen = {
         ...config.listen, enabled: $('listenEnabled').checked, host: $('listenHost').value.trim(),

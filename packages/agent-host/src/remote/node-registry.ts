@@ -7,6 +7,7 @@ import type { ControlRequest, ControlResponse } from '@superagent-studio/contrac
 import {
   REMOTE_ERROR_CODES,
   REMOTE_PROTOCOL_VERSION,
+  remoteNodeLoad,
   type ArtifactFetchParams,
   type ArtifactFetchResult,
   type EventsBatchNotification,
@@ -59,10 +60,6 @@ export interface BindTransportOptions {
 const nowIso = (): string => new Date().toISOString()
 const MAX_INLINE_ARTIFACT_BYTES = 2 * 1024 * 1024
 const DEFAULT_MAX_ARTIFACT_BYTES = MAX_INLINE_ARTIFACT_BYTES
-
-function runningCount(value: unknown): number | undefined {
-  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 ? value : undefined
-}
 
 function decodedBase64Bytes(value: string): number | undefined {
   if (value.length % 4 !== 0 || !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value)) return undefined
@@ -284,7 +281,7 @@ export class RemoteNodeRegistry {
         lastSeenAt: now,
         providers: params.providers,
         activeAttempts: params.activeAttempts,
-        runningCount: runningCount(params.runningCount),
+        ...remoteNodeLoad(params),
       }
       // Until the AgentHost confirms it has pinned this route, it must not receive any gateway calls.
       if (needsBinding) {
@@ -447,7 +444,7 @@ export class RemoteNodeRegistry {
     peer.onNotification<HeartbeatNotification>('heartbeat', heartbeat => {
       if (!connected || !boundNodeId || this.peers.get(boundNodeId) !== peer) return
       const existing = this.nodes.get(boundNodeId)
-      if (existing) this.nodes.set(boundNodeId, { ...existing, lastSeenAt: nowIso(), runningCount: runningCount(heartbeat?.runningCount) })
+      if (existing) this.nodes.set(boundNodeId, { ...existing, lastSeenAt: nowIso(), runningCount: undefined, ...remoteNodeLoad(heartbeat) })
     })
 
     transport.onClose(() => {

@@ -32,6 +32,11 @@ import type {
 
 const nowIso = (): string => new Date().toISOString()
 
+// Keep admission and heartbeat reads proportional to outstanding work, including after a restart.
+const occupiedAttempt = `observation_json ->> '$.ownedWork' IS NOT 'confirmed-stopped'
+  OR observation_json ->> '$.state' NOT IN ('idle', 'terminal')`
+const reservedCommand = "kind IN ('start', 'submit') AND status IN ('accepted', 'executing', 'unknown')"
+
 /** Different control planes can assign identical Ticket and Input IDs to the same host. */
 function inputOwner(owner: string | AttemptRef): string {
   if (typeof owner === 'string') return owner
@@ -105,7 +110,10 @@ function executionError(
 
 /** SQLite-backed durable execution ledger storing runs, fenced attempts, commands, events, inputs, and control calls. */
 export class ExecutionLedgerStore {
-  constructor(private readonly db: DatabaseSync) {
+  constructor(private readonly db: DatabaseSync, private readonly maxConcurrentAttempts?: number) {
+    if (maxConcurrentAttempts !== undefined && (!Number.isSafeInteger(maxConcurrentAttempts) || maxConcurrentAttempts < 1)) {
+      throw new RangeError('maxConcurrentAttempts 必须是正整数')
+    }
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS execution_run (
         run_id TEXT PRIMARY KEY,
@@ -226,6 +234,23 @@ export class ExecutionLedgerStore {
     if (!cmdCols.includes('command_json')) this.db.exec('ALTER TABLE execution_command ADD COLUMN command_json TEXT')
     if (!cmdCols.includes('error_json')) this.db.exec('ALTER TABLE execution_command ADD COLUMN error_json TEXT')
     if (!cmdCols.includes('updated_at')) this.db.exec('ALTER TABLE execution_command ADD COLUMN updated_at TEXT')
+    if (maxConcurrentAttempts !== undefined) {
+      this.db.exec(`CREATE INDEX IF NOT EXISTS execution_attempt_occupied ON execution_attempt(attempt_id) WHERE ${occupiedAttempt};
+        CREATE INDEX IF NOT EXISTS execution_command_reserved ON execution_command(attempt_id) WHERE ${reservedCommand};`)
+    }
+  }
+
+  /** Standalone hosts own a dedicated ledger. The embedded controller uses its own WorkerSlots. */
+  nodeRunningCount(): number | undefined {
+    if (this.maxConcurrentAttempts === undefined) return undefined
+    return this.nodeOccupancy().total
+  }
+
+  private nodeOccupancy(attemptId?: string) {
+    return this.db.prepare(`SELECT COUNT(*) AS total, COUNT(*) FILTER (WHERE attempt_id = ?) AS held FROM (
+      SELECT attempt_id FROM execution_attempt WHERE ${occupiedAttempt}
+      UNION SELECT attempt_id FROM execution_command WHERE ${reservedCommand}
+    )`).get(attemptId ?? null) as { total: number; held: number }
   }
 
   saveRun(run: ExecutionRun): void {
@@ -655,6 +680,13 @@ export class ExecutionLedgerStore {
     return command.kind === 'start' ? command.initialTurn : command.kind === 'submit' ? command.turn : undefined
   }
 
+  /** Use the attempt index for queued replays; do not parse other tickets' persisted prompts and attachments. */
+  pendingStart(attemptId: string): CommandRecord | undefined {
+    const row = this.db.prepare(`SELECT * FROM execution_command WHERE attempt_id = ? AND kind = 'start'
+      AND status IN ('accepted', 'unknown') ORDER BY ordinal DESC LIMIT 1`).get(attemptId) as Record<string, unknown> | undefined
+    return row ? this.rowToCommandRecord(row) : undefined
+  }
+
   /** The controller serializes submissions per attempt and resumes the same command after restart. */
   pendingSubmit(attemptId: string): CommandRecord | undefined {
     const row = this.db.prepare(`SELECT * FROM execution_command WHERE attempt_id = ? AND kind = 'submit'
@@ -724,6 +756,24 @@ export class ExecutionLedgerStore {
       rejected = executionError('ORDINAL_CONFLICT', `Command ordinal ${command.ordinal} must exceed prior ${maxOrdRow.max_ord}`, command.kind === 'submit' ? 'input' : 'start')
     }
 
+    // All routes share the locked node ledger. Check and insert synchronously, after replay and
+    // fence validation, before any async workspace preparation. A refusal consumes no ordinal.
+    if (!rejected && command.kind !== 'cancel' && this.maxConcurrentAttempts !== undefined) {
+      const { total, held } = this.nodeOccupancy(command.ref.attemptId)
+      const needsNextTurn = command.kind === 'submit' && command.turn.mode === 'next-turn'
+      if (command.kind === 'start' && (attempt || maxOrdRow.max_ord > 0)) {
+        rejected = executionError('COMMAND_CONFLICT', 'Attempt already has a start command', 'start')
+      } else if (held ? needsNextTurn : total >= this.maxConcurrentAttempts) {
+        const phase = command.kind === 'submit' ? 'input' : 'start'
+        const error = held
+          ? executionError('ATTEMPT_BUSY', '上一轮尚未确认结束，请稍后重试', 'input', true)
+          : executionError('NODE_CAPACITY_EXHAUSTED', 'AgentHost 已达到共享并发上限，请稍后重试', phase, true)
+        return { duplicate: false, status: 'rejected', receipt: {
+          commandId: command.commandId, ref: command.ref, requestDigest, state: 'rejected', error,
+        } }
+      }
+    }
+
     if (command.kind === 'cancel' && !rejected) {
       this.markAttemptCancelled(command.ref, command.reason)
     }
@@ -756,8 +806,17 @@ export class ExecutionLedgerStore {
 
   markCommandExecuting(commandId: string): boolean {
     const res = this.db.prepare(
-      "UPDATE execution_command SET status = 'executing', updated_at = ? WHERE command_id = ? AND status = 'accepted'",
+      "UPDATE execution_command SET status = 'executing', error_json = NULL, updated_at = ? WHERE command_id = ? AND status = 'accepted'",
     ).run(nowIso(), commandId)
+    return res.changes > 0
+  }
+
+  /** The controller may requeue an explicitly unadmitted command, never an ambiguous or cancelled send. */
+  deferCommandForCapacity(commandId: string, error: ExecutionError): boolean {
+    if (!error.retryable || !['NODE_CAPACITY_EXHAUSTED', 'ATTEMPT_BUSY'].includes(error.code)) return false
+    const res = this.db.prepare(
+      "UPDATE execution_command SET status = 'accepted', error_json = ?, updated_at = ? WHERE command_id = ? AND status = 'executing' AND kind IN ('start','submit')",
+    ).run(JSON.stringify(error), nowIso(), commandId)
     return res.changes > 0
   }
 

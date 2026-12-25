@@ -58,6 +58,8 @@ export interface RemoteServerEndpoint {
 export interface RemoteAgentHostConfig {
   readonly nodeId: string
   readonly stateDir: string
+  /** All direct and Hub connections share this node-wide limit. Defaults to four. */
+  readonly maxConcurrentAttempts?: number
   readonly servers: readonly RemoteServerEndpoint[]
   /** Configured connections are active by default for compatibility with existing nodes. */
   readonly serversEnabled?: boolean
@@ -236,7 +238,8 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
   release: () => void): Promise<RunningRemoteAgentHost> {
   db.exec('PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL')
   syncAgentHostManagedHomes(resolvedStateDir)
-  const ledger = new ExecutionLedgerStore(db)
+  const { maxConcurrentAttempts } = config
+  const ledger = new ExecutionLedgerStore(db, maxConcurrentAttempts)
   const artifactInbox = new ArtifactStore(db, join(resolvedStateDir, 'inbound-artifacts'))
   const ownership = new EndpointOwnership(db)
   const gitPolicy = resolveNodeGitPolicy(config.gitPolicy)
@@ -502,6 +505,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
             gateway: remoteGateway,
             artifactInbox,
             runningCount,
+            maxConcurrentAttempts,
             probeRuntime,
             probeGit,
             removeWorkspace: createEndpointWorkspaceRemover({
@@ -693,6 +697,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
           gateway: remoteGateway,
           artifactInbox,
           runningCount,
+          maxConcurrentAttempts,
           probeRuntime,
           probeGit,
           removeWorkspace: createEndpointWorkspaceRemover({
@@ -799,7 +804,7 @@ async function runLockedAgentHost(config: RemoteAgentHostConfig, resolvedStateDi
       onStatus: status => { if (hubGen === gen) hubStatus = status },
       host: { nodeId: config.nodeId, nodeIncarnation, hostname: hostname(), ...(nodeIp ? { ip: nodeIp } : {}), platform: platform(), arch: arch(), nodeOptionOverridesVersion: 1,
         ...(gitCredentialBrokerVersion ? { gitCredentialBrokerVersion } : {}),
-        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount, preview },
+        agentHostVersion, stateDir: resolvedStateDir, artifactInbox, probeRuntime, probeGit, runningCount, maxConcurrentAttempts, preview },
       lifecycle: action => lifecycleHandler?.(action) ?? Promise.resolve({
         accepted: false, action, state: 'unavailable', message: 'No local process supervisor is configured',
       }),

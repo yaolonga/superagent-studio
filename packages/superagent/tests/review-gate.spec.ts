@@ -3,6 +3,7 @@ import { canApproveClosedReport, canDeliverResult, canReviewReport, legacyCovere
 import type { Trigger } from '@superagent-studio/core'
 import { ticketExecution } from '../src/executor/dsh.ts'
 import { resultRelay } from '../src/app/notices.ts'
+import { panelStage } from '../src/app/views/tickets.ts'
 import { SettingsSchema } from '../src/policy.ts'
 import { setup } from './fixtures/review-gate.ts'
 
@@ -123,7 +124,10 @@ describe('Review Gate', () => {
     engine.bindThread(ticketId, pr, true)
     const ready = engine.report(ticketId, { state: 'ready', summary: 'v1', answers: 't1' })
     const reportVersion = ready.review!.reportVersion!
+    expect(panelStage(current(), false)).toEqual({ stage: 'working' })
+    expect(panelStage(current(), true)).toEqual({ stage: 'person', action: 'review' })
     const { assignmentId } = followUp('thanks')
+    expect(panelStage(current(), true)).toEqual({ stage: 'working' })
     engine.turnEnded(ticketId, assignmentId)
     engine.threadClosed(pr, 'merged', '2026-12-01T01:00:00Z')
     expect(current().ended).toBeUndefined()
@@ -135,6 +139,7 @@ describe('Review Gate', () => {
     engine.assignmentInterrupted(ticketId, assignmentId)
     expect(current().assignments).toHaveLength(1)
     expect(canReviewReport(current())).toBe(true)
+    expect(panelStage(current(), true)).toEqual({ stage: 'person', action: 'review' })
     expect(engine.reviewTicket(ticketId, 'approve', undefined, reportVersion).ended?.outcome).toBe('merged')
   })
 
@@ -345,7 +350,7 @@ describe('Review Gate', () => {
     const restored = engine.approveClosedReport(ticketId, reportVersion)
     expect(restored.ended).toEqual(old.ended)
     expect(restored.assignments).toEqual(old.assignments)
-    expect(restored.reportReviews).toMatchObject([{ state: 'approved', reportVersion }])
+    expect(restored.reportReviews).toMatchObject([{ state: 'approved', reviewer: 'panel', reportVersion }])
     expect(started).toHaveLength(1)
     expect(delivered).toHaveLength(0)
     expect(() => engine.approveClosedReport(ticketId, reportVersion)).toThrow(/review/i)
@@ -380,7 +385,7 @@ describe('Review Gate', () => {
 
     // 3. Reject without note is refused; reject with note delivers rework feedback to worker.
     expect(() => engine.reviewTicket(ticketId, 'reject', '   ')).toThrow(/note/i)
-    const afterReject = engine.reviewTicket(ticketId, 'reject', 'Add unit tests for edge case')
+    const afterReject = engine.reviewTicketFromPanel(ticketId, 'reject', 'Add unit tests for edge case', afterReady.review?.reportVersion)
     expect(afterReject.review?.state).toBe('rejected')
     expect(afterReject.review?.note).toBe('Add unit tests for edge case')
     expect(afterReject.inputs.at(-1)).toMatchObject({
@@ -396,6 +401,10 @@ describe('Review Gate', () => {
 
     // 5. Approve -> ends ticket as completed and allows result reply.
     const approved = engine.reviewTicket(ticketId, 'approve', 'Verified tests')
+    expect(approved.reportReviews).toMatchObject([
+      { state: 'rejected', reviewer: 'panel', reportVersion: afterReady.review?.reportVersion, at: afterReject.review?.at },
+      { state: 'approved', reviewer: 'main', reportVersion: readyAgain.review?.reportVersion, at: approved.review?.at },
+    ])
     expect(approved.review?.state).toBe('approved')
     expect(approved.ended?.outcome).toBe('completed')
     expect(engine.reply({ purpose: 'result', ticketId, reportVersion: approved.review?.reportVersion, text: 'Fixed and tested.' }).status).toBe('pending')

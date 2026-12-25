@@ -133,6 +133,46 @@ it('shows the frozen agent before a remote run exists and discloses connection m
   expect(server.requests.every(r => r.method === 'GET')).toBe(true)
 })
 
+it('distinguishes waiting for a slot from a lost connection and exposes read evidence without inventing it', async () => {
+  const ticket = server.ticketDetails.t1!
+  const input = ticket.inputs[0]!
+  if (input.kind !== 'trigger') throw new Error('Missing trigger')
+  ticket.executionRoute = { targetId: 'remote', kind: 'hosted-agent', providerId: 'codex', nodeId: 'node-83', nodeName: 'Node A',
+    selectedBy: 'default', policyVersion: 'routing-v1' }
+  ticket.capacityWait = { kind: 'submit', nodeId: 'node-83', since: input.at }
+  at({ page: 'execution', id: ticket.id })
+  await mount()
+  expect(agent().textContent).toContain(zh.executionCapacityWait)
+  expect(text()).toContain('节点 Node A 并发已满')
+  expect(text()).toContain(zh.inputQueued)
+  expect(text()).not.toContain(zh.executionRouteWaiting)
+  ticket.capacityWait.previousTurn = true
+  await refreshTicket()
+  expect(agent().textContent).toContain(zh.executionTurnWait)
+  expect(text()).not.toContain('并发已满')
+  expect(text()).toContain('节点 Node A 尚未确认上一轮结束')
+  delete ticket.capacityWait
+  ticket.authorizationHold = 'revoked'
+  await refreshTicket()
+  expect(text()).toContain(zh.inputRevoked)
+  expect(text()).not.toContain(zh.inputNextTurn)
+  delete ticket.authorizationHold
+  Object.assign(input, { delivered: true, deliveredAt: input.at, deliveredTo: 'a1', readAt: null, disposition: 'pending' })
+  await refreshTicket()
+  expect(text()).toContain(zh.inputUnread)
+  expect(text()).not.toContain(zh.inputRead)
+  Object.assign(input, { readAt: input.at, readTurnId: 'turn-2', disposition: 'accepted', dispositionAt: input.at })
+  await refreshTicket()
+  expect(text()).toContain(zh.inputRead)
+  expect(text()).toContain(zh['inputDisposition.accepted'])
+  expect(text()).not.toContain(zh.inputUnread)
+  expect(document.querySelector('[title="turn-2"]')).not.toBeNull()
+  delete input.readAt
+  await refreshTicket()
+  expect(text()).toContain(zh.inputNoReadEvidence)
+  expect(text()).not.toContain(zh.inputRead)
+})
+
 it('distinguishes a fixed rule from a default used after evaluation failed, and respects missing legacy facts', async () => {
   const ticket = server.ticketDetails.t1!
   ticket.executionRoute = { targetId: 'local-codex', kind: 'hosted-agent', providerId: 'codex', nodeId: 'self',
@@ -286,6 +326,32 @@ it('marks previous Assignments and removes the entire section when no checklist 
   await refreshTicket()
   expect(checks()).toBeUndefined()
   expect(server.requests.every(r => r.method === 'GET')).toBe(true)
+})
+
+it('shows who decided each version, with verified evidence and no invented reviewer for old tickets', async () => {
+  const ticket = server.ticketDetails.t1!
+  ticket.review = { state: 'approved', at: ticket.createdAt }
+  at({ page: 'execution', id: ticket.id })
+  await mount()
+  expect(text()).toContain(zh.reviewUnknown)
+  const decidedAt = '2026-09-22T00:03:00Z'
+  ticket.reportReviews = [
+    { state: 'rejected', reviewer: 'main', at: ticket.createdAt, reportVersion: 'v1', note: 'Add tests' },
+    { state: 'approved', reviewer: 'panel', at: decidedAt, reportVersion: 'v2', evidenceFingerprint: 'b'.repeat(64) },
+  ]
+  ticket.manualReviewOnly = true
+  ticket.review = { state: 'pending', at: ticket.updatedAt, reportVersion: 'v3' }
+  await refreshTicket()
+  expect(text()).toContain(zh.reviewManualPending)
+  const history = all('section').find(section => section.querySelector('.dt-section-name')?.textContent === zh.reviewHistory)!
+  const decisions = history.querySelectorAll('li')
+  expect(decisions).toHaveLength(2)
+  expect(decisions[0]?.textContent).toContain(zh.reviewPanel)
+  expect(decisions[0]?.textContent).toContain('v2')
+  expect(decisions[0]?.querySelector('time')?.dateTime).toBe(decidedAt)
+  expect(decisions[0]?.querySelector('span[title="' + 'b'.repeat(64) + '"]')).not.toBeNull()
+  expect(decisions[1]?.textContent).toContain(zh.reviewMain)
+  expect(decisions[1]?.textContent).toContain('Add tests')
 })
 
 it('requires a fresh PR review after a report change, even while approval confirmation is open', async () => {

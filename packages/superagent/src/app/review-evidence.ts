@@ -160,9 +160,10 @@ export async function readReviewEvidence(host: ReviewEvidenceHost, ticketId: str
 
 /** Re-fetch, including the full diff digest and current check results. Cached pages never authorize an approval. */
 export async function verifyReviewEvidence(host: ReviewEvidenceHost, ticketId: string, reportVersion: string,
-  fingerprint: string | undefined, signal?: AbortSignal): Promise<void> {
+  fingerprint: string | undefined, signal?: AbortSignal): Promise<string> {
   if (!fingerprint) throw new Error(`Read ticket/${ticketId}/review/${reportVersion} and provide the evidence fingerprint before approving`)
   const evidence = await readReviewEvidence(host, ticketId, reportVersion, signal)
   if (evidence.problems.length) throw new Error(evidence.problems.join('. '))
   if (evidence.fingerprint !== fingerprint) throw new Error('Review evidence changed. Read the latest evidence and review it again.')
+  return evidence.fingerprint
 }

@@ -16,6 +16,7 @@ import { SettingsConflict, type Settings } from './settings.ts'
 import { SetupError, type SetupProblem } from '../setup.ts'
 import { heldReport, latestAssignment, latestReport, UserError, type Engine, type EngineForPeople, type Ticket } from '@superagent-studio/core'
 import { reportNeedsUpdate } from './cards.ts'
+import { resultRelay } from './notices.ts'
 import { currentDeliveryWait } from './watchdog/queues.ts'
 import type { Watchdog } from './watchdog.ts'
 import { currentDiagnosis } from './watchdog/semantic.ts'
@@ -63,9 +64,9 @@ export interface HttpHost {
   readonly sourceLinks: Pick<TextCache, 'entries'>
   readonly sources: SourceRegistry
   readonly prompts: Pick<Prompts, 'current' | 'version' | 'history' | 'preview' | 'save' | 'defaultChanged'>
-  readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery'>
+  readonly sessions: Pick<Sessions, 'status' | 'notify' | 'delivery' | 'relay'>
   readonly settings: Pick<Settings, 'view' | 'save' | 'pause' | 'sync' | 'refreshLabels'>
-  readonly engine: EngineForPeople & Pick<Engine, 'reviewTicket' | 'approveClosedReport'>
+  readonly engine: EngineForPeople & Pick<Engine, 'reviewTicketFromPanel' | 'approveClosedReport'>
   readonly executor: Pick<ExecutionService, 'activeCount' | 'workerRef' | 'reader' | 'isHostedTicket' | 'readAttemptTranscript'>
   readonly health: Record<string, Health>
   readonly machine: Machine
@@ -196,6 +197,8 @@ function ticketPage(runtime: HttpHost, id: string) {
     ...(held?.coverage?.length ? { heldCoverage: { version: held.version, assignmentId: held.assignmentId,
       at: held.at, items: held.coverage } } : {}),
     ...(diagnosis ? { diagnosis } : {}),
+    ...(ticket.reportReviews?.length ? { reportReviews: ticket.reportReviews } : {}),
+    ...(detail.actions.review && runtime.store.settings().executor.manualReviewOnly ? { manualReviewOnly: true } : {}),
     ...(detail.actions.review && needsReviewEvidence(ticket, runtime.store) ? { reviewEvidenceRequired: true } : {}),
     ...(wait ? { deliveryWait: { nodeId: wait.nodeId, since: wait.since } } : {}), executor: ticketExecutorMeta(runtime.store, id),
     environment: runtime.configured() ? runtime.ticketEnvironment(ticket) : [] }
@@ -361,13 +364,14 @@ function routes(runtime: HttpHost): Routes {
     'POST tickets/:id/review': async ({ params, body }) => {
       const id = ticket(params.id)
       const { decision, note, reportVersion, fingerprint } = z.object({ decision: z.enum(['approve', 'reject']), note: z.string().optional(),
-        reportVersion: z.string().optional(), fingerprint: z.string().max(256).optional() }).parse(await body())
+        reportVersion: z.string().optional(), fingerprint: z.string().max(256).optional() }).strict().parse(await body())
       const current = store.tickets.get(id)
       if (!current) throw new RouteError(404, 'Ticket not found')
       if (latestReport(current)?.version !== reportVersion) throw new UserError('reviewVersionStale')
-      if (decision === 'approve' && needsReviewEvidence(current, store)) {
+      let verifiedFingerprint: string | undefined
+      if (decision === 'approve' && (needsReviewEvidence(current, store) || fingerprint)) {
         if (!reportVersion || !fingerprint) throw new UserError('reviewEvidenceRequired')
-        try { await verifyReviewEvidence(reviewHost(), id, reportVersion, fingerprint, AbortSignal.timeout(30_000)) }
+        try { verifiedFingerprint = await verifyReviewEvidence(reviewHost(), id, reportVersion, fingerprint, AbortSignal.timeout(30_000)) }
         catch { throw new UserError('reviewEvidenceRequired') }
       }
       const reviewed = store.tickets.get(id)
@@ -376,8 +380,16 @@ function routes(runtime: HttpHost): Routes {
       }
       if (reviewed.ended) {
         if (decision !== 'approve' || !reportVersion) throw new UserError('ticketEnded')
-        runtime.engine.approveClosedReport(id, reportVersion, note)
-      } else runtime.engine.reviewTicket(id, decision, note, reportVersion)
+        runtime.engine.approveClosedReport(id, reportVersion, note, verifiedFingerprint)
+      } else store.atomic(() => {
+        const updated = runtime.engine.reviewTicketFromPanel(id, decision, note, reportVersion, verifiedFingerprint)
+        // The original relay was consumed while waiting for a person. An open PR may produce no end notice.
+        if (decision !== 'approve' || !store.settings().executor.manualReviewOnly) return
+        const report = latestReport(updated)
+        if (report?.state !== 'ready') return
+        const relay = resultRelay(updated, report.state, report.summary, report.answerTo)
+        runtime.sessions.relay(`panel-approved:${relay.id}`, relay.text)
+      })
       return { reviewed: true }
     },
     'POST tickets/:id/artifact-deliveries/:receipt/retry': ({ params }) => ({ retried: runtime.retryArtifact?.(ticket(params.id), params.receipt) ?? false }),

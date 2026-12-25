@@ -1,8 +1,9 @@
 /** Ticket list, ticket detail, mandate basis formatting, and executor load views. */
-import { heldReport, key, latestAssignment, liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
+import { canReviewReport, heldReport, key, latestAssignment, liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
   type TicketStage } from '@superagent-studio/core'
 import type { Receipt, Store } from '../store.ts'
 import { KV } from '../../kv.ts'
+import { capacityWait } from '../../execution/application/hosted/capacity.ts'
 import { channelLink, decisionView, newestFirst, page, snapshot, threadSummary, ticketLine, type Snapshot,
   type ViewHost } from './records.ts'
 import { markdown, preview } from './text.ts'
@@ -32,17 +33,30 @@ export function basisFacts(basis: MandateBasis, rule: Snapshot['rule']): { facts
   if (authority) facts.push({ name: 'legacyAuthority', value: authority })
   return { facts, legacy: authority !== undefined }
 }
+/** Only actionable manual reviews belong in the operator inbox. A follow-up can suspend a pending review. */
+function manualReviewStage(ticket: Ticket, stage: TicketStage, manualReviewOnly: boolean) {
+  if (manualReviewOnly && stage.stage === 'working' && ticket.review?.state === 'pending' && canReviewReport(ticket)) {
+    return { stage: 'person', action: 'review' } as const
+  }
+}
+export function panelStage(ticket: Ticket, manualReviewOnly = false): TicketStage {
+  const stage = ticketStage(ticket)
+  return manualReviewStage(ticket, stage, manualReviewOnly) ?? stage
+}
 export function ticketList(host: ViewHost, stage: 'open' | TicketStage['stage'], offset: number, limit: number) {
   const view = snapshot(host)
   const { store } = view
-  const shown = (ticket: Ticket) => stage === 'open' ? liveTicket(ticket) : ticketStage(ticket).stage === stage
+  const manual = store.settings().executor.manualReviewOnly
+  const shown = (ticket: Ticket) => stage === 'open' ? liveTicket(ticket) : panelStage(ticket, manual).stage === stage
   const tickets = (stage === 'ended' ? store.tickets.list() : store.tickets.open()).filter(shown).sort(newestFirst)
   const result = page(tickets, offset, limit)
-  return { ...result, items: result.items.map(ticket => ticketRow(view, ticket)) }
+  return { ...result, items: result.items.map(ticket => ticketRow(view, ticket, manual)) }
 }
 export type TicketListView = ReturnType<typeof ticketList>
-export function ticketRow(view: Snapshot, ticket: Ticket) {
-  const line = ticketLine(view, ticket)
+export function ticketRow(view: Snapshot, ticket: Ticket, manualReviewOnly = false) {
+  const base = ticketLine(view, ticket)
+  const review = manualReviewStage(ticket, base, manualReviewOnly)
+  const line = review ? { ...base, ...review } : base
   const attentions = line.attentions.map(attention => {
     // An explicit origin must resolve on its own; another Channel would send the person to a different conversation.
     const channel = attention.triggerId !== undefined ? view.store.triggers.get(attention.triggerId)?.channel
@@ -66,8 +80,16 @@ export function ticketDetail(host: ViewHost, id: string) {
   const ticket = store.tickets.get(id)
   if (!ticket) return undefined
   const view = snapshot(host)
-  const { stage } = ticketStage(ticket)
+  const { paused, executor } = store.settings()
+  const { stage } = panelStage(ticket, executor.manualReviewOnly)
   const decision = store.decisions.get(ticket.decisionId)
+  const assignment = latestAssignment(ticket)
+  const run = !ticket.ended && assignment && assignment.state !== 'ended' && !ticket.delivery?.authorization
+    ? store.execution.getRunByAssignment(assignment.id) : undefined
+  const attempt = run?.target.placement === 'remote' && run.currentAttemptId ? store.execution.getAttempt(run.currentAttemptId) : undefined
+  const capacity = attempt && attempt.scope.ticketId === id && attempt.scope.assignmentId === assignment?.id
+    && attempt.scope.nodeId === run?.target.nodeId && store.execution.isCurrentAttempt(attempt)
+    ? capacityWait(store.execution, attempt) : undefined
   const input = (value: Ticket['inputs'][number]) => {
     const trigger = value.kind === 'trigger' ? store.triggers.get(value.triggerId) : undefined
     const handback = trigger && store.triggers.disposition(trigger.id)?.handbacks?.find(item => item.ticketId === id)
@@ -79,8 +101,10 @@ export function ticketDetail(host: ViewHost, id: string) {
   }
   // Pass `human = false` for bot-originated mandates so the Source kind still labels the actor as a bot if removed from the policy list.
   const human = ticket.mandate.basis.via !== 'bot'
-  return { ...ticketRow(view, ticket), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
-    basis: basisFacts(ticket.mandate.basis, view.rule), paused: store.settings().paused,
+  return { ...ticketRow(view, ticket, executor.manualReviewOnly), mandate: { ...ticket.mandate, actor: view.actor(ticket.mandate.actor, human) },
+    basis: basisFacts(ticket.mandate.basis, view.rule), paused,
+    ...(capacity ? { capacityWait: capacity } : {}),
+    ...(ticket.delivery?.authorization ? { authorizationHold: ticket.delivery.authorization.state } : {}),
     channels: ticket.channels.map(channel => channelLink(view, channel)),
     ...(ticket.executionRoute ? { executionRoute: ticket.executionRoute } : {}),
     decision: decision ? decisionView(view, decision) : undefined,

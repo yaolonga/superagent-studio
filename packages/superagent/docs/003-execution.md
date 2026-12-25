@@ -10,7 +10,8 @@ Each open Ticket has one stage, determined by what it is waiting for. Read the t
 | --- | --- | --- |
 | person / delivery | Delivering an Input to the Executor Session failed; it is retried after 2 seconds, then after a delay that doubles up to a minute, and a success, a new Assignment or the Ticket's end clears it | Input undelivered |
 | person / answer | It has an Attention | Awaiting answer |
-| person / review | The latest Report is `ready` | Awaiting review |
+| working | A Report is pending review, or the latest Report is `ready` but review or a newer follow-up holds the result | Working |
+| person / review | The latest Report is `ready` and current, for example when its review passed but the pull request remains open | Awaiting review |
 | person / blocked, failed | The latest Report is `blocked` or `failed`, and no person's message reached the Ticket since | Blocked · Failed |
 | working / queued | No Assignment, or a pending one | Queued |
 | idle | The latest Report is `waiting`, or the Assignment ended | Waiting for a Trigger |
@@ -18,17 +19,19 @@ Each open Ticket has one stage, determined by what it is waiting for. Read the t
 
 A `person` stage means the Ticket cannot continue without human input. A new human message releases a `blocked` or `failed` Ticket to its Executor, so it moves to the next matching stage, usually `working`.
 
+With `manualReviewOnly`, the panel shows a pending review as **Awaiting review** when a person can act on it. The overview, list and detail use the same rule. A new follow-up can put the Ticket back in **Working** until the Executor decides what the message changes. Delivery failures and questions still take priority.
+
 An `idle` Ticket has finished its turn without an outstanding question. A Trigger on a subscribed Thread can continue it.
 
 ## The Executor
 
-Each Ticket gets an Executor Session named `worker-<ticket id>` and a directory named after the Ticket's short name. Directories are created under the configured execution root, which defaults to `<stateDir>/work`.
+The first dispatch records the Ticket's execution target. Follow-ups continue on that target. A hosted Executor tracks a run, its attempts and the provider's session separately from the Ticket and Assignment. The embedded DeepSeek Harness Executor gets a Session named `worker-<ticket id>` and a directory named after the Ticket's short name under the configured execution root, which defaults to `<stateDir>/work`.
 
-Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
+Embedded Executor Sessions run commands without approval as the operator's OS user. Their `dsh-superagent-worker` preset contains the tools needed for work and moves foreground shell commands to background jobs after 5 seconds. This lets a worker receive new messages at the next step instead of waiting for a long command to finish.
 
 The main Session uses `dsh-superagent-router`, with the same 5-second shell and job-wait limits and a smaller tool set for routing. Sessions retain the preset selected at creation. Worker subagents use DeepSeek Harness's `standard` preset.
 
-### Background work and worker slots
+### Embedded background work and worker slots
 
 When a turn ends with shell jobs or subagents still running, the Ticket keeps its worker slot and stays working. It is not reported as waiting, and the main Session receives no waiting report. A completed job or subagent wakes the Executor with its result in the same slot. Once a turn ends with no background work, the Executor reports waiting normally.
 
@@ -46,7 +49,7 @@ Stopping or restarting the plugin inside the DeepSeek Harness process uses the s
 
 Worker subagents, including nested ones, use DeepSeek Harness's `standard` preset with the worker's permissions. They retain only the worker's allowed work tools, and lose those tools when the Ticket ends. Under `standard`, a shell command moves to the background after 60 seconds. A subagent's jobs are killed when it ends.
 
-### Preparing a Ticket directory
+### Preparing an embedded Ticket directory
 
 Before the first Assignment, if the Ticket directory does not exist, the prepare command runs once with `sh` in the execution root. It has ten minutes to finish. Without a prepare command, the worker starts in an empty directory.
 
@@ -54,11 +57,15 @@ A failed command fails the Ticket and records its output. A retry or a person's 
 
 ### Concurrency
 
-A Ticket holds a worker slot from the start of a launch, including preparation, or from the delivery that wakes its idle Executor. It also holds the slot throughout an active turn.
+Routing, worker slots and node admission have separate limits. The main Session can route four independent decisions at once across `orchestrator_route` and `orchestrator_eval_decide`. Decisions sharing a Trigger, Thread or target Ticket remain ordered. An accepted Ticket can launch as soon as its decision commits, even if another item in the batch is still routing.
 
-The configured concurrency limit applies to these slots, with one extra slot for a person's message or a status request. Such a wake can use the extra slot when normal slots are full, and takes the next free slot before a new launch. New work therefore cannot prevent a person from continuing an existing Ticket.
+Within one Profile, embedded and hosted workers share `executor.maxWorkers`. A Ticket reserves one slot for a launch, including preparation, or a delivery that wakes its idle Executor. It holds that slot throughout an active turn. A person's message or a status request can wake a worker ahead of new launches and use one extra Profile slot.
 
 Other Inputs, such as CI results, wait for a normal slot. A launch waits in `working / queued` until a slot is free. Launches run concurrently, so a slow prepare command delays only its own Ticket.
+
+A remote AgentHost enforces its own `maxConcurrentAttempts` across Profiles (default 4). Even a priority wake needs a node slot. The load shown during routing is a snapshot; unknown load does not mean an empty node. The node decides whether to admit each start or next turn.
+
+When the node explicitly refuses a command for lack of capacity, the Ticket releases its Profile slot and retries the same command on the same target with a varying delay. This wait costs no provider retry. If a previous turn is still running, the next turn waits without releasing the previous turn's workspace or slot. Losing a connection or seeing a turn end alone does not prove that work stopped.
 
 ### Execution variables
 
@@ -93,25 +100,43 @@ Reviews without a body, such as approvals, also arrive as Triggers and can wake 
 
 ## How a Ticket ends
 
-- **Ready without a pull request:** a `ready` Report ends the Ticket as completed.
+- **Ready without a pull request:** a current `ready` Report completes the Ticket once any required review passes.
 - **Nothing to do:** an Executor that finds no work for a person to act on, such as a request that does not reproduce or is superseded, reports `dropped`. The Ticket ends without a message, unless a matched rule asks for one, and a person's later message on its Threads resumes it.
+
+### Reviewing a Report
+
+With `reviewGate` enabled, the current `ready` Report waits for approval before its result can go out. Review applies to that exact Report version. If the Report includes a remote pull request or published artifacts, approval also requires current evidence. A rejection needs a note; the Executor receives it as an Input and must report `ready` again.
+
+Only the panel can change `manualReviewOnly`. Turning it on also enables the review gate and reserves approval and rejection for a person in the panel. The main Session can still dispatch work and send the approved result. Approval of a Report is separate from repository review: it neither approves nor merges the pull request.
+
 ### Pull requests
 
 A Ticket follows the pull request it started from once its Executor reports it. It also follows each pull request opened from its branch once reported by the Executor or found by the GitHub Source. Reopened pull requests are followed again.
 
-The Ticket is done when none of the pull requests it opened remain open. If it opened none, all pull requests it follows must be closed. It then ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
+The pull-request condition is satisfied when none of the pull requests the Ticket opened remain open. If it opened none, all pull requests it follows must be closed. Once work and any required review are also complete, the Ticket ends with the outcome of the last relevant close and keeps its Subscriptions, allowing a later human comment to resume it.
 
-A close does not end the Ticket while resumed, retried or recovered work is unfinished. It also waits if the Executor acknowledged or answered a follow-up it owns but has not since made a non-progress Report or ended a turn after reading that message. A later `ready` Report ends the Ticket once the same pull-request completion rule is satisfied.
+A close does not end the Ticket while resumed, retried or recovered work is unfinished. An unresolved follow-up or pending review also holds completion, even after a merge. The Ticket can finish later when the Executor resolves the follow-up and any required review passes for the current Report.
 
 Chat Channels receive one final notice about the pull-request outcome. GitHub already displays the outcome on the pull request itself. Removing a Ticket's Subscription to a pull request also stops it following that pull request.
-
-"Awaiting review" therefore means a `ready` Report with a pull request.
 
 ### Follow-ups and context Threads
 
 The Executor decides human follow-ups on its Ticket's own Threads. It handles in-scope requests and hands back requests beyond its scope or for another Ticket. Once no Executor owns the message, it becomes a candidate for the main Session. The main Session may otherwise act on the follow-up only to stop work at the person's request.
 
-An Input counts as read after the Session takes it into a step and subsequently reports or ends a turn. When a Ticket ends, unread messages that were not acknowledged, answered or handed back return to Eval, as described in [002 Authorization](002-authorization.md). Read messages left without action, such as thanks, do not.
+The Ticket history distinguishes four facts about a follow-up:
+
+| Fact | Evidence |
+| --- | --- |
+| Received | The Source's Trigger reached the Ticket as an Input. It can still be in `undelivered`. |
+| Delivered | `deliveredTo` and `deliveredAt` identify the receiving Assignment and time. This does not prove the worker read it. |
+| Read | `readAt` records consumption, with `readTurnId` when known. A delivered, unresolved Input with `readAt: null` is unconfirmed. Older records without evidence show an unknown read state. |
+| Decided | `disposition` records how the Executor handled a person's follow-up. Reading alone does not settle it. |
+
+The embedded Session records a read when the message enters its history. A step cancelled after claiming the message but before recording it does not count. A hosted worker needs consumption evidence for the matching Assignment. Delivery can wait for attachments, processing to resume, authorization, a retry after failure, node capacity or the next turn.
+
+A `pending` follow-up holds review and delivery of the previous result. If the Executor accepts new work (`accepted`), that result is superseded and the Executor must report `ready` again. Marking the follow-up `unaffected`, handing it back (`handed-back`) or releasing it (`released`) removes that hold, provided no other follow-up or review blocks the result.
+
+When a Ticket ends, the decision to return a message to Eval also considers whether a Report or turn end followed the read. Unread messages that were not acknowledged, answered or handed back return to Eval, as described in [002 Authorization](002-authorization.md). Read messages left without action, such as thanks, do not.
 
 Threads followed only for context still deliver messages, but do not give the Ticket ownership of human follow-ups or resume ended Tickets. Those messages can be assessed independently.
 
@@ -140,18 +165,21 @@ It is worked out from the stored Reports and Inputs, so a restart keeps it.
 
 Available while an open Ticket is in `person / delivery`, `person / blocked` or `person / failed`: a new Assignment, which starts its worker again and takes the Inputs that wait, is the remedy for each.
 
-Once a person's message reached a blocked or failed Ticket, the Executor has the message, so the Ticket shows as working, or as queued when a failed launch starts again, and offers no retry, unless delivering that message failed.
+Once a person's message reaches a blocked or failed Ticket, the Ticket shows as working, or as queued when a failed launch starts again. The panel offers no retry unless delivery fails. This stage change alone does not confirm that the Executor read the message.
 
-A retry ends the current Assignment and starts a new one in the same Executor Session, directory, branch and pull request.
+A retry checks current authorization and starts a new Assignment on the saved execution target. If configuration blocks execution, restore the required configuration before retrying. A retry is not a new routing decision.
 
-The Executor model applies only when a Session is created; an existing Session keeps its model.
+An embedded worker keeps its Session, directory, branch and pull request. Its model applies only when a Session is created; an existing Session keeps its model.
+
 ### Restart
 
-Running Assignments end with "host restarted" and new ones start with a recovery note that tells the Executor to check its directory, git history and GitHub before repeating any outside action, oldest Ticket first.
+A hosted worker reconciles an uncertain command with the original node. A lost receipt does not authorize another attempt or a switch to a different node. A stored capacity wait can resume with the original command and attempt after restart.
+
+For the embedded Executor, running Assignments end with "host restarted" and new ones start with a recovery note that tells the Executor to check its directory, git history and GitHub before repeating any outside action, oldest Ticket first.
 
 Assignments that are waiting, ready, blocked or failed stay as they are, unless an Input reached them after that Report, in which case they start again too.
 
-Sessions, directories, Subscriptions, pending messages and the stored work below survive a restart, and so does the record of which messages each Executor Session took into its history, which a step does once it claimed them and before its model call: a message taken by a turn the restart cut off counts as read once a Report or the end of a turn follows, while one a step claimed but a cancel or error cut off before the history counts as unread.
+Sessions, directories, Subscriptions, pending messages and the stored work below survive a restart. The Session also retains the record of messages that entered its history before a model call, even if the restart interrupted the turn.
 
 A retry or a restart gives the new Assignment again the messages delivered to the Assignment it replaces that its Executor Session did not take, which a cancel or a cut-off step may have dropped; a copy still waiting in the Session, kept by a restart or persisted across a crash, is taken out before the new Assignment's first message, so the new delivery is the only copy.
 ### Stored work

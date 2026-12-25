@@ -2,7 +2,36 @@ import { useState } from 'react'
 import type { ApiResponse } from '../../app/api.ts'
 import { Button } from '../controls.tsx'
 import { useAction, usePanel } from '../provider.tsx'
-import { ConfirmButton, Hint, Section } from '../widgets.tsx'
+import { ConfirmButton, Hint, Section, When } from '../widgets.tsx'
+
+/** Older tickets can have just the current decision. Never attribute it to the current policy. */
+export function ReviewHistory({ ticket }: { ticket: ApiResponse<'GET tickets/:id'> }) {
+  const { t } = usePanel()
+  const current = ticket.review
+  const history = ticket.reportReviews?.length ? ticket.reportReviews : current ? [current] : []
+  const decisions = history.filter(review => review.state !== 'pending').reverse()
+  if (!decisions.length) return null
+  return <Section title={t('reviewHistory')} count={decisions.length} icon="review">
+    <ul className="dt-list">{decisions.map((review, index) => {
+      const reviewer = review.reviewer === 'panel' ? 'reviewPanel' : review.reviewer === 'main' ? 'reviewMain' : 'reviewUnknown'
+      const isCurrent = current?.at === review.at && ticket.reportVersion === review.reportVersion && !ticket.reportNeedsUpdate
+      return <li key={`${review.at}:${index}`} className="dt-row">
+        <div className="dt-row-main">
+          <div className="dt-row-title">
+            <strong>{t(review.state === 'approved' ? 'reviewApprovedLabel' : 'reviewRejectedLabel')}</strong>
+            {t(reviewer)}
+          </div>
+          <div className="dt-row-meta">
+            <When at={review.at} />
+            {review.reportVersion && <span title={review.reportVersion}>{t('reviewVersion', { version: review.reportVersion.slice(0, 12) })}</span>}
+            {review.evidenceFingerprint && <span title={review.evidenceFingerprint}>{t('reviewFingerprint', { fingerprint: review.evidenceFingerprint.slice(0, 12) })}</span>}
+          </div>
+          {review.note || (isCurrent && ticket.summary)}
+        </div>
+      </li>
+    })}</ul>
+  </Section>
+}
 
 /** Refresh only on demand. Changing the report remounts the entire review, including the approval dialog. */
 export function RemoteReview({ id, version, title, reload }: { id: string; version: string; title: string; reload: () => Promise<void> }) {

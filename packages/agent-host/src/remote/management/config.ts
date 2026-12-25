@@ -20,6 +20,7 @@ export interface AgentHostFileConfig extends RemoteAgentHostConfig {
   readonly ui?: Partial<AgentHostUiAddress>
 }
 export const defaultAgentHostUi: AgentHostUiAddress = { host: '127.0.0.1', port: 19831 }
+export const defaultMaxConcurrentAttempts = 4
 
 export function agentHostUiUrl({ host, port }: AgentHostUiAddress): string {
   return `http://${host === '::1' ? '[::1]' : host}:${port}`
@@ -106,6 +107,10 @@ export function readAgentHostConfig(path?: string): AgentHostFileConfig {
 
 /** Start and rebind use the same subset. The UI reads the unfiltered config to preserve disabled entries. */
 export function activeAgentHostConfig(value: RemoteAgentHostConfig, options: { allowDynamicPort?: boolean } = {}): RemoteAgentHostConfig {
+  const { maxConcurrentAttempts = defaultMaxConcurrentAttempts } = value
+  if (!Number.isSafeInteger(maxConcurrentAttempts) || maxConcurrentAttempts < 1) {
+    throw new Error('节点并发上限 maxConcurrentAttempts 必须是正整数')
+  }
   if (typeof value.nodeId !== 'string' || !value.nodeId || value.nodeId !== value.nodeId.trim() || value.nodeId === 'self') {
     throw new Error('节点 ID 不能为空、不能带首尾空白，也不能使用保留名 self')
   }
@@ -153,7 +158,7 @@ export function activeAgentHostConfig(value: RemoteAgentHostConfig, options: { a
     || listen.port < (options.allowDynamicPort ? 0 : 1) || listen.port > 65535 || !listen.token?.trim())) {
     throw new Error('服务端需要监听地址、有效端口和 Token')
   }
-  return { ...value, servers, listen, hub }
+  return { ...value, servers, listen, hub, maxConcurrentAttempts }
 }
 
 export function readAgentHostStartupConfig(path?: string): RemoteAgentHostConfig {

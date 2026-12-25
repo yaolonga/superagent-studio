@@ -219,6 +219,24 @@ it('allows model edits of ordinary fields on a legacy GitHub config without any 
   expect(store.settings().sources.github!.config).toMatchObject({ provider: 'github', token: '', pollSeconds: 120 })
 })
 
+it('enables the gate for manual review and prevents tools or older clients from removing it', async () => {
+  const initial = store.settings().executor
+  const revision = () => store.blockRevision('executor')
+  await settings.save('executor', { ...initial, manualReviewOnly: true }, revision(), 'panel')
+  expect(store.settings().executor).toMatchObject({ reviewGate: true, manualReviewOnly: true })
+  expect(policyHistory(store, sources, 'v').items[0]!.changes).toContainEqual({ code: 'manualReviewOnly', from: false, to: true })
+  for (const change of [{ manualReviewOnly: false }, { reviewGate: false }, { manualReviewOnly: false, reviewGate: false }]) {
+    await expect(settings.save('executor', { ...store.settings().executor, ...change }, revision(), 'tool'))
+      .rejects.toMatchObject({ code: 'panelOnlyReview' })
+  }
+  await settings.save('executor', { maxWorkers: 5 }, revision(), 'tool')
+  expect(store.settings().executor).toMatchObject({ maxWorkers: 5, reviewGate: true, manualReviewOnly: true })
+  await settings.save('executor', { ...initial, maxWorkers: 4 }, revision(), 'panel')
+  expect(store.settings().executor).toMatchObject({ maxWorkers: 4, reviewGate: true, manualReviewOnly: true })
+  await settings.save('executor', { ...initial, manualReviewOnly: false }, revision(), 'panel')
+  expect(store.settings().executor).toMatchObject({ reviewGate: false, manualReviewOnly: false })
+})
+
 it('redacts credential rotation history and audits executor safety switches', () => {
   const old = store.settings()
   store.saveSettings({ ...old, sources: { ...old.sources, github: { ...old.sources.github!,

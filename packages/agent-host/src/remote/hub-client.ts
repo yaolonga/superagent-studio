@@ -1,4 +1,4 @@
-import type { RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
+import { remoteNodeLoad, type RemoteNodeLoad, type RemoteNodeRecord } from '@superagent-studio/contracts/remote-protocol'
 import type { RemoteNodeRegistry } from './node-registry.ts'
 import { validNodeIp } from './network-address.ts'
 import { connectWebSocketTransport } from './ws-transport.ts'
@@ -11,7 +11,7 @@ interface HubDiscoveryResponse {
     controllerConnected?: boolean
     nodeSeenAt?: string | null
     createdAt?: string
-    node?: {
+    node?: RemoteNodeLoad & {
       nodeIncarnation?: string
       hostname?: string
       ip?: string
@@ -138,6 +138,7 @@ export class HubDiscoveryClient {
               lastSeenAt: node.nodeSeenAt ?? node.createdAt ?? new Date(0).toISOString(),
               providers: snapshot.providers,
               activeAttempts: [],
+              ...remoteNodeLoad(snapshot),
             }
           : undefined
         return { nodeId: node.nodeId, controllerConnected: !!node.controllerConnected, status: 'available', ...(detail ? { node: detail } : {}) }

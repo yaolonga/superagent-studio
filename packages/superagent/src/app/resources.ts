@@ -361,7 +361,8 @@ const ROUTES: readonly Route[] = [
     else if (section === 'assignment') body = ticket.execution?.assignment ?? ''
     else if (section === 'result') {
       const report = latestReport(ticket)
-      const page = text(read, report?.summary ?? '')
+      const page = { ...text(read, report?.summary ?? ''),
+        ...(!ticketId && report?.state === 'ready' && host.store.settings().executor.manualReviewOnly ? { manual_review_only: true } : {}) }
       return report?.version ? { ...page, report_version: report.version, ...(report.answerTo ? { answer_to: report.answerTo } : {}),
         ...(!ticketId && report.state === 'ready' ? { evidence: `ticket/${id}/review/${report.version}`,
           evidence_required: needsReviewEvidence(ticket, host.store) } : {}),

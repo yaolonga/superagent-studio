@@ -51,10 +51,13 @@ export function pendingRemoteStart(
   assignmentId: string,
   attemptId?: string,
 ): CommandRecord | undefined {
+  if (attemptId) {
+    const current = ledger.pendingStart(attemptId)
+    return current?.command?.ref.scope.assignmentId === assignmentId && current.command.ref.attemptId === attemptId ? current : undefined
+  }
   return ledger.listRecoverableCommands()
     .filter(record => record.kind === 'start'
-      && record.command?.ref.scope.assignmentId === assignmentId
-      && (!attemptId || record.command.ref.attemptId === attemptId))
+      && record.command?.ref.scope.assignmentId === assignmentId)
     .sort((left, right) => right.recordedAt.localeCompare(left.recordedAt))[0]
 }
 
@@ -158,6 +161,10 @@ export async function dispatchRemoteStart(
       throw new Error('Remote acknowledgement does not match the start command')
     }
     if (receipt.state === 'rejected') {
+      if (receipt.error.code === 'NODE_CAPACITY_EXHAUSTED' && receipt.error.phase === 'start' && receipt.error.retryable) {
+        // A later refusal does not establish what happened to an earlier, unacknowledged send.
+        throw new RemoteStartDispatchError(receipt.error.message, receipt.error, record.status !== 'accepted', true)
+      }
       // A lost RPC response says nothing about whether the node has already claimed the workspace.
       if (['NODE_UNAVAILABLE', 'REQUEST_TIMEOUT', 'INTERNAL_ERROR'].includes(receipt.error.code)) {
         ledger.markCommandUnknown(command.commandId, receipt.error)

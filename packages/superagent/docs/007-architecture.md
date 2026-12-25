@@ -68,14 +68,17 @@ Callers receive only their role's `Pick` of the Engine: `EngineForSources`, `Eng
 | Role | Method | Effect |
 | --- | --- | --- |
 | Sources | `receive(trigger)` | Stores a Trigger once and answers `stored`, `duplicate`, or `filtered` when no Source receives it; fans it out to the Tickets subscribed to its Threads, where a person's message resumes an ended Ticket at once unless processing is paused, and queues it for Eval on its primary Thread, unless it is a person's message that reached a Ticket, which stays that Ticket's |
-| Sources | `bindThread(ticketId, thread, own)` | Makes an open Ticket follow one of the Source's Threads, such as a pull request's, `own` when the Ticket opened it; a closed Thread bound again is open again. The Threads' closes, not a `ready` Report, end the Ticket |
-| Sources | `threadClosed(thread, outcome, at)` | A Thread closed: each open Ticket that follows it records the close, and ends once it is done with the Threads it follows (`followsDone`): no Thread it opened is open, or, when it opened none, every Thread it follows closed. It ends `merged` or `closed` as the latest of those closes did, unless work resumed after the close has not reported `ready`, or its Executor took up, by acknowledging or answering it, a person's follow-up it decides after its latest Report other than `progress`, or the end of its last turn; a `dropped` Report then ends it as the close did |
+| Sources | `bindThread(ticketId, thread, own)` | Makes an open Ticket follow a Source Thread, such as a pull request's, with `own` when the Ticket opened it. Binding a closed Thread again reopens it |
+| Sources | `threadClosed(thread, outcome, at)` | Records the close for each open Ticket following the Thread. `followsDone` requires every Thread the Ticket opened to close, or all followed Threads if it opened none. The latest relevant close supplies the outcome (`merged` or `closed`). `unfinished` holds completion for outstanding work, authorization, follow-ups or required review |
 | Main Session | `candidate(triggerId)` | The Eval that holds a Trigger, as its assessor sees it |
 | Main Session | `candidateDelivered(evalId)` | The Eval's candidate reached the main Session: its deadline counts from now |
+| Main Session | `prepareAcceptance(triggerId, outcome)` | Retrieves an earlier acceptance for replay or supplies the Trigger batch, strength, Eval identity and acceptance key for dispatch planning |
 | Main Session | `decide(triggerId, outcome)` | Records an Eval Decision, or a direct Decision for an explicit request. Accept creates the Ticket, Mandate, Assignment, Subscriptions and acknowledgement atomically. An inferred candidate ignored from its card records `ignoredFromCard` before the supplied reason. While `followupOwners` still owns a human follow-up, only stop is allowed |
 | Main Session | `attach(ticketId, triggerId, note?)` | Routes a Trigger to a Ticket it points at, whose Executor then decides it as a follow-up, and ends the Eval that holds it, whose other Triggers wait for a fresh Eval; an ended Ticket resumes under its Mandate at once unless processing is paused. A follow-up an Executor still decides is refused, as is one routed back to the Ticket that handed it back |
 | Main Session | `requestStatus(ticketId)` | Asks a waiting Executor Session for its status, and answers whether it asked |
 | Main Session | `note(ticketId, text)` | Gives a Ticket's Executor a fact from other work as a text Input, which grants nothing |
+| Main Session | `reviewTicket(ticketId, decision, note?, reportVersion?, evidenceFingerprint?)` | Reviews the current `ready` Report as `main` when Policy allows |
+| People | `reviewTicketFromPanel(ticketId, decision, note?, reportVersion?, evidenceFingerprint?)` | Reviews the current `ready` Report as `panel`, including when manual review is required |
 | Main Session, Executor | `reply(request)` | Queues a message for the Channel its purpose names: `acknowledgement`, `answer`, `result`, `blocker` or `attention` |
 | People | `stopTicket(ticketId, reason?)` | A person's stop, which withdraws the Mandate |
 | People | `retryTicket(ticketId)` | Ends the stalled Assignment of a Ticket that waits for a person after a `failed` or `blocked` Report, or whose Input delivery failed (`canRetry`), and starts a new one |
@@ -83,11 +86,11 @@ Callers receive only their role's `Pick` of the Engine: `EngineForSources`, `Eng
 | People | `unsubscribe(thread)` | Drops every Subscription on a Thread, and the Tickets that followed it follow it no more; each keeps deciding the follow-ups it received there |
 | People | `dismiss(decisionId)` | Dismisses the problem an `unavailable` Decision shows, which the Decision records |
 | Executor | `assignmentStarted(ticketId, assignmentId)` | An Assignment runs; its waiting Inputs go out |
-| Executor | `inputsDelivered(ticketId, assignmentId, inputIds)` | Inputs reached the Assignment's Executor Session, where each waits for a step to take it |
-| Executor | `inputsRead(ticketId, inputIds)` | The Executor Session took the messages that carry these Inputs into its history (a `user/message` Session event), from which its model has them; a step that claimed them and was cancelled or failed before does not count. Each counts as read once a Report or the end of a turn follows, also after a restart, and its Ticket's end does not let go of it; an Input delivered before reads were recorded counts as read once a Report or the end of a turn followed its delivery |
+| Executor | `inputsDelivered(ticketId, assignmentId, inputIds)` | Records delivery to the current Assignment separately from the worker's consumption of the Inputs |
+| Executor | `inputsRead(ticketId, inputIds, at?, turn?)` | Records `readAt` and, when available, `readTurnId`. Embedded Sessions emit `user/message` on history insertion. Hosted attempts supply `consumed` evidence; recovery of older attempts without such events may match `turn-observed` to a completed turn. The follow-up's disposition is a separate fact |
 | Executor | `turnEnded(ticketId, assignmentId)` | A turn of the Executor Session ended, also after a Report, once nothing runs for it in the background or as it hands off to a person. What a step took before, it read (`inputsRead`) |
 | Executor | `deliveryFailed(ticketId, assignmentId, error)` | Delivering Inputs failed; the Ticket shows it until a delivery succeeds, a new Assignment starts or the Ticket ends |
-| Executor | `report(ticketId, report)` | Records a Report and its question for a person; `dropped` ends the Ticket, and `ready` completes one that follows no Thread, and ends one done with the Threads it follows as they ended |
+| Executor | `report(ticketId, report)` | Records the Report and its questions. `dropped` ends the Ticket. A versioned `ready` Report can complete it once the result is current, any required review passes and the followed Threads permit completion |
 | Executor | `markUnrelated(ticketId, thread, reason)` | Drops only that Ticket's Subscription to an attached Thread it found unrelated, and hands back, with the reason, the follow-ups there that the Ticket decides |
 | Executor | `followForContext(ticketId, thread)` | Subscribes an open Ticket to a related Thread for context: its messages reach the Ticket but lend it no follow-up strength and do not resume it |
 | Executor | `handback(ticketId, triggerId, reason)` | Records that the Ticket hands back a Trigger that reached it, with the reason its candidate carries, and queues it for a fresh Eval once no other Ticket decides it, if this Ticket did; it answers whether it queued it. A Ticket hands back each Trigger once and keeps its Subscription |
@@ -198,15 +201,27 @@ That context supplies deployment and commands, setup readiness (`ready`, `config
 
 ### DshExecutor
 
-`DshExecutor` (`src/executor/dsh.ts`) provides one Session and directory per Ticket. `start` and `deliver` enqueue `launch` and `delivery` effects. `stop` cancels the turn through `Store.afterCommit`, so a rolled-back end does not stop the worker.
+`DshExecutor` (`src/executor/dsh.ts`) provides one Session and directory per embedded Ticket. `start` and `deliver` enqueue `launch` and `delivery` effects. `stop` cancels the turn through `Store.afterCommit`, so a rolled-back end does not stop the worker.
 
 `prepare(ticket, outcome)` supplies the Engine's `prepareTicket` hook: short name, directory and `ticketExecution` assignment text. `workerSessionId(ticket.id)` derives the Session id.
-
-`WorkerSlots` reserves capacity before a launch or a delivery that wakes an idle worker. A human message can use one slot beyond `maxWorkers`, and wakes have priority over launches. `activeCount` supplies panel load.
 
 Transient provider and network failures get three retries. Launches use effect backoff; failed turns receive continuation messages after 15, 30 and 60 seconds. `inputMessage` renders each Input from current Ticket state, and `mandateInstructions` adds the matched-rule limits for inferred work.
 
 `install` subscribes to Session events; `dispose` unsubscribes. A turn end normally reports waiting, except after readiness or while human action is required. Errors report failed. At startup, `resume` reports interrupted Assignments through `assignmentInterrupted` and requeues pending launches that do not wait for a person, oldest Ticket first.
+
+### Routing and worker capacity
+
+The main Session shares one `RouteQueue` across overlapping calls to `orchestrator_route` and `orchestrator_eval_decide`. It runs up to four independent decisions concurrently. A decision waits behind earlier ones sharing its Trigger, Thread or Ticket. Accepting an Eval reserves every Thread referenced by the batch and the future Ticket id, so a later attach or stop cannot overtake it. For direct accepts the id depends on commit time; only unresolved targets need this extra wait. Waiting preserves dependency order without using a slot.
+
+Explicit and inferred accepts both use `ExecutionRouter.accept`. Between `prepareAcceptance` and `decide`, `planDispatch` runs discovery and any model call outside the transaction. The router rejects a replaced Eval and returns an earlier acceptance on replay. The Engine checks the acceptance key, deadline and Policy before committing. Cancellation stops uncommitted work. Each commit wakes its own launch through `Effects.enqueue`; the extra evaluation pass waits until the queue drains so it cannot replace a direct request still being routed.
+
+The dispatch trace separates `queueMs` (time before the decision could run) from `elapsedMs` (selection, including discovery). Optional `modelMs` is part of selection time; a rule match needs no model call. For comparable new targets the selector can prefer spare capacity. `nodeRunning` and `nodeCapacity` cover the whole remote node and may be unknown; `profileRunningOnNode` counts only this Profile's share. Later Inputs retain the saved target.
+
+`WorkerSlots` counts running and reserved Tickets once each across embedded and hosted drivers in one Profile. It reserves synchronously before launches and wakes. A person's message or status request can use one extra slot beyond `executor.maxWorkers`. `ExecutionService.activeCount` supplies panel load.
+
+The remote AgentHost's ledger enforces `maxConcurrentAttempts` (default 4) across Profiles, including priority wakes. After checking replay, fence and ordinal, it checks capacity and reserves an attempt synchronously. Accepted, executing or uncertain starts and submits count, as does work whose stop is unconfirmed. Replays do not consume another slot, and cancellation can proceed at capacity. A disconnect or a lone `turn.ended` does not free the slot.
+
+On `NODE_CAPACITY_EXHAUSTED` the node has not admitted the command or consumed its ordinal. The hosted driver releases the Profile slot, preserves the target, attempt and command, and defers with `Later` and jitter without counting a provider failure. A submit waiting on a still-busy previous turn retains that turn's slot and workspace protection. Ticket details expose the node, start time and command kind in `capacityWait`. Before replay the driver restores writer protection; an uncertain receipt requires reconciliation with the original node.
 
 ### MasterAssessor
 
@@ -214,13 +229,13 @@ Transient provider and network failures get three retries. Launches use effect b
 
 Its `context`, `read` and `decide` methods serve `orchestrator_eval`, `orchestrator_eval_read` and `orchestrator_eval_decide`. They provide bounded Thread context through `SourceRegistry.threadContext`, repository context, and decision submission. A kind without a context reader supplies only the Trigger and batch.
 
-`assessmentOutcome` converts the model's answer for `Engine.decide`. Evals checks inferred acceptance against the current Policy again.
+`assessmentOutcome` converts the model's answer. Inferred accepts use the same routing queue and dispatch checks as explicit requests. The four concurrent assessment effects deliver candidate cards; that limit is independent of the four routing slots.
 
 ### Settings
 
 `Settings` (`src/app/settings.ts`) reads and writes revisioned settings blocks. `current` and `view` read them; `save(block, value, revision, origin)` validates a save; `pause(paused, origin)` changes the separate `paused` setting.
 
-Every save declares its origin: `panel`, `tool` or `sync`. Only `panel` can change the execution environment or fields listed in `SETUP_FIELDS` (`src/deployment.ts`).
+Every save declares its origin: `panel`, `tool` or `sync`. Only `panel` can change the execution environment, `executor.manualReviewOnly` or fields listed in `SETUP_FIELDS` (`src/deployment.ts`). Enabling manual review forces `reviewGate` on.
 
 A Policy-version change calculates `policyEffects`, records which Tickets were notified, and calls `Engine.policyChanged`. `syncable` and `sync(id)` refresh a Source's Policy part. `refreshLabels(id)` refreshes display names.
 
@@ -376,6 +391,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/resources.ts` | `RESOURCES` and `readResource`: what `orchestrator_read` reads, for each role |
 | `src/app/tools/tool.ts` | The `Tool` type, `readTool`, the `orchestrator_read` of both roles, and `AcknowledgementSchema` |
 | `src/app/tools/main.ts` | The main Session's tools |
+| `src/app/tools/route-queue.ts` | Shared four-slot queue for routing and Eval decisions, preserving Trigger, Thread and Ticket dependencies across calls |
 | `src/app/tools/executor.ts` | An Executor Session's tools |
 | `src/app/tools/devlog.ts` | Tools for reading and appending structured devlog entries |
 | `src/app/tools/skill-env.ts` | Controlled skill environment manifest management (`skill_env`) and command runner (`run_skill_command`) |
@@ -405,6 +421,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `../contracts/src/remote-protocol.ts` | Stage 3 JSON-RPC 2.0 remote agent protocol contracts, handshake, discovery snapshots, and transport interfaces |
 | `src/execution/application/execution-service.ts` | Application-layer `ExecutionService` routing per-ticket lifecycle and reads between embedded DSH and hosted drivers |
 | `src/execution/application/hosted-driver.ts` | Thin `HostedAgentDriver` coordinating hosted runs, `WorkerSlots`, workspace locking, and `ExecutionGateway` |
+| `src/execution/application/hosted/capacity.ts` | Persists waits for node capacity or a previous turn, defers retries and restores workspace protection before replay |
 | `src/execution/application/hosted/inputs.ts` | Hosted turn input formatting, attachment staging, devlog recall, and prompt hot-update builders |
 | `src/execution/application/hosted/recovery.ts` | Startup reconciliation for hosted runs, reconciling active/orphaned attempts and resuming interrupted assignments |
 | `src/execution/application/hosted/transcript-reader.ts` | Hosted `ExecutionReadPort` / `LegacyExecutionResourcePort` projections and synthetic user-entry enrichment |
@@ -418,9 +435,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/execution/application/cleanup.ts` | Workspace locking and stale worktree TTL cleanup re-exported cleanly for application layer |
 | `src/execution/application/messages.ts` | Assignment and input message formatting helpers for application layer |
 | `src/execution/application/repository-origin.ts` | Deployment origin matching helpers for ticket launch and recovery |
-| `src/execution/application/route-policy.ts` | 首次派工只读取 `executor.routing`，按固定规则、自然语言策略、默认目标的顺序选择执行器。初始默认目标为内置 DSH，后续输入沿用工单已保存的目标 |
-| `src/execution/application/route-inventory.ts` | 按任务筛选可用的节点和智能体，汇总能力、模型与负载，提供派工时的展示信息 |
-| `src/execution/application/slots.ts` | Synchronous global `WorkerSlots` concurrency coordinator across drivers |
+| `src/execution/application/route-policy.ts` | First dispatch by rule, natural-language policy or default target (initially embedded DSH), with queue, selection and model timings |
+| `src/execution/application/route-inventory.ts` | Filters eligible agents by task and reports capabilities, models, node capacity and Profile load |
+| `src/execution/application/slots.ts` | Synchronous `WorkerSlots` reservations shared by embedded and hosted drivers within a Profile |
 | `src/execution/application/target-resolver.ts` | Provider-agnostic `TargetResolver`, `negotiateCapabilities()`, and deterministic config revision digests (`R07`, `R10`) |
 | `../contracts/src/transcript-page.ts` | Shared transcript tail-window pagination, tool call/result merging, and argument formatting helpers |
 | `../agent-host/src/transient-error.ts` | Shared transient failure detector for network, rate-limit, and upstream model-provider outages |
@@ -684,9 +701,11 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |
 | `tests/execution-phase1.spec.ts` | Stage 1 execution driver boundary routing and contract purity |
 | `tests/execution-routing.spec.ts` | 工单首次路由的规则优先级、默认目标和后续输入沿用已保存目标 |
+| `tests/route-batch.spec.ts` | Independent launches, batch order, dependent decisions, shared routing limits, cancellation and stale Eval rejection |
 | `tests/execution-hosted-profile.spec.ts` | 远程任务排队前必须保存明确的 Profile，本机运行兼容旧配置 |
 | `tests/execution-hosted-resilience.spec.ts` | 终止与延迟启动的竞态、丢失确认后的重试、断线告警和重启后未结算轮次的恢复 |
 | `../agent-host/tests/execution-ledger-ownership.spec.ts` | 账本持久化与读取执行归属，旧记录缺失身份时保持未知 |
+| `../agent-host/tests/execution-node-capacity.spec.ts` | Direct and Hub admission races, load snapshots, replay, cancellation, overlapping turns and unconfirmed stops across restarts |
 | `tests/execution-connection-config.spec.ts` | 独立连接开关和旧模式的解析 |
 | `../agent-host/tests/execution-hub-client.spec.ts` | Hub 节点发现、身份绑定、协议不兼容及避免与直连节点争用 |
 | `../agent-host/tests/execution-agent-host-management.spec.ts` | 本机多配置进程管理、实例身份和残留 PID 防误停 |
@@ -787,18 +806,29 @@ Nothing deletes old records yet, so these grow without bound: the `trigger`, `di
 
 ### Main Session tools
 
-The main Session has 14 application tools:
+The main Session exposes these orchestration tools:
 
 | Purpose | Tools |
 | --- | --- |
 | Read and route | `orchestrator_read`, `orchestrator_route` |
 | Manage Tickets | `orchestrator_ticket_retry`, `orchestrator_ticket_request_status`, `orchestrator_ticket_note` |
+| Review a Report | `orchestrator_artifact_image`, `orchestrator_ticket_review` |
 | Re-evaluate | `orchestrator_trigger_requeue` |
 | Assess proactive work | `orchestrator_eval`, `orchestrator_eval_read`, `orchestrator_eval_decide` |
 | Communicate and unsubscribe | `orchestrator_reply`, `orchestrator_thread_unsubscribe` |
 | Configure | `orchestrator_settings_save`, `orchestrator_policy_sync`, `orchestrator_prompts_save` |
 
-`orchestrator_route` accepts 1–20 decisions in order. Each accept, attach, stop or ignore runs as a separate Engine command. It also permits ignoring an inferred candidate directly from its card. `orchestrator_ticket_note` sends a fact as context, not authority.
+`orchestrator_route` accepts 1–20 decisions. Each accept, attach, stop or ignore runs as a separate Engine command. It also permits ignoring an inferred candidate directly from its card. `orchestrator_eval_decide` accepts either one assessment or a `decisions` array of 1–20 assessments, never both. Independent items may commit out of order. `orchestrator_ticket_note` sends a fact as context, not authority.
+
+### Report review
+
+Read `ticket/<id>/result` for the current `report_version` and, when set, `manual_review_only`. Before approving a Report with a remote pull request or published artifacts, read `ticket/<id>/review/<report_version>` from offset 0 and pass its `evidence_fingerprint` to `orchestrator_ticket_review`. Inspect a published image with `orchestrator_artifact_image` using the version and artifact id from `ticket/<id>/artifacts`. Approval rechecks the evidence. Rejection requires a note and queues it as an Input for rework.
+
+The Engine checks authorization, review policy and Report freshness again after evidence reads. With `manualReviewOnly`, only a person in the panel can approve or reject. The main Session still dispatches work and receives the approved result for delivery, including when a pull request remains open. A pending review appears in the panel's operator inbox only when the Report is actionable.
+
+The entry point fixes the reviewer (`main` or `panel`). `review` holds the current decision and `reportReviews` retains the history with time, version, note and evidence fingerprint when available. Older records without a reviewer remain unattributed. The panel alone can use `approveClosedReport` to approve a still-current pending version on an older Ticket ended by its Executor as merged or closed. This preserves the original ending and worker lifecycle.
+
+### Settings and Harness tools
 
 Settings saves select `policy`, `eval`, `executor`, `pause`, or `source`; the last also names its Source id. A prompt save with `preview: true` composes text without saving.
 
@@ -831,7 +861,7 @@ The worker preset is defined in `cordis.patch.yml` and selected through `WORKER_
 
 ### Result shapes and assessment context
 
-Routing results use `{decision?, reason, ticket?}`. `orchestrator_route` returns `{results}`, preserving item order and adding each item's `trigger_id` and `kind`. Invalid or refused items return `refused` and a reason without stopping the batch.
+Single assessments return `{decision?, reason, ticket?}`. Both routing tools return `{results}` for a batch, preserving input order and each item's `trigger_id`. Explicit routing also returns `kind`. Once the batch passes the tool schema, an invalid or refused decision carries its own `refused` reason without stopping independent items.
 
 Settings and prompt saves return the saved configuration. Policy sync returns the Source, allowed-list size, and `added` and `removed` names.
 
@@ -856,7 +886,7 @@ Ticket cards use the closed `TICKET_STATES` set from `src/app/cards.ts`: an open
 | `thread/<key>` | Label, Tickets, recent Decisions and a page of Triggers |
 | `trigger/<id>` | Message text, replied-to Trigger and neighboring messages, excluding CI runs |
 | `ticket/<id>` | Related ids, source-batch Triggers, Threads, and first pages of Assignments and Inputs |
-| Ticket subresources | `/assignments`, `/inputs`, `/assignment`, `/result`, `/report/<assignment id>`, `/transcript`, `/message/<n>`, `/input/<id>` |
+| Ticket subresources | `/assignments`, `/inputs`, `/assignment`, `/result`, `/artifacts`, `/review/<report_version>`, `/report/<assignment id>`, `/transcript`, `/message/<n>`, `/input/<id>` |
 | `settings`, `settings/<block>` | Revisions and summaries, or a complete block ready to save |
 | `prompts`, `prompts/<revision>`, `prompts/current`, `prompts/defaults`, `prompt-preview/<id>` | Prompt configurations and composed text |
 | `models`, `models/<provider>` | Available models |

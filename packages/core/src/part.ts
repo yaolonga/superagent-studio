@@ -27,6 +27,10 @@ export abstract class EnginePart {
   constructor(protected readonly options: EngineOptions) { this.repo = options.repo }
   protected now(): string { return this.options.now?.() ?? new Date().toISOString() }
   protected policy(): Policy { return this.options.policy() }
+  protected reviewRequired(): boolean {
+    const policy = this.policy()
+    return !!(policy.reviewGate || policy.manualReviewOnly)
+  }
   protected authorization(ticket: Ticket, policy = this.policy(), retry = false) {
     const basis = ticket.mandate?.basis
     return authorizeTicket(ticket, policy, basis?.source && basis.scope ? undefined : this.source(ticket), retry)

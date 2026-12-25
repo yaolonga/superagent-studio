@@ -1,5 +1,6 @@
 import { pageScript } from './script.ts'
 import { previewOverview } from './preview.ts'
+import { defaultMaxConcurrentAttempts } from '../config.ts'
 
 const managementOptions = '<option value="none">禁止访问</option><option value="read" selected>只读预览</option><option value="agents">智能体管理</option><option value="full">完整管理</option>'
 const managementHint = '<p class="muted">智能体管理可修改节点共享配置、安装升级 CLI 和测试模型。CLI 登录与模型 Provider 需安全连接。完整管理还可卸载 CLI、清理归属明确的已结束干净工作区。</p>'
@@ -591,6 +592,8 @@ dialog .footer{
         <div class="grid" style="margin-top:0">
           <label class="field">State 文件夹<input id="stateDir" placeholder="~/.superagent-studio/agent-host"></label>
           <label class="field">节点 ID<input id="nodeId" placeholder="留空自动生成并保存"></label>
+          <label class="field">共享并发上限<input id="maxConcurrentAttempts" type="number" min="1" step="1" placeholder="默认 ${defaultMaxConcurrentAttempts}"></label>
+          <p class="muted">所有直连和 Hub 项目共用这些名额。修改上限后，请重启执行器。</p>
         </div>
       </div>
 

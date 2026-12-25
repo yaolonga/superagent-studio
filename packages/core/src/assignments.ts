@@ -234,7 +234,7 @@ export class Assignments extends EnginePart {
       this.takeUp(ticket, report.answers)
     }
     if (report.state === 'blocked' || report.state === 'failed') ticket.undelivered = ticket.undelivered.filter(id => !automatic(ticket.inputs.find(input => input.id === id)))
-    if (report.state === 'ready' && this.options.policy().reviewGate) {
+    if (report.state === 'ready' && this.reviewRequired()) {
       ticket.review = { state: 'pending', at, reportVersion: version }
       this.repo.tickets.save(ticket)
       return this.require(ticketId)

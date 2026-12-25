@@ -1,3 +1,4 @@
+import { remoteNodeLoad } from '@superagent-studio/contracts/remote-protocol'
 import type { ExecutionHubCapabilities, ExecutionHubModel, ExecutionHubNode, ExecutionHubProvider } from '../../../shared/types.js'
 import { isIP } from 'node:net'
 import type { AgentAuthTerminalCapability, AgentCredentialCompatibility } from '../../../shared/agent-auth-terminal.js'
@@ -124,6 +125,7 @@ export function registrationInfo(value: unknown): ExecutionHubNode['node'] {
     platform: text(data.platform),
     arch: text(data.arch),
     agentHostVersion: text(data.agentHostVersion),
+    ...remoteNodeLoad(data),
     stateDir: optionalText(data.stateDir),
     providers,
   }

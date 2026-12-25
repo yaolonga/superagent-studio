@@ -29,6 +29,11 @@ export function panelExecutorSettings({ remoteServer, managerAgentDefaults, ...e
 export function resolveExecutorEdit(input: unknown, current: Executor, origin: SettingsOrigin): unknown {
   if (!record(input)) return input
   const value = { ...input }
+  // Preserve review controls when an older client edits a different executor setting.
+  if (value.reviewGate === undefined) value.reviewGate = current.reviewGate
+  if (value.manualReviewOnly === undefined && current.manualReviewOnly !== undefined) value.manualReviewOnly = current.manualReviewOnly
+  if (origin !== 'panel' && (Boolean(value.manualReviewOnly) !== Boolean(current.manualReviewOnly)
+    || (current.manualReviewOnly && value.reviewGate !== true))) throw new UserError('panelOnlyReview')
   // The built-in route is an initialization default. Only an explicit routing edit changes dispatch.
   if (value.routing === undefined) value.routing = current.routing
   if (value.managerAgentDefaults !== undefined && origin !== 'panel') throw new UserError('panelOnlyEnvironment')

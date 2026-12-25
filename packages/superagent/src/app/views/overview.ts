@@ -6,7 +6,7 @@ import { anyoneAllowed } from '../../policy.ts'
 import type { Store } from '../store.ts'
 import { awaitingEval, dayAgo, newestFirst, ownersOf, snapshot, threadSummary, type ViewHost } from './records.ts'
 import { sourceHealth, type HealthMap } from './sources.ts'
-import { ticketRow, type ExecutorLoad } from './tickets.ts'
+import { panelStage, ticketRow, type ExecutorLoad } from './tickets.ts'
 import { preview } from './text.ts'
 import { KV } from '../../kv.ts'
 import { currentDiagnosis } from '../watchdog/semantic.ts'
@@ -87,7 +87,8 @@ export function overview(host: ViewHost, health: HealthMap, policyVersionValue: 
         lastSeenAt: item.lastSeenAt, ...(ticket ? { ticket: { id: ticket.id, title: ticket.title } } : {}),
         ...(thread ? { thread: { key: thread.key, title: threadSummary(view, thread).title } } : {}) }
     }),
-    person: open.filter(ticket => ticketStage(ticket).stage === 'person').map(ticket => ticketRow(view, ticket)),
+    person: open.filter(ticket => panelStage(ticket, settings.executor.manualReviewOnly).stage === 'person')
+      .map(ticket => ticketRow(view, ticket, settings.executor.manualReviewOnly)),
     executor: { ...load, maxWorkers: settings.executor.maxWorkers, idle: open.filter(ticket => ticketStage(ticket).stage === 'idle').length },
     flow: { received, filtered, triggers: received - filtered, judged: judgement.judged, accepted: judgement.accepted,
       evaluating: evaluating.length, dropped: store.read.droppedSince(since) },

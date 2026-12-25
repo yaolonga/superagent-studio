@@ -1,5 +1,5 @@
 /** Ticket detail page: stage and actions, Mandate details, undelivered/delivered Inputs, subscribed Threads, and Assignments. */
-import { useState, type ReactNode } from 'react'
+import { useEffect, useState, type ReactNode } from 'react'
 import { cliTitle } from '@superagent-studio/agent-host/providers/shared/cli-presentation'
 import { ApiError, usePoll, type TicketPageView } from './api.ts'
 import { Button, DisclosureRow, Dot, Icon, Input, Tag, type IconName } from './controls.tsx'
@@ -12,25 +12,55 @@ import { CliIcon } from './settings/cli-workers.tsx'
 import { actorName, localized, readableMarkers, reasonLabel, threadSource, valueLabel, when } from './text.ts'
 import { ReportArtifacts } from './ticket/artifacts.tsx'
 import { TicketQuestions } from './ticket/questions.tsx'
-import { RemoteReview } from './ticket/review.tsx'
+import { RemoteReview, ReviewHistory } from './ticket/review.tsx'
 import { ActionLink, ConfirmButton, ExternalLink, Hint, KeyValues, LabelValue, LoadState, MarkdownLite, PageHead, Section, SessionButton,
   StageMark, When } from './widgets.tsx'
 
 type Input = TicketPageView['inputs'][number]
+function InputEvidence({ input }: { input: Input }) {
+  const { t } = usePanel()
+  if (!input.delivered) return <Tag tone="warning">{t('inputQueued')}</Tag>
+  if (input.kind !== 'trigger') return null
+  const delivered = !!(input.deliveredTo || input.deliveredAt || input.readAt)
+  return <>
+    {delivered ? <span>{t('inputDelivered')} {input.deliveredAt && <When at={input.deliveredAt} />}</span>
+      : <span>{t('inputNoEvidence')}</span>}
+    {input.readAt ? <span><Tag tone="success" title={input.readTurnId}>{t('inputRead')}</Tag> <When at={input.readAt} /></span>
+      : delivered && <span>{t(input.readAt === null && !input.resolvedAt ? 'inputUnread' : 'inputNoReadEvidence')}</span>}
+    {input.disposition && !(input.resolvedAt && input.disposition === 'pending') && <span>
+      <Tag tone={input.disposition === 'accepted' ? 'info' : 'neutral'}>{t(`inputDisposition.${input.disposition}`)}</Tag>
+      {input.dispositionAt && <> <When at={input.dispositionAt} /></>}
+    </span>}
+    {input.resolvedAt && (!input.disposition || input.disposition === 'pending') && <span>{t('inputArchived')} <When at={input.resolvedAt} /></span>}
+  </>
+}
+
+function PendingInputHint({ ticket, missingRequired }: { ticket: TicketPageView; missingRequired: boolean }) {
+  const { t } = usePanel()
+  if (ticket.authorizationHold) return t(ticket.authorizationHold === 'revoked' ? 'inputRevoked' : 'inputPendingAuth')
+  if (ticket.ended || ticket.assignments.at(-1)?.state === 'ended') return t('inputStopped')
+  if (ticket.paused) return t('inputPausedHint')
+  if (missingRequired) return t('inputAttachmentRetry')
+  if (ticket.capacityWait) return null
+  if (ticket.deliveryWait) return t('inputNodeWait', { node: ticket.executionRoute?.nodeName || ticket.deliveryWait.nodeId,
+    since: when(ticket.deliveryWait.since, t('lang')) })
+  if (ticket.deliveryError) return t('inputRetryHint')
+  if (ticket.actions.retry) return t('inputBlocked')
+  return t((ticket.executionRoute ?? ticket.executor).kind === 'hosted-agent' ? 'inputNextTurn' : 'inputWaitingHint')
+}
+
 function InputLine({ input, earlier = [] }: { input: Input; earlier?: { id: string; at: string; preview: string }[] }) {
   const { t, navigate } = usePanel()
   const trigger = input.kind === 'trigger' ? input.trigger : undefined
   return <li className="dt-row">
-    <Dot state={input.delivered ? 'idle' : 'warning'} label={input.delivered ? t('inputDelivered') : t('inputUndelivered')} />
+    <Dot state={input.delivered ? 'idle' : 'warning'} label={valueLabel(t, 'input', input.kind)} />
     <div className="dt-row-main">
       {trigger ? <div className="dt-row-title"><button type="button" className="dt-open" onClick={() => navigate({ page: 'trigger',
         id: trigger.thread, query: { trigger: trigger.id } })}>
         {actorName(t, trigger.actor)}{t('labelSeparator')}{readableMarkers(t, trigger.preview) || t('empty')}
       </button></div> : <div className="dt-row-title">{valueLabel(t, 'input', input.kind)}</div>}
-      <div className="dt-row-meta">{input.kind === 'trigger' && <span>{valueLabel(t, 'input', input.kind)}</span>}<When
-        at={input.at} />{input.kind === 'trigger' && input.delivered && input.readAt === null && <span>{t('inputUnread')}</span>}
-        {input.kind === 'trigger' && input.disposition && <Tag tone={input.disposition === 'accepted' ? 'info' : 'neutral'}>
-          {t(`inputDisposition.${input.disposition}`)}</Tag>}</div>
+      <div className="dt-row-meta">{input.kind === 'trigger' && <span>{valueLabel(t, 'input', input.kind)}</span>}
+        <span>{t('inputReceived')} <When at={input.at} /></span><InputEvidence input={input} /></div>
       {(input.kind === 'text' || input.kind === 'note') && input.text && <div className="dt-row-quote"><MarkdownLite text={input.text} /></div>}
       {trigger?.handback && <Hint>{t('inputHandedBack', { reason: trigger.handback.reason })}</Hint>}
       <Earlier items={earlier} />
@@ -47,6 +77,8 @@ function InputList({ inputs }: { inputs: Input[] }) {
 
 function Details({ icon, title, open = false, children }: { icon: IconName; title: ReactNode; open?: boolean; children: ReactNode }) {
   const [shown, setShown] = useState(open)
+  // Keep the user's place when a read receipt arrives during polling.
+  useEffect(() => { if (open) setShown(true) }, [open])
   return <DisclosureRow icon={<Icon name={icon} />} title={title} open={shown} onToggle={() => setShown(!shown)}>
     <div className="dt-disclosure-body">{children}</div>
   </DisclosureRow>
@@ -54,6 +86,8 @@ function Details({ icon, title, open = false, children }: { icon: IconName; titl
 
 function AgentStage({ ticket }: { ticket: TicketPageView }) {
   const { t } = usePanel()
+  if (ticket.capacityWait) return <StageMark state="warning" icon="clock"
+    label={t(ticket.capacityWait.previousTurn ? 'executionTurnWait' : 'executionCapacityWait')} />
   if (ticket.deliveryWait && (ticket.stage === 'working' || ticket.stage === 'idle')) {
     return <StageMark state="warning" icon="clock" label={t('executionRouteWaiting')} />
   }
@@ -104,6 +138,9 @@ function TicketAgent({ ticket, actor }: { ticket: TicketPageView; actor: string 
       <LabelValue label={t('ticketActorLabel')} value={`${valueLabel(t, 'source', ticket.mandate.actor.source)} · ${actor}`} />
       <LabelValue label={t('ticketUpdatedLabel')} value={when(ticket.updatedAt, t('lang'))} />
     </div>
+    {ticket.capacityWait && !ticket.paused && <Hint>{t(ticket.capacityWait.previousTurn ? 'inputTurnWait' : 'inputCapacityWait', {
+      node: route?.nodeName || ticket.capacityWait.nodeId || node,
+      since: when(ticket.capacityWait.since, t('lang')) })}</Hint>}
     {!unassigned && <KeyValues rows={rows} />}
     {route?.trace && <Details icon="history" title={t('dispatchRecord')}><DispatchRecord route={route} /></Details>}
     {!!details.length && <Details icon="settings" title={t('executionRouteDetails')}><KeyValues rows={details} /></Details>}
@@ -241,6 +278,8 @@ export function TicketPage({ id }: { id: string }) {
   const actor = actorName(t, data.mandate.actor)
   const { legacy } = data.basis
   const undelivered = data.inputs.filter(input => !input.delivered)
+  const history = data.inputs.filter(input => input.delivered)
+  const unconfirmed = history.some(input => input.kind === 'trigger' && input.readAt === null && !input.resolvedAt && !!input.deliveredTo)
   const attachments = data.inboundAttachments ?? []
   const missingRequired = attachments.some(item => item.required && item.status === 'missing')
   const failedText = /^(?:\w+Error|Error)\b[:：]/.test(data.summary)
@@ -299,9 +338,8 @@ export function TicketPage({ id }: { id: string }) {
     {data.deliveryError && <p className="dt-banner dt-danger dt-mono">
       <span className="dt-banner-label">{t('deliveryFailedPrefix')}</span>{data.deliveryError}
     </p>}
-    {(data.review || data.reviewEvidenceRequired) && !data.reportNeedsUpdate && <div className={`dt-banner${data.review?.state === 'rejected' ? ' dt-danger' : ''}`}>
-      <span className="dt-banner-label">{t(!data.review || data.review.state === 'pending' ? 'reviewPendingLabel'
-        : data.review.state === 'approved' ? 'reviewApprovedLabel' : 'reviewRejectedLabel')}</span>
+    {(data.review?.state === 'pending' || data.reviewEvidenceRequired || data.manualReviewOnly) && !data.reportNeedsUpdate && <div className="dt-banner">
+      <span className="dt-banner-label">{t(data.manualReviewOnly ? 'reviewManualPending' : 'reviewPendingLabel')}</span>
       {data.review?.note ?? data.summary}
       {data.actions.review && !data.ended && <form className="dt-banner-actions" onSubmit={event => {
         event.preventDefault()
@@ -313,6 +351,7 @@ export function TicketPage({ id }: { id: string }) {
         <Button type="submit" variant="outline" disabled={reject.busy || !rejectNote.trim()}>{t('reviewReject')}</Button>
       </form>}
     </div>}
+    <ReviewHistory ticket={data} />
     {data.acceptanceCriteria && data.acceptanceCriteria.length > 0 && <Section title={t('acceptanceCriteriaLabel')} icon="review">
       <ul className="dt-list">{data.acceptanceCriteria.map((criterion, index) => <li key={index} className="dt-row">{criterion}</li>)}</ul>
     </Section>}
@@ -337,9 +376,7 @@ export function TicketPage({ id }: { id: string }) {
     <RequirementChecks ticket={data} />
     <MandateDetails ticket={data} actor={actor} />
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
-      <Hint>{data.paused ? t('inputPausedHint') : missingRequired ? t('inputAttachmentRetry') : data.deliveryWait ? t('inputNodeWait', { node: data.executionRoute?.nodeName || data.deliveryWait.nodeId,
-        since: when(data.deliveryWait.since, t('lang')) }) : data.deliveryError ? t('inputRetryHint') : hosted
-        ? t('inputNextTurn') : t('inputWaitingHint')}</Hint>
+      {(!data.capacityWait || data.paused) && <Hint><PendingInputHint ticket={data} missingRequired={missingRequired} /></Hint>}
       <InputList inputs={undelivered} />
     </Section>}
     {data.threads.length > 0 && <Section title={t('subscribedThreads')} count={data.threads.length}>
@@ -362,9 +399,9 @@ export function TicketPage({ id }: { id: string }) {
           <ExternalLink href={item.url} icon={item.source === 'github' ? 'pull' : 'message'}>{localized(t, item.label)}</ExternalLink>
         </li>)}</ul>
       </Details>
-      {data.inputs.length > undelivered.length && <Details icon="inbox" title={t('deliveredInputs',
-        { count: data.inputs.length - undelivered.length })}>
-        <InputList inputs={data.inputs.filter(input => input.delivered)} />
+      {history.length > 0 && <Details key={data.id} icon="inbox" title={t('inputRecorded',
+        { count: history.length })} open={unconfirmed}>
+        <InputList inputs={history} />
       </Details>}
       <Details icon="hash" title={t('identifiers')}>
         <KeyValues rows={[[t('ticketId'), <span className="dt-mono">{data.id}</span>], [t('executionDirectory'), <span

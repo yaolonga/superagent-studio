@@ -1,7 +1,7 @@
 import { once } from 'node:events'
 import type { NodeLifecycleResult } from '@superagent-studio/contracts/remote-protocol'
 import type { RemoteAgentHostConfig, RunningRemoteAgentHost } from '../cli.ts'
-import { agentHostUiUrl, readAgentHostConfig, readAgentHostStartupConfig, readAgentHostStateDir, readAgentHostUi, type AgentHostUiAddress } from './config.ts'
+import { agentHostUiUrl, defaultMaxConcurrentAttempts, readAgentHostConfig, readAgentHostStartupConfig, readAgentHostStateDir, readAgentHostUi, type AgentHostUiAddress } from './config.ts'
 import { spawnDetachedAgentHost, waitForDetachedAgentHost } from './process.ts'
 import { registerAgentHostProcess, type AgentHostExecutionState } from './process-control.ts'
 import { startAgentHostWeb } from './web.ts'
@@ -81,10 +81,11 @@ export async function runManagedAgentHost(configPath: string, daemon: boolean, u
     const { ui: _ui, ...saved } = readAgentHostConfig(configPath)
     const coreChanged = saved.nodeId !== activeRuntimeConfig.nodeId
       || saved.stateDir !== activeRuntimeConfig.stateDir
+      || (saved.maxConcurrentAttempts ?? defaultMaxConcurrentAttempts) !== activeRuntimeConfig.maxConcurrentAttempts
       || JSON.stringify(saved.gitPolicy ?? null) !== JSON.stringify(activeRuntimeConfig.gitPolicy ?? null)
       || JSON.stringify(saved.providerPolicies ?? null) !== JSON.stringify(activeRuntimeConfig.providerPolicies ?? null)
     if (coreChanged) {
-      return { applied: false, requiresRestart: true, message: '节点 ID、State 目录或策略已变更，请重启执行器使其生效' }
+      return { applied: false, requiresRestart: true, message: '节点 ID、State 目录、并发上限或策略已变更，请重启执行器使其生效' }
     }
     await runtime.reconfigureConnections({
       listen: saved.listen,

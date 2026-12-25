@@ -12,10 +12,11 @@ import { readResource, type MainResourceHost, type ResourceHost } from '../resou
 import type { Sessions } from '../sessions.ts'
 import type { Settings } from '../settings.ts'
 import type { Store } from '../store.ts'
-import type { ExecutionRouter } from '../../execution/application/route-policy.ts'
+import type { ExecutionRouter, QueuedAcceptance } from '../../execution/application/route-policy.ts'
 import { attachReportImage, reportArtifact } from '../report-artifacts.ts'
 import { needsReviewEvidence, verifyReviewEvidence } from '../review-evidence.ts'
 import { devlogTools } from './devlog.ts'
+import { RouteQueue } from './route-queue.ts'
 import { AcknowledgementSchema, readTool, tool, type Tool } from './tool.ts'
 
 const RoutingNoteSchema = z.string().trim()
@@ -38,8 +39,11 @@ export interface MainToolsHost {
   quietly<T>(run: () => T): T
 }
 /** Schedules an Engine pass to execute the recorded routing decision and formats the tool response. */
-function routed(host: MainToolsHost, result: { decision?: DecisionKind; reason: string; ticketId?: string | undefined }) {
+function routed(host: MainToolsHost, result: Routed) {
   host.requestPass()
+  return routeResult(host, result)
+}
+function routeResult(host: MainToolsHost, result: Routed) {
   const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
   return { ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
     ...(ticket ? { ticket: ticketCard(ticket) } : {}) }
@@ -93,7 +97,8 @@ type Routed = { decision?: DecisionKind; reason: string; ticketId?: string | und
  * Carry out one routing decision as its Engine command, in a transaction of its own. `decided` holds the Triggers that this
  * call's earlier items decided, with their batches.
  */
-async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string, string>, signal: AbortSignal): Promise<Routed | { refused: string }> {
+async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<string, string>, signal: AbortSignal,
+  queued: QueuedAcceptance): Promise<Routed | { refused: string }> {
   const note = item.note ? { note: item.note } : {}
   // A Trigger an earlier item decided went with that item's Decision, also as a member of its batch.
   // A stop of it for another ticket is the Engine's to judge.
@@ -104,7 +109,9 @@ async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<
       const criteria = item.acceptance_criteria?.length ? { acceptanceCriteria: item.acceptance_criteria } : {}
       const { decision, replay } = await host.router.accept(host.engine, item.trigger_id, {
         kind: 'accept', title: item.title!, scope: item.title!, reason: { code: 'explicitRouted' },
-        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, ...criteria }, signal)
+        acknowledgement: item.acknowledgement!, name: item.worktree_name!, ...note, ...criteria }, signal,
+        // A preceding stop can consume the Eval before a separate accept of the message's remaining request.
+        earlier ? { queueMs: queued.queueMs } : queued)
       // A Decision that created no ticket is the item's refusal; one that existed before keeps what it was accepted with.
       if (decision.kind !== 'accept' || !decision.ticketId) return { refused: `Ticket was not created: ${reasonText(decision.reason)}` }
       if (replay) {
@@ -127,49 +134,79 @@ async function route(host: MainToolsHost, item: RouteItem, decided: ReadonlyMap<
     }
   }
 }
-/**
- * `orchestrator_route`: routing decisions for several triggers in one call, in order. Each runs as its own Engine command; one
- * that is refused, or fails, is answered so, and the others still run.
- */
-function routeTool(host: MainToolsHost): Tool {
+/** Decisions commit independently. Promise.all preserves request order even when a later ticket launches first. */
+function routeTool(host: MainToolsHost, queue: RouteQueue): Tool {
   return tool({
     name: 'orchestrator_route',
-    description: 'Route candidates, one item each by the card\'s trigger_id, in one call: accept an explicit request as a new ticket, attach a trigger to an existing ticket, stop a ticket on a person\'s stop message, or ignore a candidate that needs no ticket or stop, as dispatch says. Items run in order and each is answered on its own; a refused item leaves the others. An inferred candidate may be ignored here; accepting one goes through orchestrator_eval_decide.',
+    description: 'Route one item per candidate by trigger_id. Accept an explicit request, attach to a ticket, stop it on a person\'s request, or ignore. As dispatch says, independent threads run concurrently. Results follow input order, including individual refusals. Accept inferred candidates via orchestrator_eval_decide.',
     schema: z.object({ decisions: z.array(RouteItemSchema).min(1).max(20) }).strict(),
     execute: async ({ decisions }, signal) => {
       const decided = new Map<string, string>()
-      const results = []
-      for (const item of decisions) {
+      const results = await Promise.all(decisions.map(async item => {
         const head = { trigger_id: item.trigger_id, kind: item.kind }
         const problem = invalid(item)
-        if (problem) { results.push({ ...head, refused: problem }); continue }
+        if (problem) return { ...head, refused: problem }
+        const ticketId = item.kind === 'attach' || item.kind === 'stop' ? item.ticket_id! : undefined
         try {
-          const result = await route(host, item, decided, signal)
-          if ('refused' in result) { results.push({ ...head, ...result }); continue }
-          for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
-          const ticket = result.ticketId ? host.store.tickets.get(result.ticketId) : undefined
-          results.push({ ...head, ...(result.decision ? { decision: result.decision } : {}), reason: result.reason,
-            ...(ticket ? { ticket: ticketCard(ticket) } : {}) })
+          return await queue.run({ triggerId: item.trigger_id, accept: item.kind === 'accept', ticketId }, signal, async (active, queued) => {
+            const result = await route(host, item, decided, active, queued)
+            if ('refused' in result) return { ...head, ...result }
+            for (const id of result.triggerIds ?? []) if (!decided.has(id)) decided.set(id, item.trigger_id)
+            return { ...head, ...routeResult(host, result) }
+          })
         } catch (error) {
-          signal?.throwIfAborted()
-          if (error instanceof UserError) { results.push({ ...head, refused: error.message }); continue }
+          signal.throwIfAborted()
+          host.router.lifetime?.throwIfAborted()
+          if (error instanceof UserError) return { ...head, refused: error.message }
           host.context.logger.warn('dsh-superagent could not route trigger %s: %s', item.trigger_id, String(error))
-          results.push({ ...head, refused: `Not recorded: ${error instanceof Error ? error.message : String(error)}; retry this item` })
+          return { ...head, refused: `Not recorded: ${error instanceof Error ? error.message : String(error)}; retry this item` }
         }
+      }))
+      return { results }
+    },
+  })
+}
+const AssessmentItem = z.object({ trigger_id: z.string().min(1), ...AssessmentSchema.shape }).strict()
+/** Keep the single-item contract. Check each batch item separately so one refusal cannot block other candidates. */
+function assessTool(host: MainToolsHost, queue: RouteQueue): Tool {
+  return tool({
+    name: 'orchestrator_eval_decide',
+    description: 'After orchestrator_eval, submit one assessment by trigger_id or a decisions array of the same objects. Results follow input order.',
+    schema: AssessmentItem.partial().extend({
+      decisions: z.array(z.looseObject({ trigger_id: AssessmentItem.shape.trigger_id })
+        .describe('Copy the single assessment fields here: trigger_id, decision, rule_assessments, direction, title, scope, reason and applicable optional fields.'))
+        .min(1).max(20).optional(),
+    }).refine(args => !args.decisions || Object.keys(args).length === 1, 'Use a single assessment or decisions, never both'),
+    execute: async ({ decisions, ...single }, signal) => {
+      const submit = async ({ trigger_id, ...fields }: { trigger_id: string }) => {
+        const assessment = AssessmentSchema.parse(fields)
+        return queue.run({ triggerId: trigger_id, accept: assessment.decision === 'accept' }, signal, async (active, queued) => {
+          const decided = await host.assessor.decide(trigger_id, assessment, active, queued)
+          return routeResult(host, { decision: decided.state as DecisionKind, reason: decided.reason, ticketId: decided.ticket_id })
+        })
       }
-      host.requestPass()
+      if (!decisions) return submit(AssessmentItem.parse(single))
+      const results = await Promise.all(decisions.map(async item => {
+        try { return { trigger_id: item.trigger_id, ...await submit(item) } }
+        catch (error) {
+          signal.throwIfAborted()
+          host.router.lifetime?.throwIfAborted()
+          return { trigger_id: item.trigger_id, refused: error instanceof Error ? error.message : String(error) }
+        }
+      }))
       return { results }
     },
   })
 }
 /** Builds the main Session's tools; `agent` scopes prompt preview resources to that Session. */
 export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
+  const queue = new RouteQueue(host.store, () => host.requestPass(), host.router.lifetime)
   const resources: MainResourceHost = { ...host.resources, sessions: host.sessions, settings: host.settings }
   return [
     readTool('Read one page of a resource the resource parameter lists, such as the ticket list or a ticket. Follow next_offset, and next_resource where a page names one.',
       false, (resource, offset, limit, signal) => readResource(resources, resource, offset, limit, undefined, signal)),
     ...(host.store.devlog ? devlogTools(host.store.devlog) : []),
-    routeTool(host),
+    routeTool(host, queue),
     tool({
       name: 'orchestrator_ticket_retry',
       description: 'Start a new assignment on an explicit human request to retry a ticket whose worker reported failed or blocked, or whose input was not delivered; the stalled one ends.',
@@ -214,7 +251,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
     }),
     tool({
       name: 'orchestrator_ticket_review',
-      description: 'Approve or reject a worker\'s ready report at the review gate before replying to the source or ending the ticket.',
+      description: 'Approve or reject a worker\'s ready report only when main-session review is allowed. With manual_review_only, wait for a person to review it in the panel.',
       schema: z.object({
         ticket_id: z.string(),
         decision: z.enum(['approve', 'reject']),
@@ -223,20 +260,22 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         note: z.string().trim().max(2000).optional().describe('Required when rejecting; describes what the worker must fix.'),
       }).strict(),
       execute: async (args, signal) => {
+        if (host.store.settings().executor.manualReviewOnly) throw new UserError('panelOnlyReview')
         const ticket = host.store.tickets.get(args.ticket_id)
         if (ticket && latestReport(ticket)?.version !== args.report_version) throw new UserError('reviewVersionStale')
         if (ticket?.ended) throw new UserError('ticketEnded')
-        if (ticket && args.decision === 'approve' && needsReviewEvidence(ticket, resources.store)) {
+        let verifiedFingerprint: string | undefined
+        if (ticket && args.decision === 'approve' && (needsReviewEvidence(ticket, resources.store) || args.evidence_fingerprint)) {
           if (!args.report_version) throw new Error('Reject this unversioned report and request a new ready report with evidence. Include commit_sha and pr_number for a PR.')
           const resource = `ticket/${ticket.id}/review/${args.report_version}`
           const cached = resources.pages.get(`${resources.masterId}:${resource}`)
           if (!cached || !args.evidence_fingerprint || JSON.parse(cached).fingerprint !== args.evidence_fingerprint) {
             throw new Error(`Read ${resource} and provide its evidence_fingerprint before approving`)
           }
-          await verifyReviewEvidence(resources, ticket.id, args.report_version, args.evidence_fingerprint, signal)
+          verifiedFingerprint = await verifyReviewEvidence(resources, ticket.id, args.report_version, args.evidence_fingerprint, signal)
           signal.throwIfAborted()
         }
-        host.engine.reviewTicket(args.ticket_id, args.decision, args.note, args.report_version)
+        host.engine.reviewTicket(args.ticket_id, args.decision, args.note, args.report_version, verifiedFingerprint)
         return routed(host, {
           reason: args.decision === 'approve' ? 'Approved at the review gate' : 'Rejected at the review gate; sent feedback to the worker',
           ticketId: args.ticket_id,
@@ -269,15 +308,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
       schema: EvalReadSchema,
       execute: async (read, signal) => host.assessor.read(agent, read, signal),
     }),
-    tool({
-      name: 'orchestrator_eval_decide',
-      description: 'Record the decision of an assessment, as admission describes it, after orchestrator_eval with the same trigger_id.',
-      schema: z.object({ trigger_id: z.string().min(1), ...AssessmentSchema.shape }).strict(),
-      execute: async ({ trigger_id, ...result }, signal) => {
-        const decided = await host.assessor.decide(trigger_id, AssessmentSchema.parse(result), signal)
-        return routed(host, { decision: decided.state as DecisionKind, reason: decided.reason, ticketId: decided.ticket_id })
-      },
-    }),
+    assessTool(host, queue),
     tool({
       name: 'orchestrator_reply',
       description: `Send an answer to a human question, a ready result, attention requiring human action, or a blocker notice, as the replies section says; the gate refuses anything else, such as progress. purpose=result needs a ticket in person/review after a ready report, a completed or merged one, or a dropped one whose matched rule asks for a closing message; purpose=blocker needs an open ticket with a blocked or failed report (or failed input delivery) and no pending attention question. IM limit: ${IM_WORDS} words.`,

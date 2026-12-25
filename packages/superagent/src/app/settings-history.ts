@@ -11,7 +11,7 @@ export type SettingsChangeCode = 'ruleAdded' | 'ruleRenamed' | 'ruleInstruction'
   | 'sourceEnabled' | 'sourceDisabled' | 'sourceField' | 'sourceRowsAdded' | 'sourceRowsRemoved' | 'sourceRowsChanged' | 'sourceAdmission'
   | 'mode' | 'timeout' | 'evalModel' | 'executorModel' | 'maxWorkers' | 'paused' | 'resumed' | 'executionDirectory' | 'prepareCommand'
   | 'blockedCommands' | 'sourceSecret' | 'reviewGate' | 'allowInternalSubagents' | 'watchdogMinutes' | 'turnTimeoutMinutes' | 'worktreeTtlDays'
-  | 'semanticWatchdog' | 'ciTrial' | 'routing'
+  | 'semanticWatchdog' | 'ciTrial' | 'routing' | 'manualReviewOnly'
 /** A single settings diff entry rendered by the panel using `change.<code>` and field labels from the Source listing. */
 export interface SettingsChange {
   code: SettingsChangeCode; items?: string[]; from?: string | number | boolean; to?: string | number | boolean; name?: string; source?: string
@@ -80,6 +80,9 @@ function settingsChanges(before: SettingsVersion['settings'], after: SettingsVer
   for (const field of ['reviewGate', 'watchdogMinutes', 'worktreeTtlDays'] as const) {
     if (before.executor[field] !== after.executor[field]) changes.push({ code: field, from: before.executor[field], to: after.executor[field] })
   }
+  const manualBefore = before.executor.manualReviewOnly ?? false
+  const manualAfter = after.executor.manualReviewOnly ?? false
+  if (manualBefore !== manualAfter) changes.push({ code: 'manualReviewOnly', from: manualBefore, to: manualAfter })
   const subBefore = before.executor.allowInternalSubagents ?? true
   const subAfter = after.executor.allowInternalSubagents ?? true
   if (subBefore !== subAfter) changes.push({ code: 'allowInternalSubagents', from: subBefore, to: subAfter })

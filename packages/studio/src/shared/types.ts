@@ -925,7 +925,7 @@ export interface ExecutionHubNode {
   nodeConnected: boolean
   controllerConnected: boolean
   nodeSeenAt: string
-  node: {
+  node: import('@superagent-studio/contracts/remote-protocol').RemoteNodeLoad & {
     nodeIncarnation: string
     hostname: string
     ip?: string

@@ -126,6 +126,7 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
   const saved = {
     ...executor,
     routing: normalizeExecutorRouting(executor.routing),
+    manualReviewOnly: executor.manualReviewOnly ?? false,
     allowInternalSubagents: executor.allowInternalSubagents ?? true,
     ...profileOverrideValues(definitions, executor, true),
     remoteServer: {
@@ -159,6 +160,7 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
         prepare: value.prepare,
         blockedCommands: value.blockedCommands.split(/[\s,]+/).filter(Boolean),
         reviewGate: value.reviewGate,
+        ...(value.manualReviewOnly || executor.manualReviewOnly !== undefined ? { manualReviewOnly: value.manualReviewOnly } : {}),
         routing: normalizeExecutorRouting(value.routing),
         ...(value.allowInternalSubagents === false || executor.allowInternalSubagents !== undefined
           ? { allowInternalSubagents: value.allowInternalSubagents }
@@ -252,6 +254,7 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
       target: { id: routingTargetId(node.nodeId, providerId), kind: 'hosted-agent', providerId, nodeId: node.nodeId, strategy: { kind: 'fixed' } },
       model: configuredModel(providerId, 'remote') || defaultModel, hostname: node.ip || node.hostname,
       runningCount: node.status === 'online' ? node.runningCount : undefined,
+      maxConcurrentAttempts: node.status === 'online' ? node.maxConcurrentAttempts : undefined,
       status: node.status !== 'online' ? 'offline' : routeEligibility(registrations.get(providerId)?.capabilities, probe.capabilities,
         probe, value.allowInternalSubagents),
     }))),
@@ -282,7 +285,8 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
     nodes: !sameJson(value.model, saved.model) || !sameJson(optionOverrides, profileOverrideValues(definitions, saved)) || !sameJson(value.remoteServer, saved.remoteServer),
     governance: value.maxWorkers !== saved.maxWorkers || value.turnTimeoutMinutes !== saved.turnTimeoutMinutes
       || value.watchdogMinutes !== saved.watchdogMinutes || value.worktreeTtlDays !== saved.worktreeTtlDays
-      || value.reviewGate !== saved.reviewGate || value.allowInternalSubagents !== saved.allowInternalSubagents
+      || value.reviewGate !== saved.reviewGate || value.manualReviewOnly !== saved.manualReviewOnly
+      || value.allowInternalSubagents !== saved.allowInternalSubagents
       || value.diagnosticEnabled !== saved.diagnosticEnabled || !sameJson(value.diagnosticModel, saved.diagnosticModel)
       || value.diagnosticLimit !== saved.diagnosticLimit || !sameJson(value.ciTrial, saved.ciTrial),
     environment: value.directory !== saved.directory || value.prepare !== saved.prepare
@@ -419,7 +423,11 @@ export function ExecutionSettings({ tab = 'routing' }: { tab?: ExecutionTab }) {
             </div>
             <div className="dt-grid2">
               <Field label={t('reviewGate')} hint={t('reviewGateHint')}>
-                <Switch checked={value.reviewGate} onChange={reviewGate => edit({ reviewGate })} label={t('reviewGate')} />
+                <Switch checked={value.reviewGate} disabled={value.manualReviewOnly} onChange={reviewGate => edit({ reviewGate })} label={t('reviewGate')} />
+              </Field>
+              <Field label={t('manualReviewOnly')} hint={t('manualReviewOnlyHint')}>
+                <Switch checked={value.manualReviewOnly} label={t('manualReviewOnly')}
+                  onChange={manualReviewOnly => edit({ manualReviewOnly, reviewGate: manualReviewOnly || value.reviewGate })} />
               </Field>
               <Field label={t('allowInternalSubagents')} hint={t('allowInternalSubagentsHint')}>
                 <Switch checked={value.allowInternalSubagents} onChange={allowInternalSubagents => edit({ allowInternalSubagents })} label={t('allowInternalSubagents')} />

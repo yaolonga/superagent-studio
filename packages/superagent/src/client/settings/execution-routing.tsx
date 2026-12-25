@@ -16,6 +16,7 @@ export type RoutingOption = {
   status: 'available' | 'checking' | RouteExclusion
   model?: string
   runningCount?: number
+  maxConcurrentAttempts?: number
   hostname?: string
 }
 
@@ -53,6 +54,13 @@ export function normalizeExecutorRouting(value?: Partial<ExecutorRouting> | null
     ? [...value.rules].map(rule => ({ ...rule, match: rule.match ?? {} })).sort((left, right) => right.priority - left.priority)
     : []
   return { schemaVersion: 1, defaultTargetId, targets, rules }
+}
+
+function NodeLoad({ runningCount, maxConcurrentAttempts }: Pick<RoutingOption, 'runningCount' | 'maxConcurrentAttempts'>) {
+  const { t } = usePanel()
+  if (runningCount === undefined) return t('routingLoadUnknown')
+  if (maxConcurrentAttempts === undefined) return t('routingLoad', { count: runningCount })
+  return t(runningCount >= maxConcurrentAttempts ? 'routingLoadFull' : 'routingLoadLimit', { count: runningCount, max: maxConcurrentAttempts })
 }
 
 function RoutingModelHint() {
@@ -170,6 +178,7 @@ export function ExecutionRoutingEditor({ value, disabled, dirty, discoveredTarge
       title: duplicateName || hostname !== nodeId ? `${hostname} (${nodeId})` : hostname,
       online,
       runningCount: online ? sample?.runningCount : undefined,
+      maxConcurrentAttempts: online ? sample?.maxConcurrentAttempts : undefined,
       enabledCount,
       entries,
     }
@@ -238,7 +247,7 @@ export function ExecutionRoutingEditor({ value, disabled, dirty, discoveredTarge
       <div className="dt-row-meta dt-routing-meta">
         <Tag tone={statusTone}>{t(`routingStatus.${status}`)}</Tag>
         <span>{modelText}</span>
-        {remote && <span>{option?.runningCount === undefined ? t('routingLoadUnknown') : t('routingLoad', { count: option.runningCount })}</span>}
+        {remote && <span><NodeLoad runningCount={option?.runningCount} maxConcurrentAttempts={option?.maxConcurrentAttempts} /></span>}
         {!canDisable && <span className="dt-routing-target-actions">
           <span className="dt-hint">{t(isDefault ? 'routingDefaultLockedHint' : 'routingTargetInUse')}</span>
         </span>}
@@ -333,7 +342,7 @@ export function ExecutionRoutingEditor({ value, disabled, dirty, discoveredTarge
                   <span className="dt-routing-node-badge" data-online={group.online || undefined}>
                     {t(group.online ? 'remoteNodeOnline' : 'remoteNodeOffline')}
                   </span>
-                  {group.runningCount !== undefined && <span className="dt-hint">{t('routingLoad', { count: group.runningCount })}</span>}
+                  {group.online && <span className="dt-hint"><NodeLoad {...group} /></span>}
                 </span>
                 <span className="dt-count">{t('executionRoutingEnabledCount', {
                   enabled: group.enabledCount,

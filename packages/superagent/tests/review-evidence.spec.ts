@@ -266,8 +266,61 @@ it('requires a verified head on report, restricts evidence to the main session, 
     data.patch += '+another change\n'
     await expect(approve(first.evidence_fingerprint)).rejects.toThrow(/changed/)
     expect(current().review?.state).toBe('pending')
-    await approve((await page()).evidence_fingerprint)
-    expect(current().review).toMatchObject({ state: 'approved', reportVersion: report.version })
+    const refreshed = (await page()).evidence_fingerprint
+    // A panel policy change while the forge is answering must win over the earlier tool permission check.
+    const original = store.settings()
+    run.mockImplementationOnce(async () => {
+      store.saveSettings({ ...original, executor: { ...original.executor, manualReviewOnly: true } })
+      return data.patch
+    })
+    await expect(approve(refreshed)).rejects.toMatchObject({ code: 'panelOnlyReview' })
+    expect(current().review?.state).toBe('pending')
+    expect(current().reportReviews).toBeUndefined()
+    store.saveSettings(original)
+    await approve(refreshed)
+    expect(current().review).toMatchObject({ state: 'approved', reviewer: 'main', reportVersion: report.version, evidenceFingerprint: refreshed })
+    expect(current().reportReviews).toEqual([current().review])
+  } finally { await h.stop() }
+})
+
+it('keeps routing available in manual mode and resumes delivery once after a person approves an open PR', async () => {
+  const h = await startRuntime(store => {
+    const settings = store.settings()
+    store.saveSettings({ ...settings, executor: { ...settings.executor, manualReviewOnly: true } })
+  })
+  try {
+    const { ticket, sessionId } = await h.acceptedTicket(feishu('3', '@bot 核对登录'))
+    const { store, masterId, engine } = h.runtime
+    engine.bindThread(ticket.id, { source: 'github', id: '42' }, true)
+    await h.runTool(sessionId, 'orchestrator_report', { state: 'ready', summary: 'PR ready' })
+    await h.runtime.idle()
+    const current = () => store.tickets.get(ticket.id)!
+    const version = current().review!.reportVersion!
+    const args = { ticket_id: ticket.id, decision: 'approve', report_version: version }
+    const tool = 'orchestrator_ticket_review'
+    expect(h.tools.get(sessionId)?.has(tool)).toBe(false)
+    expect(await h.runTool(masterId, 'orchestrator_read', { resource: `ticket/${ticket.id}/result` })).toMatchObject({ manual_review_only: true })
+    await expect(h.runTool(masterId, tool, { ...args, reviewer: 'panel' })).rejects.toThrow(/reviewer/)
+    for (const decision of ['approve', 'reject']) {
+      await expect(h.runTool(masterId, tool, { ...args, decision, note: 'Try again' })).rejects.toMatchObject({ code: 'panelOnlyReview' })
+    }
+    expect(current().review).toMatchObject({ state: 'pending' })
+    expect(current().reportReviews).toBeUndefined()
+    const detail = () => h.api('GET', `tickets/${ticket.id}`)
+    expect(await detail()).toMatchObject({ status: 200, body: { manualReviewOnly: true, actions: { review: true }, stage: 'person', action: 'review' } })
+    expect(await h.api('GET', 'overview')).toMatchObject({ status: 200, body: { person: [{ id: ticket.id, action: 'review' }] } })
+    const approve = () => h.api('POST', `tickets/${ticket.id}/review`, { decision: 'approve', reportVersion: version })
+    const statuses = (await Promise.all([approve(), approve()])).map(result => result.status).sort()
+    expect(statuses).toEqual([200, 400])
+    await h.runtime.idle()
+    expect(current().ended).toBeUndefined()
+    expect(current().reportReviews).toEqual([{ state: 'approved', reviewer: 'panel', at: expect.any(String), reportVersion: version }])
+    expect(await detail()).toMatchObject({ status: 200, body: { reportReviews: [current().review] } })
+    const notices = h.relays(masterId).filter(item => item.kind === 'worker_report' && item.report_version === version)
+    expect(notices).toHaveLength(2)
+    expect(notices[0]).toMatchObject({ review_pending: true })
+    expect(notices[1]).toMatchObject({ ticket: { review: current().review } })
+    expect(store.receipts.forTicket(ticket.id).filter(item => item.kind === 'reply')).toHaveLength(0)
   } finally { await h.stop() }
 })
 

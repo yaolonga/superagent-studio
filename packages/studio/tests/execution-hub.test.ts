@@ -238,11 +238,15 @@ it('registers executor nodes and routes JSON-RPC and binary traffic through per-
   const root = `ws://127.0.0.1:${address.port}`
   const node = await connect(`${root}/ws/execution-hub/node`, executor.token)
   const registration = receive(node)
-  node.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: { ...nodeRegistration, providers: [providerSnapshot] } }))
+  node.send(JSON.stringify({ jsonrpc: '2.0', id: 'register', method: 'hub.register', params: {
+    ...nodeRegistration, providers: [providerSnapshot], runningCount: 2, maxConcurrentAttempts: 2,
+  } }))
   expect(JSON.parse((await registration).data.toString())).toMatchObject({ id: 'register', result: { version: 2 } })
+  expect(hub.listNodes()[0]?.node).toMatchObject({ runningCount: 2, maxConcurrentAttempts: 2 })
   const pong = receive(node)
-  node.send(JSON.stringify({ jsonrpc: '2.0', id: 'heartbeat', method: 'hub.ping' }))
+  node.send(JSON.stringify({ jsonrpc: '2.0', id: 'heartbeat', method: 'hub.ping', params: { runningCount: 0, maxConcurrentAttempts: -1, hostname: 'unexpected' } }))
   expect(JSON.parse((await pong).data.toString())).toMatchObject({ id: 'heartbeat', result: { version: 2 } })
+  expect(hub.listNodes()[0]?.node).toMatchObject({ runningCount: 0, maxConcurrentAttempts: 2, hostname: 'build-host' })
   await vi.waitFor(() => expect(hub.listNodes()).toMatchObject([{ nodeId: 'worker-a', nodeConnected: true, node: { nodeIncarnation: 'inc-1', hostname: 'build-host', platform: 'linux', arch: 'x64', agentHostVersion: '1.2.3', stateDir: '/var/lib/agent-host', providers: [providerSnapshot] } }]))
   const attach = async (token: string) => {
     const controller = await connect(`${root}/ws/execution-hub/controller?nodeId=worker-a`, token)

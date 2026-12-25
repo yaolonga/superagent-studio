@@ -27,6 +27,7 @@ import { DefaultTargetResolver, canonicalDigest, hostedDestination, type Resolve
 import { validateTurnImages } from '@superagent-studio/agent-host/providers/shared/turn-prompt'
 import { buildInitialHostedTurnInputs, buildPromptContextUpdate, composeHostedContext, formatHostedInputs, pendingHostedInputs, sequenceHostedInputs } from './hosted/inputs.ts'
 import { createHostedReaders, readAttemptTranscriptPage } from './hosted/transcript-reader.ts'
+import { deferForCapacity, protectReplay, waitingForCapacity } from './hosted/capacity.ts'
 import { resumeHostedTickets } from './hosted/recovery.ts'
 import { needsWorkspaceCheck, reconcileWorkspaceWriters } from './hosted/workspace-recovery.ts'
 import { HostedAttemptWatcher } from './hosted/watcher.ts'
@@ -291,7 +292,17 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const attempt = run?.currentAttemptId ? this.host.store.execution.getAttempt(run.currentAttemptId)
       : this.host.store.execution.listAttemptsForTicket(ticket.id).findLast(item => item.scope.assignmentId === assignment.id)
 
-    if (attempt?.nodeIncarnation === 'remote') this.cancelPendingCommands(attempt, reason)
+    if (attempt?.nodeIncarnation === 'remote') {
+      const ledger = this.host.store.execution
+      if (waitingForCapacity(ledger.pendingStart(attempt.attemptId))) {
+        // No node ever accepted this start. There is no remote process to stop or wait for.
+        ledger.retireAttempt(attempt, { code: 'ATTEMPT_CANCELLED', phase: 'stop', message: reason, retryable: false })
+        ledger.updateAttemptObservation(attempt.attemptId, { ...attempt.observation, state: 'terminal',
+          ownedWork: 'confirmed-stopped', exit: { kind: 'cancelled', at: nowIso() } })
+        return
+      }
+      this.cancelPendingCommands(attempt, reason)
+    }
     if (attempt && attempt.observation.state !== 'terminal') {
       this.cancellingTickets.add(ticket.id)
       this.host.effects.enqueue('hosted-cancel', attempt.attemptId, {
@@ -903,11 +914,11 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const owner = fresh && latestAssignment(fresh)
       return fresh && liveTicket(fresh) && owner?.id === assignmentId && owner.state !== 'ended' && !this.host.authorizationIssue?.(fresh)
     }
-    if (!stillAuthorized()) return
     const canHandle = () => !this.host.closing() && !this.cancellingTickets.has(ticketId) && stillAuthorized()
       && !this.host.effects.pending?.('hosted-cancel', command.ref.attemptId)
       && this.host.store.execution.isCurrentFence(command.ref)
       && this.host.store.execution.getCommandRecord(command.commandId)?.error?.code !== 'ATTEMPT_CANCELLED'
+    if (!canHandle()) return
     // A response can be lost even when the watcher receives the entire first turn before the retry fires.
     const observedCompletion = () => {
       const obs = this.host.store.execution.getAttempt(command.ref.attemptId)?.observation
@@ -923,6 +934,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       this.runningTickets.add(ticketId)
     }
     try {
+      protectReplay(this.host.store.execution, command.ref, command.commandId)
       await dispatchRemoteStart(this.host.store.execution, this.host.gateway, command)
       if (!canHandle()) return
       const latest = this.host.store.tickets.get(ticketId)
@@ -935,6 +947,9 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     } catch (error) {
       if (!(error instanceof RemoteStartDispatchError)) throw error
       if (!canHandle()) return
+      if (!error.ownershipUnknown && error.executionError.code === 'NODE_CAPACITY_EXHAUSTED' && error.retryable) {
+        return deferForCapacity(this.host.store, command.ref, command.commandId, error.executionError, this.runningTickets)
+      }
       if (error.ownershipUnknown && observedCompletion()) {
         confirmObservedStart(this.host.store, this.host.engine, command.ref)
         return
@@ -976,10 +991,14 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const { store, gateway, engine } = this.host
     const ledger = store.execution
     const retry = commandId.startsWith('retry:')
+    protectReplay(ledger, ref, commandId)
     const first = ledger.markCommandExecuting(commandId)
     const outcome = await sendRemoteSubmit(gateway, command)
     if (!current() || ledger.pendingSubmit(ref.attemptId)?.commandId !== commandId) return
-    if (outcome.state === 'unknown') {
+    const deferred = outcome.state === 'rejected' && ['NODE_CAPACITY_EXHAUSTED', 'ATTEMPT_BUSY'].includes(outcome.error.code)
+      && outcome.error.phase === 'input' && outcome.error.retryable
+    if (deferred && first) return deferForCapacity(store, ref, commandId, outcome.error, this.runningTickets)
+    if (outcome.state === 'unknown' || deferred) {
       store.atomic(() => {
         ledger.markCommandUnknown(commandId, outcome.error)
         markRemoteDeliveryWait(store, ref, '远端尚未确认命令，正在按原编号重试。')
@@ -1066,10 +1085,16 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     if (existingWait && existingWait.attemptId !== attempt.attemptId) clearRemoteDeliveryWait(this.host.store, assignment.id)
     if (pendingSubmit?.kind === 'submit') {
       if (this.host.paused() || this.watcher.isObserving(ticketId)) throw new Later('Waiting to reconcile input delivery')
+      if (!this.runningTickets.has(ticketId)) this.host.slots.reserve(ticketId, 'wake')
       this.runningTickets.add(ticketId)
-      return this.forwardSubmit(pendingSubmit, current)
+      try { await this.forwardSubmit(pendingSubmit, current) } finally { this.host.slots.free(ticketId) }
+      return
     }
     if (busy()) throw new Later('Waiting for the previous turn to settle')
+    if (remote && waitingForCapacity(ledger.pendingStart(attempt.attemptId))) {
+      // A replacement start may still be queued for a running Assignment. The node has no session to inspect yet.
+      throw new Later('Waiting for the node to admit the start command')
+    }
     if (remote && attempt.observation.ownedWork === 'unknown'
       && ledger.getCommandRecord(`start:${attempt.attemptId}`)?.status === 'failed') {
       clearWait()

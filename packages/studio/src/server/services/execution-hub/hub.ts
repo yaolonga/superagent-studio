@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import type { IncomingMessage, Server, ServerResponse } from 'node:http'
 import type { AgentModelTestRequest } from '../../../shared/agent-model-test.js'
 import type { AgentAuthTerminalEvent } from '../../../shared/agent-auth-terminal.js'
+import { remoteNodeLoad } from '@superagent-studio/contracts/remote-protocol'
 import type { ExecutionHubClient, ExecutionHubNode } from '../../../shared/types.js'
 import { HOST, PORT } from '../../infra/exec.js'
 import { WebSocket, WebSocketServer, type RawData } from 'ws'
@@ -112,6 +113,7 @@ export class ExecutionHub {
           node.nodeSeenAt = new Date().toISOString()
           node.rpc.receive(message, byteLength(data))
           if (message.method === 'hub.ping' && message.id != null) {
+            Object.assign(node.nodeInfo, remoteNodeLoad(message.params))
             socket.send(JSON.stringify({ jsonrpc: '2.0', id: message.id, result: { version: 2 } }))
           } else if (message.method === 'node.agentConfig.changed' && message.id === undefined && message.jsonrpc === '2.0'
             && byteLength(data) <= 64 * 1024) {

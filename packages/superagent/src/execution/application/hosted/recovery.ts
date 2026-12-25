@@ -8,6 +8,7 @@ import type { Effects } from '../../../app/effects.ts'
 import type { Store } from '../../../app/store.ts'
 import { attemptReference, sameAttemptRef, type ExecutionAttempt, type ExecutionGateway, type RecoveryObservation } from '@superagent-studio/contracts/hosted'
 import { executionMatchesDeployment } from '../repository-origin.ts'
+import { capacityWait } from './capacity.ts'
 import { syncObservedInputsRead, type HostedWatcherDeps } from './watcher.ts'
 import { currentHostedReport, failHostedAssignment, hostedHandedOff, settleHostedOutcome } from './outcome.ts'
 
@@ -98,6 +99,10 @@ async function reconcilePendingAssignment(ctx: HostedRecoveryContext, currentTic
       ctx.cancellingTickets.add(currentTicket.id)
       return
     }
+    if (activeAttempt.nodeIncarnation === 'remote' && capacityWait(ctx.store.execution, activeAttempt)?.kind === 'start') {
+      if (!ctx.effects.pending?.('hosted-launch', latest.id)) ctx.start(currentTicket, latest)
+      return
+    }
     const stillPending = () => {
       const current = ctx.store.tickets.get(currentTicket.id)
       const assignment = current && latestAssignment(current)
@@ -167,7 +172,19 @@ async function reconcileRunningAssignment(ctx: HostedRecoveryContext, currentTic
     ctx.start(currentTicket, assignment)
     return
   }
-  if (run.target.placement === 'remote' && ctx.restoreRetry?.(attempt)) return
+  if (run.target.placement === 'remote') {
+    const wait = capacityWait(ctx.store.execution, attempt)
+    if (wait) {
+      if (wait.previousTurn) ctx.runningTickets.add(currentTicket.id)
+      if (wait.kind === 'start') {
+        if (!ctx.effects.pending?.('hosted-launch', assignment.id)) ctx.start(currentTicket, assignment)
+      } else if (!ctx.effects.pending?.('hosted-delivery', currentTicket.id)) {
+        ctx.effects.enqueue('hosted-delivery', currentTicket.id, { ticketId: currentTicket.id })
+      }
+      return
+    }
+    if (ctx.restoreRetry?.(attempt)) return
+  }
   if (run.target.placement === 'remote' && ctx.store.execution.pendingSubmit(attempt.attemptId)) {
     // Re-send only the frozen command. Reconciliation against the preceding idle turn can
     // otherwise consume its result or start a second writer before the lost receipt arrives.

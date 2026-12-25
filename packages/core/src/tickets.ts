@@ -5,7 +5,7 @@ import { UserError } from './errors.js'
 import { canApproveClosedReport, canReviewReport, heldReport, latestAssignment, liveTicket, readUntil, reportableInputIds, reportFreshness,
   reviewBlocksResult, runningAssignment, settled, threadKey, uncoveredInputs, waitsForPerson } from './model.js'
 import type { Assignment, ChannelRef, Evaluation, Follow, Mandate, PolicyEffect, ThreadRef, Ticket, TicketEndBy, TicketInput, TicketOutcome,
-  Trigger, TriggerDisposition } from './model.js'
+  TicketReview, Trigger, TriggerDisposition } from './model.js'
 import type { AssessmentOutcome } from './ports.js'
 import { EnginePart, type EngineOptions } from './part.js'
 import type { Replies } from './replies.js'
@@ -96,7 +96,7 @@ export class Tickets extends EnginePart {
       const assignment = latestAssignment(ticket)
       const resumed = Date.parse(assignment?.createdAt ?? '') > Date.parse(at)
       const held = heldReport(assignment)
-      const closable = assignment?.report?.state === 'ready' || (held && (!this.policy().reviewGate || ticket.review?.state === 'approved'))
+      const closable = assignment?.report?.state === 'ready' || (held && (!this.reviewRequired() || ticket.review?.state === 'approved'))
       if (!resumed && !reviewBlocksResult(ticket) && closable && reportFreshness(ticket) === 'pending') {
         const inputs = uncoveredInputs(ticket)
         const left = this.untaken(ticket, inputs.map(input => input.id))
@@ -445,7 +445,7 @@ export class Tickets extends EnginePart {
   unfinished(ticket: Ticket, at: string): boolean {
     // A PR can merge before the worker reports, while review is pending, or during rework.
     // Preserve the close fact, but let the accepted report finish the ticket.
-    if (ticket.delivery?.authorization || reportFreshness(ticket) !== 'current' || reviewBlocksResult(ticket) || ((ticket.coverage || this.policy().reviewGate) && latestAssignment(ticket)?.report?.state !== 'ready')) return true
+    if (ticket.delivery?.authorization || reportFreshness(ticket) !== 'current' || reviewBlocksResult(ticket) || ((ticket.coverage || this.reviewRequired()) && latestAssignment(ticket)?.report?.state !== 'ready')) return true
     const until = readUntil(ticket, false)
     const taken = this.triggersOf(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !input.disposition && !readBefore(input, until) ? [input.id] : []))
       .some(trigger => this.owners(trigger).includes(ticket.id) && this.takenUp(ticket, trigger))
@@ -511,10 +511,13 @@ export class Tickets extends EnginePart {
     return this.require(ticketId)
   }
   /**
-   * Records an orchestrator review gate decision on an open ticket whose latest report is `ready`.
+   * Records a review gate decision on an open ticket whose latest report is `ready`.
    * Approving completes a ticket with no open followed threads; rejecting sends feedback to the worker for rework.
    */
-  review(ticketId: string, decision: 'approve' | 'reject', note?: string, reportVersion?: string): Ticket {
+  review(ticketId: string, reviewer: NonNullable<TicketReview['reviewer']>, decision: 'approve' | 'reject', note?: string,
+    reportVersion?: string, evidenceFingerprint?: string): Ticket {
+    // The review policy may have changed while the host was refreshing evidence.
+    if (reviewer === 'main' && this.policy().manualReviewOnly) throw new UserError('panelOnlyReview')
     const ticket = this.require(ticketId)
     if (!liveTicket(ticket)) throw new UserError('ticketEnded')
     this.requireAuthorization(ticket)
@@ -525,38 +528,39 @@ export class Tickets extends EnginePart {
     if (!canReviewReport(ticket)) throw new UserError('notReadyForReview')
     const at = this.now()
     const trimmed = note?.trim()
-    const reviewed = report.version ? { reportVersion: report.version } : {}
     if (decision === 'reject') {
       if (!trimmed) throw new UserError('reviewNoteRequired')
-      ticket.review = { state: 'rejected', at, note: trimmed, ...reviewed }
-      if (report.version) (ticket.reportReviews ??= []).push(ticket.review)
+      this.recordReview(ticket, { state: 'rejected', reviewer, at }, report.version, trimmed)
       this.addInput(ticket, {
         id: key('input', ticketId, 'review-reject', report.version ?? at, trimmed),
         kind: 'text',
-        text: `Orchestrator review rejected this ready report. Address the following and report ready again:\n${trimmed}`,
+        text: `Review rejected this ready report. Address the following and report ready again:\n${trimmed}`,
         at,
       })
       return this.require(ticketId)
     }
-    this.approve(ticket, at, report.version, trimmed)
+    this.recordReview(ticket, { state: 'approved', reviewer, at }, report.version, trimmed, evidenceFingerprint)
+    this.repo.tickets.save(ticket)
     const done = this.followsDone(ticket)
     if (!ticket.follows?.length) this.end(ticketId, 'executor', 'completed', at)
     else if (done && !this.unfinished(ticket, done.at)) this.end(ticketId, 'executor', done.outcome, at)
     return this.require(ticketId)
   }
   /** Panel-only repair. The original end, subscriptions and worker lifecycle stay intact. */
-  approveClosedReport(ticketId: string, reportVersion: string, note?: string): Ticket {
+  approveClosedReport(ticketId: string, reportVersion: string, note?: string, evidenceFingerprint?: string): Ticket {
     const ticket = this.require(ticketId)
     if (!canApproveClosedReport(ticket)) throw new UserError('notReadyForReview')
     if (ticket.review?.reportVersion !== reportVersion) throw new UserError('reviewVersionStale')
-    this.approve(ticket, this.now(), reportVersion, note?.trim())
+    this.recordReview(ticket, { state: 'approved', reviewer: 'panel', at: this.now() }, reportVersion, note?.trim(), evidenceFingerprint)
+    this.repo.tickets.save(ticket)
     return ticket
   }
-  private approve(ticket: Ticket, at: string, version?: string, note?: string): void {
-    ticket.review = { state: 'approved', at, ...(version ? { reportVersion: version } : {}), ...(note ? { note } : {}) }
-    if (version) (ticket.reportReviews ??= []).push(ticket.review)
-    ticket.updatedAt = at
-    this.repo.tickets.save(ticket)
+  private recordReview(ticket: Ticket, review: TicketReview, reportVersion?: string, note?: string, evidenceFingerprint?: string): void {
+    ticket.review = { ...review, ...(reportVersion ? { reportVersion } : {}), ...(note ? { note } : {}),
+      ...(evidenceFingerprint ? { evidenceFingerprint } : {}) }
+    ticket.reportReviews ??= []
+    ticket.reportReviews.push(ticket.review)
+    ticket.updatedAt = review.at
   }
   /**
    * Subscribe an open ticket to a Thread its Executor found related, for context: see `Thread.context`.

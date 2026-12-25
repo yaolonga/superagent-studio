@@ -99,7 +99,7 @@ it('links a question to its Channel, folds consecutive automated messages among 
   await click(all('.dt-open').find(button => button.textContent === '修复回归')!)
   expect(all('.dt-banner a').map(link => [link.textContent, link.getAttribute('href')])).toEqual([['去飞书回答',
     'https://applink.feishu.cn/client/chat/open?openChatId=oc_1']])
-  await click('已送达的输入 · 2')
+  await click('输入记录 · 2')
   expect(all('.dt-disclosure-body .dt-row-title').map(title => title.textContent)).toEqual(['自动通知：CI of PR #42 at abc1234: 10 checks, 1 failed, 0 running.'])
   await click('同一发送者之前还有 1 条自动消息')
   expect(text()).toContain('CI of PR #42 at abc1234: 10 checks, 0 failed, 0 running.')
@@ -179,6 +179,23 @@ it('keeps what a person types in the Execution settings, converting it once on s
   await click(zh.save)
   expect(server.requests.find(request => request.path === 'settings/executor')?.body).toMatchObject({ value: { blockedCommands: ['gh-personal', 'gh-other'], directory: '/srv/my work ', maxWorkers: 2 } })
   expect(server.settings.executor).toMatchObject({ blockedCommands: ['gh-personal', 'gh-other'], directory: '/srv/my work', maxWorkers: 2 })
+})
+
+it('enables and locks the gate for manual review and keeps it enabled when allowing main review again', async () => {
+  at({ page: 'settings', query: { group: 'execution' } })
+  await mount()
+  await click(zh.executionTabGovernance)
+  const gate = () => find(zh.reviewGate) as HTMLButtonElement
+  expect(gate().getAttribute('aria-checked')).toBe('false')
+  await click(zh.manualReviewOnly)
+  expect(gate().getAttribute('aria-checked')).toBe('true')
+  expect(gate().disabled).toBe(true)
+  await click(zh.save)
+  expect(server.settings.executor).toMatchObject({ reviewGate: true, manualReviewOnly: true })
+  await click(zh.manualReviewOnly)
+  expect(gate().disabled).toBe(false)
+  await click(zh.save)
+  expect(server.settings.executor).toMatchObject({ reviewGate: true, manualReviewOnly: false })
 })
 
 it('requires a dedicated semantic Watchdog model, persists its budget and clears it on disable without changing the Worker', async () => {
@@ -389,12 +406,12 @@ it('gives a Ticket a bot\'s message started its basis, marks a Thread it follows
   const facts = () => all('.dt-kv > div').map(row => [row.querySelector('dt')?.textContent, row.querySelector('dd')?.textContent])
   expect(facts()).toEqual(expect.arrayContaining([[zh['basis.sender'], '评审机器人'], [zh['basis.bot'], zh.yes], [zh['basis.mode'], zh['mode.auto']]]))
   expect(all('.dt-list .dt-ticket').map(row => row.querySelector('.dt-tag')?.textContent)).toEqual([undefined, zh.contextOnly])
-  await click(zh.deliveredInputs.replace('{count}', '1'))
+  await click(zh.inputRecorded.replace('{count}', '1'))
   expect(text()).toContain('已交回评估：Asks for a new page')
   await remount(en)
   expect(facts()).toEqual(expect.arrayContaining([[en['basis.bot'], en.yes]]))
   expect(all('.dt-list .dt-ticket').map(row => row.querySelector('.dt-tag')?.textContent)).toEqual([undefined, en.contextOnly])
-  await click(en.deliveredInputs.replace('{count}', '1'))
+  await click(en.inputRecorded.replace('{count}', '1'))
   expect(text()).toContain('Handed back for an Eval: Asks for a new page')
 })
 

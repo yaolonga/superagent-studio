@@ -325,13 +325,25 @@ export interface Attention {
   id: string; question: string; triggerId?: string; at?: string
   key?: string; options?: AttentionOption[]; assignmentId?: string; policyVersion?: string
 }
-/** Orchestrator review gate record for a worker's `ready` report. */
-export interface TicketReview { state: 'pending' | 'approved' | 'rejected'; at: string; note?: string; reportVersion?: string }
+/** The host binds the reviewer. Pending and legacy records have no recorded identity. */
+export interface TicketReview {
+  state: 'pending' | 'approved' | 'rejected'
+  at: string
+  reviewer?: 'panel' | 'main'
+  note?: string
+  reportVersion?: string
+  /** Fingerprint independently revalidated by the host at approval time, when required. */
+  evidenceFingerprint?: string
+}
 import type { RouteExclusion } from '@superagent-studio/contracts/eligibility'
 export type { RouteExclusion }
 /** A bounded dispatch snapshot. Never store prompts, model output, raw probe results or provider errors here. */
 export interface DispatchTrace {
+  /** Time waiting for earlier decisions or a free routing slot, before dispatch planning. */
+  queueMs?: number
   elapsedMs: number
+  /** Time inside the selector model call, included in elapsedMs when a model was consulted. */
+  modelMs?: number
   sources: string[]
   strength: Strength
   requireImages: boolean

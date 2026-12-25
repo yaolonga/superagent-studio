@@ -261,12 +261,16 @@ export class Engine {
    * Records an orchestrator review gate decision (`approve` or `reject`) on a ticket with a `ready` report.
    * @throws UserError when the ticket has ended, has no `ready` report, or rejects without a note.
    */
-  reviewTicket(ticketId: string, decision: 'approve' | 'reject', note?: string, reportVersion?: string): Ticket {
-    return this.repo.atomic(() => this.tickets.review(ticketId, decision, note, reportVersion))
+  reviewTicket(ticketId: string, decision: 'approve' | 'reject', note?: string, reportVersion?: string, evidenceFingerprint?: string): Ticket {
+    return this.repo.atomic(() => this.tickets.review(ticketId, 'main', decision, note, reportVersion, evidenceFingerprint))
+  }
+  /** Only the panel adapter receives this command. The main session and workers cannot choose a reviewer. */
+  reviewTicketFromPanel(ticketId: string, decision: 'approve' | 'reject', note?: string, reportVersion?: string, evidenceFingerprint?: string): Ticket {
+    return this.repo.atomic(() => this.tickets.review(ticketId, 'panel', decision, note, reportVersion, evidenceFingerprint))
   }
   /** Manual recovery only. Deliberately not exposed to the main Session's review tool. */
-  approveClosedReport(ticketId: string, reportVersion: string, note?: string): Ticket {
-    return this.repo.atomic(() => this.tickets.approveClosedReport(ticketId, reportVersion, note))
+  approveClosedReport(ticketId: string, reportVersion: string, note?: string, evidenceFingerprint?: string): Ticket {
+    return this.repo.atomic(() => this.tickets.approveClosedReport(ticketId, reportVersion, note, evidenceFingerprint))
   }
   /**
    * An Executor's hand-back of a message that reached its ticket but asks for more than it: see `Evals.handback`.

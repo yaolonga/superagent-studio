@@ -107,7 +107,26 @@ export interface NodeGitStatus {
   checkedAt: Timestamp
 }
 
-export interface NodeHelloParams {
+/** Node-wide load across all direct and Hub connections. Missing limits identify older hosts. */
+export interface RemoteNodeLoad {
+  runningCount?: number
+  maxConcurrentAttempts?: number
+}
+
+export function remoteNodeLoad(value: unknown): RemoteNodeLoad {
+  if (!value || typeof value !== 'object') return {}
+  const { runningCount, maxConcurrentAttempts } = value as RemoteNodeLoad
+  const load: RemoteNodeLoad = {}
+  if (typeof runningCount === 'number' && Number.isSafeInteger(runningCount) && runningCount >= 0) {
+    load.runningCount = runningCount
+  }
+  if (typeof maxConcurrentAttempts === 'number' && Number.isSafeInteger(maxConcurrentAttempts) && maxConcurrentAttempts > 0) {
+    load.maxConcurrentAttempts = maxConcurrentAttempts
+  }
+  return load
+}
+
+export interface NodeHelloParams extends RemoteNodeLoad {
   protocolVersion: number
   minSupportedVersion: number
   nodeId: string
@@ -128,7 +147,6 @@ export interface NodeHelloParams {
   gitStatus?: NodeGitStatus
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
-  runningCount?: number
 }
 
 export type NodeHelloResult =
@@ -190,9 +208,8 @@ export interface EventsAckNotification {
   ackedSeq: number
 }
 
-export interface HeartbeatNotification {
+export interface HeartbeatNotification extends RemoteNodeLoad {
   sentAt: Timestamp
-  runningCount?: number
 }
 
 export interface NodeBoundNotification {
@@ -270,7 +287,7 @@ export interface RemoteTransport {
   close(code?: number, reason?: string): void
 }
 
-export interface RemoteNodeRecord {
+export interface RemoteNodeRecord extends RemoteNodeLoad {
   nodeId: string
   nodeIncarnation: string
   hostname: string
@@ -288,7 +305,6 @@ export interface RemoteNodeRecord {
   disconnectedAt?: Timestamp
   providers: RemoteProviderSnapshot[]
   activeAttempts: RemoteAttemptSummary[]
-  runningCount?: number
   /** Ephemeral identifier of this bound connection, invalidated on reconnect. */
   previewConnectionId?: string
 }

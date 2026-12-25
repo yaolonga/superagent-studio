@@ -178,12 +178,14 @@ it('answers a prompt save that lost a race with 409, and a settings body over 12
   expect(saves).toEqual([])
 })
 
-it('routes manual ticket review decisions from the panel to Engine.reviewTicket', async () => {
+it('binds panel decisions to the panel command and refuses caller-supplied reviewers', async () => {
   const seen: unknown[] = []
   const call = serve({
-    store: { tickets: { get: (id: string) => id === 't1' ? { id: 't1', assignments: [] } : undefined } },
-    engine: { reviewTicket: (id: string, decision: string, note?: string) => { seen.push({ id, decision, note }); return { id } } },
+    store: { tickets: { get: (id: string) => id === 't1' ? { id: 't1', assignments: [] } : undefined },
+      atomic: (run: () => void) => run(), settings: () => SettingsSchema.parse({}) },
+    engine: { reviewTicketFromPanel: (id: string, decision: string, note?: string) => { seen.push({ id, decision, note }); return { id } } },
   })
+  expect(await call('POST', 'tickets/t1/review', { decision: 'approve', reviewer: 'main' })).toMatchObject({ status: 400 })
   expect(await call('POST', 'tickets/t1/review', { decision: 'approve' })).toEqual({ status: 200, body: { reviewed: true } })
   expect(await call('POST', 'tickets/t1/review', { decision: 'reject', note: 'Fix lint' })).toEqual({ status: 200, body: { reviewed: true } })
   expect(await call('POST', 'tickets/missing/review', { decision: 'approve' })).toEqual({ status: 404, body: { error: 'Ticket not found' } })
@@ -201,11 +203,11 @@ it('accepts only manual approval of the current version when recovering a closed
   }
   expect(await call('POST', 'tickets/t1/review', { decision: 'approve', reportVersion: 'v2', note: 'checked' }))
     .toEqual({ status: 200, body: { reviewed: true } })
-  expect(approvals).toEqual([['t1', 'v2', 'checked']])
+  expect(approvals).toEqual([['t1', 'v2', 'checked', undefined]])
 })
 
 function remoteReview() {
-  const store = new MemoryRepositories()
+  const store = Object.assign(new MemoryRepositories(), { settings: () => SettingsSchema.parse({}) })
   const trigger = feishu('1', 'Fix login'), at = trigger.at, head = 'a'.repeat(40)
   const deployment = testDeployment({ provider: 'github' })
   const ticket: Ticket = {
@@ -224,7 +226,7 @@ function remoteReview() {
     diffSha256: 'd'.repeat(64), truncated: false, checks: { head, checks: [], statuses: [{ context: 'lint', state: 'pending' }] } }
   const read = vi.spyOn(forge, 'readPullReview').mockResolvedValue(pull)
   onTestFinished(() => { read.mockRestore() })
-  const engine = { reviewTicket: vi.fn(), approveClosedReport: vi.fn() }
+  const engine = { reviewTicketFromPanel: vi.fn(), approveClosedReport: vi.fn() }
   const commands = new Commands(() => deployment, {}, new AbortController().signal)
   const call = serve({ store, engine, commands, configured: () => true })
   return { call, ticket, store, engine, read, pull }
@@ -245,14 +247,14 @@ it.each(['open', 'closed'])('rechecks remote PR evidence before approving a %s t
   expect(first).toMatchObject({ status: 200, body: { ticketId: 't1', reportVersion: 'v1', pull, problems: [], fingerprint: expect.any(String) } })
   pull.checks.statuses[0]!.state = 'success'
   expect(await approve(first.body.fingerprint)).toMatchObject(refused)
-  expect(engine.reviewTicket).not.toHaveBeenCalled()
+  expect(engine.reviewTicketFromPanel).not.toHaveBeenCalled()
   expect(engine.approveClosedReport).not.toHaveBeenCalled()
   const refreshed = await call('GET', 'tickets/t1/review/v1')
   expect(refreshed.body.fingerprint).not.toBe(first.body.fingerprint)
   expect(await approve(refreshed.body.fingerprint)).toEqual({ status: 200, body: { reviewed: true } })
   expect(read).toHaveBeenCalledTimes(4)
-  expect(engine.reviewTicket.mock.calls).toEqual(state === 'open' ? [['t1', 'approve', undefined, 'v1']] : [])
-  expect(engine.approveClosedReport.mock.calls).toEqual(state === 'closed' ? [['t1', 'v1', undefined]] : [])
+  expect(engine.reviewTicketFromPanel.mock.calls).toEqual(state === 'open' ? [['t1', 'approve', undefined, 'v1', refreshed.body.fingerprint]] : [])
+  expect(engine.approveClosedReport.mock.calls).toEqual(state === 'closed' ? [['t1', 'v1', undefined, refreshed.body.fingerprint]] : [])
 })
 
 it('rejects stale remote review decisions and allows rejection of the current report without contacting the forge', async () => {
@@ -267,7 +269,7 @@ it('rejects stale remote review decisions and allows rejection of the current re
   expect(await call('POST', 'tickets/t1/review', { decision: 'reject', reportVersion: 'v2', note: 'Fix lint' }))
     .toEqual({ status: 200, body: { reviewed: true } })
   expect(read).not.toHaveBeenCalled()
-  expect(engine.reviewTicket.mock.calls).toEqual([['t1', 'reject', 'Fix lint', 'v2']])
+  expect(engine.reviewTicketFromPanel.mock.calls).toEqual([['t1', 'reject', 'Fix lint', 'v2', undefined]])
 })
 
 it('never turns an open-ticket approval into recovery of a report closed during verification', async () => {
@@ -280,7 +282,7 @@ it('never turns an open-ticket approval into recovery of a report closed during 
   })
   expect(await call('POST', 'tickets/t1/review', { decision: 'approve', reportVersion: 'v1', fingerprint: body.fingerprint }))
     .toMatchObject({ status: 400, body: { code: 'reviewVersionStale' } })
-  expect(engine.reviewTicket).not.toHaveBeenCalled()
+  expect(engine.reviewTicketFromPanel).not.toHaveBeenCalled()
   expect(engine.approveClosedReport).not.toHaveBeenCalled()
 })
 
@@ -291,7 +293,7 @@ it('keeps unversioned remote PRs returnable for correction without allowing appr
   expect(await call('POST', 'tickets/t1/review', { decision: 'approve', fingerprint: 'legacy' }))
     .toMatchObject({ status: 400, body: { code: 'reviewEvidenceRequired' } })
   expect(await call('POST', 'tickets/t1/review', { decision: 'reject', note: 'Resubmit' })).toMatchObject({ status: 200 })
-  expect(engine.reviewTicket.mock.calls).toEqual([['t1', 'reject', 'Resubmit', undefined]])
+  expect(engine.reviewTicketFromPanel.mock.calls).toEqual([['t1', 'reject', 'Resubmit', undefined, undefined]])
   expect(read).not.toHaveBeenCalled()
 })
 

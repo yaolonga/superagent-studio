@@ -265,6 +265,7 @@ describe('executor routing policy', () => {
     rules.push({ id: 'fixed', priority: 1, targetId: 'fallback', match: { sources: ['github'] } })
     const fixed = await decide()
     expect(selectTicketExecutionRoute(ticket(), settings, fixed)).toMatchObject({ selectedBy: 'rule', trace: { candidates: [] } })
+    expect(fixed.trace).not.toHaveProperty('modelMs')
     expect(currentSelection).not.toHaveBeenCalled()
     expect(host.refreshLocal).not.toHaveBeenCalled()
     rules.pop()
@@ -357,7 +358,7 @@ describe('executor routing policy', () => {
       stream.mockImplementationOnce(async function* () { await new Promise(() => {}) })
       const pending = decide()
       await vi.advanceTimersByTimeAsync(20_000)
-      await expect(pending).resolves.toMatchObject({ fallbackReason: 'evaluation-timeout' })
+      await expect(pending).resolves.toMatchObject({ fallbackReason: 'evaluation-timeout', trace: { elapsedMs: 20_000, modelMs: 17_000 } })
     } finally { vi.useRealTimers() }
   })
 

@@ -126,7 +126,7 @@ export function resultRelay(ticket: Ticket, state: string, text: string, replyTo
   const id = key('worker-result', ticket.id, version ?? ticket.updatedAt, text)
   const summary = text.length > 600 ? { summary: text.slice(0, 600), chars: text.length } : { summary: text }
   const review = ticket.review?.state === 'pending'
-    ? { review_pending: true, note: 'Review gate: inspect the result and linked artifacts. Call orchestrator_ticket_review with the exact report_version before replying.' }
+    ? { review_pending: true, note: 'Read the result. If manual_review_only, wait for panel approval. Otherwise inspect the evidence and review the exact report_version before replying.' }
     : {}
   const report = { kind: 'worker_report', ticket: brief(ticket), trigger_id: ticket.origin.triggerId, state, ...replyTo ? { answer_to: replyTo } : {},
     ...review, ...summary, ...(version ? { report_version: version, artifacts: `ticket/${ticket.id}/artifacts` } : {}), read: `ticket/${ticket.id}/result` }

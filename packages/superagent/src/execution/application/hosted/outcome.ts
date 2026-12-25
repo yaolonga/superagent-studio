@@ -34,7 +34,7 @@ export function settleHostedOutcome(
   host: OutcomeHost,
   ticketId: string,
   assignmentId: string,
-  outcome?: { state: 'waiting' | 'failed'; summary: string },
+  outcome?: { state: 'waiting' | 'failed' | 'blocked'; summary: string },
   relayOutcome = true,
   turnEnded = true,
 ): void {

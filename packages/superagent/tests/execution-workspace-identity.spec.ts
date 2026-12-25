@@ -1,9 +1,14 @@
-import { describe, expect, it } from 'vitest'
-import type { Ticket } from '@superagent-studio/core'
-import type { WorkspaceBinding } from '@superagent-studio/contracts/hosted'
-import { freezeHostedWorkspace, remoteHeadBranch } from '../src/execution/application/workspace-identity.ts'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { describe, expect, it, vi } from 'vitest'
+import { Engine, type Ticket } from '@superagent-studio/core'
+import type { AttemptRef, WorkspaceBinding } from '@superagent-studio/contracts/hosted'
+import { bindLaunchingWorkspace, freezeHostedWorkspace, freezeObservedWorkspace, remoteHeadBranch } from '../src/execution/application/workspace-identity.ts'
 import { canonicalDigest } from '@superagent-studio/contracts/canonical-digest'
 import { ticketBranch } from '../src/sources/repo/github/pull.ts'
+import { Store } from '../src/app/store.ts'
+import { setup } from './fixtures/review-gate.ts'
 
 const at = '2026-12-18T00:00:00.000Z'
 const scope = { controllerId: 'controller-a', profileId: 'profile-a', ticketId: 'ticket-shared-id' }
@@ -92,6 +97,82 @@ describe('hosted workspace Git identity', () => {
     const persisted = ticket(frozen, remoteRoute)
     expect(freezeHostedWorkspace(persisted, workspace({ baseBranch: 'release/2', headBranch: 'ticket/other/head' }), 'release/3'))
       .toEqual(frozen)
+  })
+})
+
+describe('transactional workspace binding', () => {
+  it('retains a read follow-up and checklist, resolves a default once and rejects late writes after retry or stop', () => {
+    const { engine, repo, ticketId, current, followUp } = setup(true, ['Fix login'])
+    const execution = ticket({ baseBranch: '' }).execution!
+    repo.tickets.save({ ...current(), execution })
+    const owner = { ticketId, assignmentId: current().assignments[0]!.id }
+    const identity = { headBranch: 'ticket/frozen', baseBranch: 'main' }
+    followUp('more-details')
+    engine.report(ticketId, { state: 'progress', summary: 'testing', coverageRevision: 1,
+      coverage: current().coverage!.items.map(item => ({ ...item, status: 'done', evidence: 'tested' })) })
+    const before = current()
+    expect(before.inputs.at(-1)).toMatchObject({ triggerId: 'more-details', readAt: expect.any(String) })
+    expect(before.coverage?.revision).toBe(2)
+    const save = vi.spyOn(repo.tickets, 'save')
+    const bind = () => Engine.bindWorkspace(repo, owner, identity, () => true)
+    expect(bind()).toEqual({ ...before, execution: { ...execution, ...identity } })
+    expect(bind()).toEqual(current())
+    expect(Engine.bindWorkspace(repo, owner, { headBranch: 'ticket/other' }, () => true)).toBeUndefined()
+    expect(Engine.bindWorkspace(repo, owner, { baseBranch: 'develop' }, () => true)).toBeUndefined()
+    expect(save).toHaveBeenCalledTimes(1)
+    engine.report(ticketId, { state: 'failed', summary: 'interrupted' })
+    const retry = engine.retryTicket(ticketId)
+    expect(bind()).toBeUndefined()
+    owner.assignmentId = retry.assignments.at(-1)!.id
+    const stopped = engine.stopTicket(ticketId)
+    expect(bind()).toBeUndefined()
+    expect(current()).toEqual(stopped)
+  })
+
+  it('checks persisted ownership and the next launch generation against the real execution ledger', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'workspace-binding-'))
+    const store = new Store(join(dir, 'state.sqlite'))
+    try {
+      const current = ticket({ baseBranch: '' }, remoteRoute)
+      const owner = { ...scope, nodeId: 'node-a', assignmentId: 'assignment' }
+      current.assignments.push({ id: owner.assignmentId, state: 'running', createdAt: at })
+      store.tickets.save(current)
+      const target = { id: 'remote', nodeId: owner.nodeId, placement: 'remote' as const, providerId: 'codex', runtimeId: 'codex', configRevision: '1' }
+      const run = { runId: 'run', scope: owner, target, createdAt: at, configDigest: '1' }
+      store.execution.saveRun(run)
+      const first: AttemptRef = { runId: run.runId, scope: owner, attemptId: 'first', attemptNumber: 1, fence: 1 }
+      const next = { ...first, attemptId: 'next', attemptNumber: 2, fence: 2 }
+      const headBranch = `ticket/${name}-${canonicalDigest(current.id).slice(0, 24)}`
+      const observation = (ref: AttemptRef) => ({ ref, nodeIncarnation: 'remote', state: 'running' as const, lastEventSeq: 0,
+        ownedWork: 'active' as const, workspaceHeadBranch: headBranch, workspaceBaseBranch: 'main' })
+      const persist = (ref: AttemptRef) => store.execution.saveAttempt({ ...ref, nodeIncarnation: 'remote', adapterVersion: '1',
+        createdAt: at, observation: observation(ref) })
+      const candidate = { directory: current.execution!.directory, baseBranch: 'main', headBranch }
+      const bind = (ref: AttemptRef) => freezeObservedWorkspace(store, ref, observation(ref))
+      bind(first) // The ledger permits checking a future fence for dispatch, but observations need a stored attempt.
+      expect(bindLaunchingWorkspace(store, next, undefined, candidate)).toBeUndefined()
+      persist(first)
+      expect(bindLaunchingWorkspace(store, next, undefined, candidate)).toBeUndefined()
+      bind({ ...first, scope: { ...owner, nodeId: 'other-node' } })
+      bind({ ...first, attemptNumber: 3 })
+      bind({ ...first, fence: 3 })
+      freezeObservedWorkspace(store, first, observation(next))
+      freezeObservedWorkspace(store, first, { ...observation(first), workspaceBaseBranch: 'bad..ref' })
+      freezeObservedWorkspace(store, first, { ...observation(first), state: 'terminal' })
+      store.execution.markAttemptCancelled(first, 'cancel')
+      bind(first)
+      persist(next)
+      bind(first)
+      store.execution.saveRun({ ...run, currentAttemptId: first.attemptId })
+      bind(next)
+      expect(store.tickets.get(current.id)).toEqual(current)
+      store.execution.saveRun({ ...run, currentAttemptId: next.attemptId })
+      bind(next)
+      expect(store.tickets.get(current.id)?.execution).toEqual({ ...current.execution, headBranch, baseBranch: 'main' })
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })
 

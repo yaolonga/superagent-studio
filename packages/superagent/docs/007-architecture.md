@@ -304,6 +304,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `../core/src/ports.ts` | The ports: `Repositories`, `Policy`, `SourceScope`, `Assessor`, `Executor`, `Outbox`, and the domain events |
 | `../core/src/engine.ts` | The Engine, the core's entry point, and the role interfaces `EngineForSources`, `EngineForMainSession`, `EngineForPeople`, `EngineForSettings` and `EngineForExecutor` |
 | `../core/src/part.ts` | `EnginePart`, the base of the Engine's parts, and `EngineOptions` |
+| `../core/src/authorization.ts` | 依据原始 Mandate、当前策略及来源范围判断工单能否执行、恢复或交付 |
+| `../contracts/src/studio-handoff.ts` | Studio 交接请求身份与附件数量、类型和大小约束 |
 | `../core/src/intake.ts` | `Intake`: Triggers from Sources, to their Tickets and, unless a person's message reached one, to Eval |
 | `../core/src/evals.ts` | `Evals`: the Evals of Threads and their Decisions |
 | `../core/src/tickets.ts` | `Tickets`: the Ticket lifecycle, the Threads a Ticket follows, Subscriptions and Inputs |
@@ -393,6 +395,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/executor/workspace.ts` | 缺失工作区的准备及失败边界，首次进入和复用目录均验证 Git 凭据配置 |
 | `src/executor/background.ts` | A worker's background work in DeepSeek Harness, the shell jobs its Session owns (`ctx.jobs`) and its subagents (`ctx.subagents`): `runningJobs`, `untilQuiet`, `killJobs`, `collectJobs`, `stopSubagents`, `stopBackground`, `until`, and `cancelled`, the workers whose turn a stop of their subagents cancelled |
 | `src/execution/application/workspace-identity.ts` | Derives and freezes the repository and branch identity of a hosted execution workspace |
+| `src/execution/application/attachments.ts` | 内置及托管 Worker 共用的入站附件准备、逐项回执与必需项阻塞 |
 | `src/execution/application/ticket-execution.ts` | Pure helpers: worker session naming (`workerSessionId`, `ticketOfSession`) and `ticketExecution` metadata for newly accepted tickets |
 | `../contracts/src/index.ts` | Stage 1 execution driver, read port, and inspection interfaces decoupling control plane from drivers |
 | `../contracts/src/agent-auth-terminal.ts` | 节点登录终端的能力声明、会话事件和请求参数 |
@@ -557,10 +560,13 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/sources/dingtalk/read.ts` | DingTalk thread and message reads |
 | `src/sources/dingtalk/image.ts` | DingTalk message image reads and MIME detection |
 | `src/sources/media.ts` | Shared Markdown local image and file upload helpers for DingTalk and Feishu channels |
-| `src/sources/inbound-media.ts` | Downloads inbound DingTalk and Feishu images and files into ticket `.dsh-attachments/` directories |
+| `src/sources/inbound-media.ts` | 将钉钉、飞书和 Studio 的入站附件准备到工单工作区，区分瞬态重试和明确失败 |
+| `src/sources/studio/index.ts`, `trigger.ts`, `ingress.ts` | Studio 来源配置、请求归一、签名校验与流订阅 |
+| `src/sources/studio/attachments.ts`, `channel.ts` | 按摘要存取签名交接附件，持久化可重放的结果、产物引用及告警 |
 | `src/sources/admission-context.ts` | The bounded window an assessment starts from: the first pages of a Trigger's Thread, read through its kind, and the messages around the Trigger |
 | `src/client/index.tsx` | The client plugin entry: the sidebar entry, the main panel and the page in DeepSeek Harness's Plugin Studio |
 | `src/client/app.tsx` | The panel: header, search, glossary, tabs and the page of the current route |
+| `src/client/studio-bridge.ts`, `studio.css` | Studio 内嵌面板的导航通信与样式 |
 | `src/client/source-icons.tsx` | Self-contained Source icons for Feishu, DingTalk, GitHub and Gitea |
 | `src/client/provider.tsx` | What every page reads from its host: copy, calls, navigation, notices, the state poll, and `restart`, which reads the state quickly while dsh-superagent restarts |
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
@@ -572,6 +578,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/workspaces.tsx` | Workspaces tab: filter and select worktrees and execution attempts, then read the selected transcript |
 | `src/client/workspaces/tree.tsx` | Main DSH session entry and its child Ticket workspaces, with each worker Session or hosted Attempt kept distinct |
 | `src/client/workspaces/labels.ts` | Executor and Session labels shared by the workspace tree and transcript header |
+| `src/client/workspaces/turn-cache.ts` | 轮询工作区时复用未变化的已完成轮次 |
 | `src/client/source.tsx`, `trigger.tsx`, `eval.tsx`, `execution.tsx` | One file per stage: its status, and its settings where it has some |
 | `src/client/thread.tsx`, `ticket.tsx` | The record pages: a Thread with its timeline, and a Ticket with its authorization, Inputs and Assignments |
 | `src/client/ticket/questions.tsx` | Pending interaction questions panel section on Ticket detail page |
@@ -652,6 +659,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/panel-secrets.spec.tsx` | 浏览器凭据输入、显式删除、只在内存保留替换值，以及旧草稿清理 |
 | `tests/panel-ci-trial.spec.tsx` | 试跑需单独授权，命令参数按原值保存，已保存的配置可清除 |
 | `tests/panel-ticket-review.spec.tsx` | 报告变化时重置批准状态，忽略迟到的旧证据，核对语义巡检建议与用量展示 |
+| `tests/markdown-lite.spec.tsx`, `studio-bridge.spec.ts`, `workspace-turn-cache.spec.ts` | 面板 Markdown 渲染、Studio 导航桥和工作区轮次复用 |
 | `tests/draft.spec.ts`, `tests/prompt-config.spec.ts`, `tests/markdown.spec.ts`, `tests/marks.spec.ts` | Draft states, merges and the save bar's line; the prompt configuration by section and the line diff; the Markdown subset and its links; the mark of every state the views classify |
 | `tests/locales.spec.ts`, `tests/styles.spec.ts` | The copy in both languages, the stylesheet |
 | `tests/class-docs.spec.ts` | Every class in `src` has a JSDoc block before it |
@@ -670,6 +678,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/repository-isolation.spec.ts` | 仓库范围内的事件、Thread、PR 与状态隔离，以及 schema 13 只迁移有证据历史的边界 |
 | `tests/execution-origin-migration.spec.ts` | 旧工单从历史配置和触发冻结执行身份，无法识别的 IM 工作区禁止自动复用 |
 | `tests/execution-workspace-identity.spec.ts` | Hosted workspace branch identity and collision prevention across controllers, Profiles and Tickets |
+| `tests/inbound-media.spec.ts`, `studio-source.spec.ts` | 入站附件失败、重试、签名交接与项目事件队列恢复 |
 | `tests/managed-git-credentials.spec.ts` | Scoped control-plane Git credential lookup and malformed or unauthorized request rejection |
 | `tests/remote-workspace-cleanup.spec.ts` | Safe remote worktree cleanup and authorized removal through the remote gateway |
 | `tests/execution-boundaries.spec.ts` | 初次派工、投递、恢复与工作区复用时的仓库身份和 Git 配置检查 |

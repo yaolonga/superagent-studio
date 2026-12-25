@@ -329,6 +329,7 @@ it('returns the original receipt for a repeated ready reply and a new receipt af
   const first = await version()
   const reply = (text: string, report_version?: unknown) => h.runTool(h.runtime.masterId, 'orchestrator_reply', { ticket_id: ticket.id, purpose: 'result', report_version, text })
   await expect(reply('修好了。')).rejects.toThrow(/report changed/)
+  await expect(reply('   ', first)).rejects.toThrow(/blank/)
   expect(await reply('修好了。', first)).toEqual({ status: 'sent' })
   vi.mocked(Commands.prototype.lark).mockRejectedValue(new CliError('the message was withdrawn', 230011))
   expect(await reply('修好了，请看 PR。', first)).toEqual({ status: 'sent' })

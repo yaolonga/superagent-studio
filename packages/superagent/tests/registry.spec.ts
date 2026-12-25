@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, truncateSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
@@ -14,6 +14,7 @@ import { sourceContextOf, type SourceContextDeps } from '../src/app/source-conte
 import { feishuChannel, feishuTrigger, feishuTriggerId } from '../src/sources/feishu/trigger.ts'
 import { testDeployment } from './fixtures/deployment.ts'
 import { feishuKind } from '../src/sources/feishu/index.ts'
+import { DEFAULT_MAX_MEDIA_BYTES } from '../src/sources/media.ts'
 import { githubKind } from '../src/sources/repo/index.ts'
 
 const probe: SourceKind<{ interval: number }> = {
@@ -174,21 +175,18 @@ describe('Source registry', () => {
       const channel = feishuTrigger({ message_id: 'om_dm2', chat_id: 'oc_dm', chat_type: 'p2p', sender_id: 'ou_alice', sender_type: 'user',
         content: 'send report', create_time: '1757376000000' }, 'ou_bot', 'cli_bot')!.channel!
       const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
-      const run = vi.spyOn(commands, 'run').mockImplementation(async (_cli, args) => {
-        if (args.includes('--image')) throw new Error('simulated transient image failure')
-        return '{"ok":true,"data":{}}'
-      })
+      const run = vi.spyOn(commands, 'run').mockResolvedValue('{"ok":true,"data":{}}')
       const reply: OutboundMessage = {
         id: 'reply-with-media-that-exceeds-fifty-characters-long-id-check',
         ...(versioned ? { reportVersion: 'text-version', localMarkdown: true as const } : {}),
         channel,
         kind: 'reply',
-        text: `完成。\n\n![截图](${imgFile})\n[下载 changelog.md](${mdFile})\n[缺失](${join(dir, 'missing.md')})\n[在线](https://example.com/a.md)`,
+        text: `完成。\n\n![截图](${imgFile})\n[下载 changelog.md](${mdFile})\n[在线](https://example.test/a.md)`,
       }
       expect(await sources.send(reply, commands)).toBe('sent')
       expect(run).toHaveBeenCalledTimes(3)
       const textArgs = run.mock.calls[0]![1]
-      expect(textArgs).toContain('完成。\n\n[截图]\n[下载 changelog.md]\n[缺失](' + join(dir, 'missing.md') + ')\n[在线](https://example.com/a.md)')
+      expect(textArgs).toContain('完成。\n\n[截图]\n[下载 changelog.md]\n[在线](https://example.test/a.md)')
       expect(textArgs[textArgs.indexOf('--idempotency-key') + 1]!.length).toBeLessThanOrEqual(50)
 
       const imgArgs = run.mock.calls[1]![1]
@@ -201,8 +199,46 @@ describe('Source registry', () => {
       expect(run.mock.calls[2]![2]).toBe(dir)
       expect(fileArgs[fileArgs.indexOf('--idempotency-key') + 1]!.length).toBeLessThanOrEqual(50)
       run.mockClear()
+      run.mockImplementation(async (_cli, args) => {
+        if (args.includes('--image')) throw new Error('simulated transient image failure')
+        return '{"ok":true,"data":{}}'
+      })
+      expect(await sources.send({ ...reply, id: 'partial' }, commands)).toBe('unknown')
+      expect(run.mock.calls.filter(([, args]) => args.includes('--markdown'))).toHaveLength(1)
+      expect(run.mock.calls.at(-1)![1]).toContain('--file')
+      run.mockClear()
       expect(await sources.send({ ...reply, id: 'with-evidence', reportVersion: 'proof', localMarkdown: undefined }, commands)).toBe('sent')
       expect(run).toHaveBeenCalledTimes(1)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+  it('leaves unavailable and over-limit Feishu attachments unconfirmed and keeps external links intact', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'feishu-limits-'))
+    try {
+      const sources = new SourceRegistry(() => SettingsSchema.parse({}))
+      sources.register(feishuKind)
+      const commands = new Commands(() => testDeployment(), {}, new AbortController().signal)
+      const run = vi.spyOn(commands, 'run').mockResolvedValue('{"ok":true,"data":{}}')
+      const channel = feishuChannel('oc_dm', 'om_dm', true)
+      const send = (text: string) => sources.send({ id: 'media', kind: 'reply', channel, text }, commands)
+      const image = join(dir, 'screen.png')
+      const document = join(dir, 'notes.md')
+      writeFileSync(image, 'image')
+      truncateSync(image, DEFAULT_MAX_MEDIA_BYTES + 1)
+      for (const text of [`![屏幕](${image})`, `![缺图](${join(dir, 'missing.png')})`, `[记录](${document})`]) {
+        run.mockClear()
+        expect(await send(text)).toBe('unknown')
+        expect(run).toHaveBeenCalledTimes(1)
+        expect(run.mock.calls[0]![1].join(' ')).not.toContain(dir)
+      }
+      const external = '![在线](https://example.test/p.png) [链接](//example.test/doc.md)'
+      expect(await send(external)).toBe('sent')
+      expect(run.mock.calls.at(-1)![1]).toContain(external)
+      writeFileSync(image, 'image')
+      run.mockClear()
+      expect(await send(Array(6).fill(`![图](${image})`).join(' '))).toBe('unknown')
+      expect(run.mock.calls.filter(([, args]) => args.includes('--image'))).toHaveLength(5)
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }

@@ -24,6 +24,7 @@ import { SettingsSchema, policyVersion, type SettingsOrigin } from '../src/polic
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { feishuKind } from '../src/sources/feishu/index.ts'
 import { githubKind, pollRound } from '../src/sources/repo/index.ts'
+import { studioEventBus, studioKind, studioTrigger } from '../src/sources/studio/index.ts'
 import { CliError, Commands } from '../src/infra/commands.ts'
 import { UserError, key, runningAssignment, said, threadKey, waitsForPerson, type Trigger } from '@superagent-studio/core'
 import { feishuTrigger } from '../src/sources/feishu/index.ts'
@@ -593,7 +594,7 @@ it('stops a ticket on a person\'s instruction for good, and resumes an ended one
   expect(resumed.inputs.map(input => input.kind)).toContain('resumed')
 })
 
-it('tells live workers about policy changes instead of revoking them and restarts in-flight assessments', async () => {
+it('stops a revoked live assignment and restarts in-flight assessments under the new policy', async () => {
   const { ticket, sessionId } = await acceptedTicket()
   const pending = feishu('8', '新观察', { mentions: [], sender_id: MEMBER, root_id: undefined })
   await receive(pending)
@@ -606,15 +607,18 @@ it('tells live workers about policy changes instead of revoking them and restart
   // The rules changed, but not as they bear on this explicit ticket, whose requester is still allowed: its worker is not woken.
   expect(runtime.store.tickets.get(ticket.id)!.inputs).toEqual([])
   expect(relays(sessionId)).toEqual([])
-  // Its requester comes off the allowed list: the worker is told so, inline, and the ticket goes on.
+  // Removing the requester stops the Assignment while retaining the Ticket and its audit history.
   const current = runtime.store.settings().policy
   await runtime.settings.save('policy', { ...current, sources: { ...current.sources, feishu: { ...current.sources.feishu!, allowed: [] } } },
     runtime.store.blockRevision('policy'), 'panel')
   await runtime.idle()
   expect(runtime.store.tickets.get(ticket.id)!.inputs).toEqual([expect.objectContaining({ kind: 'policy-changed',
     effect: { requesterAllowed: false, requester: { source: 'feishu', id: MEMBER } } })])
+  expect(runtime.store.tickets.get(ticket.id)).toMatchObject({
+    delivery: { authorization: { state: 'revoked', reason: 'requesterRemoved' } }, assignments: [{ state: 'ended' }],
+  })
   expect(runtime.store.tickets.get(ticket.id)!.ended).toBeUndefined()
-  expect(relays(sessionId)).toEqual([{ text: expect.stringContaining('may no longer start work') }])
+  expect(relays(sessionId)).toEqual([])
   expect(runtime.store.decisions.byThread(`feishu:${CHAT}:om_8`)[0]).toMatchObject({ kind: 'unavailable', reason: [{ code: 'policyChanged' }] })
   expect(relays(runtime.masterId).filter(item => item.kind === 'candidate' && item.trigger_id === pending.id)).toHaveLength(1)
 })
@@ -721,6 +725,18 @@ it('relaunches running assignments after a restart with a recovery note', async 
   // The new Assignment's message says only what is new, as the Session holds the first; the launch's own pass delivers the
   // recovery note as it reads.
   expect(relays(`worker-${ticket.id}`)).toEqual([{ ticket_id: ticket.id, assignment: 2 }, { text: expect.stringContaining('host restarted') }])
+})
+
+it.each(['project-a', 'project-b'])('respects Studio project binding %s for watchdog alerts', async allowedProjectId => {
+  runtime.machine.profileId = 'project-a'
+  runtime.sources.register(studioKind)
+  const settings = runtime.store.settings()
+  settings.sources.studio = { enabled: true, config: { ingestSecret: 'test-secret', allowedProjectId } }
+  runtime.store.saveSettings(settings)
+  agents.delete(runtime.masterId)
+  expect(runtime.watchdog.tick(true)).toContainEqual(expect.objectContaining({ kind: 'master_stopped' }))
+  const alerts = studioEventBus()!.since(0).filter(event => event.kind === 'system_alert')
+  expect(alerts).toHaveLength(allowedProjectId === 'project-a' ? 1 : 0)
 })
 
 it('reports a read-only patrol heartbeat and queue age independently of the scheduler heartbeat', async () => {
@@ -1416,7 +1432,42 @@ it('shows a failed reply as a problem with its attempts, an error of the reply e
     .toEqual([[], expect.objectContaining({ state: 'ready', detail: 'Nothing waiting' }), false])
 })
 
+it.each([
+  ['project rebound', 'scopeChanged', 'dropped'],
+  ['source disabled', 'sourceUnavailable', 'pending'],
+  ['operator removed', 'requesterRemoved', 'pending'],
+] as const)('rechecks a Studio ticket and its queued reply when %s', async (change, reason, status) => {
+  runtime.sources.register(studioKind)
+  const settings = runtime.store.settings()
+  const config = { ingestSecret: 'test-secret', allowedProjectId: 'project-a' }
+  settings.sources.studio = { enabled: true, config }
+  settings.policy.sources.studio = { allowed: [{ id: 'operator' }], admission: {} }
+  runtime.store.saveSettings(settings)
+  const trigger = studioTrigger({ projectId: 'project-a', dispatchId: 'dispatch-a', conversationId: 'conversation-a',
+    messageId: 'message-a', operatorId: 'operator', text: '修复回归' })
+  const { ticket } = await acceptedTicket(trigger)
+  expect(runtime.store.replyStatus(key('ack', trigger.id))).toBe('sent')
+  const send = vi.spyOn(runtime.sources, 'send')
+  runtime.outbox.send({ id: 'queued', ticketId: ticket.id, channel: trigger.channel!, text: '进度', kind: 'reply' })
+  if (change === 'operator removed') {
+    const policy = runtime.store.settings().policy
+    policy.sources.studio!.allowed = []
+    await runtime.settings.save('policy', policy, runtime.store.blockRevision('policy'), 'panel')
+  } else {
+    const source = { enabled: change !== 'source disabled',
+      config: { ...config, allowedProjectId: change === 'project rebound' ? 'project-b' : config.allowedProjectId } }
+    await runtime.settings.save('source:studio', source, runtime.store.blockRevision('source:studio'), 'panel')
+  }
+  await runtime.idle()
+  expect(runtime.store.tickets.get(ticket.id)).toMatchObject({
+    delivery: { authorization: { reason } }, assignments: [{ state: 'ended' }],
+  })
+  expect(runtime.store.replyStatus('queued')).toBe(status)
+  expect(send).not.toHaveBeenCalled()
+})
+
 describe('the order of a Ticket\'s messages to one conversation', () => {
+  let ticketA: string, ticketB: string
   const sent: string[] = []
   const refused = new Set<string>()
   const message = (id: string, ticketId: string, channel = feishuChannel(CHAT, 'om_1')) => ({ id, channel, text: id, kind: 'reply' as const, ticketId })
@@ -1426,7 +1477,8 @@ describe('the order of a Ticket\'s messages to one conversation', () => {
   }
   beforeEach(async () => {
     sent.length = 0; refused.clear()
-    await acceptedTicket()
+    ticketA = (await acceptedTicket()).ticket.id
+    ticketB = (await acceptedTicket(feishu('2', '@bot 另一个任务'))).ticket.id
     vi.spyOn(runtime.sources, 'send').mockImplementation(async message => {
       if (refused.has(message.id)) throw new Error('internal error (2200)')
       sent.push(message.id)
@@ -1435,13 +1487,13 @@ describe('the order of a Ticket\'s messages to one conversation', () => {
   })
   it('sends a Ticket\'s later result after its acknowledgement that failed once, and holds no other Ticket\'s message in the chat', async () => {
     refused.add('ack-a')
-    runtime.outbox.send(message('ack-a', 'a'))
+    runtime.outbox.send(message('ack-a', ticketA))
     await runtime.sendReplies()
     refused.delete('ack-a')
-    runtime.outbox.send(message('result-a', 'a'))
+    runtime.outbox.send(message('result-a', ticketA))
     // Another Ticket in the same chat, and the same Ticket in an Issue, are other orders.
-    runtime.outbox.send(message('ack-b', 'b', feishuChannel(CHAT, 'om_2')))
-    runtime.outbox.send(message('issue-a', 'a', githubChannel(7)))
+    runtime.outbox.send(message('ack-b', ticketB, feishuChannel(CHAT, 'om_2')))
+    runtime.outbox.send(message('issue-a', ticketA, githubChannel(7)))
     await runtime.sendReplies()
     expect([runtime.outbox.status('result-a'), sent]).toEqual(['pending', ['ack-b', 'issue-a']])
     await at(5000)
@@ -1449,9 +1501,9 @@ describe('the order of a Ticket\'s messages to one conversation', () => {
   })
   it('stops holding a Ticket\'s later messages behind one that failed three times, which the overview shows', async () => {
     refused.add('ack-a')
-    runtime.outbox.send(message('ack-a', 'a'))
+    runtime.outbox.send(message('ack-a', ticketA))
     await runtime.sendReplies()
-    runtime.outbox.send(message('result-a', 'a'))
+    runtime.outbox.send(message('result-a', ticketA))
     // Its retries come after 5 and then 10 more seconds; the third failure releases the result.
     await at(5000)
     expect(sent).toEqual([])

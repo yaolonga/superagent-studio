@@ -1,7 +1,7 @@
 /** The domain Engine: the single entry point of the core, and the role interfaces its callers receive. */
 import { UserError } from './errors.js'
-import { isoTime, liveTicket } from './model.js'
-import type { ChannelRef, Decision, PolicyEffect, ThreadRef, Ticket, Trigger } from './model.js'
+import { isoTime, latestAssignment, liveTicket } from './model.js'
+import type { ChannelRef, Decision, Execution, PolicyEffect, ThreadRef, Ticket, Trigger } from './model.js'
 import type { Candidate, Repositories } from './ports.js'
 import type { EngineOptions } from './part.js'
 import { Assignments, type WorkerReport } from './assignments.js'
@@ -179,6 +179,33 @@ export class Engine {
   // The Executor
 
   /**
+   * Freeze workspace branches against the current Assignment and host-owned execution epoch. The ownership check and
+   * aggregate read happen inside the same transaction. Empty baseBranch preserves an unresolved repository default,
+   * which can later be resolved once. Stale owners and conflicting identities return undefined without writing.
+   */
+  static bindWorkspace(repo: Pick<Repositories, 'atomic' | 'tickets'>,
+    owner: { ticketId: string; assignmentId: string }, identity: Pick<Execution, 'headBranch' | 'baseBranch'>,
+    isCurrent: (execution: Readonly<Execution>) => boolean): Ticket | undefined {
+    return repo.atomic(() => {
+      const ticket = repo.tickets.get(owner.ticketId)
+      const assignment = ticket && latestAssignment(ticket)
+      if (!ticket?.execution || !liveTicket(ticket) || assignment?.id !== owner.assignmentId || assignment.state === 'ended') return
+      const execution = ticket.execution
+      if (!isCurrent(execution)) return
+      const { headBranch, baseBranch } = identity
+      if (headBranch !== undefined && (!headBranch || (execution.headBranch && execution.headBranch !== headBranch))) return
+      if (baseBranch !== undefined && execution.baseBranch && execution.baseBranch !== baseBranch) return
+      const bound = { ...execution }
+      if (headBranch !== undefined) bound.headBranch = headBranch
+      if (baseBranch !== undefined) bound.baseBranch = baseBranch
+      if (bound.headBranch === execution.headBranch && bound.baseBranch === execution.baseBranch) return ticket
+      const updated = { ...ticket, execution: bound }
+      repo.tickets.save(updated)
+      return updated
+    })
+  }
+
+  /**
    * The Executor's fact that an Assignment runs; the Inputs that wait for it go out.
    * @throws UserError when the ticket is unknown.
    */
@@ -278,6 +305,11 @@ export class Engine {
 
   // Settings
 
+  /** Revalidate open work before command recovery or after a Source configuration change. */
+  recheckAuthorizations(): void {
+    this.repo.atomic(() => { this.tickets.recheckAuthorizations() })
+  }
+
   /**
    * The Policy changed: each open ticket in `effects` is told how the change bears on it, and Evals in progress start again
    * under the new version.
@@ -295,7 +327,7 @@ export type EngineForMainSession = Pick<Engine, 'candidate' | 'candidateDelivere
 /** What people ask of the Engine, through the panel or the main Session. */
 export type EngineForPeople = Pick<Engine, 'stopTicket' | 'retryTicket' | 'reevaluate' | 'unsubscribe' | 'dismiss'>
 /** What Settings tells the Engine. */
-export type EngineForSettings = Pick<Engine, 'policyChanged'>
+export type EngineForSettings = Pick<Engine, 'policyChanged' | 'recheckAuthorizations'>
 /** What the Executor tells the Engine, and what its workers ask of it. */
 export type EngineForExecutor = Pick<Engine, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed'
   | 'assignmentInterrupted' | 'report' | 'markUnrelated' | 'handback' | 'unaffected' | 'followForContext' | 'reply'>

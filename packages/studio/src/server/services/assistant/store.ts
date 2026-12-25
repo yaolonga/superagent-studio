@@ -38,6 +38,24 @@ export function truncateText(input: string, maxChars = 4000): string {
   return `${input.slice(0, maxChars)}\n…（已截断，共 ${input.length} 字符）`
 }
 
+// 只有文件不存在才代表没有记录。I/O 故障必须保留待重放事件与原文件。
+export function readAssistantText(path: string, useRuntime: boolean): string | null {
+  try {
+    return useRuntime ? rtReadText(path) : readFileSync(path, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+export function readAssistantMap<T>(path: string, useRuntime: boolean): Record<string, T> {
+  const raw = readAssistantText(path, useRuntime)
+  if (raw === null) return {}
+  const value: unknown = JSON.parse(raw)
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('助手记录格式异常，请检查存储')
+  return value as Record<string, T>
+}
+
 export interface AssistantStoreOptions {
   baseDir?: string
   useRuntimeStorage?: boolean
@@ -45,7 +63,7 @@ export interface AssistantStoreOptions {
 
 export interface AssistantStore {
   listConversations(): AssistantConversationSummary[]
-  getConversation(id: string): AssistantConversation | null
+  getConversation(id: string, strict?: boolean): AssistantConversation | null
   createConversation(title?: string, modelKey?: string): AssistantConversation
   saveConversation(conversation: AssistantConversation): AssistantConversation
   deleteConversation(id: string): boolean
@@ -112,15 +130,6 @@ export function createAssistantStore(options: AssistantStoreOptions = {}): Assis
     }
   }
 
-  const readFileText = (target: string): string | null => {
-    try {
-      if (useRuntime) return rtExists(target) ? rtReadText(target) : null
-      return existsSync(target) ? readFileSync(target, 'utf8') : null
-    } catch {
-      return null
-    }
-  }
-
   const writeFileAtomic = (target: string, content: string): void => {
     ensureDirs()
     const temp = `${target}.${randomUUID()}.tmp`
@@ -159,18 +168,20 @@ export function createAssistantStore(options: AssistantStoreOptions = {}): Assis
     }
   }
 
-  const getConversation = (id: string): AssistantConversation | null => {
-    const raw = readFileText(convPath(id))
-    if (!raw) return null
+  const getConversation = (id: string, strict = false): AssistantConversation | null => {
     try {
+      const raw = readAssistantText(convPath(id), useRuntime)
+      if (raw === null) return null
       const parsed = JSON.parse(raw) as AssistantConversation
+      if (parsed.id !== id) throw new Error('会话记录与文件名不匹配')
       parsed.messages ??= []
       parsed.approvals ??= []
       if (expireApprovals(parsed)) {
         writeFileAtomic(convPath(parsed.id), `${JSON.stringify(parsed, null, 2)}\n`)
       }
       return parsed
-    } catch {
+    } catch (error) {
+      if (strict) throw error
       return null
     }
   }
@@ -300,7 +311,7 @@ export function createAssistantStore(options: AssistantStoreOptions = {}): Assis
       ...entry,
       summary: redactSecrets(truncateText(entry.summary, 400)),
     })
-    const existing = readFileText(auditFile) ?? ''
+    const existing = readAssistantText(auditFile, useRuntime) ?? ''
     const lines = existing ? existing.split('\n').filter(Boolean) : []
     lines.push(line)
     const kept = lines.slice(-MAX_AUDIT_LINES)
@@ -308,7 +319,7 @@ export function createAssistantStore(options: AssistantStoreOptions = {}): Assis
   }
 
   const listAudit = (limit = 100): AssistantAuditEntry[] => {
-    const raw = readFileText(auditFile) ?? ''
+    const raw = readAssistantText(auditFile, useRuntime) ?? ''
     const safeLimit = Math.min(200, Math.max(1, limit))
     return raw
       .split('\n')

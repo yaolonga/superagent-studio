@@ -1,10 +1,11 @@
 import { describe, expect, it } from 'vitest'
 import { SettingsSchema, assessmentOutcome, policyEffects, settingsPolicy, policyVersion, allowedSender, anyoneAllowed, type Settings } from '../src/policy.ts'
-import type { MandateBasis } from '@superagent-studio/core'
+import { authorizeTicket, type MandateBasis } from '@superagent-studio/core'
 import { migrateSettings } from '../src/app/migration.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { feishuKind } from '../src/sources/feishu/index.ts'
 import { githubKind } from '../src/sources/repo/index.ts'
+import { studioKind, studioTrigger } from '../src/sources/studio/index.ts'
 import type { Thread, Ticket, Trigger } from '@superagent-studio/core'
 
 const MEMBER = 'ou_alice'
@@ -29,6 +30,30 @@ const github = (login: string, addressed?: 'mention'): Trigger => ({ id: 'g', so
 const ticket = { id: 'ticket', ended: { at: '', by: 'executor', reason: 'closed', outcome: 'closed' } } as Ticket
 
 describe('source scope', () => {
+  it('checks a legacy Studio mandate against its own project and the current handoff settings', () => {
+    const origin = studioTrigger({ projectId: 'project-a', dispatchId: 'dispatch-a', conversationId: 'conversation-a',
+      messageId: 'message-a', operatorId: 'operator', followUp: true, text: 'Continue' })
+    const legacy: Ticket = { ...ticket, origin: { triggerId: origin.id, triggerIds: [origin.id] },
+      mandate: { actor: origin.actor, strength: 'explicit', policyVersion: 'v', basis: { via: 'listed' }, scope: 'fix' } }
+    const config = { ingestSecret: 'test-secret', allowedProjectId: '', acceptFollowups: true }
+    const settings = SettingsSchema.parse({ sources: { studio: { enabled: true, config } },
+      policy: { sources: { studio: { allowed: [{ id: origin.actor.id }] } } } })
+    const registry = new SourceRegistry(() => settings)
+    registry.register(studioKind)
+    const current = settingsPolicy(settings, registry)
+    expect(authorizeTicket(legacy, current, origin)).toEqual({ state: 'allowed' })
+    expect(registry.channelAllowed(origin.channel!)).toBe(true)
+    const stored = settings.sources.studio!.config
+    stored.acceptFollowups = false
+    expect(authorizeTicket(legacy, current, origin)).toEqual({ state: 'revoked', reason: 'scopeChanged' })
+    stored.acceptFollowups = true
+    stored.allowedProjectId = 'project-b'
+    expect(authorizeTicket(legacy, current, origin)).toEqual({ state: 'revoked', reason: 'scopeChanged' })
+    expect(registry.channelAllowed(origin.channel!)).toBe(false)
+    expect(registry.channelAllowed({ source: 'studio', address: {} })).toBe(false)
+    expect(authorizeTicket(legacy, current, { ...origin, id: 'other', meta: { ...origin.meta, projectId: 'project-b' } }))
+      .toEqual({ state: 'review', reason: 'missingEvidence' })
+  })
   it('listens to configured chats, reads every message only where configured, and follows the direct-message switch', () => {
     expect(sources.scope(feishu())).toEqual({ listened: true, observed: false, row: CHAT })
     expect(sources.scope(feishu({ meta: { chatId: OBSERVED, direct: false, mentioned: false } }))).toEqual({ listened: true, observed: true, row: OBSERVED })
@@ -177,7 +202,7 @@ describe('revalidating a Mandate from the admission table', () => {
   /** docs/002: the Thread must still be received; a listed sender who addresses the agent is explicit; a sender listed since takes the listed cell. */
   function expected({ cell, strength, listed, mode, rule, scope, holds }: typeof cases[number]): boolean {
     if (scope === 'none') return false
-    if (cell === 'unlistedAddressed' && listed) return true
+    if (cell === 'unlistedAddressed' && listed) return strength === 'explicit' || (mode === 'auto' && rule)
     const now = cell === 'unlistedUnaddressed' && listed ? 'listedUnaddressed' : cell
     if ((now === 'listedUnaddressed' && !listed) || !holds) return false
     return strength === 'explicit' || (mode === 'auto' && rule)
@@ -203,6 +228,17 @@ describe('revalidating a Mandate from the admission table', () => {
   })
 })
 describe('revalidate and version', () => {
+  it('recovers missing receiving evidence only from the exact original trigger and actor', () => {
+    const origin = feishu()
+    const legacy: Ticket = { ...ticket, origin: { triggerId: origin.id, triggerIds: [origin.id] },
+      mandate: { actor: origin.actor, strength: 'explicit', policyVersion: 'v', basis: { via: 'listed' }, scope: 'fix' } }
+    expect(authorizeTicket(legacy, policy, origin)).toEqual({ state: 'allowed' })
+    const missing = { state: 'review', reason: 'missingEvidence' }
+    expect(authorizeTicket(legacy, policy)).toEqual(missing)
+    expect(authorizeTicket(legacy, policy, { ...origin, id: 'followup' })).toEqual(missing)
+    expect(authorizeTicket(legacy, policy, { ...origin, actor: { source: 'feishu', id: 'guest' } })).toEqual(missing)
+    expect(legacy.mandate.basis).toEqual({ via: 'listed' })
+  })
   it('keeps explicit Mandates while the sender stays allowed and the Source still listens, and rule Mandates only while auto mode and the rules hold', () => {
     const basis: MandateBasis = { via: 'addressed', source: 'feishu', scope: { chatId: CHAT, direct: false }, sender: 'Alice', addressed: 'mention' }
     const mandate = { strength: 'explicit' as const, policyVersion: 'v', basis, actor: { source: 'feishu', id: MEMBER }, scope: '' }
@@ -215,11 +251,15 @@ describe('revalidate and version', () => {
     const listed: MandateBasis = { via: 'listed', source: 'feishu', scope: { chatId: CHAT, direct: false }, sender: 'Alice' }
     expect(setup(silent).policy.revalidate({ ...mandate, basis: listed })).toBe(false)
     expect(policy.revalidate({ ...mandate, basis: listed })).toBe(true)
-    const inferred = { ...mandate, strength: 'inferred' as const, basis: { via: 'listed', observation: {}, rules: ['copy'] } satisfies MandateBasis }
+    const inferred = { ...mandate, strength: 'inferred' as const, basis: { ...listed, observation: {}, rules: ['copy'] } satisfies MandateBasis }
     expect(policy.revalidate(inferred)).toBe(true)
     expect(setup({ ...base, eval: { ...base.eval, mode: 'observe' } }).policy.revalidate(inferred)).toBe(false)
     expect(setup({ ...base, policy: { ...base.policy, rules: base.policy.rules.map(rule => ({ ...rule, enabled: rule.id !== 'copy' })) } }).policy.revalidate(inferred)).toBe(false)
-    expect(setup(nobody).policy.revalidate({ ...mandate, basis: { via: 'followup' } })).toBe(true)
+    const followup = { ...mandate, basis: { ...listed, via: 'followup' as const } }
+    expect(setup(nobody).policy.revalidate(followup)).toBe(false)
+    expect(policy.revalidate(followup)).toBe(true)
+    expect(policy.assessMandate?.({ ...mandate, basis: { via: 'listed' } })).toMatchObject({ state: 'review', reason: 'missingEvidence' })
+    expect(policy.assessMandate?.({ ...inferred, basis: { ...inferred.basis, rules: [] } })).toMatchObject({ state: 'review', reason: 'missingEvidence' })
   })
   it('changes the Policy version for rules, accept mode and the Sources\' parts, not for pause, concurrency, models or Source configuration', () => {
     const version = setup().version
@@ -352,7 +392,7 @@ describe('policy effects', () => {
     sources: { feishu: { allowed: [{ id: 'ou_alice' }] } } } })
   const ticket = (id: string, mandate: object) => ({ id, mandate } as unknown as Ticket)
   const inferred = ticket('t1', { strength: 'inferred', actor: { source: 'feishu', id: 'ou_guest' }, basis: { via: 'listed', rules: ['copy'] } })
-  const explicit = ticket('t2', { strength: 'explicit', actor: { source: 'feishu', id: 'ou_alice' }, basis: { via: 'listed', source: 'feishu' } })
+  const explicit = ticket('t2', { strength: 'explicit', actor: { source: 'feishu', id: 'ou_alice' }, basis: { via: 'listed', source: 'feishu', scope: {} } })
   it('tells a ticket how a change bears on it, and leaves the others alone', () => {
     const rules = (copy: object, visual: object = {}) => ({ ...base, policy: { ...base.policy, rules: [{ ...base.policy.rules[0]!, ...copy }, { ...base.policy.rules[1]!, ...visual }] } })
     // A rule the ticket was not accepted under changes nothing for it.
@@ -369,12 +409,12 @@ describe('policy effects', () => {
     const auto = { ...base, eval: { ...base.eval, mode: 'auto' as const } }
     const observe = { ...base, eval: { ...base.eval, mode: 'observe' as const } }
     const rule = ticket('t3', { strength: 'inferred', actor: { source: 'feishu', id: 'ou_alice' },
-      basis: { via: 'listed', source: 'feishu', rules: ['copy'], observation: {} } })
+      basis: { via: 'listed', source: 'feishu', scope: {}, rules: ['copy'], observation: {} } })
     const effects = policyEffects([rule, explicit], auto, observe, scope)
     // Not a sender's removal: the person who wrote it may still start work.
     expect(effects.get('t3')).toEqual({ proactive: false })
     expect(effects.has('t2')).toBe(false)
-    const bot = ticket('t4', { strength: 'explicit', actor: { source: 'feishu', id: 'cli_ci_bot' }, basis: { via: 'listed', source: 'feishu' } })
+    const bot = ticket('t4', { strength: 'explicit', actor: { source: 'feishu', id: 'cli_ci_bot' }, basis: { via: 'listed', source: 'feishu', scope: {} } })
     const listed = { ...base, policy: { ...base.policy, sources: { ...base.policy.sources, feishu: { ...base.policy.sources.feishu!, allowed: [{ id: 'cli_ci_bot' }] } } } }
     expect(policyEffects([bot], listed, base, scope).get('t4')).toEqual({ requesterAllowed: false, requester: { source: 'feishu', id: 'cli_ci_bot' } })
   })
@@ -412,7 +452,8 @@ describe('policy effects', () => {
 describe('bots and events without a sender', () => {
   const observing = (config: Record<string, unknown>, part: Record<string, unknown> = {},
     mode: 'auto' | 'off' = 'auto') => SettingsSchema.parse({
-    policy: { sources: { github: { allowed: [{ id: 'Alice' }], bots: [{ id: 'dependabot[bot]' }], ...part } } }, eval: { mode },
+    policy: { rules: [{ id: 'copy', name: 'Copy', enabled: true, instruction: 'x' }],
+      sources: { github: { allowed: [{ id: 'Alice' }], bots: [{ id: 'dependabot[bot]' }], ...part } } }, eval: { mode },
     sources: { github: { enabled: true, config: { ...config, repository: 'acme/widgets' } } } })
   const comment: Trigger = { id: 'b', source: 'github', threads: [{ source: 'github', id: '1' }],
     actor: { source: 'github', id: 'dependabot[bot]' }, human: false, at: '', text: 'Bump lodash',
@@ -435,7 +476,7 @@ describe('bots and events without a sender', () => {
   it('keeps a bot candidate\'s Mandate while the bot stays on its list and candidates may become work', () => {
     const settings = observing({ observeComments: true })
     const mandate = { strength: 'inferred' as const, policyVersion: '', actor: comment.actor, scope: '',
-      basis: { via: 'bot' as const, source: 'github', scope: comment.meta, row: 'comments', sender: 'dependabot[bot]',
+      basis: { via: 'bot' as const, source: 'github', scope: comment.meta, row: 'comments', sender: 'dependabot[bot]', rules: ['copy'],
         observation: { mode: 'auto' as const } } }
     expect(setup(settings).policy.revalidate(mandate)).toBe(true)
     expect(setup(observing({ observeComments: true }, { bots: [] })).policy.revalidate(mandate)).toBe(false)

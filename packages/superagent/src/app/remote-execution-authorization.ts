@@ -114,6 +114,7 @@ export function authorizeRuntimeExecutionGateway(input: {
   ledger: RuntimeRemoteExecutionLedger
   controllerId: string
   profileId?: string
+  dispatchIssue?(ref: AttemptRef): string | undefined
 }): ExecutionGateway {
   const { gateway, ledger, controllerId, profileId } = input
   const routeFor = (ref: AttemptRef): PersistedRoute => {
@@ -166,13 +167,13 @@ export function authorizeRuntimeExecutionGateway(input: {
     const decision = authorizeRead(ref, route)
     if (!decision.allowed) throw new ExecutionReadDenied(decision.code, decision.message)
   }
-  const rejectDispatch = (command: ExecutionCommand, message: string): CommandReceipt => ({
+  const rejectDispatch = (command: ExecutionCommand, message: string, code = 'REMOTE_TARGET_MISMATCH'): CommandReceipt => ({
     commandId: command.commandId,
     ref: command.ref,
     requestDigest: 'authorization-denied',
     state: 'rejected',
     error: {
-      code: 'REMOTE_TARGET_MISMATCH',
+      code,
       message,
       phase: command.kind === 'cancel' ? 'stop' : 'recover',
       retryable: false,
@@ -202,7 +203,13 @@ export function authorizeRuntimeExecutionGateway(input: {
           }
         }
       }
+      // Cancellation and observation must remain available after withdrawal.
+      const issue = command.kind !== 'cancel' && input.dispatchIssue?.(command.ref)
+      if (issue) return rejectDispatch(command, issue, 'MANDATE_INVALID')
       if (route.kind === 'local') return gateway.dispatch(command)
+      if (command.kind !== 'cancel' && run?.currentAttemptId !== command.ref.attemptId) {
+        return rejectDispatch(command, 'The remote Attempt is no longer current for this Run', 'ATTEMPT_INVALID')
+      }
       const decision = authorize(command.ref, route.nodeId, command.kind === 'cancel' ? 'cancel' : 'dispatch')
       if (!decision.allowed) {
         return {

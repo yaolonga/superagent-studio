@@ -43,6 +43,7 @@ export interface SessionsHost {
   /** Execution environment variables for `ticket`, rendered into its worker's system prompt. */
   environment(ticket: Ticket): Variable[]
   /** Prevents a surviving worker or subagent from using the credentials of a different repository deployment. */
+  authorizationIssue?(ticket: Ticket): string | undefined
   repositoryMatches?(ticket: Ticket): boolean
   /** Tools to register on the main Session (`ticket === undefined`) or on `ticket`'s worker Session. */
   tools(agent: Agent, ticket?: Ticket): Tool[]

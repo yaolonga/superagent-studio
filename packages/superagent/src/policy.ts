@@ -5,7 +5,7 @@
 import { LIMITS } from './limits.ts'
 import { z } from 'zod'
 import { ADMISSION_DEFAULTS, type Admission, type AdmissionCell, type AdmissionRow } from './admission.ts'
-import { key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffect, type SourceScope, type Strength, type Thread, type Ticket,
+import { assessMandate, key, type AssessmentOutcome, type Mandate, type Policy, type PolicyEffect, type SourceScope, type Strength, type Thread, type Ticket,
   type Trigger, type ActorRef, type GateResult } from '@superagent-studio/core'
 import { sameName } from './infra/text.ts'
 import { WORKER_COMMANDS } from './infra/environment.ts'
@@ -219,7 +219,7 @@ export type SettingsBlock = 'policy' | 'eval' | 'executor' | `source:${string}`
 export type SettingsSave = SettingsBlock | 'pause'
 export type SettingsOrigin = 'panel' | 'tool' | 'sync'
 
-export const POLICY_REVISION = 'mandate-v3'
+export const POLICY_REVISION = 'mandate-v4'
 /**
  * Compute a version hash for settings that affect work authorization.
  * Changes to models, concurrency, pause state, or polling intervals do not invalidate existing decisions.
@@ -249,7 +249,6 @@ function admissionCell(allowed: boolean, addressed: boolean): AdmissionCell | un
 function admissionOf(settings: Settings, source: string, row: string | undefined, cell: AdmissionCell): Admission {
   return (row === undefined ? undefined : settings.policy.sources[source]?.admission[row]?.[cell]) ?? ADMISSION_DEFAULTS[cell]
 }
-const STRENGTH: Readonly<Record<Admission, number>> = { ignore: 0, inferred: 1, explicit: 2 }
 
 /** Compute how a settings change from `old` to `now` affects the authorization or matched rules of each open ticket. */
 export function policyEffects(tickets: readonly Ticket[], old: Settings, now: Settings, scope: (settings: Settings) => SourceScope):
@@ -257,7 +256,8 @@ export function policyEffects(tickets: readonly Ticket[], old: Settings, now: Se
   const before = settingsPolicy(old, scope(old)), after = settingsPolicy(now, scope(now))
   const effects = new Map<string, PolicyEffect>()
   for (const ticket of tickets) {
-    const rules = (ticket.mandate.basis.rules ?? []).flatMap((id): NonNullable<PolicyEffect['rules']> => {
+    if (!ticket.mandate?.basis || !ticket.mandate.actor) continue
+    const rules = (Array.isArray(ticket.mandate.basis.rules) ? ticket.mandate.basis.rules : []).flatMap((id): NonNullable<PolicyEffect['rules']> => {
       const was = old.policy.rules.find(rule => rule.id === id), is = now.policy.rules.find(rule => rule.id === id)
       if (!is?.enabled) return was?.enabled ? [{ id, name: was.name, change: 'disabled' }] : []
       return JSON.stringify(was) === JSON.stringify(is) ? [] : [{ id, name: is.name, change: 'changed', instruction: is.instruction }]
@@ -278,6 +278,13 @@ export function policyEffects(tickets: readonly Ticket[], old: Settings, now: Se
 export function settingsPolicy(settings: Settings, sources: SourceScope): Policy {
   const version = policyVersion(settings)
   const mode = settings.eval.mode
+  const ruleEnabled = (id: string) => settings.policy.rules.some(rule => rule.enabled && rule.id === id)
+  const assess = (mandate: Mandate) => assessMandate(mandate, {
+    sources, mode, ruleEnabled,
+    listed: actor => !!allowedSender(settings, actor),
+    listedBot: actor => !!listedBot(settings, actor),
+    admission: (source, row, cell) => admissionOf(settings, source, row, cell),
+  })
   /** Gate non-human triggers: only listed bots (as inferred candidates) and senderless system/CI events may pass; other bots are rejected. */
   const machineGate = (trigger: Trigger): GateResult => {
     const bot = trigger.actor.id ? listedBot(settings, trigger.actor) : undefined
@@ -321,34 +328,8 @@ export function settingsPolicy(settings: Settings, sources: SourceScope): Policy
       if (admission === 'inferred' && mode !== 'off') return { admissible: true, strength: 'inferred', basis: { ...basis, observation: { mode } } }
       return { admissible: false, reason: !allowed ? 'not_a_member' : receivable && admission === 'ignore' ? 'admission_ignored' : 'no_mention' }
     },
-    admitsInferred: rules => mode === 'auto' && rules.length > 0 && rules.every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id)),
-    revalidate(mandate: Mandate) {
-      // Revalidation rules follow docs/002 (Eval path; Resume revalidates).
-      const { basis } = mandate
-      const { source } = basis
-      const current = source && basis.scope ? listened(sources, source, basis.scope) : undefined
-      if (current && !current.listened) return false
-      const rulesOn = (rules: string[] | undefined) => (rules ?? []).every(id => settings.policy.rules.some(rule => rule.enabled && rule.id === id))
-      // Explicit follow-ups remain valid; inferred follow-ups require auto mode and enabled matched rules.
-      if (basis.via === 'followup') return mandate.strength === 'explicit' || (mode === 'auto' && rulesOn(basis.rules))
-      // A bot's candidate holds only while the bot remains on its Source's bot list and passes the observation checks below.
-      if (basis.via === 'bot' && !listedBot(settings, mandate.actor)) return false
-      // An admission-table Mandate holds while the sender's current cell still grants at least the original strength.
-      if (basis.via === 'admission') {
-        const { cell } = basis
-        const listed = !!allowedSender(settings, mandate.actor)
-        // A listed sender who addresses the agent is always explicit and uses no table cell.
-        if (cell === 'unlistedAddressed' && listed) return true
-        // A sender added to the allowed list since acceptance moves to the listed cell, and still undergoes observation checks below.
-        const now = cell === 'unlistedUnaddressed' && listed ? 'listedUnaddressed' : cell
-        if (now === 'listedUnaddressed' && !listed) return false
-        const admission = admissionOf(settings, source ?? '', current?.listened ? current.row : undefined, now)
-        if (STRENGTH[admission] < STRENGTH[mandate.strength]) return false
-        if (mandate.strength === 'explicit') return true
-      } else if (basis.via !== 'bot' && !allowedSender(settings, mandate.actor)) return false
-      // Observed/inferred Mandates hold only while auto mode is active and all matched rules remain enabled.
-      if ((basis.via === 'admission' || basis.via === 'listed' || basis.via === 'bot') && basis.observation) return mode === 'auto' && rulesOn(basis.rules)
-      return true
-    },
+    admitsInferred: rules => mode === 'auto' && rules.length > 0 && rules.every(ruleEnabled),
+    assessMandate: assess,
+    revalidate: mandate => assess(mandate).state === 'allowed',
   }
 }

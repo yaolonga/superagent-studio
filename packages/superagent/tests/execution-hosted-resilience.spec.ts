@@ -47,7 +47,7 @@ afterEach(async () => {
   vi.useRealTimers()
 })
 
-function fixture(withAttempt = true, restoring = false) {
+function fixture(withAttempt = true, restoring = false, resolveAttachments?: () => Promise<never>) {
   const ticket: Ticket = {
     id: 'ticket', title: 'Task', decisionId: 'd', channels: [], createdAt, updatedAt: createdAt,
     mandate: { strength: 'explicit', policyVersion: '1', basis: { via: 'addressed', sender: 'user', addressed: 'mention' },
@@ -86,7 +86,7 @@ function fixture(withAttempt = true, restoring = false) {
   const turnEnded = vi.fn()
   effects = new Effects(store, { claim: () => ({ get: () => undefined, set: () => {}, release: () => {} }) })
   const assignments = new Assignments({ repo: store, executor: { deliver: () => driver.deliver(ticket, ticket.assignments[0]!) } } as never,
-    { restart: () => { throw new Error('A waiting ticket should not restart') } } as never, {} as never)
+    { checkAuthorization: () => true, restart: () => { throw new Error('A waiting ticket should not restart') } } as never, {} as never)
   driver = new HostedAgentDriver({
     store, gateway, effects, slots, context: { logger: { warn: console.warn, error: console.error } } as never,
     engine: { assignmentStarted: assignments.started.bind(assignments), inputsDelivered: assignments.delivered.bind(assignments),
@@ -96,7 +96,7 @@ function fixture(withAttempt = true, restoring = false) {
     targetResolver: { resolve: () => ({ ok: true, plan: { target, effectiveConfigDigest: '1', negotiated: CODEX_CAPABILITIES } }) } as never,
     prompts: { current: () => ({ revision: 1, config: {} }), compose: () => '' } as never,
     toolNamesForTicket: () => tools.toolNames, closing: () => false, paused: () => false,
-    environment: () => [], repliedTo: () => undefined, sourceLink,
+    environment: () => [], repliedTo: () => undefined, sourceLink, resolveAttachments,
   })
   return { ticket, sourceLink, slots, gateway, report, relay, turnEnded, dispatch }
 }
@@ -996,6 +996,45 @@ describe('hosted execution ownership across stop, delivery and recovery', () => 
     expect(remote.execution.getInput(ref, 'msg')).toEqual({ evidence: 'consumed', turnId: 'turn-a' })
     expect(remote.execution.getInput(other, 'msg')).toEqual({ evidence: 'process-started', turnId: 'turn-b' })
     await host.shutdown()
+  })
+
+  it('blocks a remote launch when attachment resolution fails before command creation', async () => {
+    const resolve = vi.fn(async () => { throw new Error('read failed') })
+    const { ticket, dispatch, report, relay, slots } = fixture(false, false, resolve)
+    driver.start(ticket, ticket.assignments[0]!)
+    effects.start()
+    await effects.idle()
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(report).toHaveBeenCalledWith(ticket.id, expect.objectContaining({ state: 'blocked', summary: expect.stringContaining('必需附件') }))
+    expect(relay).toHaveBeenCalledOnce()
+    expect(store.execution.listAttemptsForTicket(ticket.id)).toEqual([])
+    expect(slots.used()).toBe(0)
+    ticket.assignments[0]!.report = { state: 'blocked', summary: 'Missing required attachment', at: createdAt }
+    store.tickets.save(ticket)
+    await driver.resume()
+    await effects.idle()
+    driver.start(ticket, ticket.assignments[0]!) // stale launch effect replayed after a crash
+    await effects.idle()
+    expect(resolve).toHaveBeenCalledOnce()
+    ticket.inputs.push({ id: 'retry', kind: 'trigger', triggerId: 'origin', human: true, at: '2026-01-01T00:00:01.000Z' })
+    store.tickets.save(ticket)
+    await driver.resume()
+    await effects.idle()
+    expect(resolve).toHaveBeenCalledTimes(2)
+  })
+
+  it('preserves a remote follow-up on attachment error without automatic command replay', async () => {
+    const { ticket, dispatch, slots } = fixture(true, false, async () => { throw new Error('read failed') })
+    ticket.inputs.push({ id: 'correct', kind: 'trigger', triggerId: 'origin', at: createdAt, human: true })
+    ticket.undelivered.push('correct')
+    store.tickets.save(ticket)
+    driver.deliver(ticket, ticket.assignments[0]!)
+    effects.start()
+    await effects.idle()
+    expect(store.tickets.get(ticket.id)).toMatchObject({ undelivered: ['correct'], delivery: { error: expect.stringContaining('必需附件') } })
+    expect(dispatch).not.toHaveBeenCalled()
+    expect(effects.pending('hosted-delivery')).toBe(false)
+    expect(slots.used()).toBe(0)
   })
 
   it('does not start a stopped ticket after delayed source preparation', async () => {

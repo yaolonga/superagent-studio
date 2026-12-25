@@ -7,7 +7,7 @@ import { CliError } from '../../infra/commands.ts'
 import { checkedImText } from '../../infra/text.ts'
 import type { SourceContext } from '../host.ts'
 import type { ChannelLink, ChannelLinks } from '../kind.ts'
-import { DEFAULT_MAX_MEDIA_BYTES, IMAGE_MIME_BY_EXT, extractLocalMarkdownMedia } from '../media.ts'
+import { DEFAULT_MAX_MEDIA_BYTES, IMAGE_MIME_BY_EXT, extractLocalMarkdownMedia, sendLocalMarkdownMedia } from '../media.ts'
 import { feishuTriggerId } from './trigger.ts'
 
 /** Feishu or Lark AppLink that opens a chat; used when the message's own link was not delivered with the event. */
@@ -22,13 +22,12 @@ const gone = (error: unknown): boolean => error instanceof CliError && error.cod
 const larkIdempotencyKey = (value: string): string => value.length <= 50 ? value : key(value)
 
 /** Replies in the topic of the target message and uploads existing local images/files; Feishu keeps at most one reply per idempotency key. */
-export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone'> {
+export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message: OutboundMessage): Promise<'sent' | 'gone' | 'unknown'> {
   const messageId = message.channel.address.messageId
   if (!messageId) throw new Error('Missing Feishu reply target')
   const rawText = checkedImText(message.text)
-  const { cleanedText, images, files } = message.reportVersion && !message.localMarkdown
-    ? { cleanedText: rawText, images: [], files: [] } : await extractLocalMarkdownMedia(rawText)
-  const text = cleanedText || rawText
+  const media = message.reportVersion && !message.localMarkdown ? undefined : await extractLocalMarkdownMedia(rawText)
+  const text = media?.cleanedText || rawText
   const reply = ['im', '+messages-reply', '--message-id', messageId, '--markdown', text, '--reply-in-thread', '--idempotency-key', larkIdempotencyKey(message.id)]
   try { await host.commands.lark(reply) }
   catch (error) {
@@ -36,24 +35,17 @@ export async function sendFeishu(host: Pick<SourceContext, 'commands'>, message:
     throw error
   }
 
-  const sendMedia = async (items: readonly { path: string }[], flag: '--image' | '--file') => {
-    for (let i = 0; i < items.length; i++) {
-      const filePath = items[i]!.path
-      const mediaKey = key(message.id, flag, String(i))
-      try {
-        // `lark-cli +messages-reply` rejects absolute paths and `..`, so pass cwd=dirname and relative basename.
-        await host.commands.lark(
-          ['im', '+messages-reply', '--message-id', messageId, flag, basename(filePath), '--reply-in-thread', '--idempotency-key', mediaKey],
-          dirname(filePath),
-        )
-      } catch {
-        // Best-effort attachment upload; never fail the already-delivered markdown reply.
-      }
-    }
-  }
-  await sendMedia(images, '--image')
-  await sendMedia(files, '--file')
-  return 'sent'
+  if (!media) return 'sent'
+  return sendLocalMarkdownMedia(media, async (filePath, kind, index) => {
+    const flag = `--${kind}`
+    const mediaKey = key(message.id, flag, String(index))
+    // `lark-cli +messages-reply` rejects absolute paths and `..`, so pass cwd=dirname and relative basename.
+    await host.commands.lark(
+      ['im', '+messages-reply', '--message-id', messageId, flag, basename(filePath), '--reply-in-thread', '--idempotency-key', mediaKey],
+      dirname(filePath),
+    )
+    return 'sent'
+  })
 }
 /** Sends a single explicit artifact using the Outbox receipt ID as its idempotency key. */
 export async function sendFeishuArtifact(host: Pick<SourceContext, 'commands'>, message: OutboundMessage, artifact: OutboundArtifact): Promise<ArtifactDelivery> {

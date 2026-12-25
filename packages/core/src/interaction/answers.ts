@@ -42,7 +42,7 @@ export class AttentionAnswers extends EnginePart {
       || trigger.actor.source !== expected.source || trigger.actor.id !== expected.id
       || trigger.channel.source !== channel.source || trigger.channel.thread !== channel.thread
       || trigger.threads.length !== 1 || threadKey(trigger.threads[0]!) !== channel.thread) return { status: 'forbidden' }
-    if (policy.paused || !policy.revalidate(ticket.mandate) || !this.options.scope.scope(trigger).listened) return { status: 'forbidden' }
+    if (policy.paused || this.authorization(ticket, policy).state !== 'allowed' || !this.options.scope.scope(trigger).listened) return { status: 'forbidden' }
     const thread = this.thread(trigger.threads[0]!)
     const gate = policy.gate(trigger, thread, this.ticketsOnThread(thread))
     if (!gate.admissible || gate.strength !== 'explicit') return { status: 'forbidden' }

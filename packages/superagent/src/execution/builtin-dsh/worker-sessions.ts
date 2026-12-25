@@ -29,6 +29,8 @@ function workOnly(agent: Agent, ticketId: string, helpers: SessionDecorateHelper
   return [agent.ctx.tools.restrict({ allow }), agent.ctx.tools.guard(execution => {
     const current = host.store.tickets.get(ticketId)
     if (!current || !liveTicket(current)) return 'Ticket ended; new work needs a new authorized ticket'
+    const issue = host.authorizationIssue?.(current)
+    if (issue) return issue
     if (host.repositoryMatches?.(current) === false) return 'Ticket repository is unknown or differs from this Profile; resume it in its original Profile or create a new ticket'
     return helpers.guardCall(agent, 'worker', current, execution)
   })]

@@ -33,6 +33,9 @@ export interface StudioStreamEvent {
   at: string
   ticketId?: string
   reportVersion?: string
+  requestTriggerId?: string
+  expectedArtifactIds?: string[]
+  parentMessageId?: string
   interaction?: unknown
   artifact?: StudioEventArtifact
   alert?: StudioStreamAlert
@@ -48,11 +51,13 @@ interface PersistedStudioEvents {
 /** 仅保留最近已确认（acked）的事件供短暂回放；未确认事件永不丢弃。 */
 const MAX_RETAINED_ACKED_EVENTS = 100
 
+/** Persists the project stream and keeps unacknowledged events for Studio to replay after a disconnect. */
 export class StudioEventBus {
   private _epoch: string = randomUUID()
   private _ackedSeq = 0
   private _nextSeq = 1
   private events: StudioStreamEvent[] = []
+  private unreadable = false
   private readonly listeners = new Set<(event: StudioStreamEvent) => void>()
 
   constructor(private readonly filePath?: string) {
@@ -63,6 +68,10 @@ export class StudioEventBus {
   get ackedSeq(): number { return this._ackedSeq }
   get nextSeq(): number { return this._nextSeq }
   get minSeq(): number { return this.events[0]?.seq ?? this._nextSeq }
+  get available(): boolean {
+    if (this.unreadable) this.load()
+    return !this.unreadable
+  }
 
   meta() {
     return {
@@ -74,27 +83,24 @@ export class StudioEventBus {
   }
 
   private load(): void {
-    if (!this.filePath || !existsSync(this.filePath)) return
+    if (!this.filePath) return
     try {
-      const parsed = JSON.parse(readFileSync(this.filePath, 'utf8')) as Partial<PersistedStudioEvents>
-      if (typeof parsed.epoch === 'string' && parsed.epoch.trim()) {
-        this._epoch = parsed.epoch.trim()
+      const { epoch, ackedSeq, nextSeq, events } = JSON.parse(readFileSync(this.filePath, 'utf8')) as PersistedStudioEvents
+      if (typeof epoch !== 'string' || !epoch.trim() || !Number.isSafeInteger(ackedSeq) || ackedSeq < 0
+        || !Number.isSafeInteger(nextSeq) || nextSeq <= ackedSeq || !Array.isArray(events)
+        || nextSeq - events.length < 1 || nextSeq - events.length > ackedSeq + 1
+        || events.some((event, i) => event?.seq !== nextSeq - events.length + i || !event.messageId)) {
+        throw new Error('Invalid Studio event queue')
       }
-      if (Array.isArray(parsed.events)) {
-        this.events = parsed.events
-          .filter((item): item is StudioStreamEvent => Boolean(item && typeof item.seq === 'number' && typeof item.messageId === 'string'))
-          .sort((a, b) => a.seq - b.seq)
-      }
-      const maxSeq = this.events.reduce((max, item) => Math.max(max, item.seq), 0)
-      this._nextSeq = typeof parsed.nextSeq === 'number' && parsed.nextSeq > maxSeq ? Math.floor(parsed.nextSeq) : maxSeq + 1
-      const rawAck = typeof parsed.ackedSeq === 'number' && Number.isFinite(parsed.ackedSeq) ? Math.floor(parsed.ackedSeq) : 0
-      this._ackedSeq = Math.max(0, Math.min(rawAck, this._nextSeq - 1))
+      this._epoch = epoch
+      this._ackedSeq = ackedSeq
+      this._nextSeq = nextSeq
+      this.events = events
+      this.unreadable = false
       this.pruneAcked()
-    } catch {
-      this._epoch = randomUUID()
-      this._ackedSeq = 0
-      this._nextSeq = 1
-      this.events = []
+    } catch (error) {
+      // 只把首次启动时文件不存在视为新队列。保留异常文件，允许修复后原地恢复，其他来源照常运行。
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') this.unreadable = true
     }
   }
 
@@ -133,6 +139,7 @@ export class StudioEventBus {
   }
 
   publish(payload: Omit<StudioStreamEvent, 'seq'>): StudioStreamEvent {
+    if (!this.available) throw new Error('Studio 事件队列读取失败，请检查并恢复 studio-events.json 后重试')
     const prevNextSeq = this._nextSeq
     const prevEvents = this.events
     const event: StudioStreamEvent = { ...payload, seq: this._nextSeq++ }
@@ -156,6 +163,7 @@ export class StudioEventBus {
   }
 
   ack(seq: number): number {
+    if (!this.available) throw new Error('Studio 事件队列不可用，无法确认回告')
     const clamped = Math.max(0, Math.min(Math.floor(Number(seq) || 0), this._nextSeq - 1))
     if (clamped <= this._ackedSeq) return this._ackedSeq
     const prevAck = this._ackedSeq
@@ -222,6 +230,8 @@ export async function sendStudio(
     at: new Date().toISOString(),
     ...(message.ticketId ? { ticketId: message.ticketId } : {}),
     ...(message.reportVersion ? { reportVersion: message.reportVersion } : {}),
+    ...(message.requestTriggerId ? { requestTriggerId: message.requestTriggerId } : {}),
+    ...(message.expectedArtifactIds ? { expectedArtifactIds: message.expectedArtifactIds } : {}),
     ...(message.interaction ? { interaction: message.interaction } : {}),
   })
   return 'sent'
@@ -275,6 +285,8 @@ export async function sendStudioArtifact(
     at: new Date().toISOString(),
     ...(ticketId ? { ticketId } : {}),
     ...(reportVersion ? { reportVersion } : {}),
+    ...(message.requestTriggerId ? { requestTriggerId: message.requestTriggerId } : {}),
+    ...(message.artifact ? { parentMessageId: message.artifact.parentId } : {}),
     artifact: {
       id: artifactId,
       fileName: artifact.fileName,

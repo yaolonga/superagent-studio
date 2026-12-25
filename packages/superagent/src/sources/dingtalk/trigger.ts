@@ -145,7 +145,9 @@ export function dingtalkTrigger(
   const rootId = mappedRoot || msg.repliedMsg?.msgId || msg.msgId
   const threadId = dingtalkThreadId(msg.conversationId, rootId)
   const addressed = direct ? 'direct' as const : msg.isInAtList ? 'mention' as const : undefined
-  const text = extractContentText(msg.msgtype, msg.text, msg.content)
+  const missingImage = msg.msgtype === 'picture' && !msg.content?.downloadCode && !msg.content?.pictureDownloadCode
+  const missingFile = msg.msgtype === 'file' && !msg.content?.downloadCode
+  const text = extractContentText(msg.msgtype, msg.text, msg.content) || (missingImage ? '[图片]' : missingFile ? '[文件]' : '')
   if (!text) return undefined
 
   const at = typeof msg.createAt === 'number' ? new Date(msg.createAt).toISOString() : new Date().toISOString()
@@ -176,6 +178,8 @@ export function dingtalkTrigger(
       messageId: msg.msgId,
       direct,
       mentioned: !!msg.isInAtList,
+      ...(missingImage ? { missingImage: true } : {}),
+      ...(missingFile ? { missingFile: msg.content?.fileName || '钉钉文件' } : {}),
       ...(msg.senderCorpId ? { corpId: msg.senderCorpId } : {}),
       ...(msg.senderNick ? { senderNick: msg.senderNick } : {}),
       ...(msg.conversationTitle ? { chatTitle: msg.conversationTitle } : {}),

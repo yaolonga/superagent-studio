@@ -35,7 +35,7 @@ afterEach(() => {
 })
 
 describe('studio source SSE stream handoff & event delivery', () => {
-  it('enforces project/conversation ownership, deleted conversation 410, receipt idempotency, and cursor persistence', () => {
+  it('enforces project/conversation ownership, deleted conversation 410, receipt idempotency, and cursor persistence', async () => {
     const { assistant, dispatches } = makeStores()
     const convA = assistant.createConversation('对话 A')
     const convB = assistant.createConversation('对话 B')
@@ -64,24 +64,24 @@ describe('studio source SSE stream handoff & event delivery', () => {
     }
 
     // 跨项目流事件越权 -> 403
-    expect(handleStudioStreamEvent('proj-b', evt1, assistant, dispatches).status).toBe(403)
+    expect((await handleStudioStreamEvent('proj-b', evt1, assistant, dispatches)).status).toBe(403)
     // 尝试劫持到对话 B -> 403
-    expect(handleStudioStreamEvent(
+    expect((await handleStudioStreamEvent(
       'proj-a',
       { ...evt1, conversationId: convB.id },
       assistant,
       dispatches,
-    ).status).toBe(403)
+    )).status).toBe(403)
     // 未知交接单 -> 404
-    expect(handleStudioStreamEvent(
+    expect((await handleStudioStreamEvent(
       'proj-a',
       { ...evt1, dispatchId: 'disp_nonexistent1' },
       assistant,
       dispatches,
-    ).status).toBe(404)
+    )).status).toBe(404)
 
     // 正常流事件 -> 200 并写入消息与审计
-    const ok = handleStudioStreamEvent('proj-a', evt1, assistant, dispatches)
+    const ok = await handleStudioStreamEvent('proj-a', evt1, assistant, dispatches)
     expect(ok).toEqual({ status: 200, body: { ok: true } })
     dispatches.setLastEventSeq('proj-a', evt1.seq)
     expect(dispatches.getKeys('proj-a')?.lastEventSeq).toBe(1)
@@ -98,7 +98,7 @@ describe('studio source SSE stream handoff & event delivery', () => {
     expect(dispatches.getDispatch(dispA.dispatchId)?.ticketId).toBe('t-100')
 
     // 重放相同 messageId -> 200 duplicate: true，不重复追加
-    const dup = handleStudioStreamEvent('proj-a', evt1, assistant, dispatches)
+    const dup = await handleStudioStreamEvent('proj-a', evt1, assistant, dispatches)
     expect(dup).toEqual({ status: 200, body: { ok: true, duplicate: true } })
     expect(assistant.getConversation(convA.id)!.messages).toHaveLength(1)
 
@@ -121,15 +121,16 @@ describe('studio source SSE stream handoff & event delivery', () => {
         url: '/panel/proj-a/orchestrator/api/tickets/t-100/artifacts/art_1?version=v2',
       },
     }
-    const art = handleStudioStreamEvent('proj-a', evt2, assistant, dispatches)
+    const art = await handleStudioStreamEvent('proj-a', evt2, assistant, dispatches)
     expect(art.status).toBe(200)
     dispatches.setLastEventSeq('proj-a', evt2.seq)
     expect(dispatches.getKeys('proj-a')?.lastEventSeq).toBe(2)
-    expect(dispatches.getDispatch(dispA.dispatchId)?.status).toBe('delivered')
+    // 旧版产物没有正文清单和父消息 ID，仍可在会话中查看，但不能据此判定整单已送达。
+    expect(dispatches.getDispatch(dispA.dispatchId)?.status).toBe('ticket_linked')
 
     // 删除原会话后到达事件 -> 410 并标记 gone
     assistant.deleteConversation(convA.id)
-    const gone = handleStudioStreamEvent('proj-a', { ...evt1, messageId: 'out_cb_003' }, assistant, dispatches)
+    const gone = await handleStudioStreamEvent('proj-a', { ...evt1, messageId: 'out_cb_003' }, assistant, dispatches)
     expect(gone.status).toBe(410)
     expect(dispatches.getDispatch(dispA.dispatchId)?.status).toBe('gone')
   })
@@ -192,7 +193,7 @@ describe('studio source SSE stream handoff & event delivery', () => {
     expect(wire && 'replyMessageId' in wire).toBe(false)
   })
 
-  it('handles system_alert events with ownership validation, dedup, audit logging, and callback forwarding', () => {
+  it('handles system_alert events with ownership validation, dedup, audit logging, and callback forwarding', async () => {
     const { assistant, dispatches } = makeStores()
     const alerts: Array<{ projectId: string; kind: string; ticketId?: string; text: string; messageId: string }> = []
     const alertEvt = {
@@ -206,11 +207,11 @@ describe('studio source SSE stream handoff & event delivery', () => {
       alert: { kind: 'master_stopped', incidentId: 'inc-1', level: 0, ticketId: 't-100' },
     }
     // 跨项目越权 -> 403
-    expect(handleStudioStreamEvent('proj-b', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) }).status).toBe(403)
+    expect((await handleStudioStreamEvent('proj-b', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).status).toBe(403)
     expect(alerts).toHaveLength(0)
 
     // 正常告警 -> 200 写审计并触发 onAlert
-    expect(handleStudioStreamEvent('proj-a', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).toEqual({
+    expect(await handleStudioStreamEvent('proj-a', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).toEqual({
       status: 200,
       body: { ok: true },
     })
@@ -219,7 +220,7 @@ describe('studio source SSE stream handoff & event delivery', () => {
     expect(assistant.listAudit(10).some((e) => e.kind === 'system_alert' && e.projectId === 'proj-a')).toBe(true)
 
     // 重复投递 -> 200 duplicate: true，不重复转发
-    expect(handleStudioStreamEvent('proj-a', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).toEqual({
+    expect(await handleStudioStreamEvent('proj-a', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).toEqual({
       status: 200,
       body: { ok: true, duplicate: true },
     })

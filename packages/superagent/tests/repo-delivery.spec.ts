@@ -149,12 +149,14 @@ function fixture(options: { ticket?: Ticket; deployment?: Partial<Deployment>; p
     triggers: { get: () => undefined }, execution: {
       isCurrentAttempt: () => live,
       verifiedTurnInputs: () => [],
-      getRunByAssignment: () => undefined,
-      getAttempt: () => undefined,
+      getRunByAssignment: () => currentTicket.executionRoute?.kind === 'hosted-agent'
+        ? { scope: scope.ref!.scope, runId: scope.ref!.runId, currentAttemptId: scope.ref!.attemptId } : undefined,
+      getAttempt: () => ({ ...scope.ref!, observation: { ref: scope.ref!, state: 'running' } }),
     }, deliveries: intents, atomic: <T>(work: () => T) => work(),
   }
-  const service = new RepoDeliveryService({ store: store as never, context: () => source, port: () => port })
-  return { service, scope, source, store, tickets, intents, port, setCurrent: (value: boolean) => { live = value } }
+  const authorizationIssue = vi.fn<() => string | undefined>(() => undefined)
+  const service = new RepoDeliveryService({ store: store as never, context: () => source, authorizationIssue, port: () => port })
+  return { service, scope, source, store, tickets, intents, port, authorizationIssue, setCurrent: (value: boolean) => { live = value } }
 }
 
 afterEach(() => { vi.restoreAllMocks() })
@@ -165,11 +167,42 @@ describe('RepoDeliveryService authorization and delivery intent', () => {
     const scope = { ticketId: 'embedded', assignmentId: 'assignment-embedded' }
     const signal = new AbortController().signal
     const authorize = (isCurrent?: () => boolean) => authorizeDelivery(embedded.store as never, embedded.source,
-      { ...scope, ...(isCurrent ? { isCurrent } : {}) }, signal)
+      { ...scope, ...(isCurrent ? { isCurrent } : {}) }, signal, embedded.authorizationIssue)
 
     expect(() => authorize()).toThrowError(expect.objectContaining({ code: 'ATTEMPT_REQUIRED' }))
     expect(authorize(() => true)).toMatchObject({ id: 'embedded' })
     expect(() => authorize(() => false)).toThrowError(expect.objectContaining({ code: 'ATTEMPT_INVALID' }))
+  })
+
+  it('rechecks the mandate after remote verification and before a Forge write', async () => {
+    const h = fixture()
+    h.port.inspectBranchStarted = () => { h.authorizationIssue.mockReturnValue('Request authorization withdrawn') }
+    await expect(h.service.create(h.scope, { head_sha: headSha, title: 'Fix', body: 'Details' }, new AbortController().signal))
+      .rejects.toMatchObject({ code: 'MANDATE_INVALID' })
+    expect(h.port.calls.create).toBe(0)
+  })
+
+  it('keeps follow-up inputs delivered just before branch binding and rejects a concurrent stop', async () => {
+    for (const stop of [false, true]) {
+      const current = ticket()
+      current.execution!.baseBranch = ''
+      const h = fixture({ ticket: current })
+      const input = { kind: 'text' as const, id: 'follow-up', at, text: 'Also cover retries' }
+      h.store.atomic = <T>(work: () => T) => {
+        h.tickets.set(current.id, { ...current, inputs: [input], undelivered: [input.id],
+          ...(stop ? { ended: { outcome: 'stopped', by: 'human', at } as const } : {}) })
+        return work()
+      }
+      const result = h.service.create(h.scope, { head_sha: headSha, title: 'Fix', body: 'Details' }, new AbortController().signal)
+      if (stop) {
+        await expect(result).rejects.toMatchObject({ code: 'TICKET_ENDED' })
+        expect(h.port.calls.create).toBe(0)
+        expect(h.tickets.get(current.id)?.ended?.outcome).toBe('stopped')
+      } else {
+        await expect(result).resolves.toMatchObject({ base: 'main' })
+      }
+      expect(h.tickets.get(current.id)).toMatchObject({ inputs: [input], undelivered: [input.id], execution: { baseBranch: stop ? '' : 'main' } })
+    }
   })
 
   it('rejects a wrong head_ref and a remote branch at a different SHA before any Forge write', async () => {

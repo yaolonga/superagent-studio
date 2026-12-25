@@ -1,6 +1,7 @@
 /** Normalizes Studio global assistant dispatch payloads into domain Triggers. */
 import { z } from 'zod'
-import { key, threadKey, type ChannelRef, type Trigger } from '@superagent-studio/core'
+import { StudioHandoffAttachments, studioTriggerId } from '@superagent-studio/contracts/studio-handoff'
+import { threadKey, type ChannelRef, type Trigger } from '@superagent-studio/core'
 
 export const SOURCE = 'studio'
 
@@ -24,10 +25,11 @@ export const StudioIngestPayloadSchema = z.object({
   at: z.string().trim().max(64).optional(),
   followUp: z.boolean().optional(),
   origin: StudioOriginSchema.optional(),
+  attachments: StudioHandoffAttachments.optional(),
 }).strict()
 export type StudioIngestPayload = z.infer<typeof StudioIngestPayloadSchema>
 
-export const studioTriggerId = (messageId: string): string => key(SOURCE, messageId)
+export { studioTriggerId }
 
 export const studioThreadId = (conversationId: string, dispatchId: string): string =>
   `${conversationId}:${dispatchId}`

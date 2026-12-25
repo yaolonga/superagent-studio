@@ -29,6 +29,7 @@ const attempt = {
 
 const remoteRun: ExecutionRun = {
   runId: ref.runId,
+  currentAttemptId: ref.attemptId,
   scope: ref.scope,
   target: { id: 'target-a', placement: 'remote', nodeId: 'node-a', providerId: 'codex', runtimeId: 'runtime-a', configRevision: 'revision-a' },
   createdAt: '2026-12-11T00:00:00.000Z',
@@ -142,6 +143,46 @@ describe('control-plane remote authorization boundary', () => {
       decision => { throw new Error(decision.code) },
     )).rejects.toThrow('ATTEMPT_REF_MISMATCH')
     expect(readArtifact).not.toHaveBeenCalled()
+  })
+
+  it('blocks starts and new turns when the mandate is withdrawn but still dispatches cancellation', async () => {
+    const dispatch = vi.fn(async () => ({ state: 'durably-accepted' as const }))
+    const guarded = authorizeRuntimeExecutionGateway({
+      gateway: { dispatch } as unknown as ExecutionGateway,
+      ledger: { getAttempt: () => attempt, getRunByAssignment: () => remoteRun },
+      controllerId: 'controller-a', profileId: 'profile-a', dispatchIssue: () => 'Mandate withdrawn',
+    })
+    const common = { version: 1 as const, ref, issuedAt: '2026-12-11T00:00:00.000Z' }
+    const turn = { id: 'turn-a', mode: 'next-turn' as const, inputs: [], providedThroughSeq: 0 }
+    const denied = { state: 'rejected', error: { code: 'MANDATE_INVALID', retryable: false } }
+    expect(await guarded.dispatch({ ...common, kind: 'start', commandId: 'start', ordinal: 1,
+      spec: { target: remoteRun.target } as StartSpec, initialTurn: turn })).toMatchObject(denied)
+    expect(await guarded.dispatch({ ...common, kind: 'submit', commandId: 'submit', ordinal: 2, turn })).toMatchObject(denied)
+    expect(dispatch).not.toHaveBeenCalled()
+    const cancel = { ...common, kind: 'cancel' as const, commandId: 'stop', ordinal: 3,
+      reason: 'authorizationHeld', deadline: '2026-12-11T00:01:00.000Z' }
+    expect(await guarded.dispatch(cancel)).toMatchObject({ state: 'durably-accepted' })
+    expect(dispatch).toHaveBeenCalledExactlyOnceWith(cancel)
+  })
+
+  it('prevents a superseded remote attempt accepting a queued turn while allowing the original owner to stop it', async () => {
+    const dispatch = vi.fn(async () => ({ state: 'durably-accepted' as const }))
+    let run = remoteRun
+    const guarded = authorizeRuntimeExecutionGateway({
+      gateway: { dispatch } as unknown as ExecutionGateway,
+      ledger: { getAttempt: () => attempt, getRunByAssignment: () => run },
+      controllerId: 'controller-a', profileId: 'profile-a',
+    })
+    const common = { version: 1 as const, ref, issuedAt: '2026-12-11T00:00:00.000Z' }
+    const turn = { id: 'turn-a', mode: 'next-turn' as const, inputs: [], providedThroughSeq: 0 }
+    const submit = { ...common, kind: 'submit' as const, commandId: 'submit', ordinal: 2, turn }
+    expect(await guarded.dispatch(submit)).toMatchObject({ state: 'durably-accepted' })
+    run = { ...remoteRun, currentAttemptId: 'attempt-b' }
+    expect(await guarded.dispatch(submit)).toMatchObject({ state: 'rejected', error: { code: 'ATTEMPT_INVALID' } })
+    const cancel = { ...common, kind: 'cancel' as const, commandId: 'stop', ordinal: 3,
+      reason: 'superseded', deadline: '2026-12-11T00:01:00.000Z' }
+    expect(await guarded.dispatch(cancel)).toMatchObject({ state: 'durably-accepted' })
+    expect(dispatch.mock.calls).toEqual([[submit], [cancel]])
   })
 
   it('gates remote cancellation and recovery reads against the persisted AttemptRef', async () => {

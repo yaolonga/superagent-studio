@@ -20,6 +20,7 @@ import {
   normalizeThinkingLevel,
   sanitizeAttachments,
 } from '../src/server/services/assistant/runner.js'
+import { approvedAttachments, dispatchAttachmentSource } from '../src/server/services/assistant/runtime/messages.js'
 
 describe('Studio 全局助手（pi-agent）安全约束与存储', () => {
   let dir: string
@@ -148,5 +149,20 @@ describe('Studio 全局助手（pi-agent）安全约束与存储', () => {
     expect(() =>
       sanitizeAttachments([{ name: 'x.svg', mimeType: 'image/svg+xml', kind: 'image', size: 10, data: 'AAAA' }]),
     ).toThrow('不支持的图片格式')
+    expect(() => sanitizeAttachments({ name: 'lost.txt' })).toThrow('附件列表格式无效')
+    expect(() => sanitizeAttachments([{ kind: 'audio' }])).toThrow('不支持的附件类型')
+  })
+
+  it('交接审批只记录附件来源与摘要，审批后从原始用户消息取完整内容并校验', () => {
+    const data = '原始需求'.repeat(4000)
+    const attachments = sanitizeAttachments([{ name: 'spec.txt', kind: 'text', mimeType: 'text/plain', data }])
+    const message = { id: 'user_01', role: 'user' as const, text: '按附件执行', createdAt: new Date().toISOString(), attachments }
+    const source = dispatchAttachmentSource(message)
+    expect(source).toEqual({ messageId: message.id, names: ['spec.txt'], digest: expect.stringMatching(/^[a-f0-9]{64}$/) })
+    expect(approvedAttachments(source, [message])).toEqual([{ name: 'spec.txt', kind: 'text', data }])
+    expect(() => approvedAttachments(source, [])).toThrow('缺失或变更')
+    expect(() => approvedAttachments(source, [{ ...message, role: 'assistant' }])).toThrow('缺失或变更')
+    attachments[0]!.data = '已替换'
+    expect(() => approvedAttachments(source, [message])).toThrow('缺失或变更')
   })
 })

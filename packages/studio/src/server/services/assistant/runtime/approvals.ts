@@ -63,7 +63,7 @@ export async function decideAssistantApproval(
   })
 
   try {
-    const outcome = await executeApprovedOperation(approval, hub)
+    const outcome = await executeApprovedOperation(approval, hub, store)
     const updated = store.updateApproval(conversation.id, approval.id, {
       status: outcome.ok ? 'executed' : 'failed',
       resultMessage: outcome.message,

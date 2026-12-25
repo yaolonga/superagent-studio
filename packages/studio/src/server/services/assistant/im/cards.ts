@@ -49,6 +49,9 @@ export function buildApprovalCardPayload(
   if (approval.dispatchPayload?.title) {
     fields.push({ key: '任务标题', value: redactSecrets(truncateText(approval.dispatchPayload.title, 120)) })
   }
+  if (approval.dispatchPayload?.attachmentSource) {
+    fields.push({ key: '随附文件', value: redactSecrets(approval.dispatchPayload.attachmentSource.names.join('、')) })
+  }
   if (approval.operation?.summary?.length) {
     for (const item of approval.operation.summary.slice(0, 5)) {
       fields.push({ key: item.key, value: redactSecrets(truncateText(item.value, 160)) })
@@ -134,6 +137,9 @@ export function formatApprovalPrompt(
   ]
   if (approval.dispatchPayload?.title) {
     lines.push(`任务标题：${approval.dispatchPayload.title}`)
+  }
+  if (approval.dispatchPayload?.attachmentSource) {
+    lines.push('随附文件：' + redactSecrets(approval.dispatchPayload.attachmentSource.names.join('、')))
   }
   if (approval.operation?.summary?.length) {
     for (const item of approval.operation.summary.slice(0, 5)) {

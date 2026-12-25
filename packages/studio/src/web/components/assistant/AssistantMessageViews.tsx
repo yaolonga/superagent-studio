@@ -389,6 +389,11 @@ export function AssistantMessageView() {
               <span className="studio-assistant-callback-tag">{CALLBACK_KIND_LABEL[callback.kind] ?? callback.kind}</span>
               <span title={callback.projectId}>{resolveProjectLabel(callback.projectId)}</span>
               {callback.ticketId ? <code className="is-mono">#{callback.ticketId}</code> : null}
+              {callback.studioReceipt ? (
+                <span>{callback.studioReceipt.received === callback.studioReceipt.expected
+                  ? 'Studio 已收齐结果'
+                  : `Studio 已收正文 · 产物 ${callback.studioReceipt.received}/${callback.studioReceipt.expected}`}</span>
+              ) : null}
               <span className="studio-aui-tool-spacer" />
               <button
                 type="button"
@@ -544,6 +549,12 @@ export function AssistantMessageView() {
                   <div>
                     <dt>任务标题</dt>
                     <dd>{approval.dispatchPayload.title}</dd>
+                  </div>
+                ) : null}
+                {approval.dispatchPayload?.attachmentSource ? (
+                  <div>
+                    <dt>随附文件</dt>
+                    <dd>{approval.dispatchPayload.attachmentSource.names.join('、')}</dd>
                   </div>
                 ) : null}
                 {approval.dispatchPayload?.text ? (

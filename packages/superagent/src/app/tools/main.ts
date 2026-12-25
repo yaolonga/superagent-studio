@@ -288,7 +288,7 @@ export function mainTools(host: MainToolsHost, agent: Agent): Tool[] {
         report_version: z.string().min(1).optional().describe('Copy the exact report_version from the ready report or ticket/<id>/result for both result and its answer_to reply, including text-only reports. Omit for independent answers and unversioned reports.'),
         human_action: z.string().trim().min(1).optional().describe('Required for attention: the ticket\'s current attention question.'),
         attention_id: z.string().optional().describe('With purpose=attention: exact id of the pending question; required to distinguish several independent questions.'),
-        text: z.string().min(1).max(20000),
+        text: z.string().min(1).max(20000).refine(text => text.trim().length > 0, 'Reply text cannot be blank'),
       }).strict(),
       execute: async args => {
         const reply = host.engine.reply({ purpose: args.purpose, text: args.text, ...(args.trigger_id ? { triggerId: args.trigger_id } : {}),

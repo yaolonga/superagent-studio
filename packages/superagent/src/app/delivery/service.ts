@@ -2,7 +2,7 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { promisify } from 'node:util'
-import type { Ticket } from '@superagent-studio/core'
+import { Engine, type Ticket } from '@superagent-studio/core'
 import { createForgeChangePort, ForgeChangeError, type ForgeChangePort, type ForgeDeliveryReceipt, type PullSnapshot } from '../../sources/repo/change-port.ts'
 import { branchName, validateCreate, validateNumber, validateUpdate } from '../../sources/repo/changes/common.ts'
 import { pullsOf, ticketBranch } from '../../sources/repo/github/pull.ts'
@@ -16,6 +16,7 @@ export type { DeliveryScope } from './authorization.ts'
 export interface DeliveryServiceHost {
   readonly store: DeliveryStore
   readonly context: () => SourceContext
+  readonly authorizationIssue: (ticket: Ticket) => string | undefined
   readonly port?: (context: SourceContext) => ForgeChangePort
   readonly readLocalHead?: (directory: string, signal: AbortSignal) => Promise<string>
 }
@@ -149,7 +150,7 @@ export class RepoDeliveryService {
   private bound(scope: DeliveryScope, signal: AbortSignal) {
     const context = this.host.context()
     const identity = deliveryIdentity(context)
-    const guard = () => authorizeDelivery(this.host.store, this.host.context(), scope, signal, identity)
+    const guard = () => authorizeDelivery(this.host.store, this.host.context(), scope, signal, this.host.authorizationIssue, identity)
     const ticket = guard()
     return { ticket, context, identity, guard, port: this.host.port?.(context) ?? createForgeChangePort(context) }
   }
@@ -171,14 +172,16 @@ export class RepoDeliveryService {
       ticket = bound.guard()
       if (!ticketBranch(ticket, head)) throw new ForgeChangeError('HEAD_BRANCH_MISMATCH', 'The actual workspace branch does not belong to this Ticket')
     }
-    let base = execution.baseBranch
-    if (!base) base = await bound.port.getDefaultBranch(signal)
-    ticket = bound.guard()
+    const base = execution.baseBranch || await bound.port.getDefaultBranch(signal)
     if (!branchName(head) || !branchName(base)) throw new ForgeChangeError('INVALID_WORKSPACE_BRANCH', 'The repository returned an invalid base or delivery branch')
-    if ((ticket.execution?.headBranch && ticket.execution.headBranch !== head) || (ticket.execution?.baseBranch && ticket.execution.baseBranch !== base)) {
-      throw new ForgeChangeError('WORKSPACE_IDENTITY_CHANGED', 'The persisted workspace identity changed during delivery')
+    const frozen = Engine.bindWorkspace(this.host.store, scope, { headBranch: head, baseBranch: base }, current => {
+      bound.guard()
+      return execution.name === current.name && execution.directory === current.directory
+    })
+    if (!frozen) {
+      bound.guard()
+      throw new ForgeChangeError('WORKSPACE_IDENTITY_CHANGED', 'The workspace identity changed during delivery')
     }
-    this.host.store.atomic(() => this.host.store.tickets.save({ ...ticket, execution: { ...ticket.execution!, headBranch: head, baseBranch: base } }))
     return { head, base }
   }
 

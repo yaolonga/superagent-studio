@@ -15,7 +15,9 @@ import type {} from '@deepseek-ai/dsh-subprocess'
 import { mkdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { lockSync } from 'proper-lockfile'
-import { Engine, key, latestAssignment, liveTicket, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '@superagent-studio/core'
+import type { AttemptRef } from '@superagent-studio/contracts/hosted'
+import { currentWorkspaceAttempt } from '../execution/application/workspace-identity.ts'
+import { authorizationMessage, authorizeTicket, Engine, key, latestAssignment, liveTicket, reasonText, type EngineForSettings, type ReceiveResult, type Ticket, type Trigger } from '@superagent-studio/core'
 import { allowedSender, settingsPolicy } from '../policy.ts'
 import { SourceRegistry } from '../sources/registry.ts'
 import { dingtalkSettings } from '../sources/dingtalk/index.ts'
@@ -48,6 +50,8 @@ import { sourceTrigger, triggerMessage } from '../execution/application/messages
 import { workerSessionId } from '../execution/application/ticket-execution.ts'
 import { executionMatchesDeployment } from '../execution/application/repository-origin.ts'
 import { downloadTriggerAttachments } from '../sources/inbound-media.ts'
+import { readStudioAttachment } from '../sources/studio/attachments.ts'
+import { recordAttachmentStatus, type AttachmentResolver } from '../execution/application/attachments.ts'
 import { activeCredentials as activeDingTalkCredentials } from '../sources/dingtalk/read.ts'
 import { ticketCard } from './cards.ts'
 import { MasterAssessor } from './assessment.ts'
@@ -184,6 +188,32 @@ export class Runtime extends Service implements SourceHost {
       const link = (trigger: Trigger, signal?: AbortSignal) => sourceLink(links, trigger, signal)
       const environment = (ticket: Ticket) => this.ticketEnvironment(ticket)
       const deploymentOf = () => (setup.configured() ? setup.deployment : undefined)
+      const policy = () => settingsPolicy(store.settings(), sources)
+      const authorizationIssue = (ticket: Ticket) => {
+        const basis = ticket.mandate?.basis
+        const decision = authorizeTicket(ticket, policy(), basis?.source && basis.scope ? undefined : store.triggers.get(ticket.origin.triggerId))
+        return decision.state === 'allowed' ? undefined : authorizationMessage(decision)
+      }
+      const repositoryMatches = (ticket: Ticket) => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf())
+      // Local start is authorized before AgentHost persists its Attempt. Remote callbacks must also own that Attempt.
+      const dispatchIssue = (ref: AttemptRef, ticket = store.tickets.get(ref.scope.ticketId)) => {
+        const assignment = ticket && latestAssignment(ticket)
+        if (this.lifetime.aborted || !ticket || !liveTicket(ticket) || assignment?.id !== ref.scope.assignmentId || assignment.state === 'ended') {
+          return 'Assignment is no longer active'
+        }
+        return repositoryMatches(ticket) ? authorizationIssue(ticket) : 'Ticket repository is unknown or differs from this Profile'
+      }
+      const authorizedAttempt = (ref: AttemptRef, running = false) => {
+        const ticket = store.tickets.get(ref.scope.ticketId)
+        if (!ticket || dispatchIssue(ref, ticket) || !currentWorkspaceAttempt(store.execution, ref)
+          || (running && latestAssignment(ticket)?.state !== 'running')) return undefined
+        return ticket
+      }
+      const inboundDirectory = (ref: AttemptRef) => {
+        const ticket = authorizedAttempt(ref)
+        if (!ticket) throw artifactError('ATTEMPT_INVALID', 'Current execution and mandate must authorize artifact download')
+        return ticket.execution?.directory
+      }
       const ciTrials = this.ciTrials = new CiTrials({ store, deployment: deploymentOf, policy: () => {
         const source = sources.instance('github')
         return source?.enabled && source.config.observeCi === true ? store.settings().executor.ciTrial : undefined
@@ -205,13 +235,13 @@ export class Runtime extends Service implements SourceHost {
         stateDir: machine.stateDir, lifetime: this.lifetime,
         skillEnvFile: machine.skillEnvFile,
         closing: () => this.closing(), environment,
-        repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), setup.configured() ? setup.deployment : undefined),
+        repositoryMatches, authorizationIssue,
         tools: (agent, ticket) => {
           if (!ticket) return mainTools(this.toolHost, agent)
           const workerId = workerSessionId(ticket.id)
           return executorTools(this.toolHost, ticket, { isCurrent: () => {
             const current = store.tickets.get(ticket.id)
-            return String(agent.id) === workerId && !!current && liveTicket(current)
+            return String(agent.id) === workerId && !!current && liveTicket(current) && !authorizationIssue(current)
           } })
         },
         // A worker's subagents get these tools too, bound to the same Ticket rather than inheriting control tools.
@@ -219,7 +249,7 @@ export class Runtime extends Service implements SourceHost {
           ticket ? 'worker' : 'orchestrator', () => ticket ? store.tickets.get(ticket.id)?.execution?.directory : undefined),
         workerPolicy: createDshWorkerPolicy() })
       const policyChanged: EngineForSettings['policyChanged'] = (from, to, effects) => { this.engine.policyChanged(from, to, effects) }
-      this.settings = new Settings({ store, sources, engine: { policyChanged }, health: board, context: ctx, lifetime: this.lifetime, sessions,
+      this.settings = new Settings({ store, sources, engine: { policyChanged, recheckAuthorizations: () => this.engine.recheckAuthorizations() }, health: board, context: ctx, lifetime: this.lifetime, sessions,
         sourceHost: this, setup, requestPass: () => { this.passes.request() },
         onExecutorSaved: () => { void this.syncRemoteWsServer() } })
       const workerHealth = board.claim('worker')
@@ -227,17 +257,18 @@ export class Runtime extends Service implements SourceHost {
       let hostedDriver: HostedAgentDriver
       this.runningTicketIds = () => [...dshDriver.runningTicketIds(), ...(hostedDriver?.runningTicketIds() ?? [])]
       const slots = new WorkerSlots(this.runningTicketIds, () => store.settings().executor.maxWorkers)
-      const resolveAttachments = async (_ticket: unknown, trigger: Parameters<typeof downloadTriggerAttachments>[0]['trigger'],
-        text: string, workDir: string, signal?: AbortSignal) => downloadTriggerAttachments({
-        trigger,
-        text,
-        workDir,
-        dingtalk: activeDingTalkCredentials(),
-        commands,
-        signal,
-      })
+      const resolveAttachments: AttachmentResolver = (ticket, trigger, text, workDir, signal, contextOnly, onStatus) =>
+        downloadTriggerAttachments({
+          trigger, text, workDir, signal, contextOnly, commands,
+          dingtalk: activeDingTalkCredentials(),
+          readStudioAttachment: id => readStudioAttachment(machine.stateDir, id),
+          onStatus: items => {
+            recordAttachmentStatus(store, ticket, items)
+            onStatus?.(items)
+          },
+        })
       dshDriver = new EmbeddedDshDriver({ context: ctx, get engine() { return runtime.engine }, store, effects, health: workerHealth, machine,
-        get deployment() { return deploymentOf() }, slots, ownsTicket: ticketId => store.execution.listRunsForTicket(ticketId).length === 0,
+        get deployment() { return deploymentOf() }, slots, authorizationIssue, ownsTicket: ticketId => store.execution.listRunsForTicket(ticketId).length === 0,
         lifetime: this.lifetime, sessions, prompts, closing: () => this.closing(), paused: () => this.paused(), environment, sourceLink: link,
         repliedTo: trigger => repliedTo({ store, sources }, trigger), resolveAttachments, masterId })
 
@@ -249,7 +280,7 @@ export class Runtime extends Service implements SourceHost {
         skillEnvFile: machine.skillEnvFile,
         subprocess: ctx.subprocess,
         lifetime: this.lifetime,
-        repositoryMatches: ticket => executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf()),
+        repositoryMatches, authorizationIssue,
       })
       const localProviders = createBuiltinLocalProviderCatalog()
       const agentRegistry = new DefaultAgentRegistry()
@@ -297,10 +328,8 @@ export class Runtime extends Service implements SourceHost {
           if (!executionMatchesDeployment(ticket, origin, deploymentOf())) {
             return { ok: false, code: 'ORIGIN_MISMATCH', reason: 'Ticket repository is unknown or differs from this Profile' }
           }
-          const currentPolicy = settingsPolicy(store.settings(), sources)
-          if (!currentPolicy.revalidate(ticket.mandate)) {
-            return { ok: false, code: 'MANDATE_INVALID', reason: 'Ticket mandate is no longer authorized by current Policy' }
-          }
+          const issue = authorizationIssue(ticket)
+          if (issue) return { ok: false, code: 'MANDATE_INVALID', reason: issue }
           if (cmd.kind === 'start') {
             const planCheck = targetResolver.resolve({
               settings: store.settings(),
@@ -330,7 +359,12 @@ export class Runtime extends Service implements SourceHost {
             cachedBinaryPath: () => status?.state === 'available' ? status.binaryPath ?? null : null,
           })
         },
-        resolveBinding: (_ref, bindingId) => hostedDriver.getBinding(bindingId.replace(/^bind-/, '')),
+        resolveBinding: (ref, bindingId) => {
+          // A slow CLI probe may finish after the assignment was withdrawn.
+          const issue = dispatchIssue(ref)
+          if (issue) throw new Error(issue)
+          return hostedDriver.getBinding(bindingId.replace(/^bind-/, ''))
+        },
       })
       const localGateway = new LocalExecutionGateway(agentHost)
       this.remoteRegistry = new RemoteNodeRegistry({
@@ -393,25 +427,16 @@ export class Runtime extends Service implements SourceHost {
               data: { code: decision.code, message: decision.message, phase: 'prepare', retryable: false },
             })
           }
-          const ticket = store.tickets.get(params.ref.scope.ticketId)
-          const run = store.execution.getRunByAssignment(params.ref.scope.assignmentId)
-          const assignment = ticket ? latestAssignment(ticket) : undefined
-          const deployment = deploymentOf()
-          if (this.lifetime.aborted
-            || !deployment
-            || run?.currentAttemptId !== params.ref.attemptId
-            || !ticket || !liveTicket(ticket)
-            || !assignment || assignment.id !== params.ref.scope.assignmentId
-            || (assignment.state !== 'pending' && assignment.state !== 'running')
-            || !store.execution.isCurrentAttempt(params.ref)
-            || !executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deployment)
-            || !settingsPolicy(store.settings(), sources).revalidate(ticket.mandate)) {
-            throw new JsonRpcRemoteError({
-              code: REMOTE_ERROR_CODES.UNAUTHORIZED,
-              message: 'Current execution and mandate must authorize scoped Git credentials',
-              data: { code: 'ATTEMPT_INVALID', message: 'Current execution and mandate must authorize scoped Git credentials', phase: 'prepare', retryable: false },
-            })
+          const requireDeployment = () => {
+            const deployment = deploymentOf()
+            if (!deployment || !authorizedAttempt(params.ref)) {
+              const message = 'Current execution and mandate must authorize scoped Git credentials'
+              throw new JsonRpcRemoteError({ code: REMOTE_ERROR_CODES.UNAUTHORIZED, message,
+                data: { code: 'ATTEMPT_INVALID', message, phase: 'prepare', retryable: false } })
+            }
+            return deployment
           }
+          const deployment = requireDeployment()
           const controller = new AbortController()
           const onAbort = () => controller.abort()
           const onRequestAbort = () => controller.abort(requestSignal.reason)
@@ -420,7 +445,10 @@ export class Runtime extends Service implements SourceHost {
           if (this.lifetime.aborted) onAbort()
           if (requestSignal.aborted) onRequestAbort()
           try {
-            return await resolveDeploymentGitCredential(deployment, params, controller.signal)
+            const credential = await resolveDeploymentGitCredential(deployment, params, controller.signal)
+            controller.signal.throwIfAborted()
+            if (requireDeployment() !== deployment) throw new Error('Profile deployment changed during credential resolution')
+            return credential
           } finally {
             this.lifetime.removeEventListener('abort', onAbort)
             requestSignal.removeEventListener('abort', onRequestAbort)
@@ -432,11 +460,7 @@ export class Runtime extends Service implements SourceHost {
             const decision = authorizeRuntimeRemoteExecution({ controllerId: this.masterId, nodeId,
               profileId: machine.profileId, attempt: store.execution.getAttempt(ref.attemptId), ref, action: 'callback' })
             if (!decision.allowed) throw artifactError(decision.code, decision.message)
-            const ticket = store.tickets.get(ref.scope.ticketId)
-            const run = store.execution.getRunByAssignment(ref.scope.assignmentId)
-            if (this.lifetime.aborted || run?.currentAttemptId !== ref.attemptId || !ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== ref.scope.assignmentId
-              || latestAssignment(ticket)?.state !== 'running' || !store.execution.isCurrentAttempt(ref)
-              || !executionMatchesDeployment(ticket, store.triggers.get(ticket.origin.triggerId), deploymentOf()) || !settingsPolicy(store.settings(), sources).revalidate(ticket.mandate)) {
+            if (!authorizedAttempt(ref, true)) {
               throw artifactError('ATTEMPT_INVALID', 'Current execution and mandate must authorize artifact upload')
             }
           },
@@ -446,12 +470,7 @@ export class Runtime extends Service implements SourceHost {
           const decision = authorizeRuntimeRemoteExecution({ controllerId: this.masterId, nodeId,
             profileId: machine.profileId, attempt: store.execution.getAttempt(ref.attemptId), ref, action: 'read' })
           if (!decision.allowed) throw artifactError(decision.code, decision.message)
-          const ticket = store.tickets.get(ref.scope.ticketId)
-          if (this.lifetime.aborted || !ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== ref.scope.assignmentId
-            || !store.execution.isCurrentAttempt(ref) || !settingsPolicy(store.settings(), sources).revalidate(ticket.mandate)) {
-            throw artifactError('ATTEMPT_INVALID', 'Current execution and mandate must authorize artifact download')
-          }
-          return resolveRemoteInboundAttachment(ticket.execution?.directory, path)
+          return resolveRemoteInboundAttachment(inboundDirectory(ref), path)
         },
         onArtifactFetch: async (nodeId, params) => {
           return withRuntimeRemoteAuthorization({
@@ -462,12 +481,11 @@ export class Runtime extends Service implements SourceHost {
             ref: params.ref,
             action: 'read',
           }, async () => {
-            const ticket = store.tickets.get(params.ref.scope.ticketId)
-            const ticketWorkDir = ticket?.execution?.directory
-            const requested = resolveRemoteInboundAttachment(ticketWorkDir, params.path)
+            const requested = resolveRemoteInboundAttachment(inboundDirectory(params.ref), params.path)
             const file = await stat(requested)
             if (file.size > 2 * 1024 * 1024) throw artifactError('ARTIFACT_TOO_LARGE', 'Upgrade the node for binary attachment download')
             const contentBase64 = (await readFile(requested)).toString('base64')
+            inboundDirectory(params.ref)
             return { fileName: basename(requested), contentBase64 }
           }, decision => { throw new Error(`${decision.code}: ${decision.message}`) })
         },
@@ -475,13 +493,13 @@ export class Runtime extends Service implements SourceHost {
       this.directClients = new DirectClientPool(this.remoteRegistry, this.lifetime)
       const routedGateway = new RoutedExecutionGateway(localGateway, this.remoteRegistry, store.execution)
       const gateway = authorizeRuntimeExecutionGateway({
-        gateway: routedGateway,
+        gateway: routedGateway, dispatchIssue,
         ledger: store.execution,
         controllerId: this.masterId,
         profileId: machine.profileId,
       })
       hostedDriver = new HostedAgentDriver({
-        targetResolver,
+        targetResolver, authorizationIssue,
         context: ctx,
         get engine() { return runtime.engine },
         store,
@@ -536,11 +554,10 @@ export class Runtime extends Service implements SourceHost {
       this.assessor = new MasterAssessor({ get engine() { return runtime.engine }, commands, get deployment() { return setup.deployment }, effects, router,
         settings: () => store.settings(), paused: () => this.paused(), threadContext: trigger => sources.threadContext(trigger),
         deliver: (id, text) => sessions.prompt(masterId, id, text, 'steer'), candidateCard: candidate => candidateCard(links, candidate) })
-      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, paused: () => this.paused(),
+      const outbox = this.outbox = new Outbox({ store, effects, sources, commands, artifacts, authorizationIssue, paused: () => this.paused(),
         onSent: message => this.activity.sent(message),
         relay: (id, text) => sessions.relay(id, text) })
       const { assessor } = this
-      const policy = () => settingsPolicy(store.settings(), sources)
       const engine = this.engine = new Engine({ repo: store, scope: sources, policy, assessor, executor,
         outbox, prepareTicket: (ticket, outcome) => executor.prepare(ticket, outcome), emit: event => {
           store.afterCommit(() => this.activity.domain(store, event))
@@ -563,14 +580,13 @@ export class Runtime extends Service implements SourceHost {
       const evals = board.claim('evals', { state: 'ready', detail: 'No unavailable Eval in the last hour' })
       this.semanticWatchdog = new SemanticWatchdog({
         store, controllerId: masterId, profileId: machine.profileId, paused: () => this.closing() || this.paused(),
-        authorized: ticket => settingsPolicy(store.settings(), sources).revalidate(ticket.mandate),
+        authorized: ticket => !authorizationIssue(ticket),
         stream: options => ctx.llm.stream(options), report: () => report('Read-only Watchdog evaluation unavailable'),
       })
       this.watchdog = new Watchdog({
         onPatrol: (tickets, state) => { void this.semanticWatchdog.patrol(tickets, state) },
         onAlert: incident => {
-          const instance = sources.instance<{ ingestSecret?: string }>('studio')
-          if (!instance?.enabled || !instance.config.ingestSecret || !runtime.studioBus || !machine.profileId) return
+          if (!machine.profileId || !sources.channelAllowed({ source: 'studio', address: { projectId: machine.profileId } })) return
           sendStudioAlert(machine.profileId, {
             kind: incident.kind,
             incidentId: incident.id,
@@ -625,7 +641,7 @@ export class Runtime extends Service implements SourceHost {
           get deployment() { return setup.deployment }, settings: () => store.settings(), sources, tickets: store.tickets, triggers: store.triggers,
           engine, requestPass: () => { passes.request() } }, source, request) }
       const delivery = new RepoDeliveryService({
-        store,
+        store, authorizationIssue,
         context: () => runtime.context({ kind: 'github', health: ['github'] }),
         readLocalHead: readLocalExecutionHead,
       })
@@ -764,6 +780,7 @@ export class Runtime extends Service implements SourceHost {
     for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
     // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
+    this.engine.recheckAuthorizations()
     const recovery = this.executor.recover().then(async () => {
       if (!this.closing()) await this.executor.resume()
     }).finally(() => {
@@ -829,6 +846,7 @@ export class Runtime extends Service implements SourceHost {
       },
       ingestStudio: async (headers, rawBody) => {
         const outcome = await handleStudioIngest({
+          stateDir: runtime.machine.stateDir,
           sources,
           receive: trigger => runtime.receive(trigger),
           describeThread: (key, label) => {

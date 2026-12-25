@@ -1,4 +1,5 @@
 /** Shared base class and configuration for Engine domain parts. */
+import { authorizeTicket } from './authorization.js'
 import { UserError } from './errors.js'
 import { followupOwners, heldReport, latestAssignment, reached, reportableInputIds, threadKey, uncoveredInputs } from './model.js'
 import type { Thread, ThreadRef, Ticket, Trigger } from './model.js'
@@ -26,6 +27,13 @@ export abstract class EnginePart {
   constructor(protected readonly options: EngineOptions) { this.repo = options.repo }
   protected now(): string { return this.options.now?.() ?? new Date().toISOString() }
   protected policy(): Policy { return this.options.policy() }
+  protected authorization(ticket: Ticket, policy = this.policy(), retry = false) {
+    const basis = ticket.mandate?.basis
+    return authorizeTicket(ticket, policy, basis?.source && basis.scope ? undefined : this.source(ticket), retry)
+  }
+  protected requireAuthorization(ticket: Ticket, retry = false): void {
+    if (this.authorization(ticket, this.policy(), retry).state !== 'allowed') throw new UserError('mandateRevoked')
+  }
   /** The tickets whose worker decides a person's follow-up: see `followupOwners`. */
   protected owners(trigger: Trigger): string[] { return followupOwners(trigger, this.repo) }
   /** Refuse a main-Session routing of a follow-up a ticket's worker still decides. */

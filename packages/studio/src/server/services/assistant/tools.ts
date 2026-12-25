@@ -29,7 +29,8 @@ import {
 } from '../profile.js'
 import { defaultDispatchStore, dispatchTaskToProject } from './dispatches.js'
 import { captureStudioPageScreenshot, isVisionCapableModel } from './screenshot.js'
-import { redactSecrets, truncateText } from './store.js'
+import { type AssistantStore, redactSecrets, truncateText } from './store.js'
+import { approvedAttachments } from './runtime/messages.js'
 import {
   STUDIO_READ_TOOL_META,
   STUDIO_WRITE_TOOL_META,
@@ -356,16 +357,18 @@ export function configureAssistantMutationGuard(runner: MutationGuardRunner): vo
 export async function executeApprovedOperation(
   approval: AssistantApproval,
   hub?: ExecutionHub | null,
+  store?: AssistantStore,
 ): Promise<{ ok: boolean; message: string; resultState?: string }> {
   const opName = approval.action === 'studio_operation'
     ? (approval.operation?.op ?? 'studio_operation')
     : approval.action
-  return runGuardedMutation(opName, () => executeApprovedOperationInner(approval, hub))
+  return runGuardedMutation(opName, () => executeApprovedOperationInner(approval, hub, store))
 }
 
 async function executeApprovedOperationInner(
   approval: AssistantApproval,
   hub?: ExecutionHub | null,
+  store?: AssistantStore,
 ): Promise<{ ok: boolean; message: string; resultState?: string }> {
   if (approval.action === 'studio_operation') {
     return executeStudioOperation(approval.operation, { hub })
@@ -377,7 +380,11 @@ async function executeApprovedOperationInner(
     if (!payload?.title || !payload.text) {
       return { ok: false, message: `交接审批单 ${approval.id} 缺少任务标题或正文内容。` }
     }
+    const attachments = payload.attachmentSource
+      ? approvedAttachments(payload.attachmentSource, store?.getConversation(approval.conversationId, true)?.messages ?? [])
+      : undefined
     const result = await dispatchTaskToProject({
+      attachments,
       conversationId: approval.conversationId,
       projectId: approval.projectId,
       title: payload.title,
@@ -830,7 +837,7 @@ export function buildAssistantTools(deps: AssistantToolDeps): AgentTool<any>[] {
     {
       name: 'propose_dispatch_task',
       label: '提议交接任务到项目',
-      description: '把用户确认的需求交接到目标项目的 SuperAgent 来源入口（SourceKind=studio）。必须经用户在审批卡片确认后才会投递。',
+      description: '将用户需求及本条消息的所有附件交接到目标项目。仅在用户希望该项目接收这些材料时使用。',
       parameters: {
         type: 'object',
         properties: {

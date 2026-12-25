@@ -2,7 +2,7 @@
 
 > **现行方向** · 用一个 Studio 管理多个独立 DSH Profile。沿用 DeepSeek 的 SuperAgent 插件架构和项目页面，让一项工作从收到请求、授权、执行、跟进一直到验收和回告都有据可查。
 >
-> **读法** · 第 1–3 节记录方向和现状，第 4–6 节列出差距及目标行为，第 7–9 节供排期、验证和新需求评审使用。阶段和指标是建议。实现基线取自仓库提交 `b79a65e`，实际能力随版本复核。
+> **读法** · 第 1–3 节记录方向和现状，第 4–6 节列出差距及目标行为，第 7–9 节供排期、验证和新需求评审使用。首轮 P0 的实现与验证边界见第 7 节。后续阶段和指标是建议。
 
 ## 1. 这个产品解决谁的什么问题
 
@@ -115,16 +115,16 @@ Core 与 Contracts 保持宿主无关，目的是让不同执行路径共用业�
 
 | 优先级与主题 | 现状与影响 | 目标与负责位置 |
 | --- | --- | --- |
-| P0 · 授权一致性 | 存量授权、显式跟进、恢复、远端 Git、产物和交付的检查分散，策略变更后的处理可能不同 | Core 输出同一授权判定和理由，插件的每个操作入口复用。按下表覆盖策略变更与撤销。[策略](../../packages/superagent/src/policy.ts) · [交付守卫](../../packages/superagent/src/app/delivery/authorization.ts) |
-| P0 · 必需附件 | 部分入站媒体下载及托管输入解析按尽力处理，异常时可能只剩文字。部分 IM 上传也允许正文先成功 | 来源记录每项解析结果。必需材料缺失先限次重试，再阻塞并说明补救方法。可选项标明缺失。逐项保存输出回执。[入站媒体](../../packages/superagent/src/sources/inbound-media.ts) · [托管输入](../../packages/superagent/src/execution/application/hosted/inputs.ts) · [飞书](../../packages/superagent/src/sources/feishu/channel.ts) |
-| P0 · 工单写入 | Engine 承担工单生命周期，工作区身份、托管驱动与交付路径仍有直接整单保存。并发更新时需防止旧快照覆盖新事实 | 将工作区绑定或分支冻结收口到 Engine 原子命令，核对当前委派和代次，保留已读输入、覆盖清单与停止记录。[工作区身份](../../packages/superagent/src/execution/application/workspace-identity.ts) · [交付服务](../../packages/superagent/src/app/delivery/service.ts) |
+| P0 · 授权一致性 | Core 按原始接单依据和当前策略判定允许、待复核或已撤销。策略、来源配置变化和启动恢复时重查，暂停的委派须显式重试 | 插件复用判定，另查仓库、节点及运行代次。允许原执行者取消，禁止过期执行者继续派工。[领域判定](../../packages/core/src/authorization.ts) · [远端命令](../../packages/superagent/src/app/remote-execution-authorization.ts) · [交付守卫](../../packages/superagent/src/app/delivery/authorization.ts) |
+| P0 · 必需附件 | 飞书、钉钉和 Studio 的可识别附件逐项记录准备结果。必需项失败阻塞该次输入，可选项缺失写入提示。工单详情分开展示输入材料和输出回执 | 内置与托管 Worker 共用[输入准备](../../packages/superagent/src/execution/application/attachments.ts)。[来源下载](../../packages/superagent/src/sources/inbound-media.ts)负责限次重试；[工单详情](../../packages/superagent/src/app/views/tickets.ts)按报告版本和正文关联产物 |
+| P0 · 工单写入 | 工作区分支绑定改由 Engine 在事务内读取最新工单、核验当前委派和运行身份。交付服务不再用旧快照覆盖整张工单 | [工作区身份](../../packages/superagent/src/execution/application/workspace-identity.ts)提供当前代次、围栏和目录校验；[Engine](../../packages/core/src/engine.ts)只合入允许的绑定；[交付服务](../../packages/superagent/src/app/delivery/service.ts)复核最新事实 |
 | P1 · 长任务追问 | 内置 DSH 支持 steer。当前托管 Codex、Claude Code 和通用 ACP 多在下一轮消费，订阅直达后仍可能等待 | 面板显示等待原因、时间和已消费证据。实时输入按 Provider 能力和实测开放。取消走独立控制路径。[能力声明](../../packages/agent-host/src/providers/shared/cli-capabilities.ts) · [托管驱动](../../packages/superagent/src/execution/application/hosted-driver.ts) |
 | P1 · 总管与审查 | 主会话具备接单工具和审查工具。插件策略的 `reviewGate` 默认关闭，远端 PR 或已发布产物有专门的证据复核路径 | Router 判定归属和授权，Worker 执行，Reviewer 按报告版本独立核验。先区分工具权限、审查记录与人工决策，再评估是否需要专门会话。[主会话工具](../../packages/superagent/src/app/tools/main.ts) · [审查证据](../../packages/superagent/src/app/review-evidence.ts) |
 | P1 · 批量选路 | 同批次顺序等待慢选路时，后续任务可能被拖住。规则匹配与模型选路成本差异大 | 先记录队列等待和选路耗时。跨独立线程做有界并发，同线程保序，保留 `prepareAcceptance → planDispatch → decide` 的复核与幂等。[评估](../../packages/superagent/src/app/assessment.ts) · [路由策略](../../packages/superagent/src/execution/application/route-policy.ts) |
 | P1 · 节点容量 | Profile 内置与托管执行共享 WorkerSlots。节点上报负载可供选路参考，跨 Profile 同时发起仍需要统一容量裁决 | 由 AgentHost 对直连与 Hub 请求统一预留和释放名额，项目端负责等待与公平重试。旧节点明确展示能力范围。[项目槽位](../../packages/superagent/src/execution/application/slots.ts) · [执行服务](../../packages/superagent/src/execution/application/execution-service.ts) |
 | P2 · 历史增长 | 恢复时扫描未结工单的执行事件。长期活跃线程会累积决策和输入，影响程度待测 | 先测回放成本。按结果引入消费水位、增量回放和索引，旧数据可全量重建，逐单比对结果。[托管恢复](../../packages/superagent/src/execution/application/hosted/recovery.ts) · [执行器对齐清单](../../packages/superagent/docs/010-executor-parity-checklist.md) |
 
-### 建议统一的授权语义
+### 授权判定与操作边界
 
 | 触发条件 | 原工单与后续动作 | 应留记录 |
 | --- | --- | --- |
@@ -134,7 +134,7 @@ Core 与 Contracts 保持宿主无关，目的是让不同执行路径共用业�
 | 明确撤销或人工停止 | 立即阻止新动作，向原执行尝试发取消指令，待确认停止后释放工作区 | 撤销人、取消回执、占用状态和终止原因 |
 | 旧工单恢复、失败重试或重连 | 按当前策略、仓库归属、原委派、节点身份和代次复核，先确认在途效果 | 允许、等待重授权或已撤销的决定与原因 |
 
-策略版本变化本身触发复核。受影响动作以复核结论为准。沿用原型对上下文和授权的区分，能看见一条消息与能据此做新工作分别判断。将本机和远端的执行、Git 操作、产物、回复与恢复放入同一组回归用例。现有分散检查体现的是一致性风险，实际影响以回归结果为准。
+策略版本变化触发复核，能看见一条消息与能据此做新工作分别判断。旧工单缺少来源或范围时，只从与原请求人匹配的起始 Trigger 补证，不能借用新的追问。受影响的委派保留在工单历史中；恢复权限后由维护者重试。人工停单后需重新接单。已经发出的操作仍须对账，取消请求本身不能证明远端进程已停止。
 
 ### 验收分工与证据
 
@@ -165,13 +165,20 @@ Core 与 Contracts 保持宿主无关，目的是让不同执行路径共用业�
 | P1 · 多个项目一起工作 | 待办能直达处置位置，跟进状态真实，审查主体可辨，选路与排队可解释，共享节点有容量约束 | 慢选路时其它线程能推进。两个项目争用最后一个名额时只有一个启动，另一个后续可获得名额。断线与重连无重复写入，旧报告无法覆盖新要求 |
 | P2 · 长期运行与升级 | 数量增长后仍能定位慢在哪一步，存量项目可验证恢复 | 记录同机多项目资源、调度和恢复基线。增量与全量回放的业务结果一致。升级失败可恢复匹配运行包与可读数据 |
 
-### 第一轮开发可以直接拆成三项
+### 首轮 P0 实现与验收记录
 
-1. **先补“必需附件失败”的完整路径**。从来源下载、托管输入到工单详情贯通每项状态。用一张含两个附件的请求，模拟其中一个下载时抛错、重试成功与持续失败。验收时检查缺图原因、Worker 实收材料，以及补发附件时正文发送次数。
-2. **用矩阵确定授权行为**。先给显式请求、规则接单、订阅跟进各建一组样本，在派工前、执行中、重连时、发出结果前切换策略。由 Core 给出判定，逐步替换分散入口。旧数据缺字段时进入可解释的待核对状态。
-3. **收口工作区绑定**。给 Engine 增加带当前委派与代次校验的原子操作，替换驱动和交付中的整单保存。回放“绑定分支、读取追问、更新清单、人工停止”交错发生的场景，核对绑定幂等和终态。
+| 验收场景 | 本地回归检查 | 测试入口 |
+| --- | --- | --- |
+| 授权在执行期间变化 | 关闭来源、改绑项目、移除请求人或停用规则后，受影响的工作不能继续使用旧授权。过期尝试不能再启动或追加输入 | [领域](../../packages/core/tests/core-engine.spec.ts) · [策略](../../packages/superagent/tests/policy.spec.ts) · [远端授权](../../packages/superagent/tests/execution-runtime-remote-authorization.spec.ts) |
+| 附件只拿到一部分 | 瞬态错误最多尝试三次，缺标识、超限、无权限等明确失败直接提示。必需附件失败保留待处理输入；补齐后重试。Studio 交接审批绑定原始用户消息和附件摘要，附件被替换则重新审批 | [入站附件](../../packages/superagent/tests/inbound-media.spec.ts) · [审批](../../packages/studio/tests/assistant.test.ts) · [交接落盘](../../packages/superagent/tests/studio-source.spec.ts) |
+| 绑定工作区时并发追问、换委派或停止 | 重复绑定同一身份幂等，冲突或已过期的绑定被拒绝；并发输入、清单及停止记录不被旧快照覆盖 | [工作区](../../packages/superagent/tests/execution-workspace-identity.spec.ts) · [托管恢复](../../packages/superagent/tests/execution-hosted-resilience.spec.ts) · [仓库交付](../../packages/superagent/tests/repo-delivery.spec.ts) |
+| 正文先成功、附件迟到或 Studio 重连 | 结构化产物逐项确认。会话、通知和回执持久化后才推进游标。重复、旧请求、其他报告的产物不能凑齐本轮结果。损坏的队列保留原文件，修复后续传 | [发件箱](../../packages/superagent/tests/outbox.spec.ts) · [工单面板](../../packages/superagent/tests/panel-ticket-review.spec.tsx) · [断线重放](../../packages/studio/tests/studio-stream-recovery.test.ts) |
 
-这三项共用已有工单详情、执行事件与测试夹具，能在一个 Profile 内验收。下一轮再把需要维护者处理的状态汇总到工作台。排期按风险和依赖调整，每项完成后同步更新第 5 节现状与验证记录。
+**回执读法**：项目端的 Studio “已入队”只表示事件已保存。Studio 按交接单、请求、工单、报告版本及正文核对清单；空清单表示纯文本，缺少清单的旧事件只展示。收到全部产物引用后才显示“Studio 已收齐结果”。下载文件仍需对应项目可用。全局助手向 IM 转发的是文本通知，跳过、失败和渠道确认分开记录。发送中断后可能重试，外部渠道的实际收件情况需另行核对。飞书、钉钉旧 Markdown 附件与正文共用回执，部分发送失败时整条待核对，避免自动重复发送正文。
+
+**验证边界**：以上为 Windows 本地领域、存储、模拟渠道和页面组件测试。真实 IM 群收件、远端节点掉线重连和多项目并发仍需环境联调。Studio 附件交接的数量与大小见[共享契约](../../packages/contracts/src/studio-handoff.ts)，不支持的格式会在受理前提示。
+
+**升级与回退**：新增字段可选，附件状态使用项目 KV，旧工单无需批量改写。升级前暂停写入，保存项目 SQLite 一致性快照、`studio-attachments/`、`studio-events.json`，以及 Studio 助手会话、交接单、通知队列和游标的同批快照。回退时一并恢复匹配的 Studio、内置运行包和数据。外发过的消息、PR 和远端执行须先对账；旧运行包不具备新增的授权和附件检查，不要带着待复核委派直接恢复执行。
 
 ## 8. 如何验证产品在变好
 

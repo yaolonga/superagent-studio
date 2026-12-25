@@ -58,8 +58,10 @@ it('drops a queued text reply if a newer report overtakes it before delivery', a
   await h.runtime.settings.pause(false, 'panel')
   await h.runtime.pump(); await h.runtime.sendReplies()
   expect(h.runtime.store.receipts.get(old.id)).toMatchObject({ status: 'dropped', dropped: { reason: 'reportSuperseded' } })
-  expect(h.runtime.store.receipts.get(current.id)).toMatchObject({ status: 'sent', localMarkdown: true })
+  expect(h.runtime.store.receipts.get(current.id)).toMatchObject({ status: 'sent', localMarkdown: true, expectedArtifactIds: [] })
   expect(send.mock.calls.filter(([args]) => args.includes('Fixed.'))).toHaveLength(1)
+  expect(await h.api('GET', `tickets/${ticket.id}`)).toMatchObject({ status: 200,
+    body: { reportDelivery: { body: { id: current.id, status: 'sent' }, artifactIds: [] }, artifactDeliveries: [] } })
 })
 
 async function queuedResult() {
@@ -73,6 +75,7 @@ async function queuedResult() {
   engine.reviewTicket(ticket.id, 'approve', undefined, reportVersion)
   const body = engine.reply({ purpose: 'result', ticketId: ticket.id, text: '旧版本', reportVersion }).id
   const attachment = key('artifact-reply', body, 'screen')
+  expect(store.receipts.get(body)?.expectedArtifactIds).toEqual(['screen'])
   const message = feishu('2', '需要追加一点内容', { mentions: [], root_id: 'om_1' })
   const add = (read = true) => {
     engine.receive(message)
@@ -88,8 +91,39 @@ async function queuedResult() {
   return { ticket, body, attachment, reportVersion, pr, message, add, idle, resume, receipts }
 }
 
+it('matches only the current result and expected artifacts, even when published files are missing', async () => {
+  const { ticket, body, attachment, reportVersion } = await queuedResult()
+  const { store } = h.runtime
+  const channel = store.receipts.get(body)!.channel
+  const message = { ticketId: ticket.id, channel, kind: 'reply' as const, text: '' }
+  const artifact = { id: 'screen', parentId: body, reportVersion }
+  store.receipts.add({ ...message, id: 'old', artifact: { ...artifact, reportVersion: 'old' } })
+  store.receipts.add({ ...message, id: 'foreign', ticketId: 'other', artifact })
+  store.receipts.add({ ...message, id: 'extra', artifact: { ...artifact, id: 'other' } })
+  store.receipts.add({ ...message, id: 'wrong-parent', artifact: { ...artifact, parentId: 'other' } })
+  store.receipts.add({ ...message, id: 'wrong-channel', artifact, channel: { ...channel, thread: 'other' } })
+  const page = () => h.api('GET', `tickets/${ticket.id}`)
+  expect(await page()).toMatchObject({ status: 200, body: {
+    artifacts: [], reportDelivery: { version: reportVersion, body: { id: body, source: 'feishu', status: 'pending' }, artifactIds: ['screen'] },
+    artifactDeliveries: [{ id: attachment, artifactId: 'screen', status: 'pending' }],
+  } })
+  const current = store.tickets.get(ticket.id)!
+  current.assignments.at(-1)!.report!.answerTo = 'follow-up'
+  store.tickets.save(current)
+  store.receipts.withdraw(body)
+  const answer = { ...message, id: key('report-answer', ticket.id, reportVersion, 'follow-up'), reportVersion }
+  store.receipts.add(answer)
+  store.receipts.settle(answer, 'sent')
+  expect((await page()).body.reportDelivery).toEqual({ version: reportVersion, artifactIds: ['screen'] })
+  current.assignments.push({ id: 'new', state: 'pending', createdAt: current.updatedAt })
+  store.tickets.save(current)
+  const next = await page()
+  expect(next).toMatchObject({ status: 200, body: { artifactDeliveries: [] } })
+  expect(next.body).not.toHaveProperty('reportDelivery')
+})
+
 it('persists an unconfirmed send, warns once without the text and holds back its attachment', async () => {
-  const { resume, body, attachment } = await queuedResult()
+  const { resume, body, attachment, ticket } = await queuedResult()
   const relay = vi.spyOn(h.runtime.sessions, 'relay')
   const text = vi.spyOn(h.runtime.sources, 'send').mockResolvedValue('unknown')
   const media = vi.spyOn(h.runtime.sources, 'sendArtifact')
@@ -97,6 +131,10 @@ it('persists an unconfirmed send, warns once without the text and holds back its
   await at(6000)
   expect(h.runtime.store.receipts.get(body)).toMatchObject({ status: 'dropped', dropped: { reason: 'messageDeliveryUnknown' } })
   expect(h.runtime.outbox.status(attachment)).toBe('dropped')
+  expect(await h.api('GET', `tickets/${ticket.id}`)).toMatchObject({ body: {
+    reportDelivery: { body: { status: 'dropped', reason: 'messageDeliveryUnknown' } },
+    artifactDeliveries: [{ id: attachment, status: 'dropped', retryable: false }],
+  } })
   expect(text.mock.calls.filter(([receipt]) => receipt.id === body)).toHaveLength(1)
   expect(media).not.toHaveBeenCalled()
   const notices = relay.mock.calls.filter(([id]) => id === `delivery-check:${body}`)
@@ -216,6 +254,10 @@ it('retries only the failed report attachment after the body and another attachm
     await h.runtime.sendReplies()
     expect(h.runtime.store.receipts.get('first')).toMatchObject({ status: 'sent', externalId: 'first-external' })
     expect(h.runtime.store.receipts.get('second')?.status).toBe('pending')
+    expect(await h.api('GET', `tickets/${ticket.id}`)).toMatchObject({ body: {
+      reportDelivery: { body: { id: 'body', status: 'sent' }, artifactIds: ['first', 'second'] },
+      artifactDeliveries: [{ id: 'first', status: 'sent', retryable: false }, { id: 'second', status: 'pending', retryable: true }],
+    } })
     expect(h.runtime.outbox.retryArtifact('other', 'second')).toBe(false)
     expect(h.runtime.outbox.retryArtifact(ticket.id, 'first')).toBe(false)
     expect(h.runtime.outbox.retryArtifact(ticket.id, 'second')).toBe(true)

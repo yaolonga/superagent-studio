@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import { STUDIO_HANDOFF_BYTES } from '@superagent-studio/contracts/studio-handoff'
 import type { AssistantApprovalMode, AssistantSseEvent, AssistantThinkingLevel } from '../../shared/assistant.js'
 import type { ExecutionHub } from '../services/execution-hub/hub.js'
 import {
@@ -231,7 +232,7 @@ export async function routeAssistant(
   const chatMatch = /^\/api\/assistant\/conversations\/([^/]+)\/chat$/.exec(url.pathname)
   if (chatMatch && req.method === 'POST') {
     const conversationId = decodeURIComponent(chatMatch[1]!)
-    const body = await helpers.readBody(req, 10 * 1024 * 1024)
+    const body = await helpers.readBody(req, STUDIO_HANDOFF_BYTES)
     let detached = false
     const onClose = () => {
       detached = true

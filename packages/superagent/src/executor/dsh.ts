@@ -25,7 +25,7 @@ import { WorkerSlots } from '../execution/application/slots.ts'
 export { WorkerSlots } from '../execution/application/slots.ts'
 import { ticketExecution, ticketOfSession, workerSessionId } from '../execution/application/ticket-execution.ts'
 export { ticketExecution, ticketOfSession, workerSessionId } from '../execution/application/ticket-execution.ts'
-import type { InboundAttachment } from '../sources/inbound-media.ts'
+import { InboundAttachmentsError, stageInputAttachments, type AttachmentResolver } from '../execution/application/attachments.ts'
 import { transient } from '@superagent-studio/agent-host/transient-error'
 export { transient } from '@superagent-studio/agent-host/transient-error'
 import { ASSIGNMENT_CHARS, RETRIED, batchLine, batchOf, capped, inputMessage, inputResource, triggerMessage } from '../execution/application/messages.ts'
@@ -70,10 +70,11 @@ export interface ExecutorHost {
   repliedTo(trigger: Trigger): Trigger | undefined
   /** Optional shared capacity coordinator across execution drivers. */
   readonly slots?: WorkerSlots
+  authorizationIssue?(ticket: Ticket): string | undefined
   /** Optional ownership predicate when multiple execution drivers coexist. */
   readonly ownsTicket?: (ticketId: string) => boolean
   /** Optional inbound attachment resolver downloading message files/images into the workspace. */
-  readonly resolveAttachments?: (ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal) => Promise<readonly InboundAttachment[]>
+  readonly resolveAttachments?: AttachmentResolver
 }
 /** Looks up a ticket's origin trigger in Store. */
 export const sourceTrigger = (host: { store: Pick<Store, 'triggers'> }, ticket: Ticket): Trigger | undefined =>
@@ -139,7 +140,7 @@ export class DshExecutor implements Executor {
   private async launchQueued({ ticketId, assignmentId }: { ticketId: string; assignmentId: string }): Promise<void> {
     const ticket = this.host.store.tickets.get(ticketId)
     const assignment = ticket && latestAssignment(ticket)
-    if (!ticket || !liveTicket(ticket) || assignment?.id !== assignmentId || assignment.state !== 'pending') return
+    if (!ticket || !liveTicket(ticket) || assignment?.id !== assignmentId || assignment.state !== 'pending' || waitsForPerson(ticket)) return
     this.slots.reserve(ticketId, 'launch')
     try { await this.launch(ticket, assignment); this.transient.delete(`launch:${assignmentId}`) }
     catch (error) {
@@ -148,7 +149,7 @@ export class DshExecutor implements Executor {
       // would treat whatever a failed prepare command left behind in the directory as a prepared workspace; instead the
       // ticket is marked failed and waits until new human input or an explicit retry arrives.
       if (this.host.closing() || error instanceof Later) throw error
-      if (!(error instanceof PrepareFailed) && this.retries(`launch:${assignmentId}`, error)) throw error
+      if (!(error instanceof PrepareFailed || error instanceof InboundAttachmentsError) && this.retries(`launch:${assignmentId}`, error)) throw error
       this.launchFailed(ticketId, assignmentId, error)
     } finally { this.slots.free(ticketId) }
   }
@@ -190,7 +191,8 @@ export class DshExecutor implements Executor {
           if (this.host.closing() || error instanceof Later) throw error
           const current = this.host.store.tickets.get(ticketId)
           if (!current || !liveTicket(current) || runningAssignment(current)?.id !== assignment.id) return
-          this.host.engine.deliveryFailed(ticketId, assignment.id, String(error))
+          this.host.engine.deliveryFailed(ticketId, assignment.id, error instanceof InboundAttachmentsError ? error.message : String(error))
+          if (error instanceof InboundAttachmentsError) return
           throw error
         }
         this.host.engine.inputsDelivered(ticketId, assignment.id, [inputId])
@@ -207,26 +209,24 @@ export class DshExecutor implements Executor {
       if (this.stopping.has(ticket.id)) throw new Later('The worker\'s background work is stopping')
     }
     live()
-    const trigger = input.kind === 'trigger' ? await this.triggerCard(ticket, input.triggerId, input.note) : undefined
+    const trigger = input.kind === 'trigger' ? await this.triggerCard(ticket, input.triggerId, input.note, !!input.context) : undefined
     const message = inputMessage(input, trigger)
     if (message === undefined) return
-    const text = message.length > ASSIGNMENT_CHARS ? JSON.stringify(capped(message, ASSIGNMENT_CHARS, inputResource(ticket.id, input.id))) : message
+    const text = message.length > ASSIGNMENT_CHARS ? JSON.stringify({
+      ...capped(message, ASSIGNMENT_CHARS, inputResource(ticket.id, input.id)),
+      attachments: trigger?.attachments, missing_optional_attachments: trigger?.missing_optional_attachments,
+    }) : message
     await this.host.sessions.prompt(workerSessionId(ticket.id), input.id, text, 'steer', live)
   }
   /** Formats a trigger on `ticket` for the worker, including a preview of the replied-to message when the worker has not yet seen it. */
-  private async triggerCard(ticket: Ticket, triggerId: string, note?: string): Promise<object | undefined> {
+  private async triggerCard(ticket: Ticket, triggerId: string, note?: string, contextOnly = false) {
     const trigger = this.host.store.triggers.get(triggerId)
     if (!trigger) return undefined
     const parent = this.host.repliedTo(trigger)
     const seen = parent && (parent.id === ticket.origin.triggerId || ticket.inputs.some(item => item.kind === 'trigger' && item.triggerId === parent.id))
     const card = triggerMessage(trigger, await this.host.sourceLink(trigger), note, seen ? undefined : parent)
-    const workDir = ticket.execution?.directory
-    if (!workDir || !this.host.resolveAttachments) return card
-    const attachments: InboundAttachment[] = []
-    for (const entry of [trigger, ...(parent && !seen ? [parent] : [])]) {
-      try { attachments.push(...await this.host.resolveAttachments(ticket, entry, entry.text, workDir, this.host.lifetime)) } catch {}
-    }
-    return attachments.length ? { ...card, attachments } : card
+    const entries = [trigger, ...(parent && !seen ? [parent] : [])]
+    return { ...card, ...await stageInputAttachments(this.host.resolveAttachments, ticket, entries, contextOnly, this.host.lifetime) }
   }
   /**
    * After the ending transaction commits (so a rollback leaves the worker working, and a launch the same transaction queued
@@ -238,7 +238,7 @@ export class DshExecutor implements Executor {
     this.resuming.delete(assignment.id)
     const report = assignment.report
     const busy = !!assignment.deliveredAt && !!report && assignment.deliveredAt >= report.at
-    const ownTurn = (report?.state === 'ready' || report?.state === 'dropped') && !busy
+    const ownTurn = reason !== 'authorizationHeld' && (report?.state === 'ready' || report?.state === 'dropped') && !busy
     const sessionId = workerSessionId(ticket.id)
     this.host.store.afterCommit(() => {
       this.settling.get(ticket.id)?.abort()
@@ -293,18 +293,26 @@ export class DshExecutor implements Executor {
   private launchFailed(ticketId: string, assignmentId: string, error: unknown): void {
     const ticket = this.host.store.tickets.get(ticketId)
     if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== assignmentId) return
-    this.failed(ticketId, String(error))
+    if (error instanceof InboundAttachmentsError) this.failed(ticketId, error.message, 'blocked')
+    else this.failed(ticketId, String(error))
   }
-  /** Records a `failed` report on the ticket and relays the failure to the main Session in one transaction. */
-  private failed(ticketId: string, summary: string): void {
+  /** Record the failure and notify the main Session in one transaction. */
+  private failed(ticketId: string, summary: string, state: 'blocked' | 'failed' = 'failed'): void {
     this.host.store.atomic(() => {
-      const updated = this.host.engine.report(ticketId, { state: 'failed', summary })
-      this.relay(resultRelay(updated, 'failed', summary))
+      const updated = this.host.engine.report(ticketId, { state, summary })
+      this.relay(resultRelay(updated, state, summary))
     })
   }
   private relay({ id, text }: { id: string; text: string }): void { this.host.sessions.relay(id, text) }
   /** One authorization boundary shared by recovery, launches and all subsequent worker inputs. */
   private matches(ticket: Ticket): boolean {
+    // The ticket already exposes its own authorization hold; it is not a shared worker outage.
+    if (ticket.delivery?.authorization) return false
+    const issue = this.host.authorizationIssue?.(ticket)
+    if (issue) {
+      this.host.health.set({ state: 'error', detail: issue, at: now() })
+      return false
+    }
     const matches = executionMatchesDeployment(ticket, sourceTrigger(this.host, ticket), this.host.deployment)
     if (!matches) this.host.health.set({ state: 'error', detail: `Ticket ${ticket.id}: repository is unknown or differs from this Profile; use its original Profile or create a new ticket`, at: now() })
     return matches
@@ -316,7 +324,7 @@ export class DshExecutor implements Executor {
       if (this.host.paused()) throw new Later('Processing is paused')
       const stored = this.host.store.tickets.get(ticket.id)
       return !!stored && liveTicket(stored) && latestAssignment(stored)?.id === assignment.id
-        && this.matches(stored)
+        && latestAssignment(stored)?.state !== 'ended' && this.matches(stored)
     }
     const source = origin
     const workspace = ticket.execution?.directory ?? ''
@@ -346,7 +354,12 @@ export class DshExecutor implements Executor {
     const { text: brief, chars, read } = capped(assignmentText, ASSIGNMENT_CHARS, `ticket/${ticket.id}/assignment`)
     const card = told || !source ? undefined : await this.triggerCard(ticket, source.id)
     if (!current()) return
-    const batch = told ? [] : batchOf(this.host, ticket).map(batchLine)
+    const batch = []
+    if (!told) for (const member of batchOf(this.host, ticket)) {
+      const staged = await stageInputAttachments(this.host.resolveAttachments, ticket, [member], false, this.host.lifetime)
+      if (!current()) return
+      batch.push({ ...batchLine(member), ...staged })
+    }
     const priors = !told && this.host.store.devlog
       ? this.host.store.devlog.recall({ term: `${ticket.title} ${assignmentText}`, limit: 3 }, workspace)
       : []
@@ -443,7 +456,7 @@ export class DshExecutor implements Executor {
   /** Runs background worker event handling and updates the `worker` health entry on failure or recovery. */
   private background(work: Promise<void>): Promise<void> {
     const { health } = this.host
-    return work.then(() => { if (health.get()?.state === 'error' && !this.host.store.tickets.open().some(ticket => !this.matches(ticket))) health.set({ state: 'ready', detail: 'Worker events are handled', at: now() }) },
+    return work.then(() => { if (health.get()?.state === 'error' && !this.host.store.tickets.open().some(ticket => !ticket.delivery?.authorization && !this.matches(ticket))) health.set({ state: 'ready', detail: 'Worker events are handled', at: now() }) },
       (error: unknown) => { health.set({ state: 'error', detail: String(error), at: now() }) })
   }
   /**

@@ -81,7 +81,7 @@ export interface AssistantAttachment {
   mimeType: string
   kind: 'image' | 'text'
   size: number
-  /** 图片为纯 base64（不含 data: 前缀）；文本文件为安全截断后的 UTF-8 内容。 */
+  /** 图片为纯 base64（不含 data: 前缀），文本文件为已脱敏的 UTF-8 内容。 */
   data: string
 }
 
@@ -156,6 +156,7 @@ export interface AssistantDispatchOrigin {
 }
 
 export interface AssistantDispatchPayload {
+  attachmentSource?: { messageId: string; names: string[]; digest: string }
   title: string
   text: string
   followupOf?: string
@@ -167,12 +168,22 @@ export interface AssistantDispatchRecord {
   conversationId: string
   projectId: string
   messageId: string
+  /** 追问沿用交接单，仅带有本次请求标识的回告可以更新进度。 */
+  followUp?: boolean
   title: string
   triggerId?: string
   threadKey?: string
   ticketId?: string
+  /** delivered 表示 Studio 已收齐结果；对 IM 的转发由通知队列独立确认。 */
   status: 'queued' | 'filtered' | 'ticket_linked' | 'delivered' | 'failed' | 'gone'
   receiptIds: string[]
+  result?: {
+    ticketId: string
+    reportVersion: string
+    messageId: string
+    expectedArtifactIds: string[]
+    receivedArtifactIds: string[]
+  }
   origin?: AssistantDispatchOrigin
   error?: string
   lastEventAt?: string
@@ -182,10 +193,13 @@ export interface AssistantDispatchRecord {
 
 export interface AssistantCallbackMeta {
   dispatchId: string
+  requestTriggerId?: string
   projectId: string
   ticketId?: string
   kind: string
   reportVersion?: string
+  parentMessageId?: string
+  studioReceipt?: { received: number; expected: number }
   artifact?: {
     id: string
     fileName: string
@@ -281,6 +295,7 @@ export interface AssistantAuditEntry {
   at: string
   conversationId: string
   approvalId?: string
+  eventId?: string
   kind:
     | 'tool_read'
     | 'tool_ui'

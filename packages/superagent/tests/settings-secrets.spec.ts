@@ -27,7 +27,7 @@ beforeEach(() => {
   } }))
   sources = new SourceRegistry(() => store.settings())
   sources.register(repositoryKind); sources.register(dingtalkKind)
-  host = { store, sources, lifetime: new AbortController().signal,
+  host = { store, sources, engine: { policyChanged: vi.fn(), recheckAuthorizations: vi.fn() }, lifetime: new AbortController().signal,
     context: { llm: { resolveCallConfig: vi.fn(async (model: unknown) => model) } },
     setup: { configured: () => true, checkAccounts: vi.fn(async () => {}), restart: vi.fn(), blockCommands: vi.fn(async () => {}) },
     sessions: { notify: vi.fn(), delivery: async () => 'injected' }, requestPass: vi.fn(),

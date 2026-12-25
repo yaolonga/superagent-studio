@@ -1,16 +1,15 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
+import { existsSync, mkdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { dirname, join, posix } from 'node:path'
 import { PATHS } from '../../../infra/exec.js'
-import { IS_WIN_HOST, WSL_INFO, rtExists, rtMkdir, rtReadText, rtRemoveFileSync, rtWriteText, toHostPath } from '../../../infra/runtime.js'
+import { IS_WIN_HOST, WSL_INFO, rtMkdir, rtRemoveFileSync, rtWriteText, toHostPath } from '../../../infra/runtime.js'
+import { DEFAULT_HOST_ASSISTANT_DIR, readAssistantMap } from '../store.js'
 
-const DEFAULT_HOST_ASSISTANT_DIR = join(homedir(), '.superagent-studio', 'assistant')
 const MAX_KEPT_SENT_ITEMS = 200
 const DEFAULT_MAX_ATTEMPTS = 5
 const RETRY_BACKOFF_MS = [5_000, 15_000, 45_000, 120_000, 300_000]
 
-export type NotificationStatus = 'pending' | 'sending' | 'sent' | 'retrying' | 'failed'
+export type NotificationStatus = 'pending' | 'sending' | 'sent' | 'skipped' | 'retrying' | 'failed'
 
 export interface NotificationOutboxItem {
   id: string
@@ -75,18 +74,7 @@ export class NotificationOutbox {
   }
 
   private readAll(): Record<string, NotificationOutboxItem> {
-    try {
-      const raw = this.useRuntime
-        ? (rtExists(this.filePath) ? rtReadText(this.filePath) : null)
-        : (existsSync(this.filePath) ? readFileSync(this.filePath, 'utf8') : null)
-      if (!raw) return {}
-      const parsed = JSON.parse(raw) as unknown
-      return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-        ? (parsed as Record<string, NotificationOutboxItem>)
-        : {}
-    } catch {
-      return {}
-    }
+    return readAssistantMap<NotificationOutboxItem>(this.filePath, this.useRuntime)
   }
 
   private writeAll(map: Record<string, NotificationOutboxItem>): void {
@@ -95,7 +83,7 @@ export class NotificationOutbox {
     const active: Array<[string, NotificationOutboxItem]> = []
     const sent: Array<[string, NotificationOutboxItem]> = []
     for (const pair of entries) {
-      if (pair[1].status === 'sent') sent.push(pair)
+      if (pair[1].status === 'sent' || pair[1].status === 'skipped') sent.push(pair)
       else active.push(pair)
     }
     sent.sort((a, b) => Date.parse(b[1].updatedAt) - Date.parse(a[1].updatedAt))
@@ -153,7 +141,7 @@ export class NotificationOutbox {
     map[input.id] = item
     this.writeAll(map)
     if (!this.stopped) {
-      void this.drainOnce()
+      this.requestDrain()
     }
     return { created: true, item }
   }
@@ -170,6 +158,7 @@ export class NotificationOutbox {
     const map = this.readAll()
     const item = map[id]
     if (!item) return null
+    if (item.status !== 'failed' && item.status !== 'retrying') return item
     const nowIso = new Date(this.now()).toISOString()
     const updated: NotificationOutboxItem = {
       ...item,
@@ -182,7 +171,7 @@ export class NotificationOutbox {
     map[id] = updated
     this.writeAll(map)
     if (!this.stopped) {
-      void this.drainOnce()
+      this.requestDrain()
     }
     return updated
   }
@@ -190,21 +179,8 @@ export class NotificationOutbox {
   start(): void {
     if (!this.stopped) return
     this.stopped = false
-    // 进程重启时把遗留的 sending 状态恢复为 retrying，防止永久卡死。
-    const map = this.readAll()
-    let recovered = false
-    const nowIso = new Date(this.now()).toISOString()
-    for (const item of Object.values(map)) {
-      if (item.status === 'sending') {
-        item.status = 'retrying'
-        item.nextAttemptAt = nowIso
-        item.updatedAt = nowIso
-        recovered = true
-      }
-    }
-    if (recovered) this.writeAll(map)
-    void this.drainOnce()
-    this.timer = setInterval(() => { void this.drainOnce() }, 5_000)
+    this.requestDrain()
+    this.timer = setInterval(() => { this.requestDrain() }, 5_000)
     this.timer.unref?.()
   }
 
@@ -216,13 +192,27 @@ export class NotificationOutbox {
     }
   }
 
+  private requestDrain(): void {
+    void this.drainOnce().catch(() => console.error('[assistant-im] 通知队列读写失败，将在下次轮询重试'))
+  }
+
   async drainOnce(): Promise<number> {
     if (this.draining || !this.deliverFn) return 0
     this.draining = true
     let processed = 0
     try {
       const nowMs = this.now()
-      const due = Object.values(this.readAll())
+      // 同一实例只会有一次 drain 在途，遗留的 sending 来自上次进程或中断的写入。
+      const map = this.readAll()
+      const interrupted = Object.values(map).filter(item => item.status === 'sending')
+      for (const item of interrupted) {
+        item.status = item.attempts < item.maxAttempts ? 'retrying' : 'failed'
+        item.lastError = '上次通知发送中断，未收到渠道确认'
+        item.nextAttemptAt = new Date(nowMs).toISOString()
+        item.updatedAt = item.nextAttemptAt
+      }
+      if (interrupted.length) this.writeAll(map)
+      const due = Object.values(map)
         .filter((item) => (item.status === 'pending' || item.status === 'retrying') && Date.parse(item.nextAttemptAt) <= nowMs)
         .sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt))
 
@@ -251,7 +241,7 @@ export class NotificationOutbox {
         const finishMs = this.now()
         target.updatedAt = new Date(finishMs).toISOString()
         if (result === 'sent' || result === 'skipped') {
-          target.status = 'sent'
+          target.status = result
           target.lastError = undefined
         } else if (target.attempts >= target.maxAttempts) {
           target.status = 'failed'

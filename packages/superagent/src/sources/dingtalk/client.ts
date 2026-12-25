@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises'
 import { basename, extname } from 'node:path'
 import type { ArtifactDelivery, OutboundArtifact, OutboundMessage } from '@superagent-studio/core'
 import { checkedImText } from '../../infra/text.ts'
-import { DEFAULT_MAX_MEDIA_BYTES, IMAGE_MIME_BY_EXT, extractLocalMarkdownImages, extractLocalMarkdownMedia } from '../media.ts'
+import { DEFAULT_MAX_MEDIA_BYTES, IMAGE_MIME_BY_EXT, extractLocalMarkdownMedia, sendLocalMarkdownMedia } from '../media.ts'
 
 export { extractLocalMarkdownImages, extractLocalMarkdownMedia } from '../media.ts'
 
@@ -276,9 +276,9 @@ export async function sendDingTalkMessage(
   if (prior) return prior
   const rawText = checkedImText(message.text)
   const hasOpenApi = Boolean(config.clientId && config.clientSecret && conversationId)
-  const { cleanedText, images, files } = message.reportVersion && !message.localMarkdown ? { cleanedText: rawText, images: [], files: [] }
-    : hasOpenApi ? await extractLocalMarkdownMedia(rawText) : { ...extractLocalMarkdownImages(rawText), files: [] }
-  const text = cleanedText || rawText
+  const media = message.reportVersion && !message.localMarkdown ? undefined : await extractLocalMarkdownMedia(rawText)
+  const hasAttachments = media && (media.incomplete || media.images.length > 0 || media.files.length > 0)
+  const text = media?.cleanedText || rawText
   const title = text.split('\n')[0]?.slice(0, 40) || 'Superagent'
 
   if (hasOpenApi) {
@@ -293,32 +293,23 @@ export async function sendDingTalkMessage(
       onSent,
     )
     if (status === 'gone') return 'gone'
-    rememberPost(cacheKey, status)
-    if (status === 'unknown') return status
-
-    const sendAttachments = async <T extends { path: string }>(
-      items: readonly T[],
-      mediaType: 'image' | 'file',
-      format: (mediaId: string, item: T) => [msgKey: string, msgParam: Record<string, unknown>],
-    ) => {
-      for (let i = 0; i < items.length; i++) {
-        const item = items[i]!
-        try {
-          const mediaId = await uploadDingTalkMedia(token, item.path, fetchImpl, mediaType)
-          const [msgKey, msgParam] = format(mediaId, item)
-          await postRobotMessage(token, config, message.channel.address, msgKey, msgParam, fetchImpl, onSent)
-        } catch {
-          // Best-effort attachment upload; never fail the already-delivered text reply.
-        }
-      }
+    if (status === 'unknown' || !hasAttachments) {
+      rememberPost(cacheKey, status)
+      return status
     }
 
-    await sendAttachments(images, 'image', mediaId => ['sampleImageMsg', { photoURL: mediaId }])
-    await sendAttachments(files, 'file', (mediaId, file) => {
-      const fileName = basename(file.path)
-      return ['sampleFile', { mediaId, fileName, fileType: extname(fileName).slice(1).toLowerCase() || 'txt' }]
+    // The Markdown POST succeeded. A repeated call must not replay the body while uploads are pending.
+    rememberPost(cacheKey, 'unknown')
+    const outcome = await sendLocalMarkdownMedia(media, async (path, kind) => {
+      const mediaId = await uploadDingTalkMedia(token, path, fetchImpl, kind)
+      const fileName = basename(path)
+      const payload = kind === 'image' ? { photoURL: mediaId }
+        : { mediaId, fileName, fileType: extname(fileName).slice(1).toLowerCase() || 'txt' }
+      return postRobotMessage(token, config, message.channel.address, kind === 'image' ? 'sampleImageMsg' : 'sampleFile',
+        payload, fetchImpl, onSent)
     })
-    return 'sent'
+    rememberPost(cacheKey, outcome)
+    return outcome
   }
 
   if (sessionWebhook) {
@@ -327,8 +318,10 @@ export async function sendDingTalkMessage(
     if (res.ok) {
       const result = await res.json().catch(() => undefined) as { errcode?: number } | undefined
       if (result?.errcode) throw new Error(`DingTalk webhook rejected message (${result.errcode})`)
-      rememberPost(cacheKey, 'sent')
-      return 'sent'
+      // Session webhooks only carry the Markdown body.
+      const outcome = hasAttachments ? 'unknown' : 'sent'
+      rememberPost(cacheKey, outcome)
+      return outcome
     }
     if (res.status === 404 || res.status === 410) return 'gone'
     throw new Error(`DingTalk webhook HTTP ${res.status}: ${await res.text()}`)

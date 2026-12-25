@@ -19,6 +19,11 @@ export const StudioConfigSchema = z.object({
 
 export type StudioConfig = z.infer<typeof StudioConfigSchema>
 
+function projectAllowed(projectId: unknown, config: StudioConfig): boolean {
+  return typeof projectId === 'string' && projectId.length > 0
+    && (!config.allowedProjectId || config.allowedProjectId === projectId)
+}
+
 export const studioKind: SourceKind<StudioConfig> = {
   kind: SOURCE,
   title: { zh: 'Studio 助手', en: 'Studio assistant' },
@@ -50,10 +55,12 @@ export const studioKind: SourceKind<StudioConfig> = {
   scope({ meta }, config) {
     if (meta.direct !== true) return { listened: false, reason: 'direct_messages_not_allowed' }
     if (!config.ingestSecret) return { listened: false, reason: 'studio_not_configured' }
+    if (!projectAllowed(meta.projectId, config)) return { listened: false, reason: 'studio_project_not_allowed' }
+    if (meta.followUp === true && !config.acceptFollowups) return { listened: false, reason: 'studio_followups_disabled' }
     return { listened: true, observed: false, row: 'dispatch' }
   },
   channel: {
-    allowed: (_address, config) => Boolean(config.ingestSecret),
+    allowed: (address, config) => Boolean(config.ingestSecret) && projectAllowed(address.projectId, config),
     send: (_host, message) => sendStudio(message),
     sendArtifact: (_host, message, artifact) => sendStudioArtifact(message, artifact),
     link: address => studioLink(address),

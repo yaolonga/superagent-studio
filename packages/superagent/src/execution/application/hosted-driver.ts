@@ -3,14 +3,15 @@
  * composing `TargetResolver`, `HostedAttemptWatcher`, and `createHostedReaders`.
  */
 import { randomUUID } from 'node:crypto'
-import { latestAssignment, liveTicket, runningAssignment, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '@superagent-studio/core'
+import { latestAssignment, liveTicket, runningAssignment, waitsForPerson, type AssessmentOutcome, type Assignment, type EngineForExecutor, type Ticket, type Trigger } from '@superagent-studio/core'
 import type { Context } from '@deepseek-ai/cordis'
 import type { Deployment, Machine } from '../../deployment.ts'
 import type { Store } from '../../app/store.ts'
 import { Later, type EffectPayloads, type Effects } from '../../app/effects.ts'
 import { KV } from '../../kv.ts'
 import { ticketExecution } from './ticket-execution.ts'
-import { freezeHostedWorkspace, remoteHeadBranch } from './workspace-identity.ts'
+import { InboundAttachmentsError, type AttachmentResolver } from './attachments.ts'
+import { bindLaunchingWorkspace, freezeHostedWorkspace, remoteHeadBranch } from './workspace-identity.ts'
 import type { DevlogStore } from '../../app/devlog.ts'
 import { type Variable } from '../../app/execution-environment.ts'
 import type { Prompts } from '../../app/prompts.ts'
@@ -62,6 +63,7 @@ class StopUnconfirmedError extends Error {
 }
 
 export interface HostedAgentDriverHost {
+  authorizationIssue?(ticket: Ticket): string | undefined
   readonly context: Context
   readonly engine: Pick<EngineForExecutor, 'assignmentStarted' | 'inputsDelivered' | 'inputsRead' | 'turnEnded' | 'deliveryFailed' | 'report' | 'assignmentInterrupted'>
   readonly store: Pick<Store, 'tickets' | 'triggers' | 'settings' | 'atomic' | 'afterCommit' | 'execution' | 'get' | 'set' | 'delete'> & {
@@ -83,7 +85,7 @@ export interface HostedAgentDriverHost {
   readonly toolNamesForTicket: (ticket: Ticket, remote?: boolean) => string[]
   readonly toolSchemasForTicket?: (ticket: Ticket, remote?: boolean) => ToolSchemaDescriptor[]
   readonly transientBackoffMs?: number
-  resolveAttachments?(ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal): Promise<Array<{ kind: 'image' | 'file'; path: string; name: string }>>
+  resolveAttachments?: AttachmentResolver
   closing(): boolean
   paused(): boolean
   environment(ticket: Ticket): Variable[]
@@ -156,6 +158,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       || ledger.getRunByAssignment(scope.assignmentId)?.currentAttemptId !== attemptId) return undefined
     const ticket = this.host.store.tickets.get(scope.ticketId)
     if (!ticket || !liveTicket(ticket) || latestAssignment(ticket)?.id !== scope.assignmentId || latestAssignment(ticket)?.state === 'ended') return undefined
+    if (this.host.authorizationIssue?.(ticket)) return undefined
     // The persisted start spec is the original upper bound. The tool service also rechecks current permissions per call.
     return startSpec.tools
   }
@@ -581,7 +584,8 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const ticket = this.host.store.tickets.get(ticketId)
     const assignment = ticket && latestAssignment(ticket)
     if (!ticket || !liveTicket(ticket) || assignment?.id !== assignmentId || assignment.state === 'ended') return
-    if (assignment.state === 'pending' && assignment.report?.state === 'failed') return
+    if (this.host.authorizationIssue?.(ticket)) return
+    if (assignment.state === 'pending' && (assignment.report?.state === 'failed' || waitsForPerson(ticket))) return
     const origin = this.host.store.triggers.get(ticket.origin.triggerId)
     if (!executionMatchesDeployment(ticket, origin, this.host.deployment)) {
       failHostedAssignment(this.host, ticketId, assignmentId, 'Ticket repository is unknown or differs from this Profile')
@@ -624,7 +628,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const current = () => {
         const fresh = this.host.store.tickets.get(ticketId)
         const owner = fresh && latestAssignment(fresh)
-        return !this.host.closing() && !!fresh && liveTicket(fresh) && owner?.id === assignmentId && owner.state !== 'ended'
+        return !this.host.closing() && !!fresh && liveTicket(fresh) && owner?.id === assignmentId && owner.state !== 'ended' && !this.host.authorizationIssue?.(fresh)
           && !this.cancellingTickets.has(ticketId) && !attempts.some(a => this.host.effects.pending?.('hosted-cancel', a.attemptId))
           && ledger.getRunByAssignment(assignmentId)?.currentAttemptId === savedRun?.currentAttemptId
           && ledger.listAttemptsForTicket(ticketId).at(-1)?.attemptId === attempts.at(-1)?.attemptId
@@ -744,15 +748,6 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       const repoOrigin = executionRepository(this.host.deployment)
       const priorWorkspace = ledger.listAttemptsForTicket(ticketId).findLast(attempt => attempt.startSpec?.workspace)?.startSpec?.workspace
       const { baseBranch, headBranch } = freezeHostedWorkspace(latest, priorWorkspace, resolveBaseBranch(this.host.deployment?.baseBranch))
-      if (latest.execution) {
-        const frozen = { ...latest.execution,
-          ...(latest.execution.baseBranch === undefined ? { baseBranch: baseBranch ?? '' } : {}),
-          ...(latest.execution.headBranch === undefined && headBranch ? { headBranch } : {}),
-        }
-        if (frozen.baseBranch !== latest.execution.baseBranch || frozen.headBranch !== latest.execution.headBranch) {
-          this.host.store.tickets.save({ ...latest, execution: frozen })
-        }
-      }
       const gitIdentity = latest.execution?.gitIdentity
       const spec: StartSpec = {
         target: plan.target,
@@ -803,12 +798,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         origin,
         pendingInputs,
         continuityKind: continuity.kind,
+        signal: this.host.lifetime,
       })
       if (this.host.closing()) return
       // Resolving source links and staging attachments can outlive stop/retry. Until saveAttempt, stop has no ref to cancel.
       const current = this.host.store.tickets.get(ticketId)
       const owner = current && latestAssignment(current)
-      if (!current || !liveTicket(current) || owner?.id !== assignmentId || owner.state === 'ended'
+      if (!current || !liveTicket(current) || owner?.id !== assignmentId || owner.state === 'ended' || this.host.authorizationIssue?.(current)
         || this.cancellingTickets.has(ticketId) || !this.runningTickets.has(ticketId)
         || ledger.getRunByAssignment(assignmentId)?.currentAttemptId !== run.currentAttemptId) return
       if (this.host.paused()) throw new Later('Processing is paused')
@@ -825,6 +821,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         return
       }
 
+      const bound = bindLaunchingWorkspace(this.host.store, ref, savedRun?.currentAttemptId, spec.workspace)
+      if (!bound) {
+        throw new Later('Workspace ownership changed while preparing the launch')
+      }
       const startCommand = {
         version: 1,
         commandId: `start:${ref.attemptId}`,
@@ -850,7 +850,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
             ownedWork: 'active',
           },
         }, spec)
-        await this.dispatchRemoteStartCommand(latest, assignmentId, startCommand)
+        await this.dispatchRemoteStartCommand(bound, assignmentId, startCommand)
         return
       }
 
@@ -860,7 +860,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
         throw new Error(receipt.error.message)
       }
 
-      if (latest.assignments.find(a => a.id === assignmentId)?.state === 'pending') {
+      const fresh = this.host.store.tickets.get(ticketId)
+      const active = fresh && latestAssignment(fresh)
+      if (!fresh || !liveTicket(fresh) || active?.id !== assignmentId || active.state === 'ended' || this.host.authorizationIssue?.(fresh)) return
+      if (active.state === 'pending') {
         this.host.engine.assignmentStarted(ticketId, assignmentId)
       }
       if (pendingInputs.length) {
@@ -878,6 +881,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       if (this.host.closing()) return
       const ticketNow = this.host.store.tickets.get(ticketId)
       if (ticketNow && liveTicket(ticketNow) && latestAssignment(ticketNow)?.id === assignmentId) {
+        if (error instanceof InboundAttachmentsError) {
+          settleHostedOutcome(this.host, ticketId, assignmentId, { state: 'blocked', summary: error.message }, true, false)
+          return
+        }
         failHostedAssignment(this.host, ticketId, assignmentId, error instanceof Error ? error.message : String(error))
       }
     } finally {
@@ -891,7 +898,13 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     command: Extract<ExecutionCommand, { kind: 'start' }>,
   ): Promise<void> {
     const ticketId = ticket.id
-    const canHandle = () => !this.host.closing() && !this.cancellingTickets.has(ticketId)
+    const stillAuthorized = () => {
+      const fresh = this.host.store.tickets.get(ticketId)
+      const owner = fresh && latestAssignment(fresh)
+      return fresh && liveTicket(fresh) && owner?.id === assignmentId && owner.state !== 'ended' && !this.host.authorizationIssue?.(fresh)
+    }
+    if (!stillAuthorized()) return
+    const canHandle = () => !this.host.closing() && !this.cancellingTickets.has(ticketId) && stillAuthorized()
       && !this.host.effects.pending?.('hosted-cancel', command.ref.attemptId)
       && this.host.store.execution.isCurrentFence(command.ref)
       && this.host.store.execution.getCommandRecord(command.commandId)?.error?.code !== 'ATTEMPT_CANCELLED'
@@ -1029,7 +1042,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     const current = () => {
       const fresh = this.host.store.tickets.get(ticketId)
       return !this.host.closing() && !!fresh && liveTicket(fresh) && runningAssignment(fresh)?.id === assignment.id
-        && ledger.getRunByAssignment(assignment.id)?.currentAttemptId === attempt.attemptId && ledger.isCurrentFence(attempt)
+        && !this.host.authorizationIssue?.(fresh) && ledger.getRunByAssignment(assignment.id)?.currentAttemptId === attempt.attemptId && ledger.isCurrentFence(attempt)
         && !this.cancellingTickets.has(ticketId) && !this.host.effects.pending?.('hosted-cancel', attempt.attemptId)
     }
     if (!current()) return
@@ -1116,7 +1129,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
     this.runningTickets.add(ticketId)
 
     try {
-      const turnInputs = await formatHostedInputs(this.host, ticket, pending)
+      const turnInputs = await formatHostedInputs(this.host, ticket, pending, this.host.lifetime)
       if (!current() || this.cancellingTickets.has(ticketId)) return
       if (this.host.paused()) throw new Later('Processing is paused')
       const imgCheck = attempt.startSpec
@@ -1171,6 +1184,10 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
       this.startWatcher(attempt, assignment.id, obs.lastEventSeq, turn.id)
     } catch (error) {
       if (!remote || !ledger.pendingSubmit(attempt.attemptId)) this.runningTickets.delete(ticketId)
+      if (error instanceof InboundAttachmentsError) {
+        if (current()) this.host.engine.deliveryFailed(ticketId, assignment.id, error.message)
+        return
+      }
       throw error
     } finally {
       this.host.slots.free(ticketId)

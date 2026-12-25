@@ -2,7 +2,7 @@
  * Startup reconciliation for hosted ticket runs: syncs observed input reads, reconciles
  * recovered active or orphaned attempts, and resumes or settles interrupted assignments.
  */
-import { latestAssignment, liveTicket, runningAssignment, type Assignment, type EngineForExecutor, type Ticket } from '@superagent-studio/core'
+import { latestAssignment, liveTicket, runningAssignment, waitsForPerson, type Assignment, type EngineForExecutor, type Ticket } from '@superagent-studio/core'
 import type { Deployment } from '../../../deployment.ts'
 import type { Effects } from '../../../app/effects.ts'
 import type { Store } from '../../../app/store.ts'
@@ -85,7 +85,7 @@ function recordVerifiedStop(ctx: HostedRecoveryContext, attempt: ExecutionAttemp
 async function reconcilePendingAssignment(ctx: HostedRecoveryContext, currentTicket: Ticket): Promise<void> {
   const latest = latestAssignment(currentTicket)
   const pendingRun = latest ? ctx.store.execution.getRunByAssignment(latest.id) : undefined
-  if (!latest || latest.state !== 'pending' || !pendingRun || latest.report?.state === 'failed') return
+  if (!latest || latest.state !== 'pending' || !pendingRun || latest.report?.state === 'failed' || waitsForPerson(currentTicket)) return
   // An older Assignment can block this workspace, but can never run the new Assignment.
   const activeAttempt = pendingRun.currentAttemptId ? ctx.store.execution.getAttempt(pendingRun.currentAttemptId) : undefined
   if (activeAttempt) {

@@ -64,6 +64,20 @@ describe('frozen execution repository', () => {
     expect(host.sessions.prompt).not.toHaveBeenCalled()
     expect(host.engine.inputsDelivered).not.toHaveBeenCalled()
   })
+  it('keeps an embedded worker follow-up pending when its required file cannot be resolved', async () => {
+    const stored = ticket('feishu')
+    stored.assignments[0]!.state = 'running'
+    stored.inputs = [{ id: 'input', kind: 'trigger', triggerId: 'request', human: true, at: stored.updatedAt }]
+    stored.undelivered = ['input']
+    stored.execution!.repositoryOrigin = executionRepository(gitea)
+    const { host, handlers } = harness(stored, 'feishu')
+    Object.assign(host, { resolveAttachments: async () => { throw new Error('private response') } })
+    vi.mocked(host.context.agents.get).mockReturnValue({ status: 'running' } as never)
+    await handlers.get('delivery')!({ ticketId: stored.id })
+    expect(host.sessions.prompt).not.toHaveBeenCalled()
+    expect(host.engine.inputsDelivered).not.toHaveBeenCalled()
+    expect(host.engine.deliveryFailed).toHaveBeenCalledWith(stored.id, 'assignment', expect.stringContaining('必需附件'))
+  })
   it('does not route interrupted mismatched assignments back into delivery', () => {
     const stored = ticket()
     stored.assignments[0]!.state = 'running'

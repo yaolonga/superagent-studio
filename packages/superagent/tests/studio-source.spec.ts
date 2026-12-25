@@ -1,6 +1,8 @@
 import type { IncomingHttpHeaders, ServerResponse } from 'node:http'
 import { EventEmitter } from 'node:events'
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { readStudioAttachment } from '../src/sources/studio/attachments.ts'
+import { downloadTriggerAttachments } from '../src/sources/inbound-media.ts'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -134,10 +136,13 @@ describe('studio source (SSE stream mode)', () => {
     const ctx = { webServer: { host: '127.0.0.1', port: 3082, register: (r: { handler: typeof handler }) => { handler = r.handler; return () => {} } } }
     registerHttp(ctx as never, {
       ready: Promise.resolve(),
-      ingestStudio: (headers: IncomingHttpHeaders, raw: Buffer) => handleStudioIngest({ sources: h.sources, receive: h.receive }, headers, raw),
+      ingestStudio: (headers: IncomingHttpHeaders, raw: Buffer) => handleStudioIngest({ stateDir: h.dir, sources: h.sources, receive: h.receive }, headers, raw),
     } as unknown as HttpHost)
 
-    const payload = samplePayload()
+    const payload = samplePayload({ attachments: [
+      { kind: 'text', name: 'requirements.txt', data: '需求'.repeat(20_000) },
+      { kind: 'image', name: 'screen.png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+a3dsAAAAASUVORK5CYII=' },
+    ] })
     const raw = Buffer.from(JSON.stringify(payload))
     const ts = String(Date.now())
     const invoke = async (remoteAddress: string) => {
@@ -159,7 +164,36 @@ describe('studio source (SSE stream mode)', () => {
     }
 
     expect((await invoke('10.0.0.5')).status).toBe(403)
-    expect(await invoke('127.0.0.1')).toMatchObject({ status: 200, body: { status: 'stored' } })
+    const result = await invoke('127.0.0.1')
+    expect(result).toMatchObject({ status: 200, body: { status: 'stored' } })
+    expect(await invoke('127.0.0.1')).toMatchObject({ status: 200, body: { status: 'duplicate' } })
+    const trigger = h.store.triggers.get(result.body.triggerId)!
+    const refs = trigger.meta.attachments as Array<{ id: string }>
+    expect(refs).toMatchObject([{ name: 'requirements.txt', kind: 'file', required: true }, { name: 'screen.png', kind: 'image' }])
+    expect(JSON.stringify(trigger)).not.toContain('iVBORw0KGgo')
+    expect(JSON.stringify(trigger)).not.toContain('需求需求')
+    const read = (id: string) => readStudioAttachment(h.dir, id)
+    expect((await read(refs[0]!.id)).toString()).toBe('需求'.repeat(20_000))
+    const items = await downloadTriggerAttachments({ trigger, text: trigger.text, workDir: h.dir, readStudioAttachment: read })
+    expect(items.map(item => item.kind)).toEqual(['file', 'image'])
+    writeFileSync(join(h.dir, 'studio-attachments', refs[0]!.id), 'changed')
+    await expect(read(refs[0]!.id)).rejects.toThrow('校验失败')
+  })
+
+  it('rejects incomplete or invalid signed attachments before accepting the task', async () => {
+    const h = createHarness()
+    const receive = vi.fn(h.receive)
+    const post = (data: string) => {
+      const raw = Buffer.from(JSON.stringify(samplePayload({ attachments: [{ name: 'screen.png', kind: 'image', data }] })))
+      const timestamp = String(Date.now())
+      return handleStudioIngest({ sources: h.sources, receive }, {
+        'x-studio-timestamp': timestamp,
+        'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', timestamp, raw),
+      }, raw)
+    }
+    expect((await post('not valid base64')).status).toBe(400)
+    expect((await post('YQ==')).status).toBe(503)
+    expect(receive).not.toHaveBeenCalled()
   })
 
   it('buffers replies and artifacts in StudioEventBus and streams replay + live SSE frames with HMAC auth', async () => {
@@ -175,6 +209,8 @@ describe('studio source (SSE stream mode)', () => {
       kind: 'reply' as const,
       ticketId: 't-1',
       reportVersion: 'v2',
+      requestTriggerId: 'request-1',
+      expectedArtifactIds: ['a-1'],
     }
     expect(await sendStudio(message, h.bus)).toBe('sent')
 
@@ -185,6 +221,7 @@ describe('studio source (SSE stream mode)', () => {
       destroyed: false,
       writeHead(code: number) { res.statusCode = code },
       flushHeaders() {},
+      end: vi.fn(),
       write(chunk: string) { chunks.push(chunk); return true },
     })
     const ts = String(Date.now())
@@ -213,6 +250,10 @@ describe('studio source (SSE stream mode)', () => {
       h.bus,
     )
     expect(artifactResult).toEqual({ state: 'sent', externalId: 'a-1' })
+    expect(h.bus.since(0)).toMatchObject([
+      { messageId: 'out_1', requestTriggerId: 'request-1', expectedArtifactIds: ['a-1'] },
+      { messageId: 'art_out_1', requestTriggerId: 'request-1', parentMessageId: 'out_1', artifact: { id: 'a-1' } },
+    ])
     expect(chunks.join('')).toContain('id: 2')
     expect(chunks.join('')).toContain('/panel/demo-proj/orchestrator/api/tickets/t-1/artifacts/a-1?version=v2')
 
@@ -232,7 +273,33 @@ describe('studio source (SSE stream mode)', () => {
     })
     expect(chunks.join('')).toContain('id: 3')
     expect(chunks.join('')).toContain('system_alert')
+    const settings = h.store.settings()
+    settings.sources.studio!.config.allowedProjectId = 'another-project'
+    h.store.saveSettings(settings)
+    sendStudioAlert('another-project', { kind: 'master_stopped', incidentId: 'inc-10', level: 0, text: 'new project alert' }, h.bus)
+    expect(res.end).toHaveBeenCalledTimes(1)
+    expect(chunks.join('')).not.toContain('new project alert')
     res.emit('close')
+  })
+
+  it('preserves corrupt queues without advancing the stream and resumes at the original sequence after repair', () => {
+    const { dir, bus } = createHarness()
+    const file = join(dir, 'studio-events.json')
+    const payload = { kind: 'reply', projectId: 'demo-proj', text: 'done', at: new Date().toISOString() }
+    bus.publish({ ...payload, messageId: 'm1' })
+    const saved = readFileSync(file, 'utf8')
+    for (const invalid of ['{bad', JSON.stringify({ ...JSON.parse(saved), events: [] })]) {
+      writeFileSync(file, invalid)
+      const restarted = new StudioEventBus(file)
+      expect(restarted.available).toBe(false)
+      expect(() => restarted.publish({ ...payload, messageId: 'm2' })).toThrow(/事件队列/)
+      expect(() => restarted.ack(2)).toThrow(/事件队列/)
+      expect(readFileSync(file, 'utf8')).toBe(invalid)
+      writeFileSync(file, saved)
+      expect(restarted.publish({ ...payload, messageId: 'm2' }).seq).toBe(2)
+      expect(restarted.epoch).toBe(bus.epoch)
+      expect(restarted.since(0).map(event => event.messageId)).toEqual(['m1', 'm2'])
+    }
   })
 
   it('retains all 501+ unacked events, supports epoch reset, gap detection, HMAC ack pruning, and throws on persist failure', async () => {
@@ -266,6 +333,7 @@ describe('studio source (SSE stream mode)', () => {
       'x-studio-signature': signStudioIngestBody('ingest-secret-test-123456', ts, okAckRaw),
     }, okAckRaw)).toEqual({ status: 200, body: { ok: true, epoch: h.bus.epoch, ackedSeq: 450 } })
     expect(h.bus.since(450)).toHaveLength(51)
+    expect(new StudioEventBus(join(h.dir, 'studio-events.json')).since(450)).toEqual(h.bus.since(450))
     expect(h.bus.minSeq).toBeGreaterThan(1)
 
     // Client with stale epoch receives stream_reset and full replay from 0

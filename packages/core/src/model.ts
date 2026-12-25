@@ -405,7 +405,11 @@ export interface Ticket {
   /** Immutable first-dispatch choice; follow-up Inputs and later Assignments stay with this target unless explicitly migrated. */
   executionRoute?: TicketExecutionRoute
   /** The latest failed delivery of an Input to its worker (with `since` tracking the start of consecutive failures), until a delivery succeeds. */
-  delivery?: { error: string; at: string; since?: string }
+  delivery?: {
+    error: string; at: string; since?: string
+    /** A policy hold ends the current assignment. Only an authorized retry may release it. */
+    authorization?: { state: 'revoked' | 'review'; reason: string; policyVersion: string }
+  }
 }
 /**
  * A Thread a ticket follows, by its key: `own` when the ticket opened it, such as its own pull request, and when and how it

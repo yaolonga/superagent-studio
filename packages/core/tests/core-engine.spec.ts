@@ -121,7 +121,7 @@ describe('eval', () => {
     expect(ticket).not.toHaveProperty('ended')
     expect(ticket.assignments).toEqual([expect.objectContaining({ state: 'running', startedAt: expect.any(String) })])
     expect(h.repo.threads.get('chat:t1')?.subscriptions).toEqual([ticket.id])
-    expect(h.outbox).toEqual([{ id: key('ack', '1'), channel: trigger('1').channel, text: 'ok', kind: 'acknowledgement', category: 'acknowledgement', ticketId: ticket.id }])
+    expect(h.outbox).toEqual([{ id: key('ack', '1'), channel: trigger('1').channel, text: 'ok', kind: 'acknowledgement', category: 'acknowledgement', ticketId: ticket.id, requestTriggerId: '1' }])
     expect(h.executor.start).toHaveBeenCalledOnce()
   })
   it('refuses to decide an eval that a later eval replaced, and decides the later one', async () => {
@@ -1070,6 +1070,16 @@ describe('replies', () => {
     expect(h.engine.reply({ purpose: 'result', ticketId, text: 'Done', reportVersion })).toMatchObject({ status: 'pending' })
     expect(h.outbox.at(-1)!.channel).toEqual(trigger('1').channel)
   })
+  it('links a result and its artifacts to the last covered request in the original thread', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.engine.receive(trigger('2')); h.settle(); h.read(ticketId)
+    const ticket = h.engine.report(ticketId, { state: 'ready', summary: 'Done', processedTriggerIds: ['2'], artifactIds: ['proof'] })
+    const reportVersion = ticket.assignments.at(-1)!.report!.version
+    const reply = h.engine.reply({ purpose: 'result', ticketId, text: 'Done', reportVersion })
+    expect(h.outbox.at(-2)).toMatchObject({ id: reply.id, requestTriggerId: '2', expectedArtifactIds: ['proof'] })
+    expect(h.outbox.at(-1)).toMatchObject({ requestTriggerId: '2', artifact: { id: 'proof', parentId: reply.id, reportVersion } })
+  })
 })
 describe('ticket commands', () => {
   it('ends a ticket by the same rule on a close and on a ready report: once no PR it opened is open, as the latest of them ended', () => {
@@ -1154,6 +1164,43 @@ describe('ticket commands', () => {
     expect(h.executor.start).toHaveBeenLastCalledWith(expect.objectContaining({ id: ticketId }), retried.assignments[1])
   })
 })
+describe('authorization holds', () => {
+  it('stops once, returns new requests to Eval, and resumes only after authorized retry', () => {
+    const h = harness()
+    const ticketId = accepted(h).ticketId!
+    h.setVersion('revoked')
+    h.engine.policyChanged('v1', 'revoked')
+    h.engine.recheckAuthorizations()
+    expect(h.repo.tickets.get(ticketId)).toMatchObject({
+      delivery: { authorization: { state: 'revoked', reason: 'policyDenied', policyVersion: 'revoked' } },
+      assignments: [{ state: 'ended', endedReason: 'authorizationHeld' }],
+    })
+    expect(h.executor.stop).toHaveBeenCalledOnce()
+    expect(() => h.engine.retryTicket(ticketId)).toThrow(new UserError('mandateRevoked'))
+    h.setVersion('v2')
+    h.engine.recheckAuthorizations()
+    h.engine.receive(trigger('2')); h.pump()
+    expect(h.requests.at(-1)?.triggers[0]?.id).toBe('2')
+    expect(h.executor.start).toHaveBeenCalledOnce()
+    expect(() => h.engine.attach(ticketId, '2')).toThrow(new UserError('mandateRevoked'))
+    const retried = h.engine.retryTicket(ticketId)
+    expect(retried.delivery).toBeUndefined()
+    expect(retried.assignments.map(item => item.state)).toEqual(['ended', 'pending'])
+    expect(h.executor.start).toHaveBeenCalledTimes(2)
+    expect(h.executor.stop).toHaveBeenCalledOnce()
+  })
+
+  it('does not resurrect a held ticket stopped by a person', () => {
+    const h = harness()
+    const id = accepted(h).ticketId!
+    h.setVersion('revoked'); h.engine.recheckAuthorizations()
+    h.engine.stopTicket(id)
+    h.setVersion('v2'); h.engine.recheckAuthorizations()
+    expect(() => h.engine.retryTicket(id)).toThrow(new UserError('notRetryable'))
+    expect(h.executor.start).toHaveBeenCalledOnce()
+  })
+})
+
 describe('failed deliveries', () => {
   it('forgets a failed delivery once a new Assignment takes over or the ticket ends', () => {
     const h = harness()

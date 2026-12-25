@@ -117,15 +117,14 @@ export class StudioStreamManager {
   private async connectLoop(worker: ProjectStreamWorker): Promise<void> {
     if (worker.stopped || this.stopped) return
     const startedAt = Date.now()
-    const keys = this.dispatchStore.getKeys(worker.projectId)
-    const overlay = readOverlay(worker.projectId)
-    if (!keys?.ingestSecret || !overlay.port || !isPortListening(overlay.port)) {
-      this.stopProject(worker.projectId)
-      return
-    }
-
     worker.controller = new AbortController()
     try {
+      const keys = this.dispatchStore.getKeys(worker.projectId)
+      const overlay = readOverlay(worker.projectId)
+      if (!keys?.ingestSecret || !overlay.sources?.studio || !overlay.port || !isPortListening(overlay.port)) {
+        this.stopProject(worker.projectId)
+        return
+      }
       const client = await management(overlay.port)
       if (!client || worker.stopped || this.stopped) {
         this.scheduleReconnect(worker, Date.now() - startedAt)
@@ -153,7 +152,6 @@ export class StudioStreamManager {
         return
       }
 
-      worker.retryMs = 1_000
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
@@ -163,17 +161,19 @@ export class StudioStreamManager {
         if (done) break
         buffer += decoder.decode(value, { stream: true })
         let boundary = buffer.indexOf('\n\n')
-        while (boundary >= 0) {
+        while (boundary >= 0 && !worker.stopped && !this.stopped) {
           const block = buffer.slice(0, boundary)
           buffer = buffer.slice(boundary + 2)
           await this.processSseBlock(worker.projectId, client.base, keys.ingestSecret, block)
           boundary = buffer.indexOf('\n\n')
         }
       }
-    } catch (error) {
+    } catch {
+      // 游标是累计确认。中途失败就断开，从上一个已提交序号重放整段尾部。
       if (worker.stopped || this.stopped) return
-      const name = error instanceof Error ? error.name : ''
-      if (name === 'AbortError') return
+      console.warn('[assistant] 项目事件流中断，将从已保存的游标恢复', worker.projectId)
+    } finally {
+      worker.controller.abort()
     }
     this.scheduleReconnect(worker, Date.now() - startedAt)
   }
@@ -212,60 +212,57 @@ export class StudioStreamManager {
       }
     }
     if (!dataLines.length) return
-    try {
-      const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
-      if (eventName === 'stream_meta' || eventName === 'stream_reset') {
-        const epoch = typeof parsed.epoch === 'string' ? parsed.epoch.trim() : ''
-        if (epoch) {
-          if (eventName === 'stream_reset') {
-            this.dispatchStore.resetStreamCursor(projectId, epoch)
-            this.assistantStore.appendAudit({
-              conversationId: 'system',
-              kind: 'system_alert',
-              name: 'studio_stream_reset',
-              projectId,
-              summary: `检测到 ${projectId} 事件队列已重建（新 epoch=${epoch.slice(0, 8)}），已重置游标重新同步。`,
-            })
-          } else {
-            const current = this.dispatchStore.getKeys(projectId)
-            if (current?.streamEpoch !== epoch) {
-              this.dispatchStore.setLastEventSeq(projectId, current?.lastEventSeq ?? 0, epoch)
-            }
-          }
-        }
-        return
-      }
-      if (eventName === 'stream_gap') {
-        const expectedAfter = Number(parsed.expectedAfter ?? 0)
-        const minSeq = Number(parsed.minSeq ?? 0)
+    const parsed = JSON.parse(dataLines.join('\n')) as Record<string, unknown>
+    const current = this.dispatchStore.getKeys(projectId)
+    if (!current || current.ingestSecret !== secret) throw new Error('项目事件流配置已变更')
+    const cursor = current.lastEventSeq ?? 0
+    if (eventName === 'stream_meta' || eventName === 'stream_reset') {
+      const epoch = typeof parsed.epoch === 'string' ? parsed.epoch.trim() : ''
+      if (!epoch) throw new Error('项目事件流缺少队列标识')
+      const reset = eventName === 'stream_reset' || Boolean(current.streamEpoch && current.streamEpoch !== epoch)
+      if (reset) {
         this.assistantStore.appendAudit({
-          conversationId: 'system',
-          kind: 'system_alert',
-          name: 'studio_stream_gap',
-          projectId,
-          summary: `检测到 ${projectId} 事件序号缺口：期望 >${expectedAfter}，服务端最小可用序号为 ${minSeq}。`,
+          conversationId: 'system', kind: 'system_alert', name: 'studio_stream_reset', projectId,
+          summary: '检测到 ' + projectId + ' 事件队列已重建，重置游标重新同步。',
         })
-        return
+        this.dispatchStore.resetStreamCursor(projectId, epoch)
+      } else if (current.streamEpoch !== epoch) {
+        this.dispatchStore.setLastEventSeq(projectId, cursor, epoch)
       }
-      const outcome = handleStudioStreamEvent(
-        projectId,
-        parsed,
-        this.assistantStore,
-        this.dispatchStore,
-        this.onEvent,
-        this.onAlert,
-      )
-      const seq = typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) ? Math.floor(parsed.seq) : 0
-      if (seq > 0 && (outcome.status === 200 || outcome.status === 404 || outcome.status === 410 || outcome.status === 403)) {
-        const currentEpoch = this.dispatchStore.getKeys(projectId)?.streamEpoch
-        this.dispatchStore.setLastEventSeq(projectId, seq, currentEpoch)
-        if (currentEpoch) {
-          await this.ackEvent(base, secret, currentEpoch, seq)
-        }
+      const after = reset ? 0 : cursor
+      const minSeq = Number(parsed.minSeq)
+      if (Number.isSafeInteger(minSeq) && minSeq > after + 1) {
+        this.assistantStore.appendAudit({
+          conversationId: 'system', kind: 'system_alert', name: 'studio_stream_gap', projectId,
+          summary: '检测到 ' + projectId + ' 事件序号缺口，期望 ' + (after + 1) + '，最小可用序号为 ' + minSeq + '。',
+        })
+        this.dispatchStore.setLastEventSeq(projectId, minSeq - 1, epoch)
       }
-    } catch {
-      /* ignore malformed SSE frame */
+      if (after > Number(parsed.ackedSeq ?? 0)) await this.ackEvent(base, secret, epoch, after)
+      return
     }
+    // 队列最小可用序号已在同一连接的 meta 中核对并审计。
+    if (eventName === 'stream_gap') return
+    const seq = parsed.seq
+    if (typeof seq !== 'number' || !Number.isSafeInteger(seq) || seq <= 0 || !current.streamEpoch) {
+      throw new Error('无效的项目事件序号或队列标识')
+    }
+    if (seq <= cursor) return
+    if (seq !== cursor + 1) throw new Error('项目事件序号不连续，等待重放')
+    const outcome = await handleStudioStreamEvent(
+      projectId, parsed, this.assistantStore, this.dispatchStore, this.onEvent, this.onAlert,
+    )
+    if (outcome.status !== 200) {
+      if (![400, 403, 404, 410].includes(outcome.status)) throw new Error('项目事件处理失败')
+      this.assistantStore.appendAudit({
+        conversationId: 'system', kind: 'system_alert', name: 'studio_event_rejected', projectId,
+        summary: '项目事件 ' + seq + ' 无法投递（' + outcome.status + '）：' + String(outcome.body.error),
+      })
+    }
+    const latest = this.dispatchStore.getKeys(projectId)
+    if (latest?.streamEpoch !== current.streamEpoch || latest.ingestSecret !== secret) throw new Error('项目事件流已变更')
+    this.dispatchStore.setLastEventSeq(projectId, seq, current.streamEpoch)
+    await this.ackEvent(base, secret, current.streamEpoch, seq)
   }
 
   private scheduleReconnect(worker: ProjectStreamWorker, ranMs: number, forcedMs?: number): void {

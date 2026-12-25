@@ -132,7 +132,7 @@ export class Assignments extends EnginePart {
   interrupted(ticketId: string, assignmentId: string): void {
     const ticket = this.running(ticketId, assignmentId)
     const running = ticket && runningAssignment(ticket)
-    if (!ticket || !running) return
+    if (!ticket || !running || !this.tickets.checkAuthorization(ticket)) return
     const report = running.report
     const busy = !!running.deliveredAt && !!report && running.deliveredAt >= report.at && !running.followupsResolved
     const settled = !!report && ['waiting', 'ready', 'blocked', 'failed'].includes(report.state) && !busy

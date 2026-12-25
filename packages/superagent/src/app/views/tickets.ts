@@ -1,7 +1,8 @@
 /** Ticket list, ticket detail, mandate basis formatting, and executor load views. */
-import { liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
+import { heldReport, key, latestAssignment, liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
   type TicketStage } from '@superagent-studio/core'
-import type { Store } from '../store.ts'
+import type { Receipt, Store } from '../store.ts'
+import { KV } from '../../kv.ts'
 import { channelLink, decisionView, newestFirst, page, snapshot, threadSummary, ticketLine, type Snapshot,
   type ViewHost } from './records.ts'
 import { markdown, preview } from './text.ts'
@@ -88,8 +89,38 @@ export function ticketDetail(host: ViewHost, id: string) {
       ...assignment.state === 'running' && assignment.report && assignment.report.state !== 'progress' && stage !== 'working'
         ? { turnEndedAt: assignment.report.at } : {} })),
     inputs: ticket.inputs.slice().reverse().map(input),
+    inboundAttachments: store.get(KV.inbound.attachments(id)) ?? [],
     // Threads followed for context only (e.g., related issues) grant no authority and are marked with `context: true`.
     threads: view.threadsOf(id).map(thread => ({ ...threadSummary(view, thread),
       ...thread.context?.includes(id) ? { context: true as const } : {} })) }
 }
 export type TicketDetailView = NonNullable<ReturnType<typeof ticketDetail>>
+
+function receiptView(receipt: Receipt) {
+  return { id: receipt.id, source: receipt.channel.source, status: receipt.status,
+    ...(receipt.dropped && { reason: receipt.dropped.reason }), ...(receipt.externalId && { externalId: receipt.externalId }) }
+}
+
+/** Only the result reply owns the report's artifacts. An answer to a follow-up can share its version. */
+export function reportDeliveries(store: Store, ticket: Ticket, update?: 'pending' | 'superseded') {
+  const assignment = latestAssignment(ticket)
+  const report = heldReport(assignment) ?? assignment?.report
+  if (update === 'superseded' || report?.state !== 'ready' || !report.version
+    || (report.assignmentId && report.assignmentId !== assignment?.id)) return { artifactDeliveries: [] }
+
+  const version = report.version
+  const expected = new Set(report.artifactIds)
+  const receipts = store.receipts.forTicket(ticket.id).filter(receipt => receipt.kind === 'reply')
+  const resultId = key('result-reply', ticket.id, version)
+  const answerId = report.answerTo && key('report-answer', ticket.id, version, report.answerTo)
+  const bodies = receipts.filter(receipt => !receipt.artifact && receipt.reportVersion === version && receipt.id !== answerId)
+  const body = bodies.find(receipt => receipt.id === resultId) ?? (bodies.length === 1 ? bodies[0] : undefined)
+  const artifactDeliveries = receipts.flatMap(receipt => {
+    const item = receipt.artifact
+    if (!item || item.reportVersion !== version || !expected.has(item.id) || item.parentId !== (body?.id ?? resultId)) return []
+    if (body && (receipt.channel.source !== body.channel.source || receipt.channel.thread !== body.channel.thread)) return []
+    return [{ ...receiptView(receipt), artifactId: item.id, reportVersion: version,
+      retryable: !update && body?.status === 'sent' && receipt.status === 'pending' && store.receipts.retryableArtifact(receipt.id) }]
+  })
+  return { reportDelivery: { version, artifactIds: [...expected], body: body && receiptView(body) }, artifactDeliveries }
+}

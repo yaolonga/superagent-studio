@@ -24,6 +24,7 @@ import { decideAssistantApproval } from './runtime/approvals.js'
 import {
   MAX_HISTORY_MESSAGES,
   approvalLabel,
+  dispatchAttachmentSource,
   formatTextWithAttachments,
   historyToPiMessages,
   sanitizeAttachments,
@@ -258,7 +259,7 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
       const actionText = approvalLabel(approval.action, approval.operation?.label)
       const scrubbedOp = scrubOperationSecrets(approval.operation)
       try {
-        const outcome = await executeApprovedOperation(approval, input.hub)
+        const outcome = await executeApprovedOperation(approval, input.hub, input.store)
         const updated = input.store.updateApproval(conv.id, approval.id, {
           status: outcome.ok ? 'executed' : 'failed',
           resultMessage: outcome.message,
@@ -377,6 +378,9 @@ export async function runAssistantChat(input: RunAssistantChatInput): Promise<As
             record.resultPreview = '无法识别变更提案'
             input.emit({ type: 'tool_end', call: record })
             return { block: true, reason: '不支持的变更提案', terminate: true }
+          }
+          if (spec.dispatchPayload && attachments.length) {
+            spec.dispatchPayload.attachmentSource = dispatchAttachmentSource(userMessage)
           }
           const needsApproval = shouldRequireApproval(approvalMode, spec)
           const approval = input.store.createApproval(conv.id, spec, { ttlMs: input.approvalTtlMs })

@@ -67,6 +67,10 @@
       "types": "./dist/transcript-page.d.ts",
       "default": "./dist/transcript-page.js"
     },
+    "./studio-handoff": {
+      "types": "./dist/studio-handoff.d.ts",
+      "default": "./dist/studio-handoff.js"
+    },
     "./studio-panel": {
       "types": "./dist/studio-panel.d.ts",
       "default": "./dist/studio-panel.js"

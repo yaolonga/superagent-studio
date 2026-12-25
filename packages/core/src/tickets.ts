@@ -1,5 +1,6 @@
 /** Tickets: their lifecycle from an accept to their end, their Subscriptions and their Inputs. */
 import { key } from '@superagent-studio/contracts/ids'
+import { authorizationMessage } from './authorization.js'
 import { UserError } from './errors.js'
 import { canApproveClosedReport, canReviewReport, heldReport, latestAssignment, liveTicket, readUntil, reportableInputIds, reportFreshness,
   reviewBlocksResult, runningAssignment, settled, threadKey, uncoveredInputs, waitsForPerson } from './model.js'
@@ -49,6 +50,7 @@ export class Tickets extends EnginePart {
       const channel = this.repo.triggers.get(triggerId)?.channel
       if (channel && !ticket.channels.some(item => sameChannel(item, channel))) ticket.channels.push(channel)
     }
+    this.requireAuthorization(ticket)
     ticket = this.options.prepareTicket?.(ticket, outcome) ?? ticket
     const assignment = this.newAssignment(ticket)
     // Seed only newly accepted criteria. Historical tickets may still have a running worker with the old tool schema.
@@ -133,7 +135,7 @@ export class Tickets extends EnginePart {
     this.leftToWorkers(trigger)
     const current = this.require(ticketId)
     if (current.ended?.by === 'human') throw new UserError('ticketStopped')
-    if (!liveTicket(current) && !this.policy().revalidate(current.mandate)) throw new UserError('mandateRevoked')
+    this.requireAuthorization(current)
     return trigger
   }
   /**
@@ -198,12 +200,14 @@ export class Tickets extends EnginePart {
     const ticket = this.require(ticketId)
     const latest = latestAssignment(ticket)
     if (!canRetry(ticket) || !latest) throw new UserError('notRetryable')
-    this.endAssignment(ticket, latest, 'retried')
+    this.requireAuthorization(ticket, true)
+    const stopped = latest.state === 'ended'
+    if (!stopped) this.endAssignment(ticket, latest, 'retried')
     this.requeueUntaken(ticket, latest)
     const assignment = this.newAssignment(ticket)
     ticket.updatedAt = this.now()
     this.repo.tickets.save(ticket)
-    this.options.executor.stop(ticket, latest, 'retried')
+    if (!stopped) this.options.executor.stop(ticket, latest, 'retried')
     this.options.executor.start(ticket, assignment)
     return ticket
   }
@@ -223,14 +227,37 @@ export class Tickets extends EnginePart {
     }
     this.finishReady(ticketId)
   }
+  /** Stop the writer through the normal cancellation path. Keep the ticket and its pending inputs for an explicit retry. */
+  checkAuthorization(ticket: Ticket, policy = this.policy()): boolean {
+    const decision = this.authorization(ticket, policy)
+    if (decision.state === 'allowed') return true
+    if (ticket.delivery?.authorization || !liveTicket(ticket)) return false
+    const assignment = latestAssignment(ticket)
+    const at = this.now()
+    ticket.delivery = { at, error: authorizationMessage(decision), authorization: { ...decision, policyVersion: policy.version } }
+    ticket.updatedAt = at
+    for (const attention of pendingAttentions(ticket)) this.replies.withdrawAttention(attention.id)
+    setAttentions(ticket, [])
+    const stopping = assignment && assignment.state !== 'ended' ? assignment : undefined
+    if (stopping) this.endAssignment(ticket, stopping, 'authorizationHeld')
+    this.repo.tickets.save(ticket)
+    if (stopping) this.options.executor.stop(ticket, stopping, 'authorizationHeld')
+    return false
+  }
+  recheckAuthorizations(): void {
+    const policy = this.policy()
+    for (const ticket of this.repo.tickets.open()) this.checkAuthorization(ticket, policy)
+  }
   /**
    * Tell each open ticket a Policy change bears on how it does, oldest first, so their deliveries queue in the order they
    * were accepted; the others are left alone.
    */
   policyChanged(from: string, to: string, effects: ReadonlyMap<string, PolicyEffect>): void {
     const at = this.now()
+    const policy = this.policy()
     // Iterate tickets oldest first so deliveries queue in acceptance order.
     for (const ticket of this.repo.tickets.open().sort((a, b) => a.createdAt.localeCompare(b.createdAt))) {
+      this.checkAuthorization(ticket, policy)
       const effect = effects.get(ticket.id)
       // Include `at` in the input key so repeated transitions between the same policy versions still record a new input.
       if (effect) this.addInput(ticket, { id: key('input', ticket.id, 'policy', from, to, at), kind: 'policy-changed', from, to, at, effect })
@@ -269,7 +296,7 @@ export class Tickets extends EnginePart {
     ticket.inputs.push(input); ticket.updatedAt = this.now()
     // Hold back automated inputs while the worker is waiting on a person.
     const held = liveTicket(ticket) && automatic(input) && waitsForPerson(ticket)
-    if (!held) ticket.undelivered.push(input.id)
+    if (!held && !(ticket.delivery?.authorization && input.kind === 'policy-changed')) ticket.undelivered.push(input.id)
     this.repo.tickets.save(ticket)
     if (!liveTicket(ticket) || held) return
     const running = runningAssignment(ticket), latest = latestAssignment(ticket)
@@ -287,7 +314,7 @@ export class Tickets extends EnginePart {
     if (!ticket || liveTicket(ticket) || ticket.ended?.by === 'human' || !ticket.undelivered.length) return
     const policy = this.policy()
     if (policy.paused) return
-    if (!policy.revalidate(ticket.mandate)) { this.refuse(ticket); return }
+    if (this.authorization(ticket, policy).state !== 'allowed') { this.refuse(ticket); return }
     // Only a human's message resumes an ended ticket; bot/CI triggers wait alongside inputs from before the ticket ended.
     const first = ticket.undelivered.map(id => ticket.inputs.find(input => input.id === id)).find(input => input?.kind === 'trigger' && input.human)
     if (first?.kind !== 'trigger') return
@@ -418,7 +445,7 @@ export class Tickets extends EnginePart {
   unfinished(ticket: Ticket, at: string): boolean {
     // A PR can merge before the worker reports, while review is pending, or during rework.
     // Preserve the close fact, but let the accepted report finish the ticket.
-    if (reportFreshness(ticket) !== 'current' || reviewBlocksResult(ticket) || ((ticket.coverage || this.policy().reviewGate) && latestAssignment(ticket)?.report?.state !== 'ready')) return true
+    if (ticket.delivery?.authorization || reportFreshness(ticket) !== 'current' || reviewBlocksResult(ticket) || ((ticket.coverage || this.policy().reviewGate) && latestAssignment(ticket)?.report?.state !== 'ready')) return true
     const until = readUntil(ticket, false)
     const taken = this.triggersOf(ticket, ticket.inputs.flatMap(input => input.kind === 'trigger' && !input.disposition && !readBefore(input, until) ? [input.id] : []))
       .some(trigger => this.owners(trigger).includes(ticket.id) && this.takenUp(ticket, trigger))
@@ -490,6 +517,7 @@ export class Tickets extends EnginePart {
   review(ticketId: string, decision: 'approve' | 'reject', note?: string, reportVersion?: string): Ticket {
     const ticket = this.require(ticketId)
     if (!liveTicket(ticket)) throw new UserError('ticketEnded')
+    this.requireAuthorization(ticket)
     const report = latestAssignment(ticket)?.report
     if (report?.state !== 'ready') throw new UserError('notReadyForReview')
     if ((reportVersion !== undefined || report.artifactIds?.length) && reportVersion !== report.version) throw new UserError('reviewVersionStale')

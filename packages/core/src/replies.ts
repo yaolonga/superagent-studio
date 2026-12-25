@@ -44,13 +44,14 @@ export class Replies extends EnginePart {
    * and a person wrote it.
    */
   acknowledgeAccepted(ticketId: string, trigger: Trigger, text: string): void {
-    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', category: 'acknowledgement', ticketId })
+    if (trigger.channel && trigger.human) this.options.outbox.send({ id: key('ack', trigger.id), channel: trigger.channel, text, kind: 'acknowledgement', category: 'acknowledgement', ticketId, requestTriggerId: trigger.id })
   }
   /** Withdraw a ticket's question for a person from the outbox, unless it went out already. */
   withdrawAttention(attentionId: string): void { this.options.outbox.withdraw(key('attention-reply', attentionId)) }
   private acknowledge(request: Extract<ReplyRequest, { purpose: 'acknowledgement' }>): Reply {
     const ticket = this.require(request.ticketId)
     if (!liveTicket(ticket)) throw new UserError('ackEnded')
+    this.requireAuthorization(ticket)
     const trigger = this.repo.triggers.get(request.triggerId)
     if (!trigger) throw new UserError('unknownTrigger')
     // Context-only threads are read-only and cannot receive acknowledgements.
@@ -60,7 +61,7 @@ export class Replies extends EnginePart {
     const existing = this.options.outbox.status(id)
     if (!existing && !trigger.human) throw new UserError('ackNotPerson')
     // Preserve the automatic or first queued acknowledgement.
-    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', category: 'acknowledgement', ticketId: ticket.id })
+    if (!existing) this.options.outbox.send({ id, channel: trigger.channel, text: request.text, kind: 'acknowledgement', category: 'acknowledgement', ticketId: ticket.id, requestTriggerId: trigger.id })
     this.takeUp(ticket, trigger.id)
     this.repo.tickets.save(ticket)
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
@@ -86,6 +87,7 @@ export class Replies extends EnginePart {
       if (!canDeliverResult(ticket)) throw new UserError('notReady')
       if (report?.version && !request.reportVersion) throw new UserError('reviewVersionStale')
     }
+    if (ticket) this.requireAuthorization(ticket)
     const pending = ticket ? pendingAttentions(ticket) : []
     let blockerId: string | undefined
     if (request.purpose === 'blocker') {
@@ -121,12 +123,18 @@ export class Replies extends EnginePart {
         : 'completed'
     // First wording wins, even if a later transport retry would fail validation or requeue attachments.
     if ((!blockerId && !reportId) || !existing) {
+      const requestTriggerId = request.purpose === 'result' && ticket
+        ? this.resultTrigger(ticket, channel, report?.coveredInputIds)
+        : request.purpose === 'answer' ? trigger?.id : asker?.id
       this.options.outbox.send({ id, channel, text: request.text, kind: 'reply', category, ...ticket ? { ticketId: ticket.id } : {},
+        ...(requestTriggerId ? { requestTriggerId } : {}),
         ...(interaction ? { interaction } : {}), ...(report?.version ? { reportVersion: report.version } : {}),
+        ...(request.purpose === 'result' && report?.version ? { expectedArtifactIds: [...new Set(report.artifactIds ?? [])] } : {}),
         ...(report?.version && !report.artifactIds?.length ? { localMarkdown: true } : {}) })
       // Evidence belongs only on the ticket's result channel, never on a questioner's channel.
       if (request.purpose === 'result' && ticket && report?.version) for (const artifactId of report.artifactIds ?? []) {
         this.options.outbox.send({ id: key('artifact-reply', id, artifactId), channel, text: '', kind: 'reply', category: 'completed', ticketId: ticket.id,
+          requestTriggerId,
           artifact: { id: artifactId, parentId: id, reportVersion: report.version } })
       }
     }
@@ -135,6 +143,17 @@ export class Replies extends EnginePart {
       this.repo.tickets.save(ticket)
     }
     return { id, status: this.options.outbox.status(id) ?? 'pending', reused: existing !== undefined }
+  }
+  /** Use the report snapshot, never an uncovered follow-up or a message from a different thread. */
+  private resultTrigger(ticket: Ticket, channel: ChannelRef, coveredInputIds?: string[]): string {
+    const covered = new Set(coveredInputIds)
+    for (let i = ticket.inputs.length - 1; i >= 0; i--) {
+      const input = ticket.inputs[i]!
+      if (input.kind !== 'trigger' || !covered.has(input.id)) continue
+      const from = this.repo.triggers.get(input.triggerId)?.channel
+      if (from?.source === channel.source && from.thread === channel.thread) return input.triggerId
+    }
+    return ticket.origin.triggerId
   }
   /** A newer ticket may follow the question only for context. A versioned answer names the reporting ticket. */
   private ticketForTrigger(trigger: Trigger, request: Exclude<ReplyRequest, { purpose: 'acknowledgement' }>): Ticket | undefined {

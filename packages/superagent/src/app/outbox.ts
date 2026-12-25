@@ -1,5 +1,5 @@
 /** Reliable outbound message delivery backed by persistent receipts and retried reply effects. */
-import { canDeliverResult, heldReport, latestAssignment, reportFreshness, type OutboundMessage, type Outbox as OutboxPort, type ReplyStatus } from '@superagent-studio/core'
+import { canDeliverResult, heldReport, latestAssignment, reportFreshness, type OutboundMessage, type Outbox as OutboxPort, type ReplyStatus, type Ticket } from '@superagent-studio/core'
 import type { Commands } from '../infra/commands.ts'
 import { checkedImText, choiceText } from '../infra/text.ts'
 import type { SourceRegistry } from '../sources/registry.ts'
@@ -7,6 +7,7 @@ import { FAILURES_BEFORE_ERROR, Later, type Effects } from './effects.ts'
 import type { Store } from './store.ts'
 
 export interface OutboxHost {
+  authorizationIssue?(ticket: Ticket): string | undefined
   readonly store: Pick<Store, 'atomic' | 'receipts' | 'tickets'>
   readonly effects: Pick<Effects, 'enqueue' | 'cancel' | 'handle' | 'idle'>
   readonly sources: Pick<SourceRegistry, 'instance' | 'channelAllowed' | 'send'> & Partial<Pick<SourceRegistry, 'sendArtifact'>>
@@ -85,6 +86,17 @@ export class Outbox implements OutboxPort {
     const heldVersion = !version && freshness && freshness !== 'current' ? report?.version : undefined
     if (store.receipts.behind(id, FAILURES_BEFORE_ERROR, heldVersion)) throw new Later('An earlier message of this ticket to this conversation waits')
     if (!sources.channelAllowed(receipt.channel)) { store.receipts.settle(receipt, 'channelIgnored'); return }
+    const check = (owner?: Ticket) => {
+      if (!receipt.ticketId) return true
+      if (!owner || owner.ended?.by === 'human') {
+        store.receipts.settle(receipt, 'reportSuperseded')
+        return false
+      }
+      const issue = this.host.authorizationIssue?.(owner)
+      if (issue) throw new Later(issue)
+      return true
+    }
+    if (!check(ticket)) return
     // A permanently unreachable target (such as a recalled message or deleted Issue) settles as `channelGone` so its receipt prevents retries.
     if (receipt.artifact) {
       const parent = store.receipts.get(receipt.artifact.parentId)
@@ -103,6 +115,7 @@ export class Outbox implements OutboxPort {
       if (!fresh || approved?.version !== version || !canDeliverResult(fresh)) { store.receipts.settle(receipt, 'reportSuperseded'); return }
       if (!artifact || artifact.ref.scope.ticketId !== receipt.ticketId || artifact.ref.scope.assignmentId !== owner?.id
         || !approved?.artifactIds?.includes(receipt.artifact.id)) { this.reportProblem(receipt, 'artifactUnavailable'); return }
+      if (!check(fresh)) return
       const result = await sources.sendArtifact?.(receipt, artifact, commands)
       if (result?.state === 'sent') {
         store.receipts.settle(receipt, 'sent', result.externalId)

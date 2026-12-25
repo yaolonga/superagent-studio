@@ -7,7 +7,7 @@ import { answerFromSource } from '../../src/app/interaction/source-answer.ts'
 import { Outbox } from '../../src/app/outbox.ts'
 import { sourceContextOf } from '../../src/app/source-context.ts'
 import { Store } from '../../src/app/store.ts'
-import { Engine, key, pendingAttentions } from '@superagent-studio/core'
+import { authorizationMessage, authorizeTicket, Engine, key, pendingAttentions } from '@superagent-studio/core'
 import type { AnswerAttentionRequest, OutboundMessage, Ticket, Trigger } from '@superagent-studio/core'
 import { Commands } from '../../src/infra/commands.ts'
 import { HealthBoard } from '../../src/infra/health.ts'
@@ -66,7 +66,11 @@ function fixture() {
     const sources = new SourceRegistry(() => store.settings(), board)
     const commands = new Commands(() => deployment, {}, new AbortController().signal)
     const unregister = sources.register(dingtalkKind)
-    const outbox = new Outbox({ store, effects, sources, commands, paused: () => paused })
+    const outbox = new Outbox({ store, effects, sources, commands, paused: () => paused,
+      authorizationIssue(ticket) {
+        const decision = authorizeTicket(ticket, settingsPolicy(store.settings(), sources), store.triggers.get(ticket.origin.triggerId))
+        return decision.state === 'allowed' ? undefined : authorizationMessage(decision)
+      } })
     const engine = new Engine({ repo: store, scope: sources, policy: () => settingsPolicy(store.settings(), sources),
       assessor: { request: vi.fn() }, executor: { start: vi.fn(), stop: vi.fn(),
         deliver: ticket => { effects.enqueue('delivery', ticket.id, { ticketId: ticket.id }) } }, outbox, now: () => at })
@@ -172,6 +176,22 @@ describe('钉钉文字确认与真实 SQLite 领域链', () => {
     expect(h.runtime.delivered).not.toHaveBeenCalled()
     expect(h.runtime.ctx.answerAttention!(request).status).toBe('accepted')
     expect(h.runtime.store.tickets.get('ticket-1')?.inputs).toHaveLength(1)
+  })
+
+  it('重启恢复待发回执时再核对原请求人，权限已撤销的消息不得外发', async () => {
+    const h = fixture()
+    h.pause()
+    const { messages } = await h.ask()
+    const settings = h.runtime.store.settings()
+    settings.policy.sources.dingtalk!.allowed = []
+    h.runtime.store.saveSettings(settings)
+    await h.reopen()
+    await h.runtime.effects.idle('reply')
+    expect(h.calls).toEqual([])
+    for (const message of messages) {
+      expect(h.runtime.store.receipts.get(message.id)?.status).toBe('pending')
+      expect(h.runtime.effects.pending('reply', message.id)).toBe(true)
+    }
   })
 
   it('重启后待发的结构化问题从原回执恢复为文字，已发送回执不重复投递', async () => {

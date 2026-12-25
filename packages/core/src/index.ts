@@ -1,5 +1,6 @@
 /** Reusable proactive-agent core: model, ports, engine and in-memory repositories. */
 export * from './model.js'
+export { assessMandate, authorizeTicket, authorizationMessage, type MandateDecision, type MandatePolicy } from './authorization.js'
 export * from './ports.js'
 export { Engine, type EngineForExecutor, type EngineForMainSession, type EngineForPeople, type EngineForSettings, type EngineForSources,
   type EngineOptions, type Outcome, type ReceiveResult, type Reply, type ReplyRequest, type WorkerReport } from './engine.js'

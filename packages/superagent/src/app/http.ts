@@ -41,9 +41,10 @@ import { readSkillEnvView, saveSkillManifest, SkillEnvConflict } from './tools/s
 import { policyHistory } from './settings-history.ts'
 import { overview } from './views/overview.ts'
 import { settingsView } from './views/settings.ts'
+import { STUDIO_HANDOFF_BYTES } from '@superagent-studio/contracts/studio-handoff'
 import { sourcesStatus, type SetupState } from './views/sources.ts'
 import { decisionList, search, threadDetail, threadList } from './views/threads.ts'
-import { executorLoad, ticketDetail, ticketList } from './views/tickets.ts'
+import { executorLoad, reportDeliveries, ticketDetail, ticketList } from './views/tickets.ts'
 import { executionMonitor } from './views/execution-monitor.ts'
 import { ticketExecutorMeta, workspacesView } from './views/workspaces.ts'
 
@@ -180,20 +181,16 @@ export type StateView = ReturnType<typeof stateView>
 function ticketPage(runtime: HttpHost, id: string) {
   const detail = ticketDetail(views(runtime), id), ticket = runtime.store.tickets.get(id)
   if (!detail || !ticket) throw new RouteError(404, 'Ticket not found')
+  const assignment = latestAssignment(ticket)
   const evidence: { reportVersion?: string; artifacts?: ReturnType<typeof listReportArtifacts> } = {
-    reportVersion: latestReport(ticket)?.version, artifacts: listReportArtifacts(runtime.artifacts, ticket),
+    reportVersion: assignment?.report?.version, artifacts: assignment?.report ? listReportArtifacts(runtime.artifacts, ticket) : [],
   }
   const update = reportNeedsUpdate(ticket)
   // The detail view omits readyReports. Include only the exact snapshot held for an incoming follow-up.
-  const held = heldReport(latestAssignment(ticket))
+  const held = heldReport(assignment)
   const wait = currentDeliveryWait(runtime.store, ticket)
   const diagnosis = currentDiagnosis(runtime.store, ticket, { controllerId: runtime.masterId, profileId: runtime.machine.profileId })
-  const artifactDeliveries = runtime.store.receipts.forTicket(id).filter(receipt => !!receipt.artifact).map(receipt => ({
-    id: receipt.id, artifactId: receipt.artifact!.id, reportVersion: receipt.artifact!.reportVersion,
-    source: receipt.channel.source, status: receipt.status, reason: receipt.dropped?.reason, externalId: receipt.externalId,
-    retryable: !update && runtime.store.receipts.retryableArtifact(receipt.id),
-  }))
-  const delivery: { artifactDeliveries?: typeof artifactDeliveries } = { artifactDeliveries }
+  const delivery: Partial<ReturnType<typeof reportDeliveries>> = reportDeliveries(runtime.store, ticket, update)
   return { ...detail, ...evidence, ...delivery, ...(update && { reportNeedsUpdate: update }),
     ...(ticket.coverage?.items.length ? { coverage: ticket.coverage } : {}),
     ...(held?.coverage?.length ? { heldCoverage: { version: held.version, assignmentId: held.assignmentId,
@@ -473,7 +470,7 @@ export function registerHttp(ctx: Context, runtime: HttpHost): () => void {
         }
         try {
           await runtime.ready
-          const rawBody = await readRawBody(req, 64 * 1024)
+          const rawBody = await readRawBody(req, STUDIO_HANDOFF_BYTES)
           const outcome = runtime.ingestStudio
             ? await runtime.ingestStudio(req.headers, rawBody)
             : { status: 404, body: { error: 'Studio source ingress unavailable' } }

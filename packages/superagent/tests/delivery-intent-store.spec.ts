@@ -123,13 +123,13 @@ describe('DeliveryIntentStore SQLite durability', () => {
     const input = { head_sha: receipt.head_sha, title: 'Restart delivery', body: 'Stable receipt' }
     const firstStore = new Store(path)
     firstStore.tickets.save(activeTicket as never)
-    const firstService = new RepoDeliveryService({ store: firstStore as never, context: () => context, port: () => port as never })
+    const firstService = new RepoDeliveryService({ store: firstStore as never, context: () => context, authorizationIssue: () => undefined, port: () => port as never })
     const firstReceipt = await firstService.create(scope, input, new AbortController().signal)
     firstStore.close()
 
     const reopened = new Store(path)
     try {
-      const secondService = new RepoDeliveryService({ store: reopened as never, context: () => context, port: () => port as never })
+      const secondService = new RepoDeliveryService({ store: reopened as never, context: () => context, authorizationIssue: () => undefined, port: () => port as never })
       const retriedReceipt = await secondService.create(scope, input, new AbortController().signal)
       expect(retriedReceipt).toEqual(firstReceipt)
       const persisted = reopened.deliveries.forTicket(activeTicket.id, 'restart-assignment')[0]!

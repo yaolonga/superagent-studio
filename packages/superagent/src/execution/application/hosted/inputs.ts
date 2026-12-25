@@ -7,6 +7,7 @@ import type { Prompts } from '../../../app/prompts.ts'
 import type { Store } from '../../../app/store.ts'
 import { type Variable } from '../../../app/execution-environment.ts'
 import { KV } from '../../../kv.ts'
+import { stageInputAttachments, type AttachmentResolver } from '../attachments.ts'
 import { ASSIGNMENT_CHARS, RETRIED, batchOf, capped, inputMessage, inputResource, triggerMessage } from '../messages.ts'
 import type { ExecutionBrief, ExecutionInput, ExecutionTurn } from '@superagent-studio/contracts/hosted'
 import { canonicalDigest } from '../target-resolver.ts'
@@ -16,7 +17,7 @@ export interface HostedInputDeps {
     readonly devlog?: Pick<DevlogStore, 'recall' | 'activeDecisions'>
   }
   readonly prompts: Pick<Prompts, 'current' | 'compose' | 'skills'>
-  resolveAttachments?(ticket: Ticket, trigger: Trigger, text: string, workDir: string, signal?: AbortSignal): Promise<Array<{ kind: 'image' | 'file'; path: string; name: string }>>
+  resolveAttachments?: AttachmentResolver
   environment(ticket: Ticket): Variable[]
   sourceLink(trigger: Trigger, signal?: AbortSignal): Promise<{ source_url?: string; source_url_read?: string }>
   repliedTo(trigger: Trigger): Trigger | undefined
@@ -64,7 +65,6 @@ export async function formatHostedInputs(
   signal?: AbortSignal,
 ): Promise<ExecutionInput[]> {
   const out: ExecutionInput[] = []
-  const workDir = ticket.execution?.directory ?? ''
   for (let i = 0; i < inputs.length; i++) {
     const item = inputs[i]!
     let text = item.kind === 'text' ? item.text : item.kind === 'note' ? `Orchestrator note: ${item.text}` : undefined
@@ -76,19 +76,14 @@ export async function formatHostedInputs(
       const seen = parent && (parent.id === ticket.origin.triggerId || ticket.inputs.some(entry => entry.kind === 'trigger' && entry.triggerId === parent.id))
       const card = trigger ? triggerMessage(trigger, await deps.sourceLink(trigger, signal), item.note, seen ? undefined : parent) : undefined
       text = inputMessage(item, card)
-      if (trigger && workDir && deps.resolveAttachments) {
+      if (trigger) {
         const targets = [trigger, ...(parent && !seen ? [parent] : [])]
-        for (const entry of targets) {
-          try {
-            const attached = await deps.resolveAttachments(ticket, entry, entry.text, workDir, signal)
-            for (const att of attached) {
-              attachments.push({ kind: att.kind, path: att.path })
-              attachmentLines.push(`- [${att.kind}] ${att.name}: ${att.path}`)
-            }
-          } catch {
-            // Ignore failed attachment downloads cleanly.
-          }
+        const staged = await stageInputAttachments(deps.resolveAttachments, ticket, targets, !!item.context, signal)
+        for (const att of staged.attachments ?? []) {
+          attachments.push({ kind: att.kind, path: att.path })
+          attachmentLines.push(`- [${att.kind}] ${att.name}: ${att.path}`)
         }
+        for (const warning of staged.missing_optional_attachments ?? []) attachmentLines.push(`- [optional, unavailable] ${warning}`)
       }
     } else if (text === undefined) {
       text = inputMessage(item)
@@ -122,6 +117,7 @@ export async function buildInitialHostedTurnInputs(
     workDir: string
     origin?: Trigger
     pendingInputs: Ticket['inputs']
+    signal?: AbortSignal
     continuityKind: 'new' | 'resume' | 'rebuild'
   },
 ): Promise<ExecutionInput[]> {
@@ -144,7 +140,7 @@ export async function buildInitialHostedTurnInputs(
     ...pendingInputs,
   ]
 
-  const turnInputs = await formatHostedInputs(deps, ticket, initialTicketInputs)
+  const turnInputs = await formatHostedInputs(deps, ticket, initialTicketInputs, params.signal)
   if (!turnInputs.length && continuityKind === 'resume') {
     const retried = ticket.assignments.at(-2)?.endedReason === 'retried'
     turnInputs.push({

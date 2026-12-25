@@ -241,6 +241,8 @@ export function TicketPage({ id }: { id: string }) {
   const actor = actorName(t, data.mandate.actor)
   const { legacy } = data.basis
   const undelivered = data.inputs.filter(input => !input.delivered)
+  const attachments = data.inboundAttachments ?? []
+  const missingRequired = attachments.some(item => item.required && item.status === 'missing')
   const failedText = /^(?:\w+Error|Error)\b[:：]/.test(data.summary)
   const failed = data.stage === 'person' && data.action === 'failed'
   const opening = data.threads.find(thread => thread.url)
@@ -288,7 +290,8 @@ export function TicketPage({ id }: { id: string }) {
     {data.reviewEvidenceRequired && !data.reportVersion && <p className="dt-banner">{t('reviewLegacyEvidence')}</p>}
     {data.actions.review && data.reviewEvidenceRequired && data.reportVersion && <RemoteReview key={`${data.id}:${data.reportVersion}`}
       id={data.id} title={data.title} version={data.reportVersion} reload={reload} />}
-    {data.reportVersion && !!data.artifacts?.length && <ReportArtifacts ticket={data.id} version={data.reportVersion} items={data.artifacts} deliveries={data.artifactDeliveries ?? []} reload={reload} />}
+    {data.reportDelivery && data.reportDelivery.version === data.reportVersion && <ReportArtifacts key={`${data.id}:${data.reportVersion}`}
+      ticket={data.id} report={data.reportDelivery} items={data.artifacts ?? []} deliveries={data.artifactDeliveries ?? []} reload={reload} />}
     {/* Ordinary progress stays in the Session/Channels; only a report that halted work (blocked/failed) is shown here. */}
     {data.actions.retry && data.summary && <p className={`dt-banner${failed ? ' dt-danger' : ''}${failedText ? ' dt-mono' : ''}`}>
       <span className="dt-banner-label">{t(failed ? 'failedPrefix' : 'blockedPrefix')}</span>{data.summary}
@@ -313,10 +316,28 @@ export function TicketPage({ id }: { id: string }) {
     {data.acceptanceCriteria && data.acceptanceCriteria.length > 0 && <Section title={t('acceptanceCriteriaLabel')} icon="review">
       <ul className="dt-list">{data.acceptanceCriteria.map((criterion, index) => <li key={index} className="dt-row">{criterion}</li>)}</ul>
     </Section>}
+    {attachments.length > 0 && <Section title={t('inputAttachments')} count={attachments.length} icon="inbox">
+      <ul className="dt-list">{attachments.map((item, index) => {
+        const staged = item.status === 'staged'
+        const state = t(staged ? 'inputAttachmentStaged' : 'inputAttachmentMissing')
+        return <li className="dt-row" key={index}>
+          <Dot state={staged ? 'done' : item.required ? 'error' : 'warning'} label={state} />
+          <div className="dt-row-main">
+            <div className="dt-row-title">{item.name}</div>
+            <div className="dt-row-meta">
+              <span>{t(item.required ? 'inputAttachmentRequired' : 'inputAttachmentOptional')}</span>
+              <span>{state}</span>
+              <span>{t('inputAttachmentAttempts', { count: item.attempts })}</span>
+              {item.reason && <span>{item.reason}</span>}
+            </div>
+          </div>
+        </li>
+      })}</ul>
+    </Section>}
     <RequirementChecks ticket={data} />
     <MandateDetails ticket={data} actor={actor} />
     {undelivered.length > 0 && <Section title={t('undeliveredInputs')} count={undelivered.length}>
-      <Hint>{data.paused ? t('inputPausedHint') : data.deliveryWait ? t('inputNodeWait', { node: data.executionRoute?.nodeName || data.deliveryWait.nodeId,
+      <Hint>{data.paused ? t('inputPausedHint') : missingRequired ? t('inputAttachmentRetry') : data.deliveryWait ? t('inputNodeWait', { node: data.executionRoute?.nodeName || data.deliveryWait.nodeId,
         since: when(data.deliveryWait.since, t('lang')) }) : data.deliveryError ? t('inputRetryHint') : hosted
         ? t('inputNextTurn') : t('inputWaitingHint')}</Hint>
       <InputList inputs={undelivered} />

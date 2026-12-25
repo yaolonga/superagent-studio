@@ -35,6 +35,7 @@ export interface ControlToolHost {
   readonly skillEnvFile: string
   readonly subprocess: Pick<SubprocessRuntime, 'spawn'>
   readonly lifetime: AbortSignal
+  authorizationIssue?(ticket: Ticket): string | undefined
   repositoryMatches?(ticket: Ticket): boolean
 }
 
@@ -58,9 +59,8 @@ export class ControlToolService implements ToolService {
   toolsFor(ticket: Ticket, remote = false, ref?: AttemptRef, turnId?: string): { tools: Map<string, Tool>; schemas: ToolSchemaInfo[] } {
     const list: Tool[] = [
       ...executorTools(this.host.executorToolsHost, ticket, ref ? {
-        ref, turnId, isCurrent: () => this.host.ledger.isCurrentAttempt(ref)
-          && (!turnId || this.host.ledger.verifiedTurnInputs(ref, turnId) !== undefined)
-          && runningAssignment(this.host.store.tickets.get(ticket.id) ?? ticket)?.id === ref.scope.assignmentId,
+        ref, turnId, isCurrent: () => !this.validateOwnership(ref)
+          && (!turnId || this.host.ledger.verifiedTurnInputs(ref, turnId) !== undefined),
       } : undefined),
       ...remote ? [] : skillEnvTools(
         { file: this.host.skillEnvFile, stateDir: this.host.stateDir, subprocess: this.host.subprocess, lifetime: this.host.lifetime },
@@ -86,14 +86,14 @@ export class ControlToolService implements ToolService {
     set.clear()
   }
 
-  private validateOwnership(ref: AttemptRef, deadline: string): string | undefined {
+  private validateOwnership(ref: AttemptRef, deadline?: string): string | undefined {
     if (!this.host.ledger.isCurrentAttempt(ref)) return 'Attempt is cancelled, terminal, or superseded by a newer fence'
     const ticket = this.host.store.tickets.get(ref.scope.ticketId)
     if (!ticket || !liveTicket(ticket)) return 'Ticket ended; new work needs a new authorized ticket'
     if (runningAssignment(ticket)?.id !== ref.scope.assignmentId) return 'Assignment is no longer the active running assignment'
     if (this.host.repositoryMatches?.(ticket) === false) return 'Ticket repository is unknown or differs from this Profile'
-    if (Date.now() > Date.parse(deadline)) return 'Control request exceeded its deadline'
-    return undefined
+    if (deadline && Date.now() > Date.parse(deadline)) return 'Control request exceeded its deadline'
+    return this.host.authorizationIssue?.(ticket)
   }
 
   async invoke(context: WorkerCallContext, binding: ToolBinding, call: WorkerControlCall, signal: AbortSignal): Promise<ControlResponse> {

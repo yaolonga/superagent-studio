@@ -21,6 +21,8 @@ export interface Policy {
   gate(trigger: Trigger, thread: Thread, tickets: Ticket[]): GateResult
   /** Re-check a mandate's gate-layer basis under this policy, such as before an ended ticket resumes. */
   revalidate(mandate: Mandate): boolean
+  /** Provides a reason for a blocked operation. Policies with only revalidate still produce a safe refusal. */
+  assessMandate?(mandate: Mandate): import('./authorization.js').MandateDecision
   /** Whether an inferred candidate may be accepted on the rules its assessment matched: assessments accept, and each rule is enabled. */
   admitsInferred(rules: readonly string[]): boolean
   /** How long an assessor may take before an eval is recorded as unavailable. */
@@ -77,7 +79,11 @@ export interface OutboundMessage {
   /** Optional business classification preserved for downstream IM filters (e.g. Feishu callback toggles). */
   category?: 'acknowledgement' | 'completed' | 'waiting' | 'failed' | 'notice'
   interaction?: OutboundInteraction
+  /** The inbound request this response covers, distinct from the outbound message and the thread. */
+  requestTriggerId?: string
   reportVersion?: string
+  /** Only the result body declares its expected children. [] means text only; absent means not a confirmed manifest. */
+  expectedArtifactIds?: string[]
   /** Versioned text without structured attachments can still use local Markdown media. */
   localMarkdown?: true
   artifact?: { id: string; reportVersion: string; parentId: string }

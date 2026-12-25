@@ -72,7 +72,7 @@ Cells for unaddressed messages are available only where the Source receives ever
 
 Setting the unlisted-addressed cell to explicit lets anyone in that scope request work by mentioning the agent. This can be useful for a dedicated support chat. Inferred candidates still depend on the accept mode. Follow-ups normally bypass this table, except that an explicit cell still grants explicit strength.
 
-The admission table is part of the Policy version. Weakening a cell does not immediately stop open Tickets accepted under it. It can revoke their Mandates when they are revalidated before resuming.
+The admission table is part of the Policy version. Weakening a cell immediately rechecks open Tickets. A Ticket whose original mandate no longer holds is kept for review while its Assignment is stopped.
 
 ### Bots and automated reviewers
 
@@ -114,9 +114,9 @@ A version change discards running Evals and queues their Triggers again. It also
 - the requester may no longer start work; or
 - proactive work is no longer accepted, for example because the mode changed from `auto`.
 
-Unaffected Tickets receive no notice. The change does not immediately revoke live Tickets' Mandates.
+Unaffected Tickets receive no notice. Affected workers receive a policy input only while their mandate still holds. If it no longer holds, the host stops the current Assignment and records the reason on the Ticket.
 
-Source configuration is separate from Policy. It controls what enters the system: which chats are read and whether a scope receives all messages or only mentions. A Mandate records its Source and receiving scope. Resuming needs the Source to still listen to the Thread, but does not require it to still receive every message there.
+Source configuration is separate from Policy. It controls which chats are read and whether a scope receives all messages or only mentions. A Mandate records its Source and receiving scope. Changes to that configuration also recheck open Tickets. The Source must still listen to the original Thread, but need not receive every message there.
 
 Replies wait while their Source is off. They are dropped if the Source no longer listens to their destination.
 
@@ -126,19 +126,19 @@ A condition on what the Executor may do with its own result, such as when it may
 
 An ended Ticket keeps its Mandate. A person's message on one of its own Threads can resume the same work without a new Eval or Decision, regardless of who sent it. Bots and CI do not wake ended Tickets. The Executor decides whether the request fits the scope and ends the round if it does not.
 
-Only three operations change a Mandate: accept creates it, a person's stop withdraws it, and failed revalidation revokes it. A Ticket stopped by a person stays ended and receives nothing more. Work requested there needs a new accept.
+Acceptance records the original Mandate. Later checks use current Policy without rewriting the acceptance facts. A Ticket stopped by a person stays ended and receives nothing more; new work there requires a new acceptance.
 
-### Revalidation before resume
+### Revalidation at execution and delivery boundaries
 
 The Source must still listen to the original Thread. The remaining checks depend on the Mandate's basis:
 
-- An explicit follow-up Mandate passes.
+- An explicit follow-up still requires the requester who authorized the Ticket to remain on the Source’s allowed list.
 - An inferred Mandate needs `auto` mode and its matched rules still enabled.
 - A Mandate admitted by a table cell must still receive at least its original strength under today's table and sender membership. Removing a sender from the list can therefore revoke a Mandate accepted through the listed-sender cell.
 - A bot's Mandate requires that bot to remain on the Source's bot list. Inferred table and bot Mandates also need `auto` mode and enabled matched rules.
 - Other Mandates require the sender to remain on the Source's allowed list.
 
-If revalidation fails, the Ticket stays ended and takes none of its waiting messages. Each message is treated as having reached no Ticket; if no other Ticket owns it, it goes to Eval. The main Session is not told it reached a worker. This also applies after a processing pause. Attaching to the Ticket is refused, and further work requires a new accept.
+The same checks apply at startup, to assignment restart and retry, direct follow-up input, worker tools, repository delivery and queued messages. If an open Ticket no longer holds authority, its Assignment is cancelled through the usual ownership checks and the Ticket remains visible. If authorization later returns, a maintainer must explicitly retry to create a new Assignment. New requests that cannot be delivered to an authorized Ticket fall back to Eval if no other Ticket owns them. Older records recover missing Source or scope evidence only from a matching original Trigger; otherwise the host holds the Ticket for review.
 
 - **A person saying "stop" in a Thread is an ordinary Trigger,** and Eval decides stop. An Executor cannot declare that a person asked it to stop.
 - **Stop in the panel is a command.** It acts on the Ticket directly and is recorded as a manual stop.

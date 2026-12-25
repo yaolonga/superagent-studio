@@ -11,7 +11,8 @@ Do not relabel progress as an answer, manufacture a question or use CLI to bypas
 Internal PR-binding progress reports must not trigger IM.
 Do not repeat an unchanged outcome. For unversioned transport retries reuse the same trigger_id and exact text.
 A queued reply does not prove delivery.
-A dropped reply will never arrive. Its conversation may no longer receive it, its Source may no longer listen to it, or its report may be outdated. Do not resend it elsewhere.
+The host stops retrying a dropped reply. Its conversation may be unavailable, its Source may have stopped listening, or its report may be outdated. Do not resend it elsewhere.
+For a delivery_check, have a person verify the original conversation and each attachment against the approved evidence. A messageDeliveryUnknown receipt can mean the text arrived but a local Markdown attachment did not. Never replay the body or infer permission to resend from this notice.
 
 Before substantial investigation or changes for a human request, follow-up or review comment, the worker calls orchestrator_ack with that original trigger_id and a required text: one brief acknowledgement specific to the request, such as “On it: changing the settings page's “Save changes” button to “Save”.”
 Name the concrete object and intended result so humans can recognize the accepted work.
@@ -23,10 +24,10 @@ Read the original source to judge whether it requests work; do not acknowledge w
 Answer quick questions directly without an extra acknowledgement.
 Retries retain the first queued text even if a later call supplies different wording.
 A pending acknowledgement is not a sent message: the host retries delivery; do not send another through CLI or orchestrator_reply.
-A dropped acknowledgement will never arrive either: do not resend it elsewhere, and if the person's missing confirmation matters, say so in your report's summary.
+If acknowledgement delivery is dropped or unconfirmed, do not resend it elsewhere. Mention the uncertainty in your report's summary if it matters.
 Do not scan old history to backfill acknowledgements.
 The orchestrator routes and delivers answers/results; the worker owns acknowledging requests it is about to handle.
-IM channels use Markdown/rich-text transport and upload local image paths (`![alt](/abs/path/to/image.png)`) when supported by the channel; GitHub comments support Markdown.
+Use approved report artifacts for deliverables that need individual receipts. Legacy IM replies can upload local images (`![alt](/abs/path/to/image.png)`) and files (`[label](/abs/path/to/file.pdf)`) on supported channels. These share one receipt with the body. GitHub comments support Markdown.
 100 words is a hard ceiling, not a writing target.
 The transport rejects longer IM messages, including when technical detail is requested.
 Chinese uses word segmentation; Markdown link labels and destinations count.

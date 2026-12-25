@@ -43,6 +43,64 @@ const refreshTicket = async () => {
 
 const agent = () => document.querySelector('.dt-ticket-agent')!
 
+const receipts = () => all('section').find(section => section.querySelector('.dt-section-name')?.textContent === zh.reportReceipts)
+const deliveryStatus = () => receipts()?.querySelector('h2 .dt-tag')?.textContent
+
+it('keeps every expected artifact visible and retries only the pending receipt for this report', async () => {
+  const ticket = server.ticketDetails.t1!
+  ticket.reportVersion = 'v1'
+  ticket.reportDelivery = { version: 'v1', artifactIds: ['first', 'second', 'missing'],
+    body: { id: 'body', status: 'sent', source: 'feishu' } }
+  ticket.artifacts = [{ artifactId: 'first', fileName: 'screenshot.png', size: 3, sha256: 'abc', caption: '界面截图' }]
+  ticket.artifactDeliveries = [
+    { id: 'first-receipt', artifactId: 'first', reportVersion: 'v1', status: 'sent', source: 'feishu', retryable: false },
+    { id: 'second-receipt', artifactId: 'second', reportVersion: 'v1', status: 'pending', source: 'feishu', retryable: true },
+    { id: 'stale', artifactId: 'missing', reportVersion: 'old', status: 'sent', source: 'dingtalk', retryable: false },
+  ]
+  at({ page: 'execution', id: ticket.id })
+  await mount()
+  expect(deliveryStatus()).toEqual(zh['artifactDelivery.partial'])
+  expect(receipts()?.textContent).toContain('产物 1/3')
+  const rows = [...receipts()!.querySelectorAll('li')]
+  expect(rows).toHaveLength(4)
+  expect(rows[0]?.textContent).toContain(zh.reportBody)
+  expect(rows[1]?.textContent).toContain('screenshot.png')
+  expect(rows[1]?.querySelector('button')?.textContent).toBe(zh.downloadArtifact)
+  expect(rows[2]?.textContent).toContain(zh.reportArtifactMissing)
+  expect(rows[2]?.querySelector('button')?.textContent).toBe(zh.retryArtifact)
+  expect(rows[3]?.textContent).toContain('missing')
+  expect(rows[3]?.textContent).toContain(zh['artifactDelivery.missing'])
+  expect(rows[3]?.querySelector('button')).toBeNull()
+  await click(zh.retryArtifact)
+  expect(server.requests.filter(r => r.method === 'POST').map(r => r.path)).toEqual(['tickets/t1/artifact-deliveries/second-receipt/retry'])
+  await nextReport()
+  expect(receipts()).toBeUndefined()
+})
+
+it('requires a positive body receipt and distinguishes Studio queueing from IM delivery', async () => {
+  const ticket = server.ticketDetails.t1!
+  ticket.reportVersion = 'v1'
+  ticket.reportDelivery = { version: 'v1', artifactIds: ['proof'], body: undefined }
+  ticket.artifactDeliveries = [{ id: 'proof', artifactId: 'proof', reportVersion: 'v1', status: 'sent', source: 'feishu', retryable: false }]
+  at({ page: 'execution', id: ticket.id })
+  await mount()
+  expect(deliveryStatus()).toBe(zh['artifactDelivery.missing'])
+  ticket.reportDelivery.body = { id: 'body', status: 'dropped', source: 'feishu', reason: 'messageDeliveryUnknown' }
+  await refreshTicket()
+  expect(deliveryStatus()).toBe(zh['artifactDelivery.unknown'])
+  expect(receipts()?.textContent).toContain(zh['reason.messageDeliveryUnknown'])
+  ticket.reportDelivery.body = { id: 'body', status: 'sent', source: 'studio' }
+  ticket.artifactDeliveries[0]!.source = 'studio'
+  await refreshTicket()
+  expect(deliveryStatus()).toBe(zh['artifactDelivery.queued'])
+  expect(receipts()?.textContent).toContain(zh.studioDeliveryHint)
+  expect(receipts()?.textContent).not.toContain(zh['artifactDelivery.sent'])
+  ticket.reportDelivery = { version: 'v1', artifactIds: [], body: { id: 'body', status: 'sent', source: 'feishu' } }
+  await refreshTicket()
+  expect(deliveryStatus()).toBe(zh['artifactDelivery.sent'])
+  expect(receipts()?.querySelectorAll('li')).toHaveLength(1)
+})
+
 it('shows the frozen agent before a remote run exists and discloses connection metadata only on demand', async () => {
   const original = server.ticketDetails.t1!
   const route = { targetId: 'remote-a82c3', kind: 'hosted-agent', providerId: 'gemini', nodeId: 'node-83', nodeName: 'Windows-01',

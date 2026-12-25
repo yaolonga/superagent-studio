@@ -418,6 +418,43 @@ describe('DingTalk source', () => {
     }
   })
 
+  it.each(['upload', 'timeout', 'gone', 'webhook'] as const)('keeps a partial DingTalk delivery unconfirmed without repeating its body (%s)', async failure => {
+    const dir = await mkdtemp(join(tmpdir(), 'dt-partial-'))
+    try {
+      const image = join(dir, 'shot.png')
+      const file = join(dir, 'notes.md')
+      await writeFile(image, 'image')
+      await writeFile(file, 'notes')
+      const address = { conversationId: 'cid', sessionWebhook: 'https://example.test/send' }
+      const message = { id: 'partial', kind: 'reply' as const, channel: { source: 'dingtalk', thread: 'dingtalk:cid:m1', address },
+        text: `完成。![截图](${image}) [说明](${file})` }
+      const credentials = failure === 'webhook' ? { clientId: '', clientSecret: '' } : { clientId: 'app', clientSecret: 'sec' }
+      const posts: string[] = []
+      const request: typeof fetch = async (input, init) => {
+        const url = String(input)
+        if (url.endsWith('/accessToken')) return Response.json({ accessToken: 'tok' })
+        if (url.includes('/media/upload')) {
+          if (failure === 'upload' && url.includes('type=image')) return new Response('unavailable', { status: 500 })
+          return Response.json({ media_id: 'media' })
+        }
+        const body = JSON.parse(String(init?.body))
+        posts.push(body.msgKey ?? body.msgtype)
+        if (body.msgKey === 'sampleImageMsg') {
+          if (failure === 'timeout') throw new DOMException('No confirmation', 'TimeoutError')
+          return new Response('gone', { status: 410 })
+        }
+        return Response.json({ messageId: 'ok' })
+      }
+      expect(await sendDingTalkMessage(message, credentials, request)).toBe('unknown')
+      expect(await sendDingTalkMessage(message, credentials, request)).toBe('unknown')
+      if (failure === 'webhook') expect(posts).toEqual(['markdown'])
+      else if (failure === 'upload') expect(posts).toEqual(['sampleMarkdown', 'sampleFile'])
+      else expect(posts).toEqual(['sampleMarkdown', 'sampleImageMsg', 'sampleFile'])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
   it('retains both screenshot identifiers across reconnects and rejects references from other chats', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'dt-proof-'))
     try {

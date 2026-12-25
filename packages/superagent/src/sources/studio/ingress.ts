@@ -5,6 +5,7 @@ import { threadKey, type ReceiveResult, type Trigger } from '@superagent-studio/
 import type { SourceRegistry } from '../registry.ts'
 import type { StudioEventBus } from './channel.ts'
 import type { StudioConfig } from './index.ts'
+import { saveStudioAttachments } from './attachments.ts'
 import { SOURCE, StudioIngestPayloadSchema, studioTrigger } from './trigger.ts'
 
 export const STUDIO_SIGNATURE_WINDOW_MS = 5 * 60 * 1000
@@ -28,6 +29,7 @@ function safeEqualHex(left: string, right: string): boolean {
 }
 
 export interface StudioIngestDeps {
+  stateDir?: string
   sources: Pick<SourceRegistry, 'kind' | 'instance'>
   receive(trigger: Trigger): ReceiveResult
   describeThread?(key: string, label: string): void
@@ -91,6 +93,20 @@ export async function handleStudioIngest(
   }
 
   const trigger = studioTrigger(payload)
+  if (payload.attachments?.length) {
+    if (!deps.stateDir) return { status: 503, body: { error: 'Studio 附件存储未就绪，请稍后重试' } }
+    try {
+      trigger.meta.attachments = await saveStudioAttachments(deps.stateDir, payload.attachments)
+    } catch {
+      return { status: 503, body: { error: 'Studio 附件保存失败，任务尚未受理，请检查项目存储' } }
+    }
+    const current = deps.sources.instance<StudioConfig>(SOURCE)
+    if (!current?.enabled || current.config.ingestSecret !== ingestSecret
+      || (current.config.allowedProjectId && current.config.allowedProjectId !== payload.projectId)
+      || (payload.followUp && !current.config.acceptFollowups)) {
+      return { status: 403, body: { error: 'Studio 来源配置已变更，请重新确认交接' } }
+    }
+  }
   const key = threadKey(trigger.threads[0]!)
   const result = deps.receive(trigger)
   if (result === 'stored') {
@@ -125,7 +141,7 @@ export function handleStudioStream(
   if (!instance?.enabled) {
     return { status: 403, body: { error: 'Studio source is disabled' } }
   }
-  const { ingestSecret } = instance.config
+  const { ingestSecret, allowedProjectId } = instance.config
   if (!ingestSecret) {
     return { status: 403, body: { error: 'Studio source ingestSecret is not configured' } }
   }
@@ -148,6 +164,7 @@ export function handleStudioStream(
     return { status: 401, body: { error: 'Invalid Studio signature' } }
   }
 
+  if (!deps.bus.available) return { status: 503, body: { error: 'Studio 事件队列不可用，请检查 studio-events.json' } }
   res.writeHead(200, {
     'content-type': 'text/event-stream; charset=utf-8',
     'cache-control': 'no-cache, no-transform',
@@ -173,10 +190,21 @@ export function handleStudioStream(
     writeEvent(event)
   }
 
-  const unsubscribe = deps.bus.subscribe(writeEvent)
+  // 回放在本次鉴权的同步调用内完成。此后的实时消息与心跳必须复核，防止改绑后旧订阅仍在接收。
+  const active = () => {
+    if (res.writableEnded || res.destroyed) return false
+    try {
+      const current = deps.sources.instance<StudioConfig>(SOURCE)
+      if (current?.enabled && current.config.ingestSecret === ingestSecret
+        && current.config.allowedProjectId === allowedProjectId) return true
+    } catch { /* 配置暂不可读，断开后重新认证 */ }
+    cleanup()
+    res.end()
+    return false
+  }
+  const unsubscribe = deps.bus.subscribe(event => { if (active()) writeEvent(event) })
   const keepalive = setInterval(() => {
-    if (res.writableEnded || res.destroyed) return
-    res.write(': keepalive\n\n')
+    if (active()) res.write(': keepalive\n\n')
   }, 20_000)
   keepalive.unref?.()
 
@@ -230,6 +258,7 @@ export function handleStudioStreamAck(
   if (!epoch || seq < 0) {
     return { status: 400, body: { error: 'Invalid ack payload' } }
   }
+  if (!deps.bus.available) return { status: 503, body: { error: 'Studio 事件队列不可用，请检查 studio-events.json' } }
   if (epoch !== deps.bus.epoch) {
     return { status: 409, body: { error: 'Stream epoch mismatch', ...deps.bus.meta() } }
   }

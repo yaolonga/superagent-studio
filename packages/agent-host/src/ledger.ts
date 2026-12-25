@@ -6,6 +6,7 @@
 import { createHash } from 'node:crypto'
 import type { DatabaseSync } from 'node:sqlite'
 import { eventFromRow, LedgerReplay } from './ledger-replay.ts'
+import { LedgerTranscript } from './ledger-transcript.ts'
 // Keep inferred consumer declarations nameable through this public API subpath.
 export type { ExecutionAttempt, StartSpec } from '@superagent-studio/contracts/hosted'
 import { attemptReference, sameAttemptRef } from '@superagent-studio/contracts/hosted'
@@ -112,6 +113,16 @@ function executionError(
 /** SQLite-backed durable execution ledger storing runs, fenced attempts, commands, events, inputs, and control calls. */
 export class ExecutionLedgerStore {
   private replayReader?: LedgerReplay
+  private transcriptReader?: LedgerTranscript
+
+  readTranscript(ref: AttemptRef, cursor?: string) {
+    return (this.transcriptReader ??= new LedgerTranscript(this.db)).read(ref, cursor)
+  }
+
+  transcriptReceipts(ref: AttemptRef, turnIds: readonly string[]) {
+    const positions = this.transcriptReader?.receiptSeqs(ref.attemptId, turnIds, this.latestEventSeq(ref.attemptId))
+    return this.replay.turnReceipts(ref, turnIds, positions)
+  }
 
   get replay(): LedgerReplay {
     return this.replayReader ??= new LedgerReplay(this.db)
@@ -462,6 +473,24 @@ export class ExecutionLedgerStore {
   getAttempt(attemptId: string): (ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }) | undefined {
     const row = this.db.prepare('SELECT * FROM execution_attempt WHERE attempt_id = ?').get(attemptId) as Record<string, unknown> | undefined
     return row ? this.rowToAttempt(row) : undefined
+  }
+
+  /** Match the requested Ticket before reading its transcript. Don't load every historic start spec on each poll. */
+  transcriptAttempt(ticketId: string, attemptId?: string): { ref: AttemptRef; createdAt: string } | undefined {
+    const select = `SELECT run_id, attempt_id, attempt_number, fence, ticket_id, assignment_id, profile_id, controller_id, node_id, created_at
+      FROM execution_attempt WHERE ticket_id = ?`
+    const row = attemptId === undefined
+      ? this.db.prepare(`${select} ORDER BY fence DESC, rowid DESC LIMIT 1`).get(ticketId)
+      : this.db.prepare(`${select} AND attempt_id = ?`).get(ticketId, attemptId)
+    if (row) return { ref: this.rowToAttemptRef(row), createdAt: String(row.created_at) }
+  }
+
+  /** Only old or resumed turns lacking a user message need this fallback. */
+  transcriptBrief(ref: AttemptRef) {
+    const row = this.db.prepare(`SELECT start_spec_json ->> '$.brief.title' AS title,
+      start_spec_json ->> '$.brief.assignment' AS assignment FROM execution_attempt
+      WHERE ticket_id = ? AND attempt_id = ?`).get(ref.scope.ticketId, ref.attemptId)
+    return { title: String(row?.title ?? ''), assignment: String(row?.assignment ?? '') }
   }
 
   listAttemptsForTicket(ticketId: string): Array<ExecutionAttempt & { cancelled: boolean; startSpec?: StartSpec }> {

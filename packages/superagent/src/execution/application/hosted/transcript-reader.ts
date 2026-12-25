@@ -24,23 +24,30 @@ export interface HostedReaderDeps {
 export async function readAttemptTranscriptPage(
   deps: Pick<HostedReaderDeps, 'store' | 'gateway'>,
   ticketId: string,
-  attempt: ReturnType<ExecutionLedgerStore['listAttemptsForTicket']>[number],
+  attemptId?: string,
   cursor?: string,
 ): Promise<TranscriptPage> {
-  const page = await deps.gateway.readTranscript(attempt, cursor)
+  const ledger = deps.store.execution
+  const attempt = ledger.transcriptAttempt(ticketId, attemptId)
+  if (!attempt) return { entries: [] }
+  const page = await deps.gateway.readTranscript(attempt.ref, cursor)
   if (!page.entries.length) return page
 
   const turnsWithUser = new Set(
     page.entries.filter(e => e.role === 'user' && e.turnId).map(e => e.turnId!),
   )
-  const ticket = deps.store.tickets.get(ticketId)
-  const inputsById = new Map((ticket?.inputs ?? []).map(item => [item.id, item]))
+  const missing = new Set(page.entries.flatMap(e => e.turnId && !turnsWithUser.has(e.turnId) ? [e.turnId] : []))
+  if (!missing.size) return page
+  const receipts = ledger.transcriptReceipts(attempt.ref, [...missing])
+  const inputsById = new Map((receipts.length ? deps.store.tickets.get(ticketId)?.inputs ?? [] : []).map(item => [item.id, item]))
   const turnInputs = new Map<string, { at: string; texts: string[] }>()
   const firstTurnId = page.entries.find(e => e.turnId)?.turnId
+  let source: ReturnType<ExecutionLedgerStore['transcriptBrief']> | undefined
+  const brief = () => source ??= ledger.transcriptBrief(attempt.ref)
 
   const resolveInputText = (id: string): string | undefined => {
     if (id.startsWith('context-')) return undefined
-    if (id.startsWith('resume-')) return attempt.startSpec?.brief.assignment || undefined
+    if (id.startsWith('resume-')) return brief().assignment || undefined
     const item = inputsById.get(id)
     if (item) {
       if (item.kind === 'text' || item.kind === 'note') return item.text.trim() || undefined
@@ -55,25 +62,25 @@ export async function readAttemptTranscriptPage(
     return deps.store.triggers.get(id)?.text.trim() || undefined
   }
 
-  const events = deps.store.execution.readAllEvents(attempt)
-  for (const ev of events) {
-    if (ev.payload.kind !== 'input.evidence') continue
-    const { turnId, inputIds, at } = ev.payload.receipt
-    if (!turnId || turnsWithUser.has(turnId)) continue
+  const textsById = new Map<string, string | undefined>()
+  for (const { turnId, inputIds, at } of receipts) {
+    if (!turnId) continue
     const slot = turnInputs.get(turnId) ?? { at, texts: [] }
     for (const id of inputIds) {
-      const text = resolveInputText(id)
+      if (!textsById.has(id)) textsById.set(id, resolveInputText(id))
+      const text = textsById.get(id)
       if (text && !slot.texts.includes(text)) slot.texts.push(text)
     }
     if (!slot.at && at) slot.at = at
     turnInputs.set(turnId, slot)
   }
 
-  if (firstTurnId && !turnsWithUser.has(firstTurnId)) {
+  // A later page can start in the middle of a follow-up. The original assignment is not that turn's user input.
+  if (firstTurnId && !turnsWithUser.has(firstTurnId) && !page.hasEarlier && (!cursor || cursor === '0' || cursor.startsWith('before:'))) {
     const existing = turnInputs.get(firstTurnId)
     if (!existing || !existing.texts.length) {
-      const brief = attempt.startSpec?.brief.assignment?.trim() || attempt.startSpec?.brief.title?.trim()
-      if (brief) turnInputs.set(firstTurnId, { at: existing?.at || attempt.createdAt, texts: [brief] })
+      const text = brief().assignment.trim() || brief().title.trim()
+      if (text) turnInputs.set(firstTurnId, { at: existing?.at || attempt.createdAt, texts: [text] })
     }
   }
 
@@ -86,7 +93,7 @@ export async function readAttemptTranscriptPage(
     if (!info?.texts.length) return
     inserted.add(turnId)
     enriched.push({
-      id: `user-${attempt.attemptId}-${turnId}`,
+      id: `user-${attempt.ref.attemptId}-${turnId}`,
       at: info.at || fallbackAt,
       role: 'user',
       kind: 'message',
@@ -120,11 +127,8 @@ export function createHostedReaders(deps: HostedReaderDeps): {
         displayRef: { kind: 'execution', id: latestRun?.runId ?? ticketId },
       }
     },
-    readTranscript: async (_ctx: ExecutionReadContext, ticketId: string, cursor?: string): Promise<TranscriptPage> => {
-      const latestAttempt = deps.store.execution.listAttemptsForTicket(ticketId).at(-1)
-      if (!latestAttempt) return { entries: [] }
-      return readAttemptTranscriptPage(deps, ticketId, latestAttempt, cursor)
-    },
+    readTranscript: (_ctx: ExecutionReadContext, ticketId: string, cursor?: string) =>
+      readAttemptTranscriptPage(deps, ticketId, undefined, cursor),
     readPromptBindings: async (_ctx: ExecutionReadContext, ticketId: string): Promise<PromptBinding[]> => {
       const attempts = deps.store.execution.listAttemptsForTicket(ticketId)
       const seen = new Set<string>()

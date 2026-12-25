@@ -10,14 +10,17 @@ const BEFORE_PREFIX = 'before:'
  * and exposes `nextCursor: "before:<start>"` when earlier entries exist.
  */
 export function sliceTranscriptPage(entries: TranscriptEntry[], cursor?: string, pageSize = DEFAULT_PAGE_SIZE): TranscriptPage {
-  const total = entries.length
-  if (total === 0) return { entries: [], total: 0 }
+  const { start, end, ...page } = transcriptWindow(entries.length, cursor, pageSize)
+  return { entries: entries.slice(start, end), ...page }
+}
 
+/** The same cursor contract for projections which fetch only the requested range from storage. */
+export function transcriptWindow(total: number, cursor?: string, pageSize = DEFAULT_PAGE_SIZE) {
+  if (total === 0) return { start: 0, end: 0, total }
   if (cursor && !cursor.startsWith(BEFORE_PREFIX)) {
     const offset = Math.max(0, Number(cursor) || 0)
-    const slice = entries.slice(offset, offset + pageSize)
     return {
-      entries: slice,
+      start: Math.min(total, Math.trunc(offset)), end: Math.min(total, Math.trunc(offset + pageSize)),
       total,
       ...(offset + pageSize < total ? { nextCursor: String(offset + pageSize) } : {}),
     }
@@ -27,9 +30,8 @@ export function sliceTranscriptPage(entries: TranscriptEntry[], cursor?: string,
     ? Math.min(total, Math.max(0, Number(cursor.slice(BEFORE_PREFIX.length)) || 0))
     : total
   const start = Math.max(0, end - pageSize)
-  const slice = entries.slice(start, end)
   return {
-    entries: slice,
+    start: Math.trunc(start), end: Math.trunc(end),
     total,
     ...(start > 0 ? { nextCursor: `${BEFORE_PREFIX}${start}`, hasEarlier: true } : {}),
   }
@@ -50,25 +52,33 @@ export function mergeToolTranscriptEntry(
       && prev.tool.name === name
       && (prev.tool.summary === summary || !summary)
     if (sameCall || samePendingFallback) {
-      const isGenericResult = incoming.tool.name === 'Tool' && incoming.tool.category === 'tool'
-      entries[i] = {
-        ...prev,
-        at: incoming.at || prev.at,
-        text: incoming.text || prev.text,
-        tool: {
-          ...prev.tool,
-          ...incoming.tool,
-          category: isGenericResult ? prev.tool.category : incoming.tool.category,
-          name: isGenericResult ? prev.tool.name : incoming.tool.name,
-          summary: isGenericResult && prev.tool.summary ? prev.tool.summary : incoming.tool.summary,
-          detail: incoming.tool.detail ?? prev.tool.detail,
-          output: incoming.tool.output ?? prev.tool.output,
-        },
-      }
+      entries[i] = mergeMatchedTool({ ...prev, tool: prev.tool }, incoming)
       return
     }
   }
   entries.push(incoming)
+}
+
+/** Apply an update already matched to its original call, even when an adapter omits its call ID. */
+export function mergeMatchedTool(
+  previous: TranscriptEntry & { tool: TranscriptToolMeta },
+  incoming: TranscriptEntry & { tool: TranscriptToolMeta },
+) {
+  const generic = incoming.tool.name === 'Tool' && incoming.tool.category === 'tool'
+  return {
+    ...previous,
+    at: incoming.at || previous.at,
+    text: incoming.text || previous.text,
+    tool: {
+      ...previous.tool,
+      ...incoming.tool,
+      category: generic ? previous.tool.category : incoming.tool.category,
+      name: generic ? previous.tool.name : incoming.tool.name,
+      summary: generic && previous.tool.summary ? previous.tool.summary : incoming.tool.summary,
+      detail: incoming.tool.detail ?? previous.tool.detail,
+      output: incoming.tool.output ?? previous.tool.output,
+    },
+  }
 }
 
 /** Formats concise one-line text for tool arguments or JSON payloads without dumping huge blobs. */

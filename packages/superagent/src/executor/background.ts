@@ -5,6 +5,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
+import { until } from '../infra/until.ts'
 
 /** What the Executor uses of DSH's job registry: the jobs a Session can see, their events, a wait for one and a kill. */
 interface Jobs {
@@ -32,16 +33,6 @@ const running = (status: string) => status === 'running' || status === 'stopping
 /** The jobs the Session owns that run, but those in `except`, such as the ones left to a person. */
 const owned = (jobs: Jobs, sessionId: string, except?: ReadonlySet<string>) =>
   jobs.list(sessionId).filter(job => job.owner === sessionId && running(job.status) && !except?.has(job.id))
-/** `work`, or false once `signal` aborts or `ms` pass first. */
-export function until<T>(work: Promise<T>, signal?: AbortSignal, ms?: number): Promise<T | false> {
-  if (signal?.aborted) return Promise.resolve(false)
-  let stop!: () => void
-  const stopped = new Promise<false>(resolve => { stop = () => { resolve(false) } })
-  signal?.addEventListener('abort', stop, { once: true })
-  const timer = ms === undefined ? undefined : setTimeout(stop, ms)
-  timer?.unref?.()
-  return Promise.race([work, stopped]).finally(() => { signal?.removeEventListener('abort', stop); clearTimeout(timer) })
-}
 /** The workers whose turn a stop of their subagents cancelled, whose next idle ends that turn rather than one of their own. */
 export const cancelled = new WeakSet<Agent>()
 /** The pending join of each worker's subagents, which DSH cannot cancel, so a later look joins the same one. */

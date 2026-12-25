@@ -52,6 +52,20 @@ it('stops an open Ticket from its page after confirmation', async () => {
   expect(server.requests.some(request => request.path === 'tickets/t1/stop' && request.method === 'POST')).toBe(true)
 })
 
+it('only fetches the requested page of historical tickets and resets pagination on filter changes', async () => {
+  server.tickets.ended = Array.from({ length: 21 }, (_, i) => ticketSummary({ id: `ended-${i}`, title: `历史工单-${i}` }))
+  at({ page: 'execution', query: { filter: 'ended' } })
+  await mount()
+  expect(text()).toContain('历史工单-0')
+  expect(text()).not.toContain('历史工单-20')
+  await click('下一页')
+  expect(text()).not.toContain('历史工单-0')
+  expect(text()).toContain('历史工单-20')
+  expect(server.requests.some(request => request.path === 'tickets?state=ended&limit=20&offset=20')).toBe(true)
+  await click(zh.idleLabel)
+  expect(server.requests.some(request => request.path === 'tickets?state=idle&limit=20')).toBe(true)
+})
+
 it('shows a Ticket with its stage, its Mandate details with the Trigger and Decision behind it, its Threads, and the rest behind disclosures', async () => {
   at({ page: 'overview' })
   await mount()
@@ -543,7 +557,7 @@ it('links built-in DSH tickets to both native session & workspace, hosted Codex 
   const workspaceExecutorLabel = zh.workspaceExecutorOther.replace('{provider}', 'Codex').replace('{placement}', zh['placement.local'])
   expect(text()).toContain(workspaceExecutorLabel)
   expect(text()).toContain('Patched the failing check')
-  expect(server.requests.some(r => r.path === 'workspaces')).toBe(true)
+  expect(server.requests.some(r => r.path === 'workspaces?ticketId=t5')).toBe(true)
   expect(server.requests.some(r => r.path === 'tickets/t5/transcript?attemptId=att-5')).toBe(true)
 
   // Clicking another workspace card selects it inside Workspaces instead of navigating away.

@@ -263,7 +263,7 @@ function MandateDetails({ ticket, actor }: { ticket: TicketPageView; actor: stri
 
 export function TicketPage({ id }: { id: string }) {
   const { t, call, navigate } = usePanel()
-  const { data, error, reload } = usePoll(() => call('GET tickets/:id', { id }), [id])
+  const { data, error, reload } = usePoll(signal => call('GET tickets/:id', { id, signal }), [id])
   const [rejection, setRejection] = useState<{ version?: string; note: string }>({ note: '' })
   const rejectNote = rejection.version === data?.reportVersion ? rejection.note : ''
   const after = async (request: Promise<unknown>) => { await request; await reload() }

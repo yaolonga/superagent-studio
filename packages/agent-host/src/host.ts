@@ -15,7 +15,6 @@ import {
   recordPreparationFailure,
   type CommandFailureContext,
 } from './command-failure.ts'
-import { projectHostedTranscript } from './transcript.ts'
 import type { TranscriptPage } from '@superagent-studio/contracts'
 import type {
   AgentAdapter,
@@ -596,9 +595,7 @@ export class AgentHost implements ExecutionGateway {
   }
 
   async readTranscript(ref: AttemptRef, cursor?: string): Promise<TranscriptPage> {
-    const events = this.config.ledger.readAllEvents(ref)
-    const obs = this.config.ledger.getAttempt(ref.attemptId)?.observation
-    return projectHostedTranscript(events, obs, cursor)
+    return this.config.ledger.readTranscript(ref, cursor)
   }
 
   async shutdown(): Promise<void> {

@@ -1,5 +1,5 @@
 import { eventLabels, personActions, type PersonAction, type ProjectActivity, type ProjectEvent } from '../../../shared/project-activity.js'
-import { management, readOverlay } from '../../infra/dsh-client.js'
+import { management, readOverlay, type ManagementClient } from '../../infra/dsh-client.js'
 
 function count(value: unknown) {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) throw new Error('Invalid counter')
@@ -50,10 +50,28 @@ function projectEvents(input: unknown): ProjectEvent[] {
   })
 }
 
+const pending = new Map<string, { client: ManagementClient; result: Promise<unknown> }>()
+
+/** Reuse only an in-flight GET after each caller has independently resolved its DSH session. */
+function readShared(name: string, port: number, path: string, client: ManagementClient) {
+  if (!client.cookie || !client.token) return client.get(path)
+  const key = JSON.stringify([name, port, path])
+  const current = pending.get(key)
+  if (current && current.client.base === client.base && current.client.token === client.token &&
+      current.client.cookie === client.cookie) return current.result
+  const result = client.get(path).finally(() => {
+    if (pending.get(key)?.result === result) pending.delete(key)
+  })
+  pending.set(key, { client, result })
+  return result
+}
+
 async function readView<T>(name: string, path: string, project: (input: unknown) => T): Promise<T | undefined> {
   try {
-    const client = await management(readOverlay(name).port)
-    if (client) return project(await client.get(path))
+    const { port } = readOverlay(name)
+    if (!port) return
+    const client = await management(port)
+    if (client) return project(await readShared(name, port, path, client))
   } catch { /* Never relay raw project errors or login data to the dashboard. */ }
 }
 

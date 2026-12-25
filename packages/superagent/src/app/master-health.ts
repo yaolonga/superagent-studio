@@ -11,7 +11,6 @@ export interface MasterSessionMonitorHost {
   readonly health: HealthEntry
   readonly getAgent: (id: SessionId) => Agent | undefined
   readonly closing: () => boolean
-  readonly paused: () => boolean
   readonly now?: () => number
   readonly stallThresholdMs?: number
 }
@@ -198,12 +197,8 @@ export class MasterSessionMonitor {
   }
 
   /** Syncs current snapshot into HealthBoard (`health.master`). */
-  refresh(nowMs = this.now()): MasterSessionSnapshot {
-    const snap = this.snapshot(nowMs)
-    if (this.host.paused() && snap.state === 'ready') {
-      this.host.health.set({ state: 'ready', detail: snap.detail, at: snap.at })
-      return snap
-    }
+  refresh(nowMs = this.now(), stallMs = this.stallThresholdMs): MasterSessionSnapshot {
+    const snap = this.snapshot(nowMs, stallMs)
     this.host.health.set(
       snap.state === 'ready'
         ? { state: 'ready', detail: snap.detail, at: snap.at }
@@ -214,7 +209,7 @@ export class MasterSessionMonitor {
 
   /** Returns Watchdog findings when the main Session is stopped, errored, or silently stalled. */
   findings(nowMs = this.now(), stallMs = this.stallThresholdMs): WatchdogFinding[] {
-    const snap = this.refresh(nowMs)
+    const snap = this.refresh(nowMs, stallMs)
     if (snap.state === 'stopped') {
       return [{
         key: `master_stopped:disposed:${this.disposedAt ?? 'missing'}`,

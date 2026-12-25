@@ -59,6 +59,7 @@ export interface SessionsHost {
  */
 export interface SessionBinding {
   disposers: (() => void)[]
+  filePush?: FilePushGate
   scope?: Context
   /** Prompt revision plus enabled Source skill contents; Sources can change without a prompt save. */
   skills?: { revision: number; fingerprint: string; dispose: () => void }
@@ -98,15 +99,15 @@ declare module '@deepseek-ai/cordis' {
  */
 export class Sessions {
   private readonly agentDelivery: AgentDelivery
+  private readonly subscriptions: (() => void)[] = []
+  private disposed = false
   /** Decorated agents mapped to their registered disposers and skill scope until the agent is disposed or `Sessions.dispose()` runs. */
   private readonly bindings = new Map<Agent, SessionBinding>()
   private readonly retryHealth = new RetryHealth()
-  private readonly filePush?: FilePushGate
   private readonly ctx: Context
   /** Registers ordered `relay` and `notice` effect handlers that deliver to the main Session. */
   constructor(private readonly host: SessionsHost) {
     this.ctx = host.context
-    this.filePush = host.store.devlog ? new FilePushGate(file => host.store.devlog!.recall({ files: [file], limit: 3 })) : undefined
     this.agentDelivery = new AgentDelivery(host.context)
     // Deliver relays and notices to the main Session in the order they were queued.
     host.effects.handle('relay', ({ text }, requestId) => this.prompt(host.masterId, requestId, text, 'steer'), { ordered: true })
@@ -118,35 +119,37 @@ export class Sessions {
   }
   /** Subscribes to host agent and session events so newly created sessions are decorated and model-budget retries are reflected in health. Call once at startup. */
   install(): void {
+    if (this.disposed || this.subscriptions.length) return
     const ctx = this.ctx
-    ctx.on('agent/disposed', ({ agent }) => {
+    this.subscriptions.push(ctx.on('agent/disposed', ({ agent }) => {
       this.release(agent)
-      this.retryHealth.clear(agent.id); this.updateModelHealth()
+      this.updateModelHealth()
       this.host.masterMonitor?.onDisposed(agent)
-    })
-    ctx.on('session/event', (session, event) => {
+    }))
+    this.subscriptions.push(ctx.on('session/event', (session, event) => {
       this.host.masterMonitor?.onSessionEvent(String(session.id), event)
       const agent = ctx.agents.get(session.id)
       const binding = agent && agent.session === session ? this.bindings.get(agent) : undefined
       if (!agent || !binding || binding.subagent) return
       this.retryHealth.observe(agent.id, event)
       this.updateModelHealth()
-    })
-    ctx.on('agent/created', async ({ agent }) => {
+    }))
+    this.subscriptions.push(ctx.on('agent/created', async ({ agent }) => {
       this.host.masterMonitor?.onCreated(agent)
       await this.decorate(agent)
       return undefined
-    })
-    ctx.on('agent/error', ({ agent, turn, step, error }) => {
+    }))
+    this.subscriptions.push(ctx.on('agent/error', ({ agent, turn, step, error }) => {
       this.host.masterMonitor?.onError(agent, turn, step, error)
-    })
-    ctx.on('agent/assistant-stream', ({ agent }) => {
+    }))
+    this.subscriptions.push(ctx.on('agent/assistant-stream', ({ agent }) => {
       this.host.masterMonitor?.onStreamActivity(agent)
-    })
+    }))
     // Opening a Session in DSH's Web UI before its first turn may select the default preset for it: select ours again. After
     // its first turn DSH refuses any selection, which leaves it as it is.
-    ctx.inject(['agentPresets'], child => {
+    const presetsScope = ctx.inject(['agentPresets'], child => {
       child.on('agent-preset/selected', (sessionId, preset) => {
+        if (this.disposed) return
         const agent = ctx.agents.get(sessionId as SessionId)
         const ours = sessionId === this.host.masterId ? ROUTER_PRESET : this.host.workerPolicy?.presetFor(sessionId, this.host.store)
         if (!ours || preset === ours || !agent) return
@@ -154,10 +157,13 @@ export class Sessions {
         presets.select(agent, ours).catch(() => {})
       })
     })
-    ctx.on('agent/status', ({ agent, status }) => {
+    this.subscriptions.push(() => { presetsScope.dispose().catch((error: unknown) => {
+      ctx.logger.warn('dsh-superagent could not release the preset scope: %s', String(error))
+    }) })
+    this.subscriptions.push(ctx.on('agent/status', ({ agent, status }) => {
       this.host.masterMonitor?.onStatus(agent, status)
       if (status === 'idle' && !this.host.closing()) { this.retryHealth.clear(agent.id); this.updateModelHealth() }
-    })
+    }))
   }
   /** Resolves or creates session `id` in workspace `cwd`, initializes its role model, decorates it with prompts/skills/tools, sets `danger-full-access` permissions, and renames it to `title`. */
   async ensure(id: string, cwd: string, title: string, role: 'orchestrator' | 'worker'): Promise<Agent> {
@@ -280,7 +286,7 @@ export class Sessions {
     }
   }
   private async decorate(agent: Agent): Promise<void> {
-    if (this.bindings.has(agent)) return
+    if (this.disposed || this.bindings.has(agent)) return
     const host = this.host
     const master = agent.id === host.masterId
     if (!master) {
@@ -336,11 +342,14 @@ export class Sessions {
       routed: role === 'orchestrator' ? this.routed(agent) : undefined,
     })
     if (denied) return denied
-    if (role === 'worker' && this.filePush) {
+    const devlog = this.host.store.devlog
+    if (role === 'worker' && devlog) {
       const target = fileToolTarget({ name: execution.name, arguments: execution.arguments, role, cwd }, process.env, path)
-      if (target) {
+      const binding = this.bindings.get(agent)
+      if (binding && target) {
         const rel = normalizeDevlogPath(target, ticket?.execution?.directory)
-        const push = this.filePush.decide(agent.id, [rel])
+        const gate = binding.filePush ??= new FilePushGate(file => devlog.recall({ files: [file], limit: 3 }))
+        const push = gate.decide(agent.id, [rel])
         if (push) {
           return `Devlog recall for ${push.files.join(', ')}: review these past notes before editing, then repeat the tool call to proceed:\n${formatDevlogPriors(push.priors)}`
         }
@@ -395,11 +404,19 @@ export class Sessions {
     const binding = this.bindings.get(agent)
     if (!binding) return
     this.bindings.delete(agent)
+    const current = this.ctx.agents.get(agent.id)
+    if (!current || current === agent) this.retryHealth.forget(agent.id)
     binding.skills?.dispose()
     for (const dispose of binding.disposers.splice(0).reverse()) {
       try { dispose() } catch (error) { this.ctx.logger.warn('dsh-superagent could not release what it registered for a Session: %s', String(error)) }
     }
   }
-  /** Releases prompt sections, skills, and tools registered by `Sessions` across all decorated agents. */
-  dispose(): void { for (const agent of [...this.bindings.keys()]) this.release(agent) }
+  /** The DSH Context can survive a Runtime stop. Detach listeners before releasing agent bindings. */
+  dispose(): void {
+    if (this.disposed) return
+    this.disposed = true
+    this.agentDelivery.dispose()
+    for (const unsubscribe of this.subscriptions.splice(0).reverse()) unsubscribe()
+    for (const agent of [...this.bindings.keys()]) this.release(agent)
+  }
 }

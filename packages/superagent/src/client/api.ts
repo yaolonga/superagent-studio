@@ -64,52 +64,79 @@ const same = (a: unknown, b: unknown) => a === b || JSON.stringify(a) === JSON.s
 /**
  * Poll an endpoint while mounted, backing off when the document is hidden.
  * Preserves the last successful value across dependency changes and transient errors, skips updates for unchanged responses,
- * and drops stale responses when `deps` or `intervalMs` changes start a new subscription.
+ * and aborts superseded subscriptions. A null interval stops polling after success, not after a transient failure.
  */
-export function usePoll<T>(load: () => Promise<T>, deps: readonly unknown[], intervalMs = 5000) {
+export function usePoll<T>(load: (signal: AbortSignal) => Promise<T>, deps: readonly unknown[], intervalMs: number | null = 5000) {
   const [state, setState] = useState<{ data?: T; error?: Error }>({})
   const loader = useRef(load)
   loader.current = load
   const refresh = useRef<() => Promise<void>>(async () => {})
+  const invalidate = useRef<() => void>(() => {})
   useEffect(() => {
-    let active = true
+    let controller = new AbortController()
     let timer: ReturnType<typeof setTimeout> | undefined
     const inactive = () => document.body?.hasAttribute('data-studio-inactive')
-    // Serialize requests so a manual reload after a mutation runs after the current poll finishes.
+    // Serialize manual reloads after mutations; coalesce notifications while a request is pending.
     let queue = Promise.resolve()
-    const once = async () => {
+    let queued = false
+    const once = async (signal: AbortSignal) => {
+      if (signal.aborted) return
+      queued = false
+      if (inactive()) return
       clearTimeout(timer)
       try {
-        const value = await loader.current()
-        if (active) setState(previous => same(previous.data, value) ? previous.error ? { data: previous.data as T } : previous : { data: value })
+        const value = await loader.current(signal)
+        if (signal.aborted) return
+        setState(previous => same(previous.data, value) ? previous.error ? { data: previous.data as T } : previous : { data: value })
+        if (intervalMs === null) return
       } catch (failure) {
+        if (signal.aborted) return
         // Retrying cannot establish missing ownership. Recheck on manual reload or when the tab becomes visible again.
         if (failure instanceof ApiError && failure.executionDenied) {
-          if (active) setState({ error: failure })
+          setState({ error: failure })
           return
         }
-        if (active) setState(previous => ({ ...previous, error: failure instanceof Error ? failure : new Error(String(failure)) }))
+        setState(previous => ({ ...previous, error: failure instanceof Error ? failure : new Error(String(failure)) }))
       }
-      if (active && !inactive()) timer = setTimeout(run, document.hidden ? intervalMs * HIDDEN_FACTOR : intervalMs)
+      if (!queued && !inactive()) timer = setTimeout(run, (intervalMs ?? 5000) * (document.hidden ? HIDDEN_FACTOR : 1))
     }
-    const run = () => (queue = queue.then(once))
+    const run = () => {
+      if (queued || controller.signal.aborted || inactive()) return queue
+      queued = true
+      const { signal } = controller
+      return queue = queue.then(() => once(signal))
+    }
+    const cancel = () => {
+      clearTimeout(timer)
+      controller.abort()
+      controller = new AbortController()
+      queued = false
+      queue = Promise.resolve()
+    }
     const shown = () => {
-      if (inactive()) clearTimeout(timer)
+      if (inactive()) cancel()
       else if (!document.hidden) void run()
     }
+    invalidate.current = cancel
     refresh.current = run
     if (!inactive()) void run()
     document.addEventListener('visibilitychange', shown)
     document.addEventListener('studio-visibility', shown)
     return () => {
-      active = false; clearTimeout(timer)
+      controller.abort()
+      clearTimeout(timer)
       document.removeEventListener('visibilitychange', shown)
       document.removeEventListener('studio-visibility', shown)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [...deps, intervalMs])
   const reload = useCallback(() => refresh.current(), [])
-  return { data: state.data, error: state.error, reload }
+  // An ownership denial on another page revokes the entire view, including any in-flight refresh.
+  const revoke = useCallback((error: ApiError) => {
+    invalidate.current()
+    setState({ error })
+  }, [])
+  return { data: state.data, error: state.error, reload, revoke }
 }
 
 export const DECISION_FILTERS = ['work', 'stop', 'ignore', 'unavailable', 'all'] as const

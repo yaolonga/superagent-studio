@@ -9,6 +9,7 @@ import { Store, SCHEMA_VERSION } from '../src/app/store.ts'
 import { RouteQueue } from '../src/app/tools/route-queue.ts'
 import { recoverInputReads, resumeHostedTickets, type HostedRecoveryContext } from '../src/execution/application/hosted/recovery.ts'
 import { syncObservedInputsRead } from '../src/execution/application/hosted/watcher.ts'
+import { readAttemptTranscriptPage } from '../src/execution/application/hosted/transcript-reader.ts'
 
 const at = '2026-01-01T01:00:00.000Z'
 const later = '2026-01-01T02:00:00.000Z'
@@ -63,6 +64,41 @@ function attempt(ticket: Ticket, fence = 1, assignmentId = ticket.assignments.at
     append({ kind: 'input.evidence', receipt: { turnId, inputIds, evidence, at: time } })
   return { ref, append, receipt }
 }
+
+it('reads only selected turn receipts, including late evidence, without replaying other tickets or attempts', async () => {
+  const ticket = seed('one', ['first', 'late', 'foreign'])
+  ticket.inputs = ticket.inputs.map(({ id }) => ({ id, at, readAt: null, kind: 'text', text: id }))
+  store.tickets.save(ticket)
+  const old = attempt(ticket)
+  old.receipt('second', 'consumed', ['foreign'])
+  const { ref, append, receipt } = attempt(ticket, 2)
+  append({ kind: 'turn.started', turnId: 'first' })
+  append({ kind: 'user.input', turnId: 'first', text: 'inline' })
+  receipt('first', 'consumed', ['first'])
+  append({ kind: 'turn.started', turnId: 'second' })
+  for (let i = 0; i < 51; i++) append({ kind: 'progress', text: String(i) })
+  const readTranscript = vi.fn((attempt: AttemptRef, cursor?: string) => store.execution.readTranscript(attempt, cursor))
+  const deps = { store, gateway: { readTranscript } }
+  const all = vi.spyOn(store.execution, 'readAllEvents')
+  const attempts = vi.spyOn(store.execution, 'listAttemptsForTicket')
+  const brief = vi.spyOn(store.execution, 'transcriptBrief')
+  const ticketReads = vi.spyOn(store.tickets, 'get')
+  expect(await readAttemptTranscriptPage(deps, 'other', ref.attemptId)).toEqual({ entries: [] })
+  expect(readTranscript).not.toHaveBeenCalled()
+  const page = await readAttemptTranscriptPage(deps, 'one')
+  expect(page.entries.filter(e => e.role === 'user')).toEqual([])
+  expect(brief).not.toHaveBeenCalled()
+  expect(ticketReads).not.toHaveBeenCalled()
+  receipt('second', 'turn-observed', ['late'])
+  receipt('second', 'consumed', ['late'])
+  const latest = await readAttemptTranscriptPage(deps, 'one', ref.attemptId)
+  expect(latest.entries.filter(e => e.role === 'user').map(e => e.text)).toEqual(['late'])
+  const head = await readAttemptTranscriptPage(deps, 'one', ref.attemptId, latest.nextCursor)
+  expect(head.entries.filter(e => e.role === 'user').map(e => e.text)).toEqual(['inline', 'late'])
+  expect(all).not.toHaveBeenCalled()
+  expect(attempts).not.toHaveBeenCalled()
+  expect(store.db.prepare("SELECT 1 FROM sqlite_master WHERE name='execution_event_replay_v1'").get()).toBeUndefined()
+})
 
 /** Previous recovery algorithm, including the per-Attempt legacy fallback, as the business oracle. */
 function fullReplay(id: string, ctx = { store, engine }) {

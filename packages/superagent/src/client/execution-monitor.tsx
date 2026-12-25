@@ -1467,7 +1467,9 @@ function InspectorPanel({ data, selection, onClear, graphWorkers }: {
 export function ExecutionMonitor() {
   const { t, call } = usePanel()
   const [selection, setSelection] = useState<NodeSelection | null>(null)
-  const { data, error, reload } = usePoll(() => call('GET execution/monitor', { signal: AbortSignal.timeout(10_000) }), [], 2000)
+  const { data, error, reload } = usePoll(signal => call('GET execution/monitor', {
+    signal: AbortSignal.any([signal, AbortSignal.timeout(10_000)]),
+  }), [], 2000)
 
   useEffect(() => {
     if (!selection) return

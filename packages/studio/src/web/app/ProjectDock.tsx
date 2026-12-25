@@ -5,24 +5,17 @@ import { client } from '../api/client'
 import { Icon } from '../components/Icons'
 import { Status } from '../pages/OverviewPage'
 import { ProfileLogsPage } from '../pages/ProfileLogsPage'
-import { readable } from './activity'
+import { readable, sameProjectData, startProjectActivityPolling } from './activity'
 import { projectHref } from './navigation'
 
 function ProjectEvents({ name }: { name: string }) {
   const [events, setEvents] = useState<ProjectEvent[] | null>()
-  useEffect(() => {
-    const controller = new AbortController()
-    let timer: number
-    const refresh = async () => {
-      if (!document.hidden) {
-        const result = await client.projectEvents(name, controller.signal).catch(() => null)
-        if (!controller.signal.aborted) setEvents(result)
-      }
-      if (!controller.signal.aborted) timer = window.setTimeout(refresh, 5000)
-    }
-    void refresh()
-    return () => { controller.abort(); window.clearTimeout(timer) }
-  }, [name])
+  useEffect(() => startProjectActivityPolling(
+    [name],
+    client.projectEvents,
+    (_, data) => setEvents(previous => sameProjectData(previous, data) ? previous : data),
+    5_000,
+  ), [name])
   if (events === undefined) return <p className="muted">正在获取执行事件…</p>
   if (events === null) return <p className="muted">暂时无法读取执行事件，稍后自动重试</p>
   if (!events.length) return <p className="muted">最近 30 分钟没有执行事件</p>
@@ -89,7 +82,7 @@ export function ProjectDock({
           </header>
           <div className="studio-tray-body">
             {active[0] === 'events' ? (
-              readable(profile) ? <ProjectEvents name={profile.name} /> : <p className="muted">项目就绪后可查看执行事件</p>
+              readable(profile) ? <ProjectEvents key={profile.name} name={profile.name} /> : <p className="muted">项目就绪后可查看执行事件</p>
             ) : active[0] === 'logs' ? (
               <ProfileLogsPage compact profileName={profile.name} onToast={onToast} />
             ) : (

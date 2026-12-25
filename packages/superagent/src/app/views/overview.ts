@@ -14,14 +14,10 @@ import type { Owner } from '../watchdog/evidence.ts'
 
 /** Threads whose latest decision since `since` is an undismissed `unavailable` eval and that are neither evaluating nor queued. */
 function unjudged(store: Store, since: string): { thread: Thread; decision: Decision }[] {
-  const seen = new Set<string>()
   const queue = { store, owners: ownersOf(store) }
-  return store.read.decisionsOfKinds(['unavailable'], 200).filter(decision => decision.at >= since).flatMap(decision => {
-    if (seen.has(decision.threadKey)) return []
-    seen.add(decision.threadKey)
+  return store.read.unavailableSince(since).flatMap(decision => {
     const thread = store.threads.get(decision.threadKey)
-    if (!thread || thread.evaluating || awaitingEval(queue, thread).length || decision.dismissed) return []
-    if (store.decisions.byThread(thread.key).at(-1)?.id !== decision.id) return []
+    if (!thread || thread.evaluating || awaitingEval(queue, thread).length) return []
     return [{ thread, decision }]
   })
 }

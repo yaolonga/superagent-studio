@@ -282,6 +282,8 @@ export interface WatchdogHost {
 export class Watchdog {
   private lastRunAt?: number
   private activeIncidents = 0
+  /** Only the committed master keys are needed between patrols, not the full incident history. */
+  private masterKeys?: Set<string>
   private nextCheckAt?: number
   private timer?: ReturnType<typeof setInterval>
   private readonly intervalMs: () => number
@@ -294,14 +296,15 @@ export class Watchdog {
   }
 
   start(): void {
-    if (this.timer) return
+    if (this.timer !== undefined) return
     const check = () => {
       try {
-        const masterFindings = this.host.checkMaster?.(this.now(), (this.host.thresholds ?? DEFAULT_THRESHOLDS).deliveryFailingMs) ?? []
-        const activeKeys = new Set(this.status?.active.map(item => item.key) ?? [])
-        const masterChanged = masterFindings.some(item => !activeKeys.has(item.key))
-          || (masterFindings.length === 0 && (this.status?.active.some(item => item.kind === 'master_stopped' || item.kind === 'master_stalled') ?? false))
-        this.tick(masterChanged)
+        const nowMs = this.now()
+        const master = this.host.checkMaster?.(nowMs, (this.host.thresholds ?? DEFAULT_THRESHOLDS).deliveryFailingMs) ?? []
+        const previous = this.masterKeys ??= new Set(this.status?.active
+          .filter(item => item.kind === 'master_stopped' || item.kind === 'master_stalled').map(item => item.key))
+        const changed = master.length !== previous.size || master.some(item => !previous.has(item.key))
+        this.run(changed, nowMs, master)
       }
       catch {
         this.host.health?.set({ state: 'error', at: new Date(this.now()).toISOString(), detail: 'Watchdog patrol failed. Retrying.' })
@@ -322,15 +325,18 @@ export class Watchdog {
   }
 
   tick(force = false): WatchdogFinding[] {
+    return this.run(force, this.now())
+  }
+
+  private run(force: boolean, nowMs: number, sampledMaster?: WatchdogFinding[]): WatchdogFinding[] {
     if (this.host.paused()) return []
     const interval = this.intervalMs()
     if (interval <= 0 && !force) return []
-    const nowMs = this.now()
     if (!force && this.lastRunAt !== undefined && nowMs >= this.lastRunAt && nowMs - this.lastRunAt < interval
       && nowMs < (this.nextCheckAt ?? Infinity)) return []
     const { store, thresholds = DEFAULT_THRESHOLDS } = this.host
     const tickets = store.tickets.open()
-    const masterFindings = this.host.checkMaster?.(nowMs, thresholds.deliveryFailingMs) ?? []
+    const masterFindings = sampledMaster ?? this.host.checkMaster?.(nowMs, thresholds.deliveryFailingMs) ?? []
     const findings = [
       ...masterFindings,
       ...patrolFindings(tickets, nowMs, thresholds, store),
@@ -364,6 +370,7 @@ export class Watchdog {
       { requeueReport, onAlert: incident => alerts.push(incident) },
     ))
     this.lastRunAt = nowMs
+    this.masterKeys = new Set(masterFindings.map(item => item.key))
     this.activeIncidents = state.active.length
     this.nextCheckAt = state.active.reduce((due, item) => Math.min(due, Date.parse(item.nextCheckAt)), Infinity)
     this.host.health?.set({ state: 'ready', detail: `${findings.length} active incident(s)`, at: state.lastPatrolAt })

@@ -18,6 +18,7 @@ import type { SourceStatusView } from './views/sources.ts'
 import type { DecisionListView, SearchView, ThreadDetailView, ThreadListView } from './views/threads.ts'
 import type { TicketListView } from './views/tickets.ts'
 import type { WorkspacesView } from './views/workspaces.ts'
+import type { WorkspaceQuery } from './workspace-read.ts'
 import type { ExecutionMonitorView } from './views/execution-monitor.ts'
 
 export interface NetworkInterfaceOption {
@@ -66,7 +67,7 @@ export interface Api {
   'GET tickets/:id': { response: TicketPageView }
   'GET tickets/:id/review/:version': { response: ReviewEvidence }
   'GET tickets/:id/transcript': { query?: { cursor?: string; attemptId?: string }; response: TranscriptPage }
-  'GET workspaces': { response: WorkspacesView }
+  'GET workspaces': { query?: WorkspaceQuery; response: WorkspacesView }
   'GET execution/monitor': { response: ExecutionMonitorView }
   'GET execution/provider-runtimes': { query?: { refresh?: string }; response: { providers: LocalProviderStatus[] } }
   'POST execution/dispatch-preview': { body: import('../execution/application/route-policy.ts').DispatchSample; response: import('@superagent-studio/core/model').TicketExecutionRoute }

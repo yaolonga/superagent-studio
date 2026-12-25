@@ -1,10 +1,10 @@
 /** Ticket list, ticket detail, mandate basis formatting, and executor load views. */
-import { canReviewReport, heldReport, key, latestAssignment, liveTicket, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
+import { canReviewReport, heldReport, key, latestAssignment, threadKey, ticketStage, type AcceptMode, type AdmissionCell, type MandateBasis, type Ticket,
   type TicketStage } from '@superagent-studio/core'
 import type { Receipt, Store } from '../store.ts'
 import { KV } from '../../kv.ts'
 import { capacityWait } from '../../execution/application/hosted/capacity.ts'
-import { channelLink, decisionView, newestFirst, page, snapshot, threadSummary, ticketLine, type Snapshot,
+import { channelLink, decisionView, snapshot, threadSummary, ticketLine, type Snapshot,
   type ViewHost } from './records.ts'
 import { markdown, preview } from './text.ts'
 
@@ -47,9 +47,8 @@ export function ticketList(host: ViewHost, stage: 'open' | TicketStage['stage'],
   const view = snapshot(host)
   const { store } = view
   const manual = store.settings().executor.manualReviewOnly
-  const shown = (ticket: Ticket) => stage === 'open' ? liveTicket(ticket) : panelStage(ticket, manual).stage === stage
-  const tickets = (stage === 'ended' ? store.tickets.list() : store.tickets.open()).filter(shown).sort(newestFirst)
-  const result = page(tickets, offset, limit)
+  const result = store.read.ticketPage(stage !== 'ended', offset, limit,
+    stage === 'open' || stage === 'ended' ? undefined : ticket => panelStage(ticket, manual).stage === stage)
   return { ...result, items: result.items.map(ticket => ticketRow(view, ticket, manual)) }
 }
 export type TicketListView = ReturnType<typeof ticketList>

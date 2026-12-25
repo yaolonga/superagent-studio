@@ -166,9 +166,7 @@ export class HostedAgentDriver implements ExecutionDriver<Ticket, Assignment, Ac
 
   /** Reads transcript entries for a specific hosted execution attempt belonging to `ticketId`. */
   async readAttemptTranscript(ticketId: string, attemptId: string, cursor?: string): Promise<TranscriptPage> {
-    const attempt = this.host.store.execution.listAttemptsForTicket(ticketId).find(a => a.attemptId === attemptId)
-    if (!attempt) return { entries: [] }
-    return readAttemptTranscriptPage({ store: this.host.store, gateway: this.host.gateway }, ticketId, attempt, cursor)
+    return readAttemptTranscriptPage(this.host, ticketId, attemptId, cursor)
   }
 
   isTicketRunning(ticketId: string): boolean {

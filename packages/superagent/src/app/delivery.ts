@@ -30,13 +30,15 @@ function deliveryId(message: UserMessage): string | undefined {
  */
 export class AgentDelivery {
   private readonly seen = new WeakMap<Session, Seen>()
+  private readonly unsubscribe: () => void
   constructor(private readonly ctx: Context) {
-    ctx.on('session/event', (session, event) => {
+    this.unsubscribe = ctx.on('session/event', (session, event) => {
       if (event.type !== 'user/message') return
       const id = deliveryId(event.data)
       if (id) this.seen.get(session)?.ids.add(id)
     })
   }
+  dispose(): void { this.unsubscribe() }
   private async history(agent: Agent): Promise<Seen> {
     let seen = this.seen.get(agent.session)
     if (!seen) { seen = { ids: new Set() }; this.seen.set(agent.session, seen) }

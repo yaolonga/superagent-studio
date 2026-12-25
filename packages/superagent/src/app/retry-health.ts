@@ -41,6 +41,9 @@ export class RetryHealth {
     if (state) { state.active = undefined; state.settled = true }
   }
 
+  /** Once a binding is gone its events no longer reach us. A replacement restores its own sequence. */
+  forget(sessionId: string): void { this.sessions.delete(sessionId) }
+
   get(sessionId: string): BudgetRetryStatus | undefined {
     const status = this.sessions.get(sessionId)?.active?.status
     return status ? { ...status } : undefined

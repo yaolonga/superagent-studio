@@ -27,42 +27,58 @@ export function projectActivityScopeKey(profiles: ProfileSummary[], project?: st
     .join('\0')
 }
 
-const ACTIVITY_REFRESH_MS = 30_000
+/** Projection fields have a fixed order; unchanged snapshots should not rerender the dashboard. */
+export function sameProjectData(previous: unknown, next: unknown) {
+  return previous === next || JSON.stringify(previous) === JSON.stringify(next)
+}
 
-export function startProjectActivityPolling(
+export function startProjectActivityPolling<T>(
   names: readonly string[],
-  read: (name: string, signal: AbortSignal) => Promise<ProjectActivity | null>,
-  onResult: (name: string, data: ProjectActivity | null) => void,
-  isVisible: () => boolean = () => typeof document === 'undefined' || !document.hidden,
+  read: (name: string, signal: AbortSignal) => Promise<T | null>,
+  onResult: (name: string, data: T | null) => void,
+  refreshMs = 30_000,
 ) {
-  const controller = new AbortController()
-  const { signal } = controller
-  let refreshing = false
+  if (!names.length) return () => {}
+  const page = typeof document === 'undefined' ? undefined : document
+  let active: AbortController | undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const pause = () => {
+    clearTimeout(timer)
+    active?.abort()
+    active = undefined
+  }
   const refresh = async () => {
-    if (refreshing || signal.aborted) return
-    refreshing = true
+    if (active || page?.hidden) return
+    clearTimeout(timer)
+    active = new AbortController()
+    const { signal } = active
     try {
-      const pending = [...names]
+      let next = 0
       const worker = async () => {
-        while (!signal.aborted) {
-          const name = pending.shift()
-          if (!name) return
+        while (!signal.aborted && !page?.hidden && next < names.length) {
+          const name = names[next++]
           const data = await read(name, signal).catch(() => null)
-          if (!signal.aborted) onResult(name, data)
+          if (!signal.aborted && !page?.hidden) onResult(name, data)
         }
       }
-      await Promise.all(Array.from({ length: Math.min(4, pending.length) }, () => worker()))
+      await Promise.all(Array.from({ length: Math.min(4, names.length) }, worker))
     } finally {
-      refreshing = false
+      // A hidden tab may have resumed with a new batch before this one settled.
+      if (!signal.aborted) {
+        active = undefined
+        timer = setTimeout(refresh, refreshMs)
+      }
     }
   }
+  const onVisibility = () => {
+    if (page?.hidden) pause()
+    else void refresh()
+  }
+  page?.addEventListener('visibilitychange', onVisibility)
   void refresh()
-  const interval = setInterval(() => {
-    if (isVisible()) void refresh()
-  }, ACTIVITY_REFRESH_MS)
   return () => {
-    clearInterval(interval)
-    controller.abort()
+    page?.removeEventListener('visibilitychange', onVisibility)
+    pause()
   }
 }
 
@@ -73,11 +89,14 @@ export function useProjectActivity(profiles: ProfileSummary[], enabled: boolean,
   useEffect(() => {
     if (!enabled) return
     const scope = new Set(scopeKey ? scopeKey.split('\0') : [])
-    setActivity(previous => new Map([...previous].filter(([name]) => scope.has(name))))
+    setActivity(previous => {
+      const retained = [...previous].filter(([name]) => scope.has(name))
+      return retained.length === previous.size ? previous : new Map(retained)
+    })
     return startProjectActivityPolling(
       [...scope],
-      (name, signal) => client.projectActivity(name, signal),
-      (name, data) => setActivity(previous => new Map(previous).set(name, data)),
+      client.projectActivity,
+      (name, data) => setActivity(previous => sameProjectData(previous.get(name), data) ? previous : new Map(previous).set(name, data)),
     )
   }, [scopeKey, enabled])
   return activity

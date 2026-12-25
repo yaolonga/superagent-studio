@@ -19,14 +19,24 @@ import { ExecutionRoutingEditor, normalizeExecutorRouting, type RoutingOption } 
 import { CiTrialFields } from './settings/ci-trial.tsx'
 import { directClientDrafts, directClientValues, persistDirectClients } from './settings/direct-clients.tsx'
 import { localized, translateKey } from './text.ts'
-import { ConfirmButton, Hint, LabelValue, LoadMore, LoadState, Section, StatusHead } from './widgets.tsx'
+import { ConfirmButton, Hint, LabelValue, LoadState, Section, StatusHead } from './widgets.tsx'
+import { PageButtons } from './page-buttons.tsx'
 
 export function ExecutionStatus({ filter: current, state, reload }: {
   filter: TicketFilter; state: StateView; reload: () => Promise<void>
 }) {
   const { t, call, navigate } = usePanel()
-  const [limit, setLimit] = useState(20)
-  const { data, error, reload: reloadTickets } = usePoll(() => call('GET tickets', { query: { state: current, limit } }), [current, limit])
+  const limit = 20
+  const [page, setPage] = useState({ filter: current, offset: 0 })
+  const offset = page.filter === current ? page.offset : 0
+  const { data: response, error, reload: reloadTickets } = usePoll(async signal => ({ filter: current, offset,
+    data: await call('GET tickets', { signal, query: { state: current, limit, offset: offset || undefined } }),
+  }), [current, offset])
+  const data = response?.filter === current && response.offset === offset ? response.data : undefined
+  useEffect(() => {
+    // Other operators may have moved the last item off the page.
+    if (data && offset > 0 && offset >= data.total) setPage({ filter: current, offset: Math.max(0, Math.floor((data.total - 1) / limit) * limit) })
+  }, [data, current, offset])
   const { paused, load: { maxWorkers } } = state
   // Pausing uses its own block revision so toggling pause does not invalidate an open Execution settings draft.
   const pause = async () => { await call('POST executor/pause', { body: { paused: !paused } }); await reload() }
@@ -48,7 +58,7 @@ export function ExecutionStatus({ filter: current, state, reload }: {
     </div>
     <div className="dt-filters">
       {TICKET_FILTERS.map(value => <Pill key={value} active={current === value}
-        onClick={() => { setLimit(20); navigate({ page: 'execution', query: value === 'open' ? {} : { filter: value } },
+        onClick={() => { setPage({ filter: value, offset: 0 }); navigate({ page: 'execution', query: value === 'open' ? {} : { filter: value } },
           true) }}>{t(`ticketFilter.${value}`)}</Pill>)}
     </div>
     {current === 'idle' && <Hint>{t('idleHint')}</Hint>}
@@ -56,7 +66,7 @@ export function ExecutionStatus({ filter: current, state, reload }: {
     {data && (data.items.length ? <ul className="dt-list">{data.items.map(ticket => ticket.stage === 'person'
       ? <TicketLine key={ticket.id} ticket={ticket} question
         onChanged={reloadTickets} /> : <TicketLine key={ticket.id} ticket={ticket} />)}</ul> : <Hint>{t('none')}</Hint>)}
-    {data?.next_offset != null && <LoadMore onMore={() => setLimit(limit + 20)} />}
+    {data && <PageButtons offset={offset} limit={limit} total={data.total} onPage={offset => setPage({ filter: current, offset })} />}
   </>
 }
 

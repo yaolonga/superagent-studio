@@ -16,6 +16,7 @@ import { migrateExecutionOrigins } from './migrations/execution-origins.ts'
 import { migrateGiteaObservations } from './migrations/gitea-observations.ts'
 import { Versions } from './versions.ts'
 import { storeReads } from './store-read.ts'
+import { ensureActivityIndexes } from './activity-index.ts'
 
 /** A Trigger's position on its thread timeline, ordered by timestamp and then `id` as tie-breaker. */
 export interface TimelinePlace { at: string; id: string }
@@ -107,6 +108,7 @@ export class Store implements Repositories {
             migrateExecutionOrigins(this)
             migrateGiteaObservations(this)
           }
+          ensureActivityIndexes(this.db)
           if (version !== SCHEMA_VERSION) this.set(KV.store.schema, SCHEMA_VERSION)
         })
       } catch (error) {
@@ -128,6 +130,7 @@ export class Store implements Repositories {
       const generated = this.db.prepare('SELECT name FROM pragma_table_xinfo(?) WHERE hidden IN (2, 3)').all(table).map(row => String(row.name))
       for (const name of generated) {
         if (definitions[name] && sql.includes(`${name} ${definitions[name]}`)) continue
+        if (table === 'ticket' && name === 'open') this.db.exec('DROP INDEX IF EXISTS ticket_updated; DROP INDEX IF EXISTS ticket_workspace')
         this.db.exec(`DROP INDEX IF EXISTS ${table}_${name}; ALTER TABLE ${table} DROP COLUMN ${name}`)
       }
       const existing = columns(table)
@@ -137,6 +140,17 @@ export class Store implements Repositories {
       }
     }
     if (!columns('effect').has('generation')) this.db.exec('ALTER TABLE effect ADD COLUMN generation INTEGER NOT NULL DEFAULT 0')
+    // Install these after reconciling generated columns, inside the same startup transaction.
+    this.db.exec(`
+      CREATE INDEX IF NOT EXISTS ticket_updated ON ticket(open, value ->> '$.updatedAt');
+      CREATE INDEX IF NOT EXISTS ticket_workspace ON ticket(open, value ->> '$.updatedAt', id)
+        WHERE value ->> '$.execution.directory' <> '';
+      CREATE INDEX IF NOT EXISTS execution_run_latest ON execution_run(ticket_id, created_at);
+      CREATE INDEX IF NOT EXISTS ticket_completed_at ON ticket(value ->> '$.ended.at')
+        WHERE value ->> '$.ended.outcome' IN ('completed', 'merged');
+      CREATE INDEX IF NOT EXISTS decision_unavailable_at ON decision(value ->> '$.at')
+        WHERE json_extract(value, '$.kind') = 'unavailable';
+    `)
   }
   /** Closes the underlying SQLite database connection. */
   close(): void { this.db.close() }

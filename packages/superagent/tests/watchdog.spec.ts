@@ -6,8 +6,9 @@ import { Store } from '../src/app/store.ts'
 import { Effects } from '../src/app/effects.ts'
 import { HealthBoard } from '../src/infra/health.ts'
 import { KV } from '../src/kv.ts'
-import type { Ticket } from '@superagent-studio/core'
-import { DEFAULT_THRESHOLDS, Watchdog, patrolFindings } from '../src/app/watchdog.ts'
+import type { Decision, Ticket } from '@superagent-studio/core'
+import { evalsHealth } from '../src/app/views/overview.ts'
+import { DEFAULT_THRESHOLDS, Watchdog, patrolFindings, unansweredCompletedFindings } from '../src/app/watchdog.ts'
 
 const BASE = Date.parse('2026-12-02T00:00:00Z')
 const iso = (offsetMs: number) => new Date(BASE + offsetMs).toISOString()
@@ -43,6 +44,58 @@ function makeTicket(id: string, overrides: Partial<Ticket> = {}): Ticket {
 }
 
 describe('Watchdog', () => {
+  it('finds unresolved Eval failures behind 200 newer records without replaying each thread', () => {
+    const save = (threadKey: string, id: string, patch: Partial<Decision> = {}) => {
+      store.decisions.save({ id, threadKey, at: iso(-1), evalId: id, triggerIds: [], policyVersion: 'v1',
+        kind: 'unavailable', strength: 'explicit', reason: [{ code: 'timeout' }], ...patch })
+    }
+    for (const key of ['open', 'late', 'dismissed', 'queued', 'expired']) {
+      store.threads.save({ key, ref: { source: 'chat', id: key }, subscriptions: [], correlated: [],
+        pending: key === 'queued' ? ['pending'] : [], meta: {}, createdAt: iso(-3_600_000) })
+    }
+    store.atomic(() => {
+      save('open', 'oldest', { at: iso(-3_600_000) })
+      save('expired', 'stale', { at: iso(-3_600_001) })
+      save('late', 'timeout')
+      save('late', 'resolved', { kind: 'ignore', at: iso(-5_000) }) // A later judgement can have an older clock.
+      save('queued', 'retrying')
+      for (let i = 0; i < 201; i++) save('dismissed', `d${i}`, i === 200 ? { dismissed: true } : {})
+    })
+    const history = vi.spyOn(store.decisions, 'byThread')
+    expect(evalsHealth(store, BASE)).toMatchObject({ state: 'error', at: iso(-3_600_000), detail: expect.stringContaining('1 Eval(s)') })
+    expect(evalsHealth(store, BASE + 1)).toMatchObject({ state: 'ready' })
+    expect(history).not.toHaveBeenCalled()
+  })
+
+  it('samples the master once per heartbeat without rereading incident history and commits recovery promptly', () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
+    const read = vi.spyOn(store, 'get')
+    let stopped = false
+    const checkMaster = vi.fn(() => stopped ? [{ kind: 'master_stopped' as const, key: 'master:failed', detail: 'down' }] : [])
+    const onPatrol = vi.fn()
+    const watch = new Watchdog({ store, paused: () => false, relay: vi.fn(), now: () => BASE, checkMaster, onPatrol })
+    try {
+      watch.start()
+      watch.start()
+      read.mockClear()
+      vi.advanceTimersByTime(50_000)
+      expect(checkMaster).toHaveBeenCalledTimes(6)
+      expect(onPatrol).toHaveBeenCalledOnce()
+      expect(read.mock.calls.filter(([key]) => key === KV.watchdog.incidents)).toHaveLength(0)
+      stopped = true
+      vi.advanceTimersByTime(10_000)
+      expect(checkMaster).toHaveBeenCalledTimes(7)
+      expect(watch.status?.active[0]?.kind).toBe('master_stopped')
+      stopped = false
+      vi.advanceTimersByTime(10_000)
+      expect(watch.status?.recent[0]?.resolution).toBe('main session recovered')
+      watch.stop()
+      vi.advanceTimersByTime(30_000)
+      expect(checkMaster).toHaveBeenCalledTimes(8)
+      expect(vi.getTimerCount()).toBe(0)
+    } finally { watch.stop(); read.mockRestore(); vi.useRealTimers() }
+  })
+
   it('tracks a stale checklist through progress heartbeats and idle as one incident until the checklist changes', () => {
     const ticket = makeTicket('checks', { coverage: { assignmentId: 'a1', updatedAt: iso(0), items: [
       { key: 'one', status: 'pending', requirement: 'Private request' },
@@ -352,3 +405,47 @@ describe('Watchdog', () => {
     expect(watchdog.status?.active.every(item => !item.detail.includes('private body'))).toBe(true)
   })
 })
+
+if (process.env.SUPERAGENT_WATCHDOG_BENCH === '1') {
+  it('compares recent report and Eval checks over 10,000 historical tickets and decisions', () => {
+    store.db.exec('DROP INDEX ticket_completed_at; DROP INDEX decision_unavailable_at')
+    const old = iso(-8 * 86_400_000), recent = iso(-600_000), since = iso(-3_600_000)
+    store.atomic(() => {
+      const ticket = store.db.prepare('INSERT INTO ticket (id, value) VALUES (?, ?)')
+      const decision = store.db.prepare('INSERT INTO decision VALUES (?, ?, ?)')
+      for (let i = 0; i <= 10_000; i++) {
+        const id = String(i), at = i === 10_000 ? recent : old, threadKey = `chat:${i % 100}`
+        ticket.run(id, JSON.stringify(makeTicket(id, {
+          channels: [{ source: 'chat', thread: threadKey, address: {} }],
+          assignments: [{ id, state: 'ended', createdAt: at, endedAt: at, report: { state: 'ready', summary: 'done',
+            at, version: id, assignmentId: id, coveredInputIds: [], originTriggerIds: ['t1'] } }],
+          ended: { at, by: 'executor', outcome: 'completed' }, createdAt: at, updatedAt: at,
+        })))
+        decision.run(id, threadKey, JSON.stringify({ id, threadKey, evalId: id, at, kind: i % 100 === 0 ? 'unavailable' : 'ignore',
+          triggerIds: [], reason: [{ code: 'timeout' }], policyVersion: 'v1', strength: 'explicit' }))
+      }
+      store.threads.save({ key: 'chat:0', ref: { source: 'chat', id: '0' }, subscriptions: [], correlated: [],
+        pending: [], meta: {}, createdAt: old })
+    })
+    const median = (fn: () => unknown) => Array.from({ length: 7 }, () => {
+      const start = performance.now(); fn(); return performance.now() - start
+    }).sort((a, b) => a - b)[3]!
+    const reports = () => unansweredCompletedFindings(store, BASE)
+    const fullEval = () => store.db.prepare(`SELECT value FROM decision WHERE json_extract(value, '$.kind') IN (?)
+      ORDER BY rowid DESC LIMIT ?`).all('unavailable', 200).map(row => JSON.parse(String(row.value)) as Decision)
+      .filter(row => row.at >= since && !row.dismissed && store.threads.get(row.threadKey)
+        && store.decisions.byThread(row.threadKey).at(-1)?.id === row.id)
+    expect(fullEval().map(row => row.id)).toEqual(['10000'])
+    const expected = reports()
+    expect(expected.map(row => row.ticketId)).toEqual(['10000'])
+    const fullReportMs = median(reports), fullEvalMs = median(fullEval)
+    store.close()
+    const start = performance.now()
+    store = new Store(file)
+    const reopenMs = performance.now() - start
+    const health = () => evalsHealth(store, BASE)
+    expect(health()).toMatchObject({ state: 'error', at: recent, detail: expect.stringContaining('1 Eval(s)') })
+    expect(reports()).toEqual(expected)
+    console.log({ fullReportMs, indexedReportMs: median(reports), fullEvalMs, indexedEvalMs: median(health), reopenMs })
+  }, 60_000)
+}

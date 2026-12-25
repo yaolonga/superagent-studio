@@ -235,6 +235,8 @@ type Routes = { [K in keyof Api]: (input: Input<K>) => ApiResponse<K> | Promise<
 const offset = z.coerce.number().int().nonnegative().catch(0)
 const limit = (fallback: number, max: number) => z.coerce.number().int().positive().catch(fallback).transform(value => Math.min(max, value))
 const TicketsQuery = z.object({ state: z.enum(TICKET_FILTERS).catch('open'), offset, limit: limit(20, 1000) })
+const WorkspacesQuery = z.object({ offset, limit: limit(20, 100), driver: z.string().optional(),
+  ticketId: z.string().optional(), attemptId: z.string().optional(), expanded: z.string().optional() })
 const ThreadsQuery = z.object({ filter: z.enum(THREAD_FILTERS).catch('subscribed'), offset, limit: limit(20, 1000) })
 const ThreadQuery = z.object({ limit: limit(50, 100), before: z.string().optional(), around: z.string().optional() })
 const DecisionsQuery = z.object({ kind: z.string().default(''), window: z.literal('24h').optional().catch(undefined), offset,
@@ -336,7 +338,7 @@ function routes(runtime: HttpHost): Routes {
         const nodes = runtime.remoteNodes?.(false)
         return Array.isArray(nodes) ? nodes : []
       } }),
-    'GET workspaces': () => workspacesView(runtime.store, id => runtime.executor.workerRef(id)),
+    'GET workspaces': ({ query }) => workspacesView(runtime.store, id => runtime.executor.workerRef(id), WorkspacesQuery.parse(query)),
     'GET execution/provider-runtimes': ({ query }) => runtime.providerRuntimes?.(wantsRefresh(query)) ?? { providers: [] },
     'POST execution/dispatch-preview': async ({ body, signal }) => {
       if (!runtime.previewDispatch) throw new RouteError(404, 'Dispatch preview is unavailable')

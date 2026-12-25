@@ -120,6 +120,36 @@ it('polls one request at a time, keeps the data while new dependencies load, and
   vi.useRealTimers()
 })
 
+it('aborts superseded requests and drops queued refreshes on Studio tab changes and unmount', async () => {
+  const requests: { signal: AbortSignal; done: () => void }[] = []
+  function Harness() {
+    usePoll(signal => new Promise<void>(done => { requests.push({ signal, done }) }), [], null)
+    return null
+  }
+  const root = createRoot(document.createElement('div'))
+  const visible = () => document.dispatchEvent(new Event('studio-visibility'))
+  try {
+    await act(async () => { root.render(<Harness />) })
+    await act(async () => { visible(); visible(); visible() })
+    expect(requests).toHaveLength(1)
+    await act(async () => { requests[0]!.done() })
+    expect(requests).toHaveLength(2)
+    await act(async () => {
+      visible()
+      document.body.setAttribute('data-studio-inactive', '')
+      visible()
+    })
+    expect(requests[1]!.signal.aborted).toBe(true)
+    await act(async () => { document.body.removeAttribute('data-studio-inactive'); visible() })
+    await act(async () => { requests[1]!.done() })
+    expect(requests).toHaveLength(3)
+  } finally {
+    document.body.removeAttribute('data-studio-inactive')
+    act(() => { root.unmount() })
+  }
+  expect(requests[2]!.signal.aborted).toBe(true)
+})
+
 it('tells a dsh-superagent that does not answer from a record it does not have, and words each failure by what failed', async () => {
   const messages = { offline: 'offline', notRunning: 'not running', serverError: (status: number) => `server ${status}`,
     requestFailed: (status: number) => `request ${status}`, setup: () => 'setup', user: ({ code }: { code: string }) => `user ${code}` }

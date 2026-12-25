@@ -72,6 +72,7 @@ import { Outbox } from './outbox.ts'
 import { Passes } from './passes.ts'
 import { Setup } from './setup.ts'
 import { Watchdog } from './watchdog.ts'
+import { until } from '../infra/until.ts'
 import { MasterSessionMonitor } from './master-health.ts'
 import { SemanticWatchdog } from './watchdog/semantic.ts'
 import { CiTrials } from './ci-trial/index.ts'
@@ -229,7 +230,6 @@ export class Runtime extends Service implements SourceHost {
         health: masterHealth,
         getAgent: id => ctx.agents.get(id),
         closing: () => this.closing(),
-        paused: () => this.paused(),
       })
       const sessions = this.sessions = new Sessions({ context: ctx, store, prompts, effects, health: board.claim('models'), masterMonitor, masterId,
         stateDir: machine.stateDir, lifetime: this.lifetime,
@@ -769,17 +769,21 @@ export class Runtime extends Service implements SourceHost {
     if (this.closing()) return
     void this.syncRemoteWsServer()
     this.providerInventory.warm()
-    if (!await this.setup.run(this.store.settings())) {
+    const configured = await this.setup.run(this.store.settings())
+    if (this.closing()) return
+    if (!configured) {
       this.runtimeHealth.set({ ...health('paused', 'setupPending'), at: now() })
       return
     }
     this.sessions.install()
     this.executor.install()
     await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
-    this.masterMonitor.markInitialized()
-    for (const id of this.settings.syncable()) await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
-    // If stop() was called while awaiting setup, session creation, or policy sync, do not start background loops.
     if (this.closing()) return
+    this.masterMonitor.markInitialized()
+    for (const id of this.settings.syncable()) {
+      await this.settings.sync(id).catch(() => { /* sync() records its failure in health. */ })
+      if (this.closing()) return
+    }
     this.engine.recheckAuthorizations()
     const recovery = this.executor.recover().then(async () => {
       if (!this.closing()) await this.executor.resume()
@@ -795,13 +799,19 @@ export class Runtime extends Service implements SourceHost {
     this.runtimeHealth.set({ state: 'ready', detail: 'Orchestrator is ready', at: now() })
   }
   async recoverMasterSession(): Promise<{ recovered: true; status: 'idle' | 'running' }> {
-    if (this.closing()) throw new Error('Orchestrator is stopping')
+    if (this.closing() || this.lifetime.aborted) throw new Error('Orchestrator is stopping')
     const existing = this.ctx.agents.get(this.masterId as SessionId)
     if (existing && existing.status === 'running') {
       existing.cancel({ kind: 'user' }, { keepInbox: true })
-      await Promise.race([existing.whenIdle(), new Promise(resolve => setTimeout(resolve, 3000))])
+      const idle = await until(existing.whenIdle(), this.lifetime, 3000)
+      if (this.closing() || this.lifetime.aborted) throw new Error('Orchestrator is stopping')
+      // whenIdle also follows newly woken work. A healthy replacement turn may already be running.
+      if (idle === false && this.ctx.agents.get(this.masterId as SessionId) === existing && this.masterMonitor.snapshot().state !== 'ready') {
+        throw new Error('主 Session 仍未响应，3 秒内未能确认恢复。请稍后检查运行状态。')
+      }
     }
     const agent = await this.sessions.ensure(this.masterId, this.machine.stateDir, 'dsh-superagent orchestrator', 'orchestrator')
+    if (this.closing() || this.lifetime.aborted) throw new Error('Orchestrator is stopping')
     this.masterMonitor.markRecovered()
     this.passes.request()
     this.watchdog.tick(true)

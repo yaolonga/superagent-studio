@@ -28,10 +28,13 @@ export class Passes {
   private pumping?: Promise<void>
   private pumpAgain?: Promise<void>
   constructor(private readonly host: PassesHost) {}
-  start(): void { if (!this.stopped) this.timer = setInterval(() => { this.request() }, 2000) }
+  start(): void {
+    if (!this.stopped && this.timer === undefined) this.timer = setInterval(() => { this.request() }, 2000)
+  }
   stop(): Promise<unknown> {
     this.stopped = true
     clearInterval(this.timer)
+    this.timer = undefined
     return Promise.allSettled([this.pumping, this.pumpAgain])
   }
   receive(trigger: Trigger): ReceiveResult {

@@ -42,7 +42,6 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
       health,
       getAgent: id => (id === 'orchestrator-test' ? master : undefined),
       closing: () => false,
-      paused: () => false,
       now: () => clock,
       stallThresholdMs: 10 * 60_000,
     })
@@ -73,7 +72,6 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
         health,
         getAgent: id => (id === 'orchestrator-test' ? live : undefined),
         closing: () => false,
-        paused: () => false,
         now: () => clock,
       })
       monitor.markInitialized()
@@ -125,7 +123,6 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
       health,
       getAgent: id => (id === 'orchestrator-test' ? master : undefined),
       closing: () => false,
-      paused: () => false,
       now: () => clock,
     })
     monitor.markInitialized()
@@ -162,13 +159,16 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
       health,
       getAgent: id => (id === 'orchestrator-test' ? master : undefined),
       closing: () => false,
-      paused: () => false,
       now: () => clock,
       stallThresholdMs: 10 * 60_000,
     })
     monitor.markInitialized()
 
-    clock += 11 * 60_000
+    clock += 6 * 60_000
+    expect(monitor.findings(clock)).toEqual([])
+    expect(monitor.findings(clock, 5 * 60_000)).toMatchObject([{ kind: 'master_stalled' }])
+    expect(health.get()?.state).toBe('error')
+    clock += 5 * 60_000
     const findings = monitor.findings(clock)
     expect(findings).toHaveLength(1)
     expect(findings[0]?.kind).toBe('master_stalled')
@@ -188,7 +188,6 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
         health,
         getAgent: id => (id === 'orchestrator-test' ? master : undefined),
         closing: () => false,
-        paused: () => false,
         now: () => clock,
       })
       monitor.markInitialized()

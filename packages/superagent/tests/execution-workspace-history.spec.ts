@@ -1,10 +1,13 @@
-import { DatabaseSync } from 'node:sqlite'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../src/app/store.ts'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { authorizeRuntimeExecutionGateway } from '../src/app/remote-execution-authorization.ts'
 import { workspacesView } from '../src/app/views/workspaces.ts'
 import type { Ticket } from '@superagent-studio/core'
 import { projectRemoteEvents } from '../src/execution/application/hosted/observations.ts'
-import { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
+import type { ExecutionLedgerStore } from '@superagent-studio/agent-host/ledger'
 import type { AttemptObservation, AttemptRef, ExecutionGateway, ExecutionTarget, StartSpec } from '@superagent-studio/contracts/hosted'
 import { cliCapabilities } from './fixtures/provider-probe.ts'
 
@@ -13,13 +16,15 @@ const localPath = '/controller/work/task'
 const remotePath = 'D:\\host\\work\\task'
 const at = '2026-12-15T00:00:00.000Z'
 
-let db: DatabaseSync
+let store: Store
+let directory: string
 let ledger: ExecutionLedgerStore
 beforeEach(() => {
-  db = new DatabaseSync(':memory:')
-  ledger = new ExecutionLedgerStore(db)
+  directory = mkdtempSync(join(tmpdir(), 'workspace-view-'))
+  store = new Store(join(directory, 'store.sqlite'))
+  ledger = store.execution
 })
-afterEach(() => db.close())
+afterEach(() => { store.close(); rmSync(directory, { recursive: true, force: true }) })
 
 function saveAttempt(number: number, options: { nodeId?: string; providerId?: string; directory?: string; missingOwner?: boolean } = {}) {
   const { nodeId = 'win-01', providerId = 'codex', directory, missingOwner } = options
@@ -51,7 +56,7 @@ function saveAttempt(number: number, options: { nodeId?: string; providerId?: st
 }
 
 describe('remote workspace history', () => {
-  it('builds workspace metadata through batched ledger reads', () => {
+  it('reads the workspace summary without materializing full ticket history or execution specs', () => {
     saveAttempt(1, { directory: remotePath })
     const ticket: Ticket = {
       id: 'task', title: 'Task', decisionId: 'decision', createdAt: at, updatedAt: at, channels: [],
@@ -61,17 +66,20 @@ describe('remote workspace history', () => {
       assignments: [{ id: 'assignment-1', state: 'running', createdAt: at, startedAt: at }],
       execution: { name: 'task', assignment: 'Update layout', directory: localPath },
     }
-    const tickets = { list: () => [ticket], get: vi.fn(), save: vi.fn(), open: vi.fn(), active: vi.fn() }
+    store.tickets.save(ticket)
+    const all = vi.spyOn(store.tickets, 'list')
     const runs = vi.spyOn(ledger, 'listRunsForTickets')
     const attempts = vi.spyOn(ledger, 'listAttemptsForTickets')
     const runByTicket = vi.spyOn(ledger, 'listRunsForTicket')
     const attemptsByTicket = vi.spyOn(ledger, 'listAttemptsForTicket')
 
-    const view = workspacesView({ execution: ledger, tickets }, () => '')
+    const view = workspacesView(store, () => '')
 
     expect(view.items).toHaveLength(1)
-    expect(runs).toHaveBeenCalledExactlyOnceWith(['task'])
-    expect(attempts).toHaveBeenCalledExactlyOnceWith(['task'])
+    expect(view.items[0]?.directory).toBe(remotePath)
+    expect(all).not.toHaveBeenCalled()
+    expect(runs).not.toHaveBeenCalled()
+    expect(attempts).not.toHaveBeenCalled()
     expect(runByTicket).not.toHaveBeenCalled()
     expect(attemptsByTicket).not.toHaveBeenCalled()
   })
@@ -118,8 +126,13 @@ describe('remote workspace history', () => {
       execution: { name: 'task', assignment: 'Update layout', directory: localPath },
       ended: { outcome: 'merged', by: 'executor', at },
     }
-    const tickets = { list: () => [ticket], get: vi.fn(), save: vi.fn(), open: vi.fn(), active: vi.fn() }
-    const view = workspacesView({ execution: ledger, tickets }, () => '')
+    store.tickets.save(ticket)
+    const summary = workspacesView(store, () => '').items[0]!
+    expect(summary.sessionCount).toBe(3)
+    expect(summary.sessions.map(s => s.id)).toEqual(['attempt-3'])
+    const linked = workspacesView(store, () => '', { ticketId: 'task', attemptId: 'attempt-1' })
+    expect(linked.items[0]?.sessions.map(s => s.id)).toEqual(['attempt-3', 'attempt-1'])
+    const view = workspacesView(store, () => '', { expanded: 'task' })
     const remote = { kind: 'hosted-agent', providerId: 'codex', placement: 'remote' }
     expect(view.items[0]).toMatchObject({
       directory: '', nodeId: 'win-02', executor: remote,
@@ -135,8 +148,8 @@ describe('remote workspace history', () => {
     ledger.updateAttemptObservation(ref.attemptId, { ...observation,
       exit: { kind: 'failure', at, error: { code: 'PROCESS_FAILED', message, phase: 'stop', retryable: false } },
     })
-    expect(workspacesView({ execution: ledger, tickets }, () => '').items[0]?.sessions[0]).toMatchObject({ exitReason: message })
-    expect(workspacesView({ execution: ledger, tickets }, () => '').items[0]?.sessions[0]?.hostStop).toBeUndefined()
+    expect(workspacesView(store, () => '').items[0]?.sessions[0]).toMatchObject({ exitReason: message })
+    expect(workspacesView(store, () => '').items[0]?.sessions[0]?.hostStop).toBeUndefined()
   })
 
   it('retains a directory first reported in the same event page as subsequent status and terminal observations', () => {

@@ -168,6 +168,7 @@ export class HostedAttemptWatcher {
     this.watchedAttempts.clear()
     for (const timer of this.retryTimers.values()) clearTimeout(timer)
     this.retryTimers.clear()
+    this.transientTries.clear()
     this.modelRetries.clear()
   }
 

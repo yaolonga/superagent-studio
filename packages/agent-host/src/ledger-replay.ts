@@ -1,6 +1,6 @@
 /** Narrow reads of the durable execution stream. Full transcripts still use the original event log. */
 import type { DatabaseSync } from 'node:sqlite'
-import type { AttemptRef, ExecutionEvent, ExecutionEventPayload } from '@superagent-studio/contracts/hosted'
+import type { AttemptRef, ExecutionEvent, ExecutionEventPayload, InputReceipt } from '@superagent-studio/contracts/hosted'
 
 // Start at the sparse index and look up individual events by UNIQUE(attempt_id, seq).
 // Without a fixed join order SQLite can instead walk every progress event of the Attempt.
@@ -79,6 +79,23 @@ export class LedgerReplay {
       AND payload_json ->> '$.status' = 'completed' AND payload_json ->> '$.turnId' IN (SELECT value FROM json_each(?))`)
       .all(ref.attemptId, JSON.stringify(turns))
     return events.concat(ends.map(row => eventFromRow(ref, row))).sort((a, b) => a.seq - b.seq)
+  }
+
+  /** The transcript can span millions of progress events. Only hydrate receipts for turns on the requested page. */
+  turnReceipts(ref: AttemptRef, turnIds: readonly string[], positions?: readonly number[]): InputReceipt[] {
+    if (!turnIds.length || positions?.length === 0) return []
+    // Reuse the page reader's complete position index instead of scanning the same Attempt a second time.
+    if (positions) {
+      const rows = this.db.prepare(`SELECT payload_json -> '$.receipt' AS receipt FROM execution_event
+        WHERE attempt_id = ? AND seq IN (SELECT value FROM json_each(?)) ORDER BY seq`)
+        .all(ref.attemptId, JSON.stringify(positions))
+      return rows.map(row => JSON.parse(String(row.receipt)) as InputReceipt)
+    }
+    const { from, seq } = this.stream(ref)
+    const rows = this.db.prepare(`SELECT payload_json -> '$.receipt' AS receipt ${from}
+      AND kind = 'input.evidence' AND payload_json ->> '$.receipt.turnId' IN (SELECT value FROM json_each(?))
+      ORDER BY ${seq}`).all(ref.attemptId, JSON.stringify(turnIds))
+    return rows.map(row => JSON.parse(String(row.receipt)) as InputReceipt)
   }
 
   /** Only used if an older ledger has no matching durable start command. */

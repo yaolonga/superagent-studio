@@ -1,13 +1,15 @@
 /** Workspaces tab: browse execution workspaces categorized by driver, inspect worker sessions, and view conversational transcripts. */
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { usePoll, type TranscriptEntry, type WorkspaceItem, type WorkspaceSessionItem } from './api.ts'
+import { ApiError, usePoll, type TranscriptEntry, type WorkspaceItem, type WorkspaceSessionItem } from './api.ts'
 import { Button, Icon, Pill, StateDot, Tag } from './controls.tsx'
 import { usePanel, usePanelData } from './provider.tsx'
 import { ticketMark } from './marks.ts'
 import { ClampText, Hint, LoadState, MarkdownLite, Section, SessionButton, StageMark, StatusHead, When } from './widgets.tsx'
 import { SessionMetadata, TranscriptIssue } from './workspaces/session.tsx'
 import { WorkspaceTree } from './workspaces/tree.tsx'
+import { PageButtons } from './page-buttons.tsx'
 import { reuseCompletedTurns } from './workspaces/turn-cache.ts'
+import { advanceHistory, prependHistory } from './workspaces/transcript-window.ts'
 import { executorLabel, sessionDisplayName, sessionStateLabel, sessionTone } from './workspaces/labels.ts'
 
 type T = ReturnType<typeof usePanel>['t']
@@ -288,8 +290,8 @@ function TranscriptViewer({
   session: WorkspaceSessionItem | undefined
 }) {
   const { t, call, navigate } = usePanel()
-  const [earlierEntries, setEarlierEntries] = useState<TranscriptEntry[]>([])
-  const [earlierCursor, setEarlierCursor] = useState<string | undefined>(undefined)
+  const [history, setHistory] = useState<ReturnType<typeof advanceHistory>>()
+  const pendingHistory = useRef<AbortController | undefined>(undefined)
   const [loadingEarlier, setLoadingEarlier] = useState(false)
   const [moreError, setMoreError] = useState<Error>()
   const [showJumpBottom, setShowJumpBottom] = useState(false)
@@ -301,49 +303,60 @@ function TranscriptViewer({
   const prevHeightRef = useRef<{ scrollHeight: number; scrollTop: number } | undefined>(undefined)
 
   const attemptId = session?.kind === 'hosted-attempt' ? session.id : undefined
-  const { data, error, reload } = usePoll(
-    () => call('GET tickets/:id/transcript', {
+  const settled = session?.hostStop !== 'unconfirmed' && (session?.hostStop === 'confirmed' || workspace.state === 'ended')
+    && session?.state !== 'running' && session?.state !== 'starting'
+  const { data, error, reload, revoke } = usePoll(
+    signal => call('GET tickets/:id/transcript', {
+      signal,
       id: workspace.ticketId,
       query: attemptId ? { attemptId } : undefined,
     }),
     [workspace.ticketId, attemptId ?? 'latest'],
+    settled ? null : 5000,
   )
 
+  const window = useMemo(() => advanceHistory(history, data, attemptId), [history, data, attemptId])
+  const page = window ?? data
+  const earlierCursor = page?.nextCursor
+  useEffect(() => { if (history !== window) setHistory(window) }, [history, window])
+  useEffect(() => () => pendingHistory.current?.abort(), [])
   useEffect(() => {
-    if (earlierEntries.length === 0) setEarlierCursor(data?.nextCursor)
-  }, [data?.nextCursor, earlierEntries.length])
+    if (!data) {
+      pendingHistory.current?.abort()
+      setLoadingEarlier(false)
+      setMoreError(undefined)
+    }
+  }, [data])
 
   const loadEarlier = async () => {
-    if (!earlierCursor || loadingEarlier) return
+    if (!earlierCursor || !page || loadingEarlier) return
+    const request = new AbortController()
+    pendingHistory.current = request
     setLoadingEarlier(true)
     setMoreError(undefined)
     try {
-      const page = await call('GET tickets/:id/transcript', {
+      const older = await call('GET tickets/:id/transcript', {
+        signal: request.signal,
         id: workspace.ticketId,
         query: { ...(attemptId ? { attemptId } : {}), cursor: earlierCursor },
       })
+      if (request.signal.aborted) return
       const el = scrollRef.current
       if (el) prevHeightRef.current = { scrollHeight: el.scrollHeight, scrollTop: el.scrollTop }
       pendingScrollRef.current = 'preserve'
-      setEarlierEntries(prev => {
-        const seen = new Set(prev.map(e => e.id))
-        return [...page.entries.filter(e => !seen.has(e.id)), ...prev]
-      })
-      setEarlierCursor(page.nextCursor)
+      setHistory(prependHistory(older, page, attemptId))
     } catch (failure) {
+      if (request.signal.aborted) return
       pendingScrollRef.current = 'auto'
       prevHeightRef.current = undefined
-      setMoreError(failure instanceof Error ? failure : new Error(String(failure)))
+      if (failure instanceof ApiError && failure.executionDenied) revoke(failure)
+      else setMoreError(failure instanceof Error ? failure : new Error(String(failure)))
     } finally {
-      setLoadingEarlier(false)
+      if (!request.signal.aborted) setLoadingEarlier(false)
     }
   }
 
-  const baseEntries = data?.entries ?? EMPTY_TRANSCRIPT
-  const entries = useMemo(() => {
-    const seenBase = new Set(baseEntries.map(entry => entry.id))
-    return [...earlierEntries.filter(entry => !seenBase.has(entry.id)), ...baseEntries]
-  }, [baseEntries, earlierEntries])
+  const entries = page?.entries ?? EMPTY_TRANSCRIPT
   const sessionActive = session?.state === 'running' || session?.state === 'starting'
   const turns = useMemo(() => {
     const next = reuseCompletedTurns(groupTranscriptTurns(entries, sessionActive), previousTurnsRef.current)
@@ -458,38 +471,33 @@ export function WorkspacesPage({
 }) {
   const { t, call, navigate } = usePanel()
   const { state } = usePanelData()
-  // The inventory can span many Tickets and attempts. Transcript polling remains independent and
-  // more frequent, so refreshing the full tree every five seconds adds work without improving the
-  // live conversation view. Visibility changes still trigger an immediate refresh in usePoll.
-  const { data, error } = usePoll(() => call('GET workspaces'), [], 10_000)
-  const [selectedTicket, setSelectedTicket] = useState<string | undefined>(ticketId)
-  const [selectedSession, setSelectedSession] = useState<string | undefined>(attemptId)
   const category = driverFilter || 'all'
-
-  useEffect(() => {
-    setSelectedTicket(ticketId)
-    setSelectedSession(attemptId)
-  }, [ticketId, attemptId])
-
-  const allItems = data?.items ?? []
-  const filtered = category === 'all'
-    ? allItems
-    : allItems.filter(item => `${item.executor.kind}:${item.executor.placement}:${item.executor.providerId}` === category)
+  const [page, setPage] = useState({ category, offset: 0 })
+  const [expanded, setExpanded] = useState<string>()
+  const offset = page.category === category ? page.offset : 0
+  const { data: response, error } = usePoll(async signal => ({ category, offset, ticketId, attemptId,
+    data: await call('GET workspaces', { signal, query: { driver: category === 'all' ? undefined : category,
+      offset: offset || undefined, ticketId, attemptId, expanded } }),
+  }), [category, offset, ticketId, attemptId, expanded], 10_000)
+  const data = response?.category === category && response.offset === offset ? response.data : undefined
+  const items = data?.items ?? []
+  const allCount = data?.categories.reduce((sum, cat) => sum + cat.count, 0) || items.length
+  const goTo = (category: string, offset: number) => {
+    setExpanded(undefined)
+    setPage({ category, offset })
+    navigate({ page: 'workspaces', ...(category === 'all' ? {} : { query: { driver: category } }) }, true)
+  }
 
   // Never silently show another ticket's transcript when a bookmarked workspace was removed
   // or filtered out. The route is an execution identity, so an unresolved ID must stay explicit.
-  const activeWorkspace = selectedTicket
-    ? filtered.find(item => item.ticketId === selectedTicket)
-    : filtered[0]
+  const activeWorkspace = ticketId ? items.find(item => item.ticketId === ticketId) : items[0]
 
   const activeSession = activeWorkspace
-    ? selectedSession ? activeWorkspace.sessions.find(s => s.id === selectedSession) : activeWorkspace.sessions[0]
+    ? attemptId ? activeWorkspace.sessions.find(s => s.id === attemptId) : activeWorkspace.sessions[0]
     : undefined
 
   const selectWorkspace = (workspace: WorkspaceItem, sessionId?: string) => {
     const selected = sessionId ?? workspace.sessions[0]?.id
-    setSelectedTicket(workspace.ticketId)
-    setSelectedSession(selected)
     navigate({ page: 'workspaces', id: workspace.ticketId, query: {
       ...(category === 'all' ? {} : { driver: category }),
       ...(selected ? { attempt: selected } : {}),
@@ -501,19 +509,11 @@ export function WorkspacesPage({
       <StatusHead title={t('tab.workspaces')} hint={t('workspacesIntro')} settings="execution" />
       {data && (
         <div className="dt-filters dt-ws-filters">
-          <Pill active={category === 'all'} onClick={() => {
-            setSelectedTicket(undefined)
-            setSelectedSession(undefined)
-            navigate({ page: 'workspaces' }, true)
-          }}>
-            {t('workspaceAll')} ({allItems.length})
+          <Pill active={category === 'all'} onClick={() => goTo('all', 0)}>
+            {t('workspaceAll')} ({allCount})
           </Pill>
           {data.categories.map(cat => <Pill key={cat.key} active={category === cat.key}
-            onClick={() => {
-              setSelectedTicket(undefined)
-              setSelectedSession(undefined)
-              navigate({ page: 'workspaces', query: { driver: cat.key } }, true)
-            }}>
+            onClick={() => goTo(cat.key, 0)}>
             {executorLabel(t, cat)} ({cat.count})
           </Pill>)}
         </div>
@@ -523,15 +523,20 @@ export function WorkspacesPage({
     {data && (
       <div className="dt-ws-layout">
         <div className="dt-ws-list">
-          <WorkspaceTree items={filtered} masterSessionId={state?.masterId} activeWorkspace={activeWorkspace}
-            activeSession={activeSession} onSelect={selectWorkspace} />
+          <WorkspaceTree items={items} total={data.total ?? items.length} masterSessionId={state?.masterId}
+            activeWorkspace={activeWorkspace} activeSession={activeSession} onSelect={selectWorkspace}
+            expanded={expanded} onExpand={setExpanded} />
+          <PageButtons offset={data.offset ?? 0} limit={data.limit ?? 20} total={data.total ?? items.length}
+            onPage={offset => goTo(category, offset)} />
         </div>
         <div className="dt-ws-detail-pane">
-          {activeWorkspace
-            ? selectedSession && !activeSession
+          {(!activeWorkspace || !activeSession) && (response?.ticketId !== ticketId || response?.attemptId !== attemptId)
+            ? <Hint>{t('loading')}</Hint>
+            : activeWorkspace
+            ? attemptId && !activeSession
               ? <Hint>{t('workspaceAttemptMissing')}</Hint>
               : <TranscriptViewer key={JSON.stringify([activeWorkspace.ticketId, activeSession?.id])} workspace={activeWorkspace} session={activeSession} />
-            : <Hint>{selectedTicket ? t('workspaceTicketMissing') : t('workspaceSelectHint')}</Hint>}
+            : <Hint>{ticketId ? t('workspaceTicketMissing') : t('workspaceSelectHint')}</Hint>}
         </div>
       </div>
     )}

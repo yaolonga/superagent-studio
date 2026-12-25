@@ -2,7 +2,7 @@
 import { latestAssignment, liveTicket, ticketStage, type Ticket, type TicketStage } from '@superagent-studio/core'
 import type { ExecutionTarget, Placement } from '@superagent-studio/contracts/hosted'
 import type { Store } from '../store.ts'
-import { newestFirst } from './records.ts'
+import { workspacePage, type WorkspaceQuery } from '../workspace-read.ts'
 
 export interface WorkspaceExecutorMeta {
   kind: 'embedded-dsh' | 'hosted-agent'
@@ -35,6 +35,7 @@ export type WorkspaceItem = {
   updatedAt: string
   executor: WorkspaceExecutorMeta
   sessions: WorkspaceSessionItem[]
+  sessionCount?: number
 } & TicketStage
 
 export interface WorkspaceCategory {
@@ -48,6 +49,9 @@ export interface WorkspaceCategory {
 export interface WorkspacesView {
   items: WorkspaceItem[]
   categories: WorkspaceCategory[]
+  total?: number
+  offset?: number
+  limit?: number
 }
 
 export function ticketExecutorMeta(store: Pick<Store, 'execution'>, ticketId: string): WorkspaceExecutorMeta {
@@ -60,51 +64,37 @@ function executorMeta(target?: ExecutionTarget): WorkspaceExecutorMeta {
 }
 
 export function workspacesView(
-  store: Pick<Store, 'tickets' | 'execution'>,
+  store: Pick<Store, 'db'>,
   workerRef: (ticketId: string) => string,
+  query: WorkspaceQuery = {},
 ): WorkspacesView {
-  const tickets = store.tickets.list()
-    .filter(ticket => !!ticket.execution?.directory)
-    .sort(newestFirst)
-  const ticketIds = tickets.map(ticket => ticket.id)
-  const runsByTicket = store.execution.listRunsForTickets(ticketIds)
-  const hostedTicketIds = tickets.filter(ticket =>
-    executorMeta(runsByTicket.get(ticket.id)?.at(-1)?.target).kind === 'hosted-agent',
-  ).map(ticket => ticket.id)
-  const attemptsByTicket = store.execution.listAttemptsForTickets(hostedTicketIds)
-
+  const { items: rows, attempts: attemptsByTicket, counts, total, offset, limit } = workspacePage(store.db, query)
   const items: WorkspaceItem[] = []
-  const counts = new Map<string, WorkspaceCategory>()
-
-  for (const ticket of tickets) {
+  for (const { ticket, target: latestTarget, currentAttemptId, sessionCount } of rows) {
     const stage = ticketStage(ticket)
-    const runs = runsByTicket.get(ticket.id) ?? []
-    const latestRun = runs.at(-1)
-    const executor = executorMeta(latestRun?.target)
+    const executor = executorMeta(latestTarget)
     const sessions: WorkspaceSessionItem[] = []
 
     if (executor.kind === 'hosted-agent') {
-      const attempts = (attemptsByTicket.get(ticket.id) ?? []).slice().reverse()
-      const newestAttemptId = attempts[0]?.attemptId
-      const targets = new Map(runs.map(run => [run.runId, run.target]))
+      const attempts = attemptsByTicket.get(ticket.id) ?? []
+      const newestAttemptId = attempts[0]?.id
       const assignmentsById = new Map(ticket.assignments.map(a => [a.id, a]))
       for (const attempt of attempts) {
-        const { observation, startSpec } = attempt
+        const { observation, target } = attempt
         const exitMessage = observation.exit?.error?.message
         // Include persisted shutdown reasons from older hosts without rewriting their history.
         const hostStop = observation.exit?.kind === 'cancelled' &&
           ['Cancelled all active workers', 'dsh-superagent stopped', 'SuperAgent Studio stopped', 'AgentHost stopped']
             .includes(exitMessage ?? '')
-        const target = startSpec?.target ?? targets.get(attempt.runId)
         // The remote start spec on this side contains the controller's directory, never the node's.
         const location = target && {
           executor: executorMeta(target),
           ...(target.placement === 'remote'
             ? { nodeId: target.nodeId, directory: typeof observation.workspaceDirectory === 'string' ? observation.workspaceDirectory : '' }
-            : { directory: startSpec?.workspace?.directory ?? ticket.execution?.directory ?? '' }),
+            : { directory: attempt.directory ?? ticket.execution?.directory ?? '' }),
         }
-        const asg = assignmentsById.get(attempt.scope.assignmentId)
-        const isCurrent = attempt.attemptId === newestAttemptId
+        const asg = assignmentsById.get(attempt.assignmentId)
+        const isCurrent = attempt.id === newestAttemptId
         let state = attempt.observation.state
         if (state === 'running' || state === 'starting') {
           if (!liveTicket(ticket)) {
@@ -114,10 +104,10 @@ export function workspacesView(
           }
         }
         sessions.push({
-          id: attempt.attemptId,
+          id: attempt.id,
           kind: 'hosted-attempt',
           attemptNumber: attempt.attemptNumber,
-          assignmentId: attempt.scope.assignmentId,
+          assignmentId: attempt.assignmentId,
           state,
           nativeThreadId: attempt.observation.conversation?.nativeThreadId ?? '',
           createdAt: attempt.createdAt,
@@ -145,8 +135,8 @@ export function workspacesView(
       }
     }
 
-    const nodeId = latestRun?.target.placement === 'remote' ? latestRun.target.nodeId : undefined
-    const latestSession = sessions.find(session => session.id === latestRun?.currentAttemptId)
+    const nodeId = latestTarget?.placement === 'remote' ? latestTarget.nodeId : undefined
+    const latestSession = sessions.find(session => session.id === currentAttemptId)
     const directory = executor.placement === 'remote'
       ? latestSession?.location?.directory ?? ''
       : ticket.execution?.directory ?? ''
@@ -162,14 +152,13 @@ export function workspacesView(
       ...(ticket.ended ? { ended: ticket.ended } : {}),
       updatedAt: ticket.updatedAt,
       executor,
+      sessionCount: latestTarget ? sessionCount : sessions.length,
       sessions,
     })
-
-    const catKey = `${executor.kind}:${executor.placement}:${executor.providerId}`
-    const existing = counts.get(catKey)
-    if (existing) existing.count++
-    else counts.set(catKey, { key: catKey, ...executor, count: 1 })
   }
-
-  return { items, categories: [...counts.values()] }
+  const categories = counts.map(({ key, count }) => {
+    const [kind, placement, ...provider] = key.split(':')
+    return { key, count, kind: kind as WorkspaceCategory['kind'], placement: placement as Placement, providerId: provider.join(':') }
+  })
+  return { items, categories, total, offset, limit }
 }

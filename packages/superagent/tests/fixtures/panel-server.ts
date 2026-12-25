@@ -105,6 +105,7 @@ export interface PanelServer {
   reviews?: Record<string, ReviewPage | Promise<ReviewPage>>
   transcriptPages?: (id: string, query: { cursor?: string; attemptId?: string }) => Answer<'GET tickets/:id/transcript'> | undefined
   workspaces?: ApiResponse<'GET workspaces'>
+  workspacePages?: (query: Request<'GET workspaces'>['query']) => ApiResponse<'GET workspaces'>
   codexRuntime?: ApiResponse<'GET execution/codex-runtime'>
   claudeRuntime?: ApiResponse<'GET execution/claude-runtime'>
   cliRuntimes?: ApiResponse<'GET execution/cli-runtimes'>
@@ -369,15 +370,23 @@ const ROUTES: { [K in keyof Api]: Route<K> } = {
     ({ items: query.kind === 'ignore' ? [] : [acceptDecision()], next_offset: null }) },
   'POST decisions/:id/dismiss': { answer: ({ params }) => params.id === 'u1' ? { dismissed: true } : refuse(404,
     'Unavailable Eval not found') },
-  'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => page(server.tickets[query.state === 'ended' ? 'ended'
-    : 'open']) },
+  'GET tickets': { query: ['state', 'offset', 'limit'], answer: ({ query }) => {
+    const rows = server.tickets[query.state === 'ended' ? 'ended' : 'open']
+    const start = Number(query.offset ?? 0), end = start + Number(query.limit ?? 20)
+    return { items: rows.slice(start, end), total: rows.length, next_offset: end < rows.length ? end : null }
+  } },
   'GET tickets/:id': { answer: ({ params }) => server.ticketDetails[params.id] ?? refuse(404, 'Ticket not found') },
   'GET tickets/:id/review/:version': { answer: ({ params }) => server.reviews?.[params.version] ?? refuse(404, 'Report not found') },
   'GET tickets/:id/transcript': { query: ['cursor', 'attemptId'], answer: ({ params, query }) => {
     if (!ticketOf(params.id)) return refuse(404, 'Ticket not found')
     return server.transcriptPages?.(params.id, query) ?? server.transcripts?.[params.id] ?? { entries: [] }
   } },
-  'GET workspaces': { answer: () => server.workspaces ?? { items: [], categories: [] } },
+  'GET workspaces': { query: ['limit', 'offset', 'ticketId', 'attemptId', 'expanded', 'driver'], answer: ({ query }) => {
+    if (server.workspacePages) return server.workspacePages(query)
+    const view = server.workspaces ?? { items: [], categories: [] }
+    if (!query.driver) return view
+    return { ...view, items: view.items.filter(({ executor: e }) => `${e.kind}:${e.placement}:${e.providerId}` === query.driver) }
+  } },
   'GET execution/codex-runtime': { query: ['refresh'], answer: () => server.codexRuntime ?? {
     state: 'available',
     source: 'default-install',

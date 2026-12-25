@@ -1,4 +1,3 @@
-import { useState } from 'react'
 import type { WorkspaceItem, WorkspaceSessionItem } from '../api.ts'
 import { Icon, Tag } from '../controls.tsx'
 import { usePanel } from '../provider.tsx'
@@ -9,16 +8,18 @@ import { directoryHint } from './session.tsx'
 import { executorLabel, sessionDisplayName, sessionStateLabel } from './labels.ts'
 
 export function WorkspaceTree({
-  items, masterSessionId, activeWorkspace, activeSession, onSelect,
+  items, total, masterSessionId, activeWorkspace, activeSession, onSelect, expanded, onExpand,
 }: {
   items: WorkspaceItem[]
+  total: number
+  expanded?: string
+  onExpand(ticketId?: string): void
   masterSessionId?: string
   activeWorkspace?: WorkspaceItem
   activeSession?: WorkspaceSessionItem
   onSelect(workspace: WorkspaceItem, sessionId?: string): void
 }) {
   const { t } = usePanel()
-  const [expandedSessions, setExpandedSessions] = useState<Record<string, boolean>>({})
 
   return <div className="dt-ws-tree" role="group" aria-label={t('workspaceMainSessionTitle')}>
     <section className="dt-ws-master">
@@ -30,10 +31,10 @@ export function WorkspaceTree({
         : <span className="dt-hint">{t('workspaceSessionNotReady')}</span>}
     </section>
     <div className="dt-ws-tree-children">
-      <div className="dt-ws-tree-label"><span>{t('workspaceAgentWorkspaces')}</span><span>{items.length}</span></div>
+      <div className="dt-ws-tree-label"><span>{t('workspaceAgentWorkspaces')}</span><span>{total}</span></div>
       {items.map(workspace => {
         const isSelectedWorkspace = activeWorkspace?.ticketId === workspace.ticketId
-        const summarySession = isSelectedWorkspace ? activeSession : workspace.sessions[0]
+        const summarySession = (isSelectedWorkspace ? activeSession : undefined) ?? workspace.sessions[0]
         const { executor, directory } = summarySession?.location ?? workspace
         const status = ticketMark(t, { ...workspace, ended: workspace.ended })
         return <div key={workspace.ticketId} className={`dt-ws-card${isSelectedWorkspace ? ' dt-ws-card-active' : ''}`}>
@@ -52,22 +53,24 @@ export function WorkspaceTree({
           </button>
           <div className="dt-ws-sessions">
             {!summarySession ? <span className="dt-hint">{t('workspaceSessionEmpty')}</span> : (() => {
-              const sessionsOpen = Boolean(expandedSessions[workspace.ticketId])
-              const summaryLabel = workspace.sessions.length === 1
+              const sessionsOpen = expanded === workspace.ticketId
+              const count = workspace.sessionCount ?? workspace.sessions.length
+              const summaryLabel = count === 1
                 ? sessionDisplayName(t, summarySession)
-                : t('workspaceSessionsToggle', { count: workspace.sessions.length })
-              const summaryState = workspace.sessions.length === 1
+                : t('workspaceSessionsToggle', { count })
+              const summaryState = count === 1
                 ? sessionStateLabel(t, summarySession.state)
                 : `${sessionDisplayName(t, summarySession)} · ${sessionStateLabel(t, summarySession.state)}`
               return <>
                 <button type="button" className="dt-ws-sessions-toggle" aria-expanded={sessionsOpen}
-                  onClick={() => setExpandedSessions(previous => ({ ...previous, [workspace.ticketId]: !previous[workspace.ticketId] }))}>
+                  onClick={() => onExpand(sessionsOpen ? undefined : workspace.ticketId)}>
                   <span className="dt-ws-sessions-lead">
                     <Icon name={sessionsOpen ? 'chevron-down' : 'chevron-right'} size={12} />
                     <span>{summaryLabel}</span>
                   </span>
                   <span className="dt-hint">{summaryState}</span>
                 </button>
+                {sessionsOpen && count > workspace.sessions.length && <Hint>{t('loading')}</Hint>}
                 {sessionsOpen && workspace.sessions.map(session => {
                   const selected = isSelectedWorkspace && activeSession?.id === session.id
                   return <button key={session.id} type="button"

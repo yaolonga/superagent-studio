@@ -343,6 +343,9 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/app/notices.ts` | The main Session's notices and relays: `eventNotice`, `reportRelay`, `resultRelay` and `followupRelay` |
 | `src/app/store.ts` | The Store, and `Receipt`, a message of the outbox |
 | `src/app/store-read.ts` | `storeReads`: the Store's read queries for the views, the tools and the Sources' polls, which never write |
+| `src/app/activity-index.ts` | 项目库打开时建立消息到决策的反向索引；统计窗口按消息到达时间计算 |
+| `src/app/workspace-read.ts` | 按执行器分类、定位工作区分页，仅取当页摘要和指定的尝试历史 |
+| `../agent-host/src/ledger-transcript.ts` | 按执行尝试增量建立可淘汰的会话位置索引，按游标读原事件及本页回执 |
 | `src/app/migration.ts` | The schema 11 migration: one step from schema 10 that writes every stored record in its current shape |
 | `src/app/migration-12.ts` | The schema 12 migration: upgrades repository provider defaults and namespaces legacy Gitea Thread identities |
 | `src/app/migration-13.ts` | schema 13 的仓库历史迁移：仅按可信来源证据为旧 GitHub 记录补齐仓库命名空间，保留无证据历史 |
@@ -535,6 +538,7 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/infra/paths.ts` | The package's root, where packaged files are |
 | `src/infra/text.ts` | Word counts and the chat message limit, `fill` and `sameName` |
 | `src/infra/health.ts` | The `HealthBoard`, every part's health entry, each claimed by its one writer |
+| `src/infra/until.ts` | 在操作完成、超时或运行时退出时释放等待计时器及监听器 |
 | `src/sources/kind.ts` | The `SourceKind` protocol |
 | `src/sources/registry.ts` | `SourceRegistry` |
 | `src/sources/secrets.ts` | Source 只写凭据契约：统一元数据、脱敏、配置状态、显式凭据变更及浏览器草稿清洗 |
@@ -589,6 +593,8 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `src/client/api.ts` | Calls and polls of the management API, typed by `src/app/api.ts`, and the Decision filters of the Eval status |
 | `src/client/route.ts` | The tabs, the settings groups, the typed routes that `parseRoute` reads, and the route memory with the settings group opened last |
 | `src/client/overview.tsx` | The overview |
+| `src/client/page-buttons.tsx` | 工单及工作区的分页导航 |
+| `src/client/workspaces/transcript-window.ts` | 保持翻页后的连续会话窗口，合并重叠记录，优先展示真实输入 |
 | `src/client/env.tsx` | Skill environment variable editor and execution variable display page |
 | `src/client/execution-monitor.tsx` | Interactive live execution map with worker, route, event and health inspection |
 | `src/client/execution-monitor.css` | Layout and visual styles for the live execution monitor |
@@ -723,6 +729,10 @@ Some generic modules still refer directly to GitHub or Feishu:
 | `tests/execution-monitor.spec.ts` | Content-free activity signals, worker states, routing targets and execution-monitor projections |
 | `tests/panel-monitor.spec.tsx` | Monitor activity direction, worker placement, quiet state, refresh and patrol health presentation |
 | `tests/panel-workspaces.spec.tsx` | 工作区面板展示与交互 |
+| `tests/workspace-pagination.spec.ts` | 工作区与历史工单分页、深链和大数据集对照 |
+| `tests/activity-index.spec.ts` | 统计口径对照、事务回滚、旧库重建和大历史窗口 |
+| `tests/runtime-lifetime.spec.ts` | 会话释放、停止与恢复的生命周期边界 |
+| `../agent-host/tests/transcript-pagination.spec.ts` | 长会话的新旧回放对照、游标、工具更新及缓存淘汰 |
 | `../agent-host/tests/execution-agent-host-web.spec.ts` | 通过本机 HTTP 管理页编辑、停用和保存三种连接配置 |
 | `tests/execution-multi-direct.spec.ts` | 通过真实 WebSocket 验证多节点并发、单独重连、同名冲突和不同 Profile 的权限隔离 |
 | `tests/execution-remote-providers.spec.ts` | 远程节点执行器发布、探测刷新、选项边界与跨连接派工 |
@@ -777,6 +787,7 @@ One SQLite file, `<stateDir>/orchestrator.sqlite`, which only the Store opens.
 | `thread` | Threads: Subscriptions, the Tickets that follow it for context, queued Triggers, the Eval in progress, the count of its expiries and `meta`; the generated columns `active`, set while Triggers are queued or an Eval runs, and `subscribed`, its Source while a Ticket subscribes to it | Engine; Sources write `meta` |
 | `ticket` | Tickets with their Mandate, origin, execution, Assignments, Channels, Inputs and the Threads they follow; the generated columns `open`, set while it has not ended, and `active`, set while Inputs are undelivered or the latest Assignment is pending or running | Engine |
 | `decision` | Decisions, by Thread | Engine |
+| `decision_trigger` | Rebuildable reverse lookup for the activity window, one pair per Trigger and Decision | Store startup and SQLite triggers on `decision` |
 | `execution_event` | 本地账本按执行尝试和序号追加的原始事件；远端完整日志仍在相应执行节点 | ExecutionLedgerStore |
 | `execution_event_replay_v1` | 仅恢复时按尝试建立的派生索引。保留回执、轮次、候选结果及每个新增区间末尾的序号和类型。最大序号仅表示已检查到哪里，不证明已读，缺表时可从原事件重建 | LedgerReplay |
 | `effect` | The effect queue: per kind and key, the payload, its order, failed attempts with the last error, and when it is due | Effects; the schema 11 migration queues what earlier versions kept for the main Session |

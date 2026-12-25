@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
+import { act } from 'react'
 import { expect, it } from 'vitest'
 import { zh } from '../src/client/locales.ts'
 import type { WorkspaceSessionItem } from '../src/client/api.ts'
-import { all, at, click, mount, remount, text, usePanel } from './fixtures/panel.tsx'
+import { all, at, click, mount, remount, settle, text, usePanel } from './fixtures/panel.tsx'
 import { refuse, server } from './fixtures/panel-server.ts'
 
 usePanel()
@@ -92,6 +93,64 @@ it('does not silently replace a bookmarked workspace or attempt with a different
   expect(text()).toContain(zh.workspaceAttemptMissing)
   expect(text()).not.toContain('不应显示的记录')
   expect(server.requests.filter(request => request.path.includes('/transcript'))).toHaveLength(0)
+})
+
+it('pages through history, requests sessions on expand, and preserves the exact selection when collapsed', async () => {
+  workspaces(current, stopped)
+  const item = server.workspaces!.items[0]!
+  server.workspacePages = query => {
+    const offset = Number(query.offset ?? 0)
+    const sessions = query.expanded || query.attemptId === stopped.id ? [current, stopped] : [current]
+    return { items: [{ ...item, ticketTitle: offset ? '历史工单' : '当前工单', sessions, sessionCount: 2 }],
+      categories: [{ ...remote, key: 'hosted-agent:remote:codex', count: 21 }], limit: 20, offset, total: 21 }
+  }
+  server.transcriptPages = (_ticketId, query) => ({ entries: [{ role: 'assistant', at: createdAt, id: 'entry', text: query.attemptId ?? '' }] })
+  await mount()
+  expect(text()).toContain('当前工单')
+  expect(text()).toContain('全部 (21)')
+  await click('下一页')
+  expect(text()).toContain('历史工单')
+  expect(text()).not.toContain('当前工单')
+  expect(server.requests.some(r => r.path === 'workspaces?offset=20')).toBe(true)
+  await click(all('.dt-ws-sessions-toggle')[0]!)
+  expect(server.requests.some(r => r.path === 'workspaces?offset=20&expanded=t1')).toBe(true)
+  expect(all('.dt-ws-session')).toHaveLength(2)
+  await click(all('.dt-ws-session')[1]!)
+  await click(all('.dt-ws-sessions-toggle')[0]!)
+  expect(all('.dt-ws-session')).toHaveLength(0)
+  expect(server.requests.some(r => r.path === 'workspaces?offset=20&ticketId=t1&attemptId=a11')).toBe(true)
+  expect(text()).toContain('node-11')
+  await click('上一页')
+  expect(text()).toContain('当前工单')
+  expect(text()).not.toContain('node-11')
+})
+
+it('keeps a contiguous history as the live window moves, invalidating the whole view on denial', async () => {
+  workspaces(current)
+  const message = (id: string, role: 'assistant' | 'user' = 'assistant') => ({
+    id, role, at: createdAt, turnId: 'same', text: 'entry-' + id,
+  })
+  const refresh = async () => {
+    await act(async () => { document.dispatchEvent(new Event('visibilitychange')) })
+    await settle()
+  }
+  server.transcriptPages = (_, query) => query.cursor
+    ? { total: 5, entries: [message('actual', 'user'), message('two')], hasEarlier: true, nextCursor: 'before:1' }
+    : { total: 5, entries: [message('user-a12-same', 'user'), message('three'), message('four')], nextCursor: 'before:3' }
+  await mount()
+  await click(zh.workspaceLoadEarlier)
+  server.transcriptPages = () => ({ total: 6, entries: [message('four'), message('five')], nextCursor: 'before:4' })
+  await refresh()
+  expect(text()).not.toContain('entry-user-a12-same')
+  for (const id of ['actual', 'two', 'three', 'four', 'five']) expect(text().split('entry-' + id)).toHaveLength(2)
+  server.transcriptPages = () => refuse(403, 'denied', { executionCode: 'OWNERSHIP_NOT_FOUND' })
+  await click(zh.workspaceLoadEarlier)
+  expect(text()).toContain(zh.workspaceOwnerMissing)
+  expect(text()).not.toContain('entry-')
+  server.transcriptPages = () => ({ total: 1, entries: [message('allowed')] })
+  await refresh()
+  expect(text()).toContain('entry-allowed')
+  expect(text()).not.toContain('entry-actual')
 })
 
 it('keeps unconfirmed stops visible and reloads only the selected transcript after a node reconnects', async () => {

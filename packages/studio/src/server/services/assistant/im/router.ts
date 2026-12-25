@@ -846,4 +846,48 @@ export class GlobalImRouter {
       `im-cb-${info.messageId}`,
     )
   }
+
+  async forwardSystemAlert(info: {
+    projectId: string
+    kind: string
+    incidentId?: string
+    level?: number
+    ticketId?: string
+    text: string
+    messageId: string
+  }): Promise<void> {
+    const config = this.deps.configStore.readConfig()
+    if (!config.feishu.enabled || !config.defaults.callbackEvents.failed) return
+    const channel = this.deps.getChannel('feishu')
+    if (!channel) return
+    const targets = new Map<string, string | undefined>()
+    for (const chatId of config.feishu.allowChats) {
+      if (chatId) targets.set(chatId, undefined)
+    }
+    const bindings = this.deps.configStore.listBindings('feishu')
+    for (const binding of bindings) {
+      if (targets.has(binding.chatId)) {
+        if (!targets.get(binding.chatId) && binding.lastMessageId) targets.set(binding.chatId, binding.lastMessageId)
+      } else if (binding.direct && targets.size < 5) {
+        targets.set(binding.chatId, binding.lastMessageId)
+      }
+    }
+    if (!targets.size) return
+    const label = info.kind === 'master_stopped'
+      ? '主会话异常停止'
+      : info.kind === 'master_stalled'
+        ? '主会话长时间无响应'
+        : info.kind === 'report_unanswered'
+          ? '已完成报告尚未回复来源'
+          : `巡检告警 (${info.kind})`
+    const header = `【项目告警 · ${info.projectId} · ${label}${info.ticketId ? ` · #${info.ticketId}` : ''}】`
+    const body = truncateText(redactSecrets(`${header}\n${info.text}`), config.defaults.maxReplyChars)
+    for (const [chatId, replyMessageId] of targets) {
+      await channel.sendText(
+        { chatId, replyMessageId },
+        body,
+        `im-alert-${info.projectId}-${info.messageId}-${chatId}`,
+      )
+    }
+  }
 }

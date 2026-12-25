@@ -44,6 +44,7 @@ export interface AssistantImConfigStore {
   getBinding(kind: AssistantImKind, chatId: string): ImChatBinding | null
   saveBinding(binding: Omit<ImChatBinding, 'updatedAt'>): ImChatBinding
   deleteBinding(kind: AssistantImKind, chatId: string): boolean
+  listBindings(kind?: AssistantImKind): ImChatBinding[]
   countBindings(kind: AssistantImKind): number
 }
 
@@ -267,6 +268,11 @@ export function createAssistantImConfigStore(options: ImConfigStoreOptions = {})
     return true
   }
 
+  const listBindings = (kind?: AssistantImKind): ImChatBinding[] =>
+    Object.values(readAllBindings())
+      .filter((item) => (!kind || item.kind === kind))
+      .sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))
+
   const countBindings = (kind: AssistantImKind): number =>
     Object.values(readAllBindings()).filter((item) => item.kind === kind).length
 
@@ -276,6 +282,7 @@ export function createAssistantImConfigStore(options: ImConfigStoreOptions = {})
     getBinding,
     saveBinding,
     deleteBinding,
+    listBindings,
     countBindings,
   }
 }

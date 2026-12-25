@@ -1,6 +1,7 @@
 import { listDir, management, readOverlay } from '../../infra/dsh-client.js'
 import { PROJECTS, isPortListening } from '../../infra/exec.js'
 import {
+  type StudioAlertListener,
   type StudioCallbackListener,
   type StudioDispatchStore,
   defaultDispatchStore,
@@ -27,6 +28,7 @@ export class StudioStreamManager {
     private readonly assistantStore: AssistantStore,
     private readonly dispatchStore: StudioDispatchStore = defaultDispatchStore,
     private readonly onEvent?: StudioCallbackListener,
+    private readonly onAlert?: StudioAlertListener,
   ) {}
 
   start(): void {
@@ -182,6 +184,7 @@ export class StudioStreamManager {
         this.assistantStore,
         this.dispatchStore,
         this.onEvent,
+        this.onAlert,
       )
       const seq = typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) ? Math.floor(parsed.seq) : 0
       if (seq > 0 && (outcome.status === 200 || outcome.status === 404 || outcome.status === 410 || outcome.status === 403)) {

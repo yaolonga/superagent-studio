@@ -5,7 +5,7 @@ import { KV } from '../../kv.ts'
 import type { Store } from '../store.ts'
 
 export type FindingKind = 'stalled_worker' | 'coverage_stalled' | 'review_overdue' | 'attention_overdue' | 'delivery_failing'
-  | 'input_waiting' | 'input_unread' | 'input_unresolved' | 'launch_waiting' | 'worker_failed'
+  | 'input_waiting' | 'input_unread' | 'input_unresolved' | 'launch_waiting' | 'worker_failed' | 'report_unanswered'
   | 'assessment_waiting' | 'reply_waiting' | 'artifact_waiting' | 'cancellation_waiting' | 'writer_unconfirmed'
   | 'master_stopped' | 'master_stalled'
 
@@ -28,6 +28,8 @@ export interface Incident extends WatchdogFinding {
   lastSeenAt: string
   level: number
   nextCheckAt: string
+  /** Highest escalation level at which a missing `worker_report` was auto-requeued to the main Session. */
+  requeuedLevel?: number
   /** A closed condition can be withdrawn, stopped or superseded as well as successfully delivered. */
   closedAt?: string
   resolution?: string
@@ -43,6 +45,12 @@ const levels = [0, 30 * 60_000, 2 * 3_600_000]
 
 function resolution(store: Store, incident: Incident): string {
   if (incident.kind === 'master_stopped' || incident.kind === 'master_stalled') return 'main session recovered'
+  if (incident.kind === 'report_unanswered' && incident.ticketId && incident.evidenceId) {
+    const replied = store.db.prepare(
+      `SELECT 1 FROM outbox WHERE value ->> '$.ticketId' = ? AND value ->> '$.reportVersion' = ? LIMIT 1`,
+    ).get(incident.ticketId, incident.evidenceId)
+    if (replied) return 'report replied'
+  }
   if (incident.kind === 'assessment_waiting') return 'assessment no longer awaiting delivery'
   if ((incident.kind === 'cancellation_waiting' || incident.kind === 'writer_unconfirmed') && incident.attemptId) {
     const observed = store.execution.getAttempt(incident.attemptId)?.observation
@@ -67,13 +75,22 @@ function alert(incident: Incident) {
     ticket_id: ticketId, attention_id: attentionId, read: ticketId ? `ticket/${ticketId}` : threadKey ? `thread/${threadKey}` : undefined }
 }
 
+export interface RecordPatrolOptions {
+  /** Builds an idempotent `worker_report` relay payload for an unanswered ready report when the main Session is healthy. */
+  requeueReport?: (incident: Incident) => string | undefined
+  /** Collects external operator alerts (e.g. main Session stopped/stalled or escalated unanswered reports). */
+  onAlert?: (incident: Incident) => void
+}
+
 /** A new occurrence gets its own ID. A change to a different incident never re-pages this one. */
 export function recordPatrol(store: Store, findings: WatchdogFinding[], now: number, interval: number,
-  relay: (id: string, text: string) => void): WatchdogState {
+  relay: (id: string, text: string) => void, options?: RecordPatrolOptions): WatchdogState {
   const at = new Date(now).toISOString()
   const previous = store.get(KV.watchdog.incidents)
   const prior = new Map(previous?.active.map(item => [item.key, item]))
+  const hasMasterIssue = findings.some(item => item.kind === 'master_stopped' || item.kind === 'master_stalled')
   const due: Incident[] = []
+  const requeuedKeys = new Set<string>()
   const active = findings.map(finding => {
     const old = prior.get(finding.key)
     prior.delete(finding.key)
@@ -82,16 +99,46 @@ export function recordPatrol(store: Store, findings: WatchdogFinding[], now: num
     const level = Math.max(old?.level ?? 0, levels.findLastIndex(delay => elapsed >= delay))
     const nextLevel = levels[level + 1]
     const next = Math.min(now + interval, nextLevel === undefined ? now + interval : Date.parse(firstSeenAt) + nextLevel)
-    const incident: Incident = { ...finding, id: old?.id ?? randomUUID(), firstSeenAt, lastSeenAt: at, level,
-      nextCheckAt: new Date(next).toISOString() }
+    const incident: Incident = {
+      ...finding,
+      id: old?.id ?? randomUUID(),
+      firstSeenAt,
+      lastSeenAt: at,
+      level,
+      nextCheckAt: new Date(next).toISOString(),
+      ...(old?.requeuedLevel !== undefined ? { requeuedLevel: old.requeuedLevel } : {}),
+    }
     if (!old || level > old.level) due.push(incident)
+    // Auto-requeue unanswered ready reports only while the main Session is healthy so recovery fires right after restart/fix.
+    if (incident.kind === 'report_unanswered' && !hasMasterIssue && (incident.requeuedLevel ?? -1) < incident.level) {
+      const payload = options?.requeueReport?.(incident)
+      if (payload) {
+        incident.requeuedLevel = incident.level
+        requeuedKeys.add(incident.key)
+        relay(
+          `report-requeue:${incident.ticketId ?? ''}:${incident.assignmentId ?? ''}:${incident.evidenceId ?? ''}:${incident.level}`,
+          payload,
+        )
+      }
+    }
     return incident
   })
   const closed = [...prior.values()].map(item => ({ ...item, closedAt: at, resolution: resolution(store, item) }))
   const state = { lastPatrolAt: at, active, recent: [...closed, ...previous?.recent ?? []].slice(0, 100) }
   store.set(KV.watchdog.incidents, state)
+  for (const incident of due) {
+    if (incident.kind === 'master_stopped' || incident.kind === 'master_stalled'
+      || (incident.kind === 'report_unanswered' && incident.level >= 1)) {
+      options?.onAlert?.(incident)
+    }
+  }
   // Do not relay master-session failures back to the stopped/stalled master Session itself.
-  const relayable = due.filter(item => item.kind !== 'master_stopped' && item.kind !== 'master_stalled')
+  // Skip generic patrol paging for unanswered reports that were just auto-requeued or while the master is unhealthy.
+  const relayable = due.filter(item =>
+    item.kind !== 'master_stopped'
+    && item.kind !== 'master_stalled'
+    && !requeuedKeys.has(item.key)
+    && !(item.kind === 'report_unanswered' && hasMasterIssue))
   // Keep the main Session's context bounded even if many tickets are waiting on one node.
   relayable.sort((a, b) => (a.nodeId ?? '').localeCompare(b.nodeId ?? '') || a.id.localeCompare(b.id))
   for (let i = 0; i < relayable.length; i += 20) {

@@ -187,4 +187,38 @@ describe('studio source SSE stream handoff & event delivery', () => {
     })
     expect(wire && 'replyMessageId' in wire).toBe(false)
   })
+
+  it('handles system_alert events with ownership validation, dedup, audit logging, and callback forwarding', () => {
+    const { assistant, dispatches } = makeStores()
+    const alerts: Array<{ projectId: string; kind: string; ticketId?: string; text: string; messageId: string }> = []
+    const alertEvt = {
+      seq: 3,
+      messageId: 'alert:inc-1:0',
+      kind: 'system_alert',
+      projectId: 'proj-a',
+      ticketId: 't-100',
+      text: '主 Session 因异常或超时已停止：CONTEXT_WINDOW_EXCEEDED',
+      at: new Date().toISOString(),
+      alert: { kind: 'master_stopped', incidentId: 'inc-1', level: 0, ticketId: 't-100' },
+    }
+    // 跨项目越权 -> 403
+    expect(handleStudioStreamEvent('proj-b', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) }).status).toBe(403)
+    expect(alerts).toHaveLength(0)
+
+    // 正常告警 -> 200 写审计并触发 onAlert
+    expect(handleStudioStreamEvent('proj-a', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).toEqual({
+      status: 200,
+      body: { ok: true },
+    })
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({ projectId: 'proj-a', kind: 'master_stopped', ticketId: 't-100' })
+    expect(assistant.listAudit(10).some((e) => e.kind === 'system_alert' && e.projectId === 'proj-a')).toBe(true)
+
+    // 重复投递 -> 200 duplicate: true，不重复转发
+    expect(handleStudioStreamEvent('proj-a', alertEvt, assistant, dispatches, undefined, (info) => { alerts.push(info) })).toEqual({
+      status: 200,
+      body: { ok: true, duplicate: true },
+    })
+    expect(alerts).toHaveLength(1)
+  })
 })

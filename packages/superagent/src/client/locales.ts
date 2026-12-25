@@ -345,6 +345,7 @@ const TEXT = {
   'watchdogIncident.input_unresolved': ['跟进消息尚未处置', 'Follow-up has not been classified'],
   'watchdogIncident.launch_waiting': ['执行派工尚未启动', 'Assignment has not started'],
   'watchdogIncident.worker_failed': ['执行器失败尚未处理', 'Worker failure remains unresolved'],
+  'watchdogIncident.report_unanswered': ['已完成报告尚未回复来源', 'Ready report has no outbound reply'],
   'watchdogIncident.assessment_waiting': ['候选尚未完成评估', 'Candidate assessment is delayed'],
   'watchdogIncident.reply_waiting': ['消息尚未送达', 'Reply has not been delivered'],
   'watchdogIncident.artifact_waiting': ['附件尚未送达', 'Artifact has not been delivered'],

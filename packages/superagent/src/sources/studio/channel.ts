@@ -12,12 +12,19 @@ export interface StudioEventArtifact {
   url: string
 }
 
+export interface StudioStreamAlert {
+  kind: string
+  incidentId: string
+  level: number
+  ticketId?: string
+}
+
 export interface StudioStreamEvent {
   seq: number
   messageId: string
   kind: string
-  dispatchId: string
-  conversationId: string
+  dispatchId?: string
+  conversationId?: string
   projectId: string
   thread?: string
   text: string
@@ -26,6 +33,7 @@ export interface StudioStreamEvent {
   reportVersion?: string
   interaction?: unknown
   artifact?: StudioEventArtifact
+  alert?: StudioStreamAlert
 }
 
 interface PersistedStudioEvents {
@@ -142,6 +150,28 @@ export async function sendStudio(
     ...(message.interaction ? { interaction: message.interaction } : {}),
   })
   return 'sent'
+}
+
+export function sendStudioAlert(
+  projectId: string,
+  alert: { kind: string; incidentId: string; level: number; text: string; ticketId?: string },
+  bus: StudioEventBus | undefined = activeEventBus,
+): StudioStreamEvent | undefined {
+  if (!bus || !projectId) return undefined
+  return bus.publish({
+    messageId: `alert:${alert.incidentId}:${alert.level}`,
+    kind: 'system_alert',
+    projectId,
+    text: alert.text,
+    at: new Date().toISOString(),
+    ...(alert.ticketId ? { ticketId: alert.ticketId } : {}),
+    alert: {
+      kind: alert.kind,
+      incidentId: alert.incidentId,
+      level: alert.level,
+      ...(alert.ticketId ? { ticketId: alert.ticketId } : {}),
+    },
+  })
 }
 
 export async function sendStudioArtifact(

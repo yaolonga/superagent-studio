@@ -584,12 +584,30 @@ export type StudioCallbackListener = (
   info: { projectId: string; ticketId?: string; kind: string; text: string; messageId: string },
 ) => void | Promise<void>
 
+export type StudioAlertListener = (
+  info: { projectId: string; kind: string; incidentId?: string; level?: number; ticketId?: string; text: string; messageId: string },
+) => void | Promise<void>
+
+const seenSystemAlertIds = new Set<string>()
+const MAX_SEEN_SYSTEM_ALERTS = 500
+
+function rememberSystemAlert(key: string): boolean {
+  if (seenSystemAlertIds.has(key)) return false
+  seenSystemAlertIds.add(key)
+  if (seenSystemAlertIds.size > MAX_SEEN_SYSTEM_ALERTS) {
+    const oldest = seenSystemAlertIds.values().next().value
+    if (oldest) seenSystemAlertIds.delete(oldest)
+  }
+  return true
+}
+
 export function handleStudioStreamEvent(
   expectedProjectId: string,
   rawPayload: unknown,
   assistantStore: AssistantStore,
   dispatchStore: StudioDispatchStore = defaultDispatchStore,
   onCallback?: StudioCallbackListener,
+  onAlert?: StudioAlertListener,
 ): StudioCallbackHandleResult {
   if (!rawPayload || typeof rawPayload !== 'object' || Array.isArray(rawPayload)) {
     return { status: 400, body: { error: 'Invalid stream event payload' } }
@@ -601,6 +619,46 @@ export function handleStudioStreamEvent(
   const projectId = String(data.projectId ?? '').trim()
   const kind = String(data.kind ?? 'reply').trim() || 'reply'
   const text = truncateText(redactSecrets(String(data.text ?? '').trim()), 16_000)
+
+  if (kind === 'system_alert') {
+    if (!messageId || !projectId || !text) {
+      return { status: 400, body: { error: 'Missing required alert event fields' } }
+    }
+    if (projectId !== expectedProjectId) {
+      return { status: 403, body: { error: 'Stream project ownership mismatch' } }
+    }
+    if (!rememberSystemAlert(`${projectId}:${messageId}`)) {
+      return { status: 200, body: { ok: true, duplicate: true } }
+    }
+    const rawAlert = data.alert && typeof data.alert === 'object' ? (data.alert as Record<string, unknown>) : undefined
+    const alertKind = typeof rawAlert?.kind === 'string' && rawAlert.kind.trim() ? rawAlert.kind.trim() : 'watchdog'
+    const incidentId = typeof rawAlert?.incidentId === 'string' ? rawAlert.incidentId.trim() : undefined
+    const level = typeof rawAlert?.level === 'number' && Number.isFinite(rawAlert.level) ? rawAlert.level : undefined
+    const ticketId = typeof data.ticketId === 'string' && data.ticketId.trim()
+      ? data.ticketId.trim()
+      : (typeof rawAlert?.ticketId === 'string' && rawAlert.ticketId.trim() ? rawAlert.ticketId.trim() : undefined)
+    assistantStore.appendAudit({
+      conversationId: 'system',
+      kind: 'system_alert',
+      name: `studio_alert:${alertKind}`,
+      projectId,
+      summary: `收到 ${projectId} 巡检告警（${alertKind}${ticketId ? ` / ${ticketId}` : ''}）：${text.slice(0, 120)}`,
+    })
+    if (onAlert) {
+      void Promise.resolve(onAlert({
+        projectId,
+        kind: alertKind,
+        ...(incidentId ? { incidentId } : {}),
+        ...(level !== undefined ? { level } : {}),
+        ...(ticketId ? { ticketId } : {}),
+        text,
+        messageId,
+      })).catch((error) => {
+        console.error('[assistant-im] 系统告警转发失败：', error instanceof Error ? error.message : error)
+      })
+    }
+    return { status: 200, body: { ok: true } }
+  }
 
   if (!messageId || !dispatchId || !conversationId || !projectId || !text) {
     return { status: 400, body: { error: 'Missing required event fields' } }

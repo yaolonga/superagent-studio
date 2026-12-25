@@ -3,16 +3,18 @@ import { heldReport, latestAssignment, pendingAttentions, reportFreshness, ticke
 import type { HealthEntry } from '../infra/health.ts'
 import { KV } from '../kv.ts'
 import type { Store } from './store.ts'
-import { recordPatrol, type WatchdogFinding, type WatchdogState } from './watchdog/incidents.ts'
+import { recordPatrol, type Incident, type WatchdogFinding, type WatchdogState } from './watchdog/incidents.ts'
 import { attemptContact } from './watchdog/evidence.ts'
 import { backlog, currentDeliveryWait } from './watchdog/queues.ts'
-export type { FindingKind, WatchdogFinding } from './watchdog/incidents.ts'
+import { resultRelay } from './notices.ts'
+export type { FindingKind, Incident, WatchdogFinding } from './watchdog/incidents.ts'
 
 export interface WatchdogThresholds {
   stalledMs: number
   reviewOverdueMs: number
   attentionOverdueMs: number
   deliveryFailingMs: number
+  reportUnansweredMs?: number
 }
 
 export const DEFAULT_THRESHOLDS: WatchdogThresholds = {
@@ -20,6 +22,7 @@ export const DEFAULT_THRESHOLDS: WatchdogThresholds = {
   reviewOverdueMs: 15 * 60_000,
   attentionOverdueMs: 2 * 60 * 60_000,
   deliveryFailingMs: 10 * 60_000,
+  reportUnansweredMs: 5 * 60_000,
 }
 
 function ageMs(iso: string | undefined, nowMs: number): number {
@@ -135,6 +138,30 @@ export function patrolFindings(
       continue
     }
 
+    const report = assignment?.report
+    const reportUnansweredMs = thresholds.reportUnansweredMs ?? DEFAULT_THRESHOLDS.reportUnansweredMs!
+    if (store && assignment && report?.state === 'ready' && report.version
+      && reportFreshness(ticket) === 'current'
+      && ticket.review?.state !== 'pending'
+      && ticket.review?.state !== 'rejected'
+      && !questions.length
+      && !ticket.undelivered.length
+      && ageMs(report.at, nowMs) >= reportUnansweredMs) {
+      const replied = store.db.prepare(
+        `SELECT 1 FROM outbox WHERE value ->> '$.ticketId' = ? AND value ->> '$.reportVersion' = ? LIMIT 1`,
+      ).get(ticket.id, report.version)
+      if (!replied) {
+        findings.push({
+          ...identity,
+          key: `report_unanswered:${ticket.id}:${assignment.id}:${report.version}`,
+          evidenceId: report.version,
+          kind: 'report_unanswered',
+          detail: `Ready report has no outbound reply recorded after ${Math.round(ageMs(report.at, nowMs) / 60_000)}m.`,
+        })
+        continue
+      }
+    }
+
     const accepted = pending.find(input => input.disposition === 'accepted')
     // A self-check is a Ticket obligation, even across an idle turn. Ordinary progress and unrelated inputs do not reset it.
     const coverage = ticket.coverage
@@ -190,6 +217,7 @@ export interface WatchdogHost {
   readonly store: Store
   readonly health?: HealthEntry
   readonly onPatrol?: (tickets: Ticket[], state: WatchdogState) => void
+  readonly onAlert?: (incident: Incident) => void
   readonly checkMaster?: (nowMs: number, stallMs: number) => WatchdogFinding[]
   paused(): boolean
   relay(id: string, text: string): void
@@ -252,11 +280,40 @@ export class Watchdog {
     const tickets = store.tickets.open()
     const masterFindings = this.host.checkMaster?.(nowMs, thresholds.deliveryFailingMs) ?? []
     const findings = [...masterFindings, ...patrolFindings(tickets, nowMs, thresholds, store), ...backlog(store, nowMs, thresholds.deliveryFailingMs)]
-    const state = store.atomic(() => recordPatrol(store, findings, nowMs, interval, (id, text) => this.host.relay(id, text)))
+    const alerts: Incident[] = []
+    const requeueReport = (incident: Incident): string | undefined => {
+      if (!incident.ticketId || !incident.evidenceId) return undefined
+      const ticket = store.tickets.get(incident.ticketId)
+      const assignment = ticket && latestAssignment(ticket)
+      const report = assignment?.report
+      if (!ticket || ticket.ended || !report || report.state !== 'ready' || report.version !== incident.evidenceId) return undefined
+      const base = JSON.parse(resultRelay(ticket, 'ready', report.summary).text) as Record<string, unknown>
+      return JSON.stringify({
+        ...base,
+        watchdog_recovered: true,
+        watchdog_level: incident.level,
+        note: 'Recovered by Watchdog: this ready report has no outbound reply recorded yet. Read ticket/<id>/result and reply with the exact report_version if appropriate.',
+      })
+    }
+    const state = store.atomic(() => recordPatrol(
+      store,
+      findings,
+      nowMs,
+      interval,
+      (id, text) => this.host.relay(id, text),
+      { requeueReport, onAlert: incident => alerts.push(incident) },
+    ))
     this.lastRunAt = nowMs
     this.activeIncidents = state.active.length
     this.nextCheckAt = state.active.reduce((due, item) => Math.min(due, Date.parse(item.nextCheckAt)), Infinity)
     this.host.health?.set({ state: 'ready', detail: `${findings.length} active incident(s)`, at: state.lastPatrolAt })
+    for (const incident of alerts) {
+      try {
+        this.host.onAlert?.(incident)
+      } catch {
+        /* isolate external alert delivery failures from Watchdog scheduling */
+      }
+    }
     this.host.onPatrol?.(tickets, state)
     return findings
   }

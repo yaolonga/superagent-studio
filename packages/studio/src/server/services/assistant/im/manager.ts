@@ -101,4 +101,16 @@ export class GlobalImManager {
   ): Promise<void> {
     await this.router.forwardCallback(dispatch, info)
   }
+
+  async onSystemAlert(info: {
+    projectId: string
+    kind: string
+    incidentId?: string
+    level?: number
+    ticketId?: string
+    text: string
+    messageId: string
+  }): Promise<void> {
+    await this.router.forwardSystemAlert(info)
+  }
 }

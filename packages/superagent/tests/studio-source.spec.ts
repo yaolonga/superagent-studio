@@ -11,7 +11,7 @@ import { HealthBoard } from '../src/infra/health.ts'
 import { SettingsSchema, settingsPolicy } from '../src/policy.ts'
 import { SourceRegistry } from '../src/sources/registry.ts'
 import { redactSourceConfig, sourceSecretStatus } from '../src/sources/secrets.ts'
-import { StudioConfigSchema, StudioEventBus, sendStudio, sendStudioArtifact, studioKind } from '../src/sources/studio/index.ts'
+import { StudioConfigSchema, StudioEventBus, sendStudio, sendStudioAlert, sendStudioArtifact, studioKind } from '../src/sources/studio/index.ts'
 import { handleStudioIngest, handleStudioStream, signStudioIngestBody } from '../src/sources/studio/ingress.ts'
 
 function createHarness(configOverrides: Record<string, unknown> = {}, allowed = [{ id: 'studio-owner', name: 'Studio 控制台' }]) {
@@ -215,6 +215,23 @@ describe('studio source (SSE stream mode)', () => {
     expect(artifactResult).toEqual({ state: 'sent', externalId: 'a-1' })
     expect(chunks.join('')).toContain('id: 2')
     expect(chunks.join('')).toContain('/panel/demo-proj/orchestrator/api/tickets/t-1/artifacts/a-1?version=v2')
+
+    const alertEvt = sendStudioAlert('demo-proj', {
+      kind: 'master_stopped',
+      incidentId: 'inc-9',
+      level: 0,
+      text: '主 Session 已停止：CONTEXT_WINDOW_EXCEEDED',
+      ticketId: 't-1',
+    }, h.bus)
+    expect(alertEvt).toMatchObject({
+      seq: 3,
+      messageId: 'alert:inc-9:0',
+      kind: 'system_alert',
+      projectId: 'demo-proj',
+      ticketId: 't-1',
+    })
+    expect(chunks.join('')).toContain('id: 3')
+    expect(chunks.join('')).toContain('system_alert')
     res.emit('close')
   })
 })

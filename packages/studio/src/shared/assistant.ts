@@ -284,6 +284,7 @@ export interface AssistantAuditEntry {
     | 'tool_blocked'
     | 'context_compacted'
     | 'dispatch_callback'
+    | 'system_alert'
   name: string
   projectId?: string
   summary: string

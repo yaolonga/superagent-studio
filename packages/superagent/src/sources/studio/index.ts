@@ -8,8 +8,8 @@ import { SOURCE } from './trigger.ts'
 
 export { SOURCE, StudioIngestPayloadSchema, StudioOriginSchema, studioChannel, studioThreadId, studioTrigger, studioTriggerId } from './trigger.ts'
 export type { StudioIngestPayload, StudioOrigin } from './trigger.ts'
-export { StudioEventBus, bindStudioEventBus, sendStudio, sendStudioArtifact, studioEventBus, studioLink } from './channel.ts'
-export type { StudioEventArtifact, StudioStreamEvent } from './channel.ts'
+export { StudioEventBus, bindStudioEventBus, sendStudio, sendStudioAlert, sendStudioArtifact, studioEventBus, studioLink } from './channel.ts'
+export type { StudioEventArtifact, StudioStreamAlert, StudioStreamEvent } from './channel.ts'
 
 export const StudioConfigSchema = z.object({
   ingestSecret: z.string().trim().default(''),

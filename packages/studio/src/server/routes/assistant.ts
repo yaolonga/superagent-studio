@@ -31,6 +31,7 @@ export const studioStreamManager = new StudioStreamManager(
   defaultStore,
   defaultDispatchStore,
   (dispatch, info) => globalImManager.onDispatchCallback(dispatch, info),
+  (alert) => globalImManager.onSystemAlert(alert),
 )
 
 function sendSse(res: ServerResponse, event: AssistantSseEvent): void {

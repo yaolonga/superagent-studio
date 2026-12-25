@@ -72,7 +72,7 @@ import { MasterSessionMonitor } from './master-health.ts'
 import { SemanticWatchdog } from './watchdog/semantic.ts'
 import { CiTrials } from './ci-trial/index.ts'
 import { feishuSettings } from '../sources/feishu/index.ts'
-import { StudioEventBus, bindStudioEventBus } from '../sources/studio/channel.ts'
+import { StudioEventBus, bindStudioEventBus, sendStudioAlert } from '../sources/studio/channel.ts'
 import { handleStudioIngest, handleStudioStream } from '../sources/studio/ingress.ts'
 import { health, type Health, type SourceContext, type SourceHost } from '../sources/host.ts'
 import { Sessions } from './sessions.ts'
@@ -568,6 +568,17 @@ export class Runtime extends Service implements SourceHost {
       })
       this.watchdog = new Watchdog({
         onPatrol: (tickets, state) => { void this.semanticWatchdog.patrol(tickets, state) },
+        onAlert: incident => {
+          const instance = sources.instance<{ ingestSecret?: string }>('studio')
+          if (!instance?.enabled || !instance.config.ingestSecret || !runtime.studioBus || !machine.profileId) return
+          sendStudioAlert(machine.profileId, {
+            kind: incident.kind,
+            incidentId: incident.id,
+            level: incident.level,
+            text: incident.detail,
+            ...(incident.ticketId ? { ticketId: incident.ticketId } : {}),
+          }, runtime.studioBus)
+        },
         checkMaster: (nowMs, stallMs) => masterMonitor.findings(nowMs, stallMs),
         store, health: board.claim('watchdog'),
         paused: () => this.paused(),
@@ -802,7 +813,14 @@ export class Runtime extends Service implements SourceHost {
       streamStudio: (headers, url, res) => {
         const bus = runtime.studioBus
         if (!bus) return { status: 404, body: { error: 'Studio event stream bus unavailable' } }
-        return handleStudioStream({ sources, bus }, headers, url, res)
+        const outcome = handleStudioStream({ sources, bus }, headers, url, res)
+        if (outcome === 'streaming') {
+          const instance = sources.instance<{ ingestSecret?: string }>('studio')
+          if (instance?.enabled && instance.config.ingestSecret) {
+            sources.healthEntries(['studio']).get('studio')?.set({ state: 'ready', detail: 'Studio handoff stream ready', at: new Date().toISOString() })
+          }
+        }
+        return outcome
       },
       ingestStudio: async (headers, rawBody) => {
         const outcome = await handleStudioIngest({

@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it } from 'vitest'
 import { HealthBoard } from '../src/infra/health.ts'
 import { MasterSessionMonitor } from '../src/app/master-health.ts'
 import { Store } from '../src/app/store.ts'
-import { Watchdog } from '../src/app/watchdog.ts'
+import { Watchdog, type Incident } from '../src/app/watchdog.ts'
 
 const dirs: string[] = []
 function makeStore(): Store {
@@ -173,5 +173,105 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
     expect(findings[0]?.kind).toBe('master_stalled')
     expect(health.get()?.state).toBe('error')
     expect(health.get()?.detail).toContain('无响应')
+  })
+
+  it('holds report_unanswered while master is errored, emits external alerts, auto-requeues on recovery, and closes once replied', () => {
+    let clock = Date.parse('2026-12-24T15:51:36Z')
+    const store = makeStore()
+    try {
+      const board = new HealthBoard()
+      const health = board.claim('master')
+      const master = fakeAgent('orchestrator-test', 'idle')
+      const monitor = new MasterSessionMonitor({
+        masterId: 'orchestrator-test',
+        health,
+        getAgent: id => (id === 'orchestrator-test' ? master : undefined),
+        closing: () => false,
+        paused: () => false,
+        now: () => clock,
+      })
+      monitor.markInitialized()
+
+      store.tickets.save({
+        id: 't-unanswered',
+        title: '新增「流光」主题',
+        decisionId: 'd-1',
+        origin: { triggerId: 'trg-1', triggerIds: ['trg-1'] },
+        mandate: { strength: 'explicit', policyVersion: 'pv1', basis: { source: 'studio', scope: {}, row: 'dispatch', sender: 'Studio', via: 'addressed', addressed: 'direct' }, actor: { source: 'studio', id: 'studio-owner' }, scope: '主题' },
+        channels: [{ source: 'studio', thread: 'studio:c1:d1', address: { dispatchId: 'd1', conversationId: 'c1', projectId: 'proj-a' } }],
+        assignments: [{
+          id: 'a-1',
+          state: 'running',
+          createdAt: new Date(clock - 10 * 60_000).toISOString(),
+          startedAt: new Date(clock - 9 * 60_000).toISOString(),
+          report: {
+            state: 'ready',
+            summary: 'PR #11 ready for review',
+            at: new Date(clock).toISOString(),
+            version: 'rep-ver-11',
+            assignmentId: 'a-1',
+            coveredInputIds: [],
+            originTriggerIds: ['trg-1'],
+          },
+        }],
+        inputs: [],
+        undelivered: [],
+        createdAt: new Date(clock - 10 * 60_000).toISOString(),
+        updatedAt: new Date(clock).toISOString(),
+      })
+
+      const relays: Array<{ id: string; text: string }> = []
+      const alerts: Incident[] = []
+      const watchdog = new Watchdog({
+        store,
+        health: board.claim('watchdog'),
+        checkMaster: (nowMs, stallMs) => monitor.findings(nowMs, stallMs),
+        onAlert: incident => alerts.push(incident),
+        paused: () => false,
+        relay: (id, text) => relays.push({ id, text }),
+        now: () => clock,
+      })
+
+      // Master hits CONTEXT_WINDOW_EXCEEDED right when the report becomes overdue
+      monitor.onError(master, 14, 2, new Error('CONTEXT_WINDOW_EXCEEDED'))
+      clock += 6 * 60_000
+      const duringError = watchdog.tick(true)
+      expect(duringError.map(f => f.kind)).toEqual(expect.arrayContaining(['master_stopped', 'report_unanswered']))
+      // External alert fired for master_stopped, while nothing is relayed into the broken master Session
+      expect(alerts.some(a => a.kind === 'master_stopped')).toBe(true)
+      expect(relays).toHaveLength(0)
+
+      // Master recovers -> Watchdog immediately auto-requeues the missing worker_report
+      clock += 60_000
+      monitor.markRecovered()
+      watchdog.tick(true)
+      expect(relays).toHaveLength(1)
+      expect(relays[0]!.id).toBe('report-requeue:t-unanswered:a-1:rep-ver-11:0')
+      const requeued = JSON.parse(relays[0]!.text)
+      expect(requeued).toMatchObject({
+        kind: 'worker_report',
+        state: 'ready',
+        report_version: 'rep-ver-11',
+        watchdog_recovered: true,
+        watchdog_level: 0,
+      })
+
+      // Duplicate tick within same level does not re-send
+      clock += 60_000
+      watchdog.tick(true)
+      expect(relays).toHaveLength(1)
+
+      // Once outbox records a reply with matching reportVersion, incident closes with 'report replied'
+      store.db.prepare('INSERT INTO outbox (id, value) VALUES (?, ?)').run(
+        'reply-11',
+        JSON.stringify({ id: 'reply-11', ticketId: 't-unanswered', reportVersion: 'rep-ver-11', kind: 'reply', status: 'sent' }),
+      )
+      clock += 60_000
+      expect(watchdog.tick(true)).toEqual([])
+      expect(watchdog.status?.active).toEqual([])
+      expect(watchdog.status?.recent.find(i => i.kind === 'report_unanswered')?.resolution).toBe('report replied')
+    } finally {
+      store.close()
+    }
   })
 })

@@ -33,6 +33,7 @@ const TEXT = {
   'mode.auto': ['自动接单', 'Auto'],
   'source.feishu': ['飞书', 'Feishu'],
   'source.dingtalk': ['钉钉', 'DingTalk'],
+  'source.studio': ['Studio', 'Studio'],
   'source.github': ['GitHub', 'GitHub'],
   'source.gitea': ['Gitea', 'Gitea'],
   'source.github-issue': ['GitHub Issue', 'GitHub Issue'],

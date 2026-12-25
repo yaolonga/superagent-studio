@@ -128,8 +128,22 @@ export function ExternalLink({ href, children, icon = 'external' }: { href: stri
   return <a className="dt-inline-link dt-icon-link" href={href} {...external}><Icon name={icon} size={13} />{children}</a>
 }
 export function ActionLink({ href, children, icon = 'external' }: { href: string; children: ReactNode; icon?: IconName }) {
+  if (!href) return null
   return <a className="dt-btn dt-btn-outline dt-btn-sm" href={href} {...external}><span className="dt-btn-icon"><Icon name={icon}
     size={14} /></span>{children}</a>
+}
+export function ReplyLink({ reply, children, icon = 'message' }: {
+  reply: { source: string; url: string; conversationId?: string }
+  children: ReactNode
+  icon?: IconName
+}) {
+  const { openAssistant } = usePanel()
+  if (reply.source === 'studio') {
+    if (!openAssistant) return null
+    return <Button variant="outline" size="sm" icon={<Icon name={icon} size={14} />}
+      onClick={() => openAssistant(reply.conversationId)}>{children}</Button>
+  }
+  return <ActionLink href={reply.url} icon={icon}>{children}</ActionLink>
 }
 export function StageMark({ state, icon, label }: { state: DotState; icon: IconName; label: string }) {
   return <span className="dt-stage" data-state={state}>{state === 'ongoing' ? <StateDot state="ongoing" /> : <Icon name={icon}

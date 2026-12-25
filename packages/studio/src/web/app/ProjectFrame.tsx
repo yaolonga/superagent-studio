@@ -15,6 +15,7 @@ interface FrameProps {
   view?: StudioPanelView
   appearance: StudioAppearance
   navigate(hash: string, replace?: boolean, fromPanel?: boolean): void
+  onOpenAssistant?(conversationId?: string): void
 }
 
 const titles = {
@@ -31,7 +32,7 @@ const messages = {
   timeout: '项目没有响应导航请求。请确认项目已加载新版 SuperAgent，或打开完整 DSH运行面板。',
 } as const
 
-function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps) {
+function ProjectFrame({ profile, href, view, appearance, navigate, onOpenAssistant }: FrameProps) {
   const frame = useRef<HTMLIFrameElement>(null)
   const requestId = useRef(0)
   const timeout = useRef<number>()
@@ -49,8 +50,8 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
   const post = useCallback((request: StudioPanelRequest | { type: 'connect' }) => {
     frame.current?.contentWindow?.postMessage({ channel: STUDIO_PANEL_CHANNEL, ...request }, origin)
   }, [origin])
-  const latest = useRef({ view, appearance, navigate, key })
-  latest.current = { view, appearance, navigate, key }
+  const latest = useRef({ view, appearance, navigate, onOpenAssistant, key })
+  latest.current = { view, appearance, navigate, onOpenAssistant, key }
   const name = profile.name
   useEffect(() => {
     const receive = (event: MessageEvent<unknown>) => {
@@ -60,8 +61,12 @@ function ProjectFrame({ profile, href, view, appearance, navigate }: FrameProps)
       const message = readStudioPanelEvent(data)
       if (!message) return
       if (message.type === 'ready') { setConnection(value => value + 1); return }
-      const { view, navigate, key } = latest.current
+      const { view, navigate, onOpenAssistant, key } = latest.current
       if (!view || message.id !== requestId.current) return
+      if (message.type === 'open-assistant') {
+        onOpenAssistant?.(message.conversationId)
+        return
+      }
       if (message.type === 'error' || message.type === 'shown') {
         window.clearTimeout(timeout.current)
         if (message.type === 'error') setFailure(message.error)
@@ -215,7 +220,7 @@ export function canOpenFrame(profile: ProfileSummary) {
   return !profile.orphan && !panelAccessIssue(profile) && isProfileUp(profile.health.state) && profile.health.state !== 'starting'
 }
 
-interface FramesProps extends Pick<FrameProps, 'appearance' | 'navigate'> {
+interface FramesProps extends Pick<FrameProps, 'appearance' | 'navigate' | 'onOpenAssistant'> {
   profiles: ProfileSummary[]
   route: RouteState
   proxy: boolean
@@ -223,7 +228,7 @@ interface FramesProps extends Pick<FrameProps, 'appearance' | 'navigate'> {
 }
 
 /** Keep a small LRU of project frames; each embeds a complete DSH UI runtime. */
-export function ProjectFrames({ profiles, route, proxy, revisions, appearance, navigate }: FramesProps) {
+export function ProjectFrames({ profiles, route, proxy, revisions, appearance, navigate, onOpenAssistant }: FramesProps) {
   const [visited, setVisited] = useState<string[]>([])
   const view = panelView(route)
   const current = route.kind === 'p' && view ? route.name : undefined
@@ -246,6 +251,6 @@ export function ProjectFrames({ profiles, route, proxy, revisions, appearance, n
     if (!href) return null
     return <ProjectFrame key={[profile.name, href, revisions[profile.name] ?? 0].join(':')}
       profile={profile} href={href} view={current === profile.name ? view : undefined}
-      appearance={appearance} navigate={navigate} />
+      appearance={appearance} navigate={navigate} onOpenAssistant={onOpenAssistant} />
   })}</>
 }

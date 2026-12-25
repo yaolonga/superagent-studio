@@ -2,7 +2,7 @@
 import type { TicketPageView } from '../api.ts'
 import { usePanel } from '../provider.tsx'
 import { valueLabel } from '../text.ts'
-import { ActionLink, MarkdownLite, Section } from '../widgets.tsx'
+import { MarkdownLite, ReplyLink, Section } from '../widgets.tsx'
 
 export function TicketQuestions({ ticket }: { ticket: TicketPageView }) {
   const { t } = usePanel()
@@ -16,7 +16,7 @@ export function TicketQuestions({ ticket }: { ticket: TicketPageView }) {
         {question.options.map(option => <li key={option.id}><span className="dt-mono">{option.id}</span>{t('labelSeparator')}{option.label}</li>)}
       </ul>}
       {question.reply && <div className="dt-banner-actions">
-        <ActionLink href={question.reply.url} icon="message">{t('answerIn', { source: valueLabel(t, 'source', question.reply.source) })}</ActionLink>
+        <ReplyLink reply={question.reply} icon="message">{t('answerIn', { source: valueLabel(t, 'source', question.reply.source) })}</ReplyLink>
       </div>}
     </div>)}</div>
   </Section>

@@ -43,7 +43,7 @@ export interface SourcePolicyPart<P extends Record<string, unknown>> {
   sync?: { label: Localized; ready(part: P): boolean; run(host: SourceHost, part: P, signal: AbortSignal): Promise<P> }
 }
 /** UI link for a channel address; `triggerId` names the Trigger whose own deep link is preferred when available. */
-export interface ChannelLink { url: string; label: Localized; triggerId?: string }
+export interface ChannelLink { url: string; label: Localized; triggerId?: string; conversationId?: string }
 export type ChannelLinks = Partial<Pick<Deployment, 'repository' | 'feishu'>>
 /** Outbound messaging adapter for a source kind's threads. */
 export interface SourceChannel<C> {

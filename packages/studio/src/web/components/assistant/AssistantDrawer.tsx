@@ -66,6 +66,8 @@ interface AssistantDrawerProps {
   width: number
   currentRoute: string
   projects?: AssistantProjectRef[]
+  requestedConversation?: { id?: string; seq: number } | null
+  onRequestedConversationHandled?(): void
   onResize(width: number, commit?: boolean): void
   onResizingChange(resizing: boolean): void
   onClose(): void
@@ -80,6 +82,8 @@ export function AssistantDrawer({
   width,
   currentRoute,
   projects = [],
+  requestedConversation,
+  onRequestedConversationHandled,
   onResize,
   onResizingChange,
   onClose,
@@ -183,6 +187,7 @@ export function AssistantDrawer({
   const activeRef = useRef<AssistantConversation | null>(null)
   activeRef.current = active
   const initializedRef = useRef(false)
+  const initialReadyRef = useRef(false)
 
   const refreshLists = useCallback(async () => {
     const [modelsRes, convRes] = await Promise.all([
@@ -236,22 +241,30 @@ export function AssistantDrawer({
     initializedRef.current = true
     let alive = true
     setError('')
+    const requestedId = requestedConversation?.id
     void refreshLists()
       .then(async (list) => {
         if (!alive) return
-        if (list.length > 0) {
-          const first = await client.assistantConversation(list[0]!.id)
+        const targetId = requestedId || list[0]?.id
+        if (targetId) {
+          const first = await client.assistantConversation(targetId)
           if (alive) {
             setActive(first)
             if (first.modelKey) setModelKey(first.modelKey)
             if (first.thinkingLevel) setThinkingLevel(first.thinkingLevel)
             if (first.approvalMode) setApprovalMode(first.approvalMode)
             if (first.contextWindow) setContextWindow(first.contextWindow)
+            setLiveUsage(first.lastUsage ?? null)
           }
+          if (alive && requestedId) onRequestedConversationHandled?.()
         }
       })
       .catch((reason) => {
         if (alive) setError(reason instanceof Error ? reason.message : String(reason))
+        if (alive && requestedId) onRequestedConversationHandled?.()
+      })
+      .finally(() => {
+        if (alive) initialReadyRef.current = true
       })
     return () => {
       alive = false
@@ -425,8 +438,11 @@ export function AssistantDrawer({
     }
   }
 
-  const openConversation = async (id: string) => {
-    if (streaming) return
+  const openConversation = useCallback(async (id: string) => {
+    if (streaming) {
+      onToast('当前会话正在生成回复，请结束后再切换', true)
+      return
+    }
     setError('')
     setShowHistory(false)
     try {
@@ -440,7 +456,20 @@ export function AssistantDrawer({
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : String(reason))
     }
-  }
+  }, [streaming, onToast])
+
+  useEffect(() => {
+    const reqId = requestedConversation?.id
+    if (!reqId || !initialReadyRef.current) return
+    if (active?.id === reqId) {
+      setShowHistory(false)
+      onRequestedConversationHandled?.()
+      return
+    }
+    void openConversation(reqId).finally(() => {
+      onRequestedConversationHandled?.()
+    })
+  }, [requestedConversation?.seq, requestedConversation?.id, active?.id, openConversation, onRequestedConversationHandled])
 
   const createNewConversation = async () => {
     if (streaming) return

@@ -63,9 +63,13 @@ export function unansweredCompletedFindings(
      WHERE value -> '$.ended' IS NOT NULL
        AND value ->> '$.ended.outcome' IN ('completed', 'merged')
        AND value ->> '$.ended.at' >= ?
-     ORDER BY value ->> '$.updatedAt' DESC
-     LIMIT 200`,
-  ).all(oldestAllowed) as Array<{ value: string }>
+       AND value ->> '$.assignments[#-1].report.state' = 'ready'
+       AND NOT EXISTS (
+         SELECT 1 FROM outbox
+         WHERE outbox.value ->> '$.ticketId' = ticket.value ->> '$.id'
+           AND outbox.value ->> '$.reportVersion' = ticket.value ->> '$.assignments[#-1].report.version'
+       )`,
+  ).iterate(oldestAllowed) as Iterable<{ value: string }>
   const findings: WatchdogFinding[] = []
   for (const row of rows) {
     let ticket: Ticket
@@ -81,10 +85,6 @@ export function unansweredCompletedFindings(
     if (reportFreshness(ticket) !== 'current') continue
     if (ticket.review?.state === 'pending' || ticket.review?.state === 'rejected') continue
     if (ageMs(report.at, nowMs) < reportUnansweredMs) continue
-    const replied = store.db.prepare(
-      `SELECT 1 FROM outbox WHERE value ->> '$.ticketId' = ? AND value ->> '$.reportVersion' = ? LIMIT 1`,
-    ).get(ticket.id, report.version)
-    if (replied) continue
     findings.push({
       ticketId: ticket.id,
       assignmentId: assignment.id,

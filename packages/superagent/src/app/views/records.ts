@@ -182,8 +182,13 @@ export function threadSummary(view: Snapshot, thread: Thread) {
 export type ThreadSummaryView = ReturnType<typeof threadSummary>
 /** Resolves a channel link, preferring the specific trigger URL when the source link references a trigger. */
 export function channelLink({ store, links }: ViewHost, channel: ChannelRef) {
-  const { url, label, triggerId } = links(channel)
-  return { source: channel.source, url: (triggerId && store.triggers.get(triggerId)?.url) || url, label }
+  const { url, label, triggerId, conversationId } = links(channel)
+  return {
+    source: channel.source,
+    url: (triggerId && store.triggers.get(triggerId)?.url) || url,
+    label,
+    ...(conversationId ? { conversationId } : {}),
+  }
 }
 /** Parses stored assessment audit metadata, tolerating fields omitted or shaped differently by older versions. */
 const AuditSchema = z.object({

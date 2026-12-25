@@ -18,6 +18,7 @@ export type StudioPanelRequest = { type: 'show'; id: number; view: StudioPanelVi
 export type StudioPanelAction = { type: 'navigate'; route: StudioPanelRoute; replace?: boolean }
   | { type: 'back' }
   | { type: 'open-session'; sessionId: string }
+  | { type: 'open-assistant'; conversationId?: string }
 export type StudioPanelEvent = { type: 'ready' }
   | { type: 'shown'; id: number }
   | { type: 'error'; id: number; error: 'unavailable' | 'missing-session' | 'invalid-route' }
@@ -72,6 +73,7 @@ export function readStudioPanelEvent(value: unknown): StudioPanelEvent | undefin
   if (data.type === 'error' && ['unavailable', 'missing-session', 'invalid-route'].some(error => error === data.error)) return value as StudioPanelEvent
   if (data.type === 'navigate' && validStudioRoute(data.route) && (data.replace === undefined || typeof data.replace === 'boolean')) return value as StudioPanelEvent
   if (data.type === 'open-session' && bounded(data.sessionId)) return value as StudioPanelEvent
+  if (data.type === 'open-assistant' && (data.conversationId === undefined || bounded(data.conversationId))) return value as StudioPanelEvent
 }
 
 /** DSH exchanges its token via a redirect. The URL fragment stays in the browser. */

@@ -208,6 +208,7 @@ export function studioLink(address: Record<string, string>): ChannelLink {
     url: '',
     label: { zh: 'Studio 全局会话', en: 'Studio assistant' },
     ...(address.messageId ? { triggerId: studioTriggerId(address.messageId) } : {}),
+    ...(address.conversationId ? { conversationId: address.conversationId } : {}),
   }
 }
 

@@ -317,6 +317,18 @@ describe('MasterSessionMonitor and Watchdog integration', () => {
       saveEndedReadyTicket('t-ordinary', false)
       saveEndedReadyTicket('t-reviewed', true)
 
+      // More than a full page of newer replies must not hide an older obligation.
+      clock += 60_000
+      store.atomic(() => {
+        const record = store.db.prepare('INSERT INTO outbox (id, value) VALUES (?, ?)')
+        for (let n = 0; n < 201; n++) {
+          const id = `t-replied-${n}`
+          saveEndedReadyTicket(id, false)
+          record.run(id, JSON.stringify({ ticketId: id, reportVersion: `ver-${id}`, kind: 'reply', status: 'sent' }))
+        }
+        record.run('older', JSON.stringify({ ticketId: 't-ordinary', reportVersion: 'previous', status: 'sent' }))
+      })
+
       const relays: Array<{ id: string; text: string }> = []
       const watchdog = new Watchdog({
         store,

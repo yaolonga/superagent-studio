@@ -98,6 +98,7 @@ export class Store implements Repositories {
             CREATE INDEX IF NOT EXISTS trigger_thread_at ON trigger_thread(thread, at);
             CREATE INDEX IF NOT EXISTS decision_thread ON decision(thread);
             CREATE INDEX IF NOT EXISTS effect_due ON effect(kind, due, seq);
+            CREATE INDEX IF NOT EXISTS outbox_report ON outbox(value ->> '$.ticketId', value ->> '$.reportVersion');
           `)
           this.addColumns()
           this.deliveries.ensureSchema()

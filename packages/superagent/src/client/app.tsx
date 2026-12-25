@@ -1,5 +1,5 @@
 /** Root panel shell: header with global search and glossary, top-level navigation tabs, and active route view. */
-import { useCallback, useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { SearchView } from './api.ts'
 import { Button, Dot, Icon, Input, Modal, SegmentedTabs } from './controls.tsx'
 import type { DeploymentForm } from './deployment.tsx'
@@ -192,9 +192,15 @@ export function App({ t, openSession, deploymentForm, studio }: AppProps) {
   }, [move, studio])
   const openTab = useCallback((tab: Tab) => move(current => ({ stack: [], route: tab === 'settings'
     ? settingsRoute(lastSettingsGroup(current)) : { page: tab, id: undefined } })), [move])
+  const openAssistant = useMemo(
+    () => studio
+      ? (conversationId?: string) => studio.send({ type: 'open-assistant', ...(conversationId ? { conversationId } : {}) })
+      : undefined,
+    [studio],
+  )
   const route = studio?.route ?? location.route
   const previous = studio ? route.page === 'trigger' ? { page: 'trigger' } as const : { page: 'execution' } as const : location.stack.at(-1) ?? HOME
-  return <PanelProvider t={t} openSession={openSession} navigate={navigate} back={back} backLabel={routeLabel(t, previous)}>
+  return <PanelProvider t={t} openSession={openSession} openAssistant={openAssistant} navigate={navigate} back={back} backLabel={routeLabel(t, previous)}>
     <Pages route={route} openTab={openTab} deploymentForm={deploymentForm} embedded={!!studio} />
   </PanelProvider>
 }

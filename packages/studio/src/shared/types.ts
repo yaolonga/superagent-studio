@@ -1062,3 +1062,21 @@ export interface LocalAgentActionResult {
   pendingRestartProfiles: string[]
   message: string
 }
+
+export type StudioMcpTokenScope = 'read' | 'dispatch' | 'ops'
+
+export interface StudioMcpTokenSummary {
+  id: string
+  label: string
+  scope: StudioMcpTokenScope
+  prefix: string
+  createdAt: string
+  lastUsedAt?: string
+  revokedAt?: string
+  active: boolean
+}
+
+export interface StudioMcpTokenCreateResponse {
+  token: string
+  record: StudioMcpTokenSummary
+}

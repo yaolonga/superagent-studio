@@ -1,5 +1,15 @@
 import type { ReleaseWorkflow, ReleaseWorkflowView } from '@shared/release-workflow'
 import type { StorageOverviewResponse } from '@superagent-studio/contracts/storage-usage'
+import type {
+  ScaffoldDetail,
+  ScaffoldFileContent,
+  ScaffoldInitializeResult,
+  ScaffoldPreviewResult,
+  ScaffoldSummary,
+  ScaffoldToolCheck,
+  ScaffoldTreeResponse,
+  ScaffoldUpdateCheckResult,
+} from '@shared/scaffolds'
 import type { ProjectActivity, ProjectEvent } from '@shared/project-activity'
 import type { PortForwardSettings, PortForwardSettingsResponse } from '@shared/port-forward'
 import type { AgentDefaultsForm, AgentDefaultsSnapshot, AgentDefaultValues, ProfileAgentDefaultsPreview } from '@shared/agent-defaults'
@@ -18,6 +28,9 @@ import type {
   IdentityResponse,
   LocalAgentActionResult,
   StudioAccessTokenResponse,
+  StudioMcpTokenCreateResponse,
+  StudioMcpTokenScope,
+  StudioMcpTokenSummary,
   StudioServerSettings,
   StudioServerSettingsResponse,
   LocalAgentConfigInput,
@@ -130,6 +143,82 @@ export const client = {
   executionHub: () => api<ExecutionHubResponse>('/api/execution-hub'),
   storageUsage: () => api<StorageOverviewResponse>('/api/storage'),
   scanStorageUsage: () => api<StorageOverviewResponse>('/api/storage/scan', { method: 'POST' }),
+  scaffolds: () => api<{ scaffolds: ScaffoldSummary[] }>('/api/scaffolds'),
+  scaffoldDetail: (id: string, lazy = false) =>
+    api<{ scaffold: ScaffoldDetail }>(`/api/scaffolds/${encodeURIComponent(id)}${lazy ? '?lazy=1' : ''}`),
+  scaffoldTree: (id: string, path = '') =>
+    api<ScaffoldTreeResponse>(`/api/scaffolds/${encodeURIComponent(id)}/tree${path ? `?path=${encodeURIComponent(path)}` : ''}`),
+  scaffoldSearchFiles: (id: string, query: string) =>
+    api<ScaffoldTreeResponse>(`/api/scaffolds/${encodeURIComponent(id)}/tree?q=${encodeURIComponent(query)}`),
+  scaffoldFile: (id: string, path: string) =>
+    api<ScaffoldFileContent>(`/api/scaffolds/${encodeURIComponent(id)}/file?path=${encodeURIComponent(path)}`),
+  importScaffoldArchive: async (
+    file: File,
+    options: { conflictPolicy?: 'error' | 'overwrite' | 'rename'; newId?: string } = {},
+  ) => {
+    const qs = new URLSearchParams({
+      filename: file.name,
+      conflictPolicy: options.conflictPolicy ?? 'error',
+    })
+    if (options.newId) qs.set('newId', options.newId)
+    const buffer = await file.arrayBuffer()
+    const res = await fetch(`/api/scaffolds/import/archive?${qs.toString()}`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/octet-stream' },
+      body: buffer,
+    })
+    const body = await res.json().catch(() => ({ error: `HTTP ${res.status}` }))
+    if (!res.ok) throw new ApiError(body.error || `HTTP ${res.status}`, res.status)
+    return body as { scaffold: ScaffoldDetail }
+  },
+  importScaffoldGit: (input: {
+    provider: 'github' | 'gitea'
+    baseUrl?: string
+    repo: string
+    ref?: string
+    subpath?: string
+    identityRef?: string
+    id?: string
+    name?: string
+    conflictPolicy?: 'error' | 'overwrite' | 'rename'
+  }) => api<{ scaffold: ScaffoldDetail }>('/api/scaffolds/import/git', { method: 'POST', body: JSON.stringify(input) }),
+  exportScaffold: (input: {
+    sourceType: 'project' | 'directory'
+    projectId?: string
+    directory?: string
+    id: string
+    name?: string
+    description?: string
+    tags?: string[]
+    templatizeToken?: string
+    conflictPolicy?: 'error' | 'overwrite' | 'rename'
+  }) => api<{ scaffold: ScaffoldDetail }>('/api/scaffolds/export', { method: 'POST', body: JSON.stringify(input) }),
+  checkScaffoldTools: (id: string) =>
+    api<{ tools: ScaffoldToolCheck[] }>(`/api/scaffolds/${encodeURIComponent(id)}/check-tools`, { method: 'POST' }),
+  checkScaffoldUpdate: (id: string) =>
+    api<ScaffoldUpdateCheckResult>(`/api/scaffolds/${encodeURIComponent(id)}/check-update`, { method: 'POST' }),
+  syncScaffold: (id: string) =>
+    api<{ scaffold: ScaffoldDetail }>(`/api/scaffolds/${encodeURIComponent(id)}/sync`, { method: 'POST' }),
+  previewScaffold: (id: string, variables: Record<string, string>) =>
+    api<ScaffoldPreviewResult>(`/api/scaffolds/${encodeURIComponent(id)}/preview`, {
+      method: 'POST',
+      body: JSON.stringify({ variables }),
+    }),
+  initializeScaffold: (id: string, input: {
+    variables: Record<string, string>
+    provider: 'github' | 'gitea'
+    baseUrl?: string
+    repo: string
+    identityRef?: string
+    defaultBranch?: string
+    createDevBranch?: boolean
+    commitMessage?: string
+  }) => api<ScaffoldInitializeResult>(`/api/scaffolds/${encodeURIComponent(id)}/initialize`, {
+    method: 'POST',
+    body: JSON.stringify(input),
+  }),
+  deleteScaffold: (id: string) =>
+    api<{ ok: boolean; id: string }>(`/api/scaffolds/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   testNodeAgentModel: (nodeId: string, executorClientId: string, nodeIncarnation: string, providerId: string,
     input: AgentModelTestRequest, signal: AbortSignal) =>
     api<AgentModelTestResult>(
@@ -182,6 +271,17 @@ export const client = {
   resetAccessToken: () =>
     api<StudioAccessTokenResponse>('/api/access-token/reset', {
       method: 'POST',
+    }),
+  mcpTokens: (includeRevoked = false) =>
+    api<{ tokens: StudioMcpTokenSummary[] }>(`/api/mcp/tokens${includeRevoked ? '?all=1' : ''}`),
+  createMcpToken: (label: string, scope: StudioMcpTokenScope) =>
+    api<StudioMcpTokenCreateResponse>('/api/mcp/tokens', {
+      method: 'POST',
+      body: JSON.stringify({ label, scope }),
+    }),
+  revokeMcpToken: (id: string) =>
+    api<{ token: StudioMcpTokenSummary }>(`/api/mcp/tokens/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
     }),
   assistantModels: () => api<AssistantModelsResponse>('/api/assistant/models'),
   assistantConversations: () =>

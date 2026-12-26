@@ -78,7 +78,7 @@ export function PortForwardSettingsCard({ onToast }: { onToast(message: string, 
             </button>
           </>
         ) : (
-          <p className="muted">正在读取转发配置…</p>
+          <div className="skeleton compact" role="status">正在读取转发配置…</div>
         )}
       </section>
     )

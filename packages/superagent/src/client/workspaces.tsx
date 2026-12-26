@@ -531,7 +531,7 @@ export function WorkspacesPage({
         </div>
         <div className="dt-ws-detail-pane">
           {(!activeWorkspace || !activeSession) && (response?.ticketId !== ticketId || response?.attemptId !== attemptId)
-            ? <Hint>{t('loading')}</Hint>
+            ? <LoadState loading />
             : activeWorkspace
             ? attemptId && !activeSession
               ? <Hint>{t('workspaceAttemptMissing')}</Hint>

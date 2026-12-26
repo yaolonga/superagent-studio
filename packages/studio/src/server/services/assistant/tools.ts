@@ -52,6 +52,7 @@ const GLOBAL_PAGES = new Set([
   'plugins',
   'skills',
   'mcps',
+  'scaffolds',
   'templates',
   'server-settings',
   'identity',
@@ -84,7 +85,7 @@ const PROJECT_PAGES = new Set([
   'config',
 ])
 
-const SERVER_TABS = new Set(['listener', 'forward', 'token', 'assistant-im'])
+const SERVER_TABS = new Set(['listener', 'forward', 'token', 'mcp', 'assistant-im'])
 const PROFILE_CONFIG_TABS = new Set([
   'basic',
   'repository',

@@ -125,7 +125,7 @@ export function AccessTokenSettingsCard({ onToast, onConfirm }: Props) {
             </button>
           </>
         ) : (
-          <p className="muted">正在读取访问密钥状态…</p>
+          <div className="skeleton compact" role="status">正在读取访问密钥状态…</div>
         )}
       </section>
     )

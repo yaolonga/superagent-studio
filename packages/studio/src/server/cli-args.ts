@@ -15,6 +15,7 @@ export interface StudioCliArguments {
     | 'storage'
     | 'approval'
     | 'token'
+    | 'scaffold'
     | 'mcp'
   projectAction?: 'list' | 'status' | 'start' | 'stop' | 'restart' | 'delete' | 'tickets' | 'threads' | 'logs'
   projectName?: string
@@ -66,6 +67,7 @@ const commands = new Set([
   'storage',
   'approval',
   'token',
+  'scaffold',
   'mcp',
 ])
 
@@ -212,7 +214,7 @@ export function parseStudioCliArguments(argv: string[]): StudioCliArguments {
       } else throw new Error('多余的位置参数：' + argument)
       continue
     }
-    if (parsed.command === 'dispatch' || parsed.command === 'executor' || parsed.command === 'storage' || parsed.command === 'approval' || parsed.command === 'token') {
+    if (parsed.command === 'dispatch' || parsed.command === 'executor' || parsed.command === 'storage' || parsed.command === 'approval' || parsed.command === 'token' || parsed.command === 'scaffold') {
       if (!parsed.subAction) {
         parsed.subAction = argument
       } else if (!parsed.targetId) {
@@ -286,6 +288,13 @@ export function parseStudioCliArguments(argv: string[]): StudioCliArguments {
     const sub = parsed.subAction ?? 'list'
     if (!['list', 'create', 'revoke'].includes(sub)) {
       throw new Error(`未知 token 子命令：${sub}（可选 list、create、revoke）`)
+    }
+    parsed.subAction = sub
+  }
+  if (parsed.command === 'scaffold') {
+    const sub = parsed.subAction ?? 'list'
+    if (!['list', 'show', 'check-tools', 'preview'].includes(sub)) {
+      throw new Error(`未知 scaffold 子命令：${sub}（可选 list、show、check-tools、preview）`)
     }
     parsed.subAction = sub
   }

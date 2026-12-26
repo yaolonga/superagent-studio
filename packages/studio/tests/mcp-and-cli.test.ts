@@ -202,9 +202,9 @@ describe('MCP protocol & scoped tools', () => {
     const dispatchList = await handleMcpMessage({ jsonrpc: '2.0', id: 3, method: 'tools/list' }, { meta, tools, scope: 'dispatch' })
     const opsList = await handleMcpMessage({ jsonrpc: '2.0', id: 4, method: 'tools/list' }, { meta, tools, scope: 'ops' })
 
-    expect((readList?.result as any).tools).toHaveLength(12)
-    expect((dispatchList?.result as any).tools).toHaveLength(15)
-    expect((opsList?.result as any).tools).toHaveLength(18)
+    expect((readList?.result as any).tools).toHaveLength(13)
+    expect((dispatchList?.result as any).tools).toHaveLength(16)
+    expect((opsList?.result as any).tools).toHaveLength(19)
 
     const denied = await handleMcpMessage(
       {

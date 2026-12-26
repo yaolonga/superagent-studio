@@ -1161,8 +1161,30 @@ pre {
   box-shadow: 0 0 0 6px color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent);
   animation: pm-spin .75s cubic-bezier(0.4, 0.15, 0.6, 0.85) infinite;
 }
-.card .skeleton {
+.card .skeleton,
+.studio-cfg-card .skeleton {
   min-height: 200px;
+}
+.skeleton.compact {
+  min-height: 150px;
+  padding: 24px 16px;
+}
+.skeleton.inline {
+  flex-direction: row;
+  justify-content: flex-start;
+  gap: 8px;
+  width: auto;
+  min-height: 0;
+  padding: 6px 0;
+  text-align: left;
+  font-size: 12.5px;
+  color: var(--dsw-alias-label-tertiary);
+}
+.skeleton.inline::before {
+  width: 14px;
+  height: 14px;
+  border-width: 1.8px;
+  box-shadow: none;
 }
 
 .toast {

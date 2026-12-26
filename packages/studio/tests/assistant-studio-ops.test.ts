@@ -13,21 +13,34 @@ import { normalizeApprovalMode, shouldRequireApproval } from '../src/server/serv
 import { ASSISTANT_TOOL_META } from '../src/server/services/assistant/tools.js'
 
 describe('studio assistant management operations', () => {
-  it('organizes all 54 write ops and 49 read tools cleanly across 5 domains with no duplicates', () => {
+  it('organizes all 59 write ops and 53 read tools cleanly across 5 domains with no duplicates', () => {
     const domainOps = Object.values(STUDIO_OP_DOMAINS).flat()
-    expect(domainOps.length).toBe(54)
-    expect(new Set(domainOps.map((def) => def.op)).size).toBe(54)
-    expect(new Set(domainOps.map((def) => def.toolName)).size).toBe(54)
-    expect(STUDIO_WRITE_OPS.length).toBe(54)
+    expect(domainOps.length).toBe(59)
+    expect(new Set(domainOps.map((def) => def.op)).size).toBe(59)
+    expect(new Set(domainOps.map((def) => def.toolName)).size).toBe(59)
+    expect(STUDIO_WRITE_OPS.length).toBe(59)
 
     const readTools = buildStudioReadTools()
-    expect(readTools.length).toBe(49)
-    expect(new Set(readTools.map((tool) => tool.name)).size).toBe(49)
-    expect(Object.keys(STUDIO_READ_TOOL_META).length).toBe(49)
+    expect(readTools.length).toBe(53)
+    expect(new Set(readTools.map((tool) => tool.name)).size).toBe(53)
+    expect(Object.keys(STUDIO_READ_TOOL_META).length).toBe(53)
     for (const tool of readTools) {
       expect(STUDIO_READ_TOOL_META[tool.name]?.tier).toBe('read')
       expect(ASSISTANT_TOOL_META[tool.name]?.tier).toBe('read')
     }
+  })
+
+  it('resolves propose_create_scaffold into an approval spec cleanly', async () => {
+    const spec = await resolveStudioOperationSpec('propose_create_scaffold', {
+      id: 'go-vue-starter',
+      name: 'Go + Vue 外壳',
+      tags: ['go', 'vue'],
+      variables: [{ key: 'projectName', label: '项目名称', required: true }],
+      files: [{ path: 'README.md', content: '# {{projectName}}\n' }],
+      reason: '新增 Go + Vue 新项目脚手架',
+    })
+    expect(spec?.operation.op).toBe('scaffold_create')
+    expect(spec?.operation.summary[0]?.value).toContain('go-vue-starter')
   })
 
   it('registers all write ops under write tier and blocks direct execution', async () => {

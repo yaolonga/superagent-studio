@@ -30,6 +30,21 @@ import {
 } from '../../skills/catalog.js'
 import { batchDeleteSkills, deleteSkill } from '../../skills/mutations.js'
 import { batchDeleteTemplates, deleteTemplate, listTemplates, saveTemplate } from '../../templates.js'
+import {
+  assertSafeRelPath,
+  deleteScaffold,
+  getScaffoldDetail,
+  listScaffolds,
+  normalizeScaffoldManifest,
+  saveCustomScaffold,
+} from '../../scaffolds/catalog.js'
+import {
+  checkScaffoldTools,
+  initializeEmptyRepoFromScaffold,
+  previewScaffold,
+  shouldIgnoreScaffoldPath,
+} from '../../scaffolds/engine.js'
+import { exportScaffoldFromSource, importScaffoldFromGit } from '../../scaffolds/sources.js'
 import { truncateText } from '../store.js'
 import {
   type StudioWriteOpDef,
@@ -695,6 +710,327 @@ export const RESOURCES_WRITE_OPS: readonly StudioWriteOpDef[] = [
       return { ok: true, message: `已保存插件市场索引源（共 ${saved.length} 个）。` }
     },
   }),
+
+  defineOp({
+    toolName: 'propose_create_scaffold',
+    op: 'scaffold_create',
+    label: '创建开发模板（脚手架）',
+    description: '在「资源 → 开发模板」中从零创建一套新项目外壳模板（含变量声明、目录文件、联动工作流与 AGENTS.md）。必须经用户审批确认后执行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '模板 ID（小写字母、数字、-、_，不能与内置模板重名）' },
+        name: { type: 'string', description: '模板显示名称' },
+        description: { type: 'string', description: '模板用途与技术栈说明' },
+        version: { type: 'string', description: '可选，版本号，默认 1.0.0' },
+        tags: { type: 'array', items: { type: 'string' }, description: '可选，技术栈标签，如 ["rust","tauri"]' },
+        variables: {
+          type: 'array',
+          description: '可选，模板占位变量声明（文件内用 {{key}} 引用）',
+          items: {
+            type: 'object',
+            properties: {
+              key: { type: 'string' },
+              label: { type: 'string' },
+              description: { type: 'string' },
+              type: { type: 'string', enum: ['text', 'select', 'boolean'] },
+              default: { type: 'string' },
+              required: { type: 'boolean' },
+              pattern: { type: 'string' },
+              options: { type: 'array', items: { type: 'string' } },
+            },
+            required: ['key', 'label'],
+          },
+        },
+        requiredTools: { type: 'array', items: { type: 'string' }, description: '可选，依赖的 CLI 工具名，如 ["node","pnpm","git"]' },
+        commands: {
+          type: 'object',
+          description: '可选，常用命令展示（不会自动执行）',
+          properties: {
+            install: { type: 'string' },
+            dev: { type: 'string' },
+            build: { type: 'string' },
+            test: { type: 'string' },
+          },
+        },
+        workflowTemplateId: { type: 'string', description: '可选，推荐联动的工作流模板 ID' },
+        skills: { type: 'array', items: { type: 'string' }, description: '可选，推荐联动的技能 ID 列表' },
+        mcps: { type: 'array', items: { type: 'string' }, description: '可选，推荐联动的 MCP ID 列表' },
+        files: {
+          type: 'array',
+          description: '模板文本文件列表（自动过滤 .env/密钥/构建产物，建议包含 README.md 和 AGENTS.md）',
+          items: {
+            type: 'object',
+            properties: {
+              path: { type: 'string', description: '相对路径，如 src/main.rs' },
+              content: { type: 'string', description: 'UTF-8 文本内容' },
+            },
+            required: ['path', 'content'],
+          },
+        },
+        reason: { type: 'string', description: '创建原因' },
+      },
+      required: ['id', 'name', 'files', 'reason'],
+      additionalProperties: false,
+    },
+    schema: z.object({
+      id: resourceIdSchema,
+      name: z.string().trim().min(1).max(80),
+      description: z.string().trim().max(400).optional(),
+      version: z.string().trim().max(32).optional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+      variables: z.array(z.object({
+        key: z.string().trim().regex(/^[A-Za-z_][A-Za-z0-9_]*$/),
+        label: z.string().trim().min(1).max(60),
+        description: z.string().trim().max(200).optional(),
+        type: z.enum(['text', 'select', 'boolean']).optional(),
+        default: z.string().max(200).optional(),
+        required: z.boolean().optional(),
+        pattern: z.string().max(200).optional(),
+        options: z.array(z.string().max(80)).max(20).optional(),
+      }).strict()).max(20).optional(),
+      requiredTools: z.array(z.string().trim().regex(/^[A-Za-z0-9._-]+$/)).max(16).optional(),
+      commands: z.object({
+        install: z.string().trim().max(200).optional(),
+        dev: z.string().trim().max(200).optional(),
+        build: z.string().trim().max(200).optional(),
+        test: z.string().trim().max(200).optional(),
+      }).strict().optional(),
+      workflowTemplateId: z.string().trim().max(64).optional(),
+      skills: z.array(resourceIdSchema).max(20).optional(),
+      mcps: z.array(resourceIdSchema).max(20).optional(),
+      files: z.array(z.object({
+        path: relPathSchema,
+        content: z.string().max(64_000),
+      }).strict()).min(1).max(60),
+      reason: z.string().trim().min(1).max(240),
+    }).strict(),
+    buildTarget: globalTarget,
+    summarize: (args) => [
+      { key: '开发模板', value: `${args.name}（${args.id}）` },
+      { key: '文件数', value: `${args.files.length} 个（${args.files.slice(0, 4).map((f) => f.path).join('、')}${args.files.length > 4 ? '…' : ''}）` },
+      { key: '变量 / 标签', value: `${args.variables?.length ?? 0} 个变量 · ${(args.tags ?? []).join(', ') || '无标签'}` },
+    ],
+    toPayload: (args) => ({ ...args }),
+    execute: async (payload) => {
+      const manifest = normalizeScaffoldManifest({
+        id: String(payload.id),
+        name: String(payload.name),
+        description: String(payload.description ?? ''),
+        version: String(payload.version ?? '1.0.0'),
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : [],
+        variables: Array.isArray(payload.variables) ? (payload.variables as any[]) : [],
+        requiredTools: Array.isArray(payload.requiredTools) ? payload.requiredTools.map(String) : [],
+        commands: (payload.commands && typeof payload.commands === 'object' ? payload.commands : {}) as any,
+        defaults: {
+          ...(payload.workflowTemplateId ? { workflowTemplateId: String(payload.workflowTemplateId) } : {}),
+          ...(Array.isArray(payload.skills) ? { skills: payload.skills.map(String) } : {}),
+          ...(Array.isArray(payload.mcps) ? { mcps: payload.mcps.map(String) } : {}),
+        },
+      })
+      const rawFiles = Array.isArray(payload.files) ? (payload.files as Array<{ path: string; content: string }>) : []
+      const files = rawFiles
+        .map((entry) => ({ path: assertSafeRelPath(entry.path), data: Buffer.from(String(entry.content), 'utf8') }))
+        .filter((entry) => !shouldIgnoreScaffoldPath(entry.path, manifest.ignore))
+      if (!files.length) throw new Error('过滤忽略/敏感文件后没有可写入的模板文件')
+      const created = await saveCustomScaffold({
+        manifest,
+        source: { kind: 'export', syncedAt: new Date().toISOString() },
+        files,
+      })
+      return { ok: true, message: `已创建开发模板「${created.name}」（${created.id}，共 ${created.fileCount} 个文件）。` }
+    },
+  }),
+
+  defineOp({
+    toolName: 'propose_import_scaffold_git',
+    op: 'scaffold_import_git',
+    label: '从 Git 导入开发模板',
+    description: '从 GitHub/Gitea 仓库（可选分支与子目录）导入开发模板快照。必须经用户审批确认后执行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', enum: ['github', 'gitea'] },
+        baseUrl: { type: 'string', description: '可选，Gitea 站点地址' },
+        repo: { type: 'string', description: '仓库名 owner/name' },
+        ref: { type: 'string', description: '可选，分支或 Tag' },
+        subpath: { type: 'string', description: '可选，子目录路径' },
+        id: { type: 'string', description: '可选，自定义模板 ID' },
+        name: { type: 'string', description: '可选，显示名称' },
+        conflictPolicy: { type: 'string', enum: ['error', 'overwrite', 'rename'] },
+        reason: { type: 'string', description: '导入原因' },
+      },
+      required: ['provider', 'repo', 'reason'],
+      additionalProperties: false,
+    },
+    schema: z.object({
+      provider: z.enum(['github', 'gitea']),
+      baseUrl: z.string().trim().max(240).optional(),
+      repo: z.string().trim().min(3).max(160),
+      ref: z.string().trim().max(120).optional(),
+      subpath: z.string().trim().max(160).optional(),
+      id: resourceIdSchema.optional(),
+      name: z.string().trim().max(80).optional(),
+      conflictPolicy: z.enum(['error', 'overwrite', 'rename']).optional(),
+      reason: z.string().trim().min(1).max(240),
+    }).strict(),
+    buildTarget: globalTarget,
+    summarize: (args) => [
+      { key: '来源仓库', value: `${args.provider}:${args.repo}${args.ref ? `@${args.ref}` : ''}` },
+      { key: '子目录', value: args.subpath || '根目录' },
+    ],
+    toPayload: (args) => ({ ...args }),
+    execute: async (payload) => {
+      const created = await importScaffoldFromGit({
+        provider: payload.provider === 'gitea' ? 'gitea' : 'github',
+        baseUrl: typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined,
+        repo: String(payload.repo),
+        ref: typeof payload.ref === 'string' ? payload.ref : undefined,
+        subpath: typeof payload.subpath === 'string' ? payload.subpath : undefined,
+        id: typeof payload.id === 'string' ? payload.id : undefined,
+        name: typeof payload.name === 'string' ? payload.name : undefined,
+        conflictPolicy: payload.conflictPolicy === 'overwrite' || payload.conflictPolicy === 'rename'
+          ? payload.conflictPolicy
+          : 'rename',
+      })
+      return { ok: true, message: `已从 Git 导入开发模板「${created.name}」（${created.id}，共 ${created.fileCount} 个文件）。` }
+    },
+  }),
+
+  defineOp({
+    toolName: 'propose_export_scaffold',
+    op: 'scaffold_export',
+    label: '提炼开发模板',
+    description: '从现有 Studio 项目或本地目录脱敏提炼为开发模板（自动排除密钥与构建产物）。必须经用户审批确认后执行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        sourceType: { type: 'string', enum: ['project', 'directory'] },
+        projectId: { type: 'string', description: 'sourceType=project 时必填' },
+        directory: { type: 'string', description: 'sourceType=directory 时必填' },
+        id: { type: 'string', description: '新模板 ID' },
+        name: { type: 'string', description: '可选，显示名称' },
+        tags: { type: 'array', items: { type: 'string' } },
+        templatizeToken: { type: 'string', description: '可选，反替换为 {{projectName}} 的原项目名' },
+        reason: { type: 'string', description: '提炼原因' },
+      },
+      required: ['sourceType', 'id', 'reason'],
+      additionalProperties: false,
+    },
+    schema: z.object({
+      sourceType: z.enum(['project', 'directory']),
+      projectId: projectIdSchema.optional(),
+      directory: z.string().trim().max(300).optional(),
+      id: resourceIdSchema,
+      name: z.string().trim().max(80).optional(),
+      tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+      templatizeToken: z.string().trim().max(80).optional(),
+      reason: z.string().trim().min(1).max(240),
+    }).strict(),
+    buildTarget: globalTarget,
+    summarize: (args) => [
+      { key: '新模板 ID', value: args.id },
+      { key: '来源', value: args.sourceType === 'project' ? `项目 ${args.projectId ?? '-'}` : `目录 ${args.directory ?? '-'}` },
+    ],
+    toPayload: (args) => ({ ...args }),
+    execute: async (payload) => {
+      const created = await exportScaffoldFromSource({
+        sourceType: payload.sourceType === 'directory' ? 'directory' : 'project',
+        projectId: typeof payload.projectId === 'string' ? payload.projectId : undefined,
+        directory: typeof payload.directory === 'string' ? payload.directory : undefined,
+        id: String(payload.id),
+        name: typeof payload.name === 'string' ? payload.name : undefined,
+        tags: Array.isArray(payload.tags) ? payload.tags.map(String) : undefined,
+        templatizeToken: typeof payload.templatizeToken === 'string' ? payload.templatizeToken : undefined,
+        conflictPolicy: 'rename',
+      })
+      return { ok: true, message: `已提炼开发模板「${created.name}」（${created.id}，共 ${created.fileCount} 个文件）。` }
+    },
+  }),
+
+  defineOp({
+    toolName: 'propose_initialize_scaffold_repo',
+    op: 'scaffold_initialize_repo',
+    label: '用开发模板初始化空仓库',
+    description: '核验远程目标仓库完全为空后，渲染模板并推送首提交（可选同步创建 dev 分支）。绝不覆盖已有代码仓。必须经用户审批确认后执行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        scaffoldId: { type: 'string', description: '开发模板 ID' },
+        provider: { type: 'string', enum: ['github', 'gitea'] },
+        baseUrl: { type: 'string', description: '可选，Gitea 站点地址' },
+        repo: { type: 'string', description: '目标空仓库 owner/name' },
+        identityRef: { type: 'string', description: '可选，已配置的仓库凭据身份 ID' },
+        defaultBranch: { type: 'string', description: '可选，默认分支，默认 main' },
+        createDevBranch: { type: 'boolean', description: '可选，推送后是否同步创建 dev 分支' },
+        variables: { type: 'object', description: '传给模板的占位变量键值对', additionalProperties: true },
+        reason: { type: 'string', description: '初始化原因' },
+      },
+      required: ['scaffoldId', 'provider', 'repo', 'reason'],
+      additionalProperties: false,
+    },
+    schema: z.object({
+      scaffoldId: resourceIdSchema,
+      provider: z.enum(['github', 'gitea']),
+      baseUrl: z.string().trim().max(240).optional(),
+      repo: z.string().trim().min(3).max(160),
+      identityRef: z.string().trim().max(80).optional(),
+      defaultBranch: z.string().trim().max(60).optional(),
+      createDevBranch: z.boolean().optional(),
+      variables: z.record(z.string(), z.unknown()).optional(),
+      reason: z.string().trim().min(1).max(240),
+    }).strict(),
+    buildTarget: globalTarget,
+    summarize: (args) => [
+      { key: '开发模板', value: args.scaffoldId },
+      { key: '目标空仓库', value: `${args.provider}:${args.repo}` },
+      { key: '分支', value: `${args.defaultBranch || 'main'}${args.createDevBranch ? ' + dev' : ''}` },
+    ],
+    toPayload: (args) => ({ ...args }),
+    execute: async (payload) => {
+      const res = await initializeEmptyRepoFromScaffold({
+        scaffoldId: String(payload.scaffoldId),
+        provider: payload.provider === 'gitea' ? 'gitea' : 'github',
+        baseUrl: typeof payload.baseUrl === 'string' ? payload.baseUrl : undefined,
+        repo: String(payload.repo),
+        identityRef: typeof payload.identityRef === 'string' ? payload.identityRef : undefined,
+        defaultBranch: typeof payload.defaultBranch === 'string' ? payload.defaultBranch : undefined,
+        createDevBranch: Boolean(payload.createDevBranch),
+        variables: (payload.variables && typeof payload.variables === 'object' && !Array.isArray(payload.variables))
+          ? payload.variables as Record<string, unknown>
+          : {},
+      })
+      return { ok: true, message: res.message }
+    },
+  }),
+
+  defineOp({
+    toolName: 'propose_delete_scaffold',
+    op: 'scaffold_delete',
+    label: '删除开发模板',
+    destructive: true,
+    description: '删除自定义开发模板（内置模板不可删除）。必须经用户审批确认后执行。',
+    parameters: {
+      type: 'object',
+      properties: {
+        scaffoldId: { type: 'string', description: '开发模板 ID' },
+        reason: { type: 'string', description: '删除原因' },
+      },
+      required: ['scaffoldId', 'reason'],
+      additionalProperties: false,
+    },
+    schema: z.object({
+      scaffoldId: resourceIdSchema,
+      reason: z.string().trim().min(1).max(240),
+    }).strict(),
+    buildTarget: globalTarget,
+    summarize: (args) => [{ key: '开发模板 ID', value: args.scaffoldId }],
+    toPayload: (args) => ({ ...args }),
+    execute: async (payload) => {
+      const res = await deleteScaffold(String(payload.scaffoldId))
+      return { ok: true, message: `已删除开发模板「${res.id}」。` }
+    },
+  }),
 ]
 
 export const RESOURCES_READ_TOOL_META: Record<string, { tier: AssistantToolTier; label: string }> = {
@@ -705,6 +1041,10 @@ export const RESOURCES_READ_TOOL_META: Record<string, { tier: AssistantToolTier;
   get_mcp: { tier: 'read', label: '查看单个 MCP 详情' },
   test_mcp: { tier: 'read', label: '测试 MCP 连接' },
   list_templates: { tier: 'read', label: '读取工作流模板' },
+  list_scaffolds: { tier: 'read', label: '读取开发模板库' },
+  get_scaffold_detail: { tier: 'read', label: '查看开发模板详情' },
+  preview_scaffold: { tier: 'read', label: '预览开发模板渲染' },
+  check_scaffold_tools: { tier: 'read', label: '检测开发模板工具链' },
   list_plugins: { tier: 'read', label: '读取已下载插件' },
   validate_plugin_specs: { tier: 'read', label: '校验插件安装规格' },
   search_market_plugins: { tier: 'read', label: '搜索插件市场' },
@@ -895,6 +1235,65 @@ export function buildResourcesReadTools(): AgentTool<any>[] {
       execute: async (_id, raw) => {
         const args = z.object({ name: pluginNameSchema }).strict().parse(raw ?? {})
         return textResult(await checkPluginUpdate(RUNTIME, args.name))
+      },
+    },
+    {
+      name: 'list_scaffolds',
+      label: '读取开发模板库',
+      description: '列出所有内置及自定义项目开发模板（脚手架），包含标签、文件数、变量数和推荐联动配置。',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+      execute: async () => textResult({ scaffolds: listScaffolds() }),
+    },
+    {
+      name: 'get_scaffold_detail',
+      label: '查看开发模板详情',
+      description: '查询指定开发模板的 manifest 变量、依赖工具链、联动工作流和文件树。',
+      parameters: {
+        type: 'object',
+        properties: { scaffoldId: { type: 'string', description: '开发模板 ID' } },
+        required: ['scaffoldId'],
+        additionalProperties: false,
+      },
+      execute: async (_id, raw) => {
+        const args = z.object({ scaffoldId: resourceIdSchema }).strict().parse(raw ?? {})
+        return textResult(getScaffoldDetail(args.scaffoldId))
+      },
+    },
+    {
+      name: 'preview_scaffold',
+      label: '预览开发模板渲染',
+      description: '使用指定变量预览开发模板将会生成和替换的文件。',
+      parameters: {
+        type: 'object',
+        properties: {
+          scaffoldId: { type: 'string', description: '开发模板 ID' },
+          variables: { type: 'object', description: '变量键值对', additionalProperties: true },
+        },
+        required: ['scaffoldId'],
+        additionalProperties: false,
+      },
+      execute: async (_id, raw) => {
+        const args = z.object({
+          scaffoldId: resourceIdSchema,
+          variables: z.record(z.string(), z.unknown()).optional(),
+        }).strict().parse(raw ?? {})
+        return textResult(previewScaffold(args.scaffoldId, args.variables ?? {}))
+      },
+    },
+    {
+      name: 'check_scaffold_tools',
+      label: '检测开发模板工具链',
+      description: '检测指定开发模板依赖的本机工具链（如 rustc、cargo、node、pnpm、git）是否可用。',
+      parameters: {
+        type: 'object',
+        properties: { scaffoldId: { type: 'string', description: '开发模板 ID' } },
+        required: ['scaffoldId'],
+        additionalProperties: false,
+      },
+      execute: async (_id, raw) => {
+        const args = z.object({ scaffoldId: resourceIdSchema }).strict().parse(raw ?? {})
+        const detail = getScaffoldDetail(args.scaffoldId)
+        return textResult({ tools: await checkScaffoldTools(detail.manifest.requiredTools) })
       },
     },
   ]

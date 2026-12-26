@@ -1,4 +1,5 @@
 import { ASSISTANT_NEW_PROJECT_DRAFT_KEY } from '@shared/assistant'
+import { STUDIO_SCAFFOLD_PRESET_KEY } from './scaffolds/ScaffoldsPage'
 import type { SourceId } from '@shared/sources'
 import type {
   CatalogResponse,
@@ -100,6 +101,32 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
   const [mcpEnv, setMcpEnv] = useState<Record<string, Record<string, string>>>({})
   const [mcpEnvRefs, setMcpEnvRefs] = useState<Record<string, Record<string, string>>>({})
   const [sharedEnvRows, setSharedEnvRows] = useState<ProfileSharedVarRow[]>([])
+  const [appliedScaffoldName, setAppliedScaffoldName] = useState<string | null>(null)
+
+  useEffect(() => {
+    try {
+      const raw = sessionStorage.getItem(STUDIO_SCAFFOLD_PRESET_KEY)
+      if (!raw) return
+      sessionStorage.removeItem(STUDIO_SCAFFOLD_PRESET_KEY)
+      const preset = JSON.parse(raw) as {
+        id?: string
+        name?: string
+        workflowTemplateId?: string
+        skills?: string[]
+        mcps?: string[]
+        repo?: string
+        branch?: string
+      }
+      if (preset.workflowTemplateId) setTemplateId(preset.workflowTemplateId)
+      if (Array.isArray(preset.skills) && preset.skills.length) setSelectedSkills(preset.skills)
+      if (Array.isArray(preset.mcps) && preset.mcps.length) setSelectedMcps(preset.mcps)
+      if (preset.repo) setRepo(preset.repo)
+      if (preset.branch) setBranch(preset.branch)
+      setAppliedScaffoldName(preset.name || preset.id || null)
+    } catch {
+      /* ignore */
+    }
+  }, [])
 
   useEffect(() => {
     try {
@@ -469,6 +496,16 @@ export function NewProfilePage({ overview, catalog, identities, onToast, onReloa
             <span aria-hidden="true">←</span> 返回项目列表
           </a>
         </header>
+
+        {appliedScaffoldName ? (
+          <div className="server-note" role="status" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+            <span>
+              已带入开发模板「<strong>{appliedScaffoldName}</strong>」推荐的工作流、技能、MCP 或仓库信息；如需先初始化空仓库，可前往{' '}
+              <a href="#/g/scaffolds">开发模板</a>。
+            </span>
+            <button type="button" onClick={() => setAppliedScaffoldName(null)}>知道了</button>
+          </div>
+        ) : null}
 
         <nav className="new-project-stepper" aria-label="创建项目步骤">
           {NEW_PROJECT_STEPS.map(([label, hint], index) => {

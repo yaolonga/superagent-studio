@@ -224,7 +224,7 @@ export function RemoteNodesSection({
         </div>
         {connectionsUnsaved && <p className="dt-banner">{t('remoteConnectionsUnsavedHint')}</p>}
         <Hint>{t('remoteUsableNodesHint')}</Hint>
-        <LoadState error={nodesError} loading={!nodes} />
+        <LoadState error={nodesError} loading={!nodes} compact />
         {displayNodes.length ? (
           <div className="dt-form">
             {displayNodes.map(node => {
@@ -324,7 +324,7 @@ export function RemoteNodesSection({
           <Hint>{t('remoteNodesEmpty')}</Hint>
         )}
         {(savedHubEnabled || remoteServer.hubEnabled) && <Section title={t('remoteHubInventory')} hint={t('remoteHubInventoryHint')}>
-          <LoadState error={hubNodesError} loading={!hubNodes} />
+          <LoadState error={hubNodesError} loading={!hubNodes} compact />
           {hubNodes?.length ? <div className="dt-kv-stack">{hubNodes.map(item => <div key={item.nodeId} className="dt-row-meta">
             <strong className="dt-mono">{item.nodeId}</strong>
             <Tag tone={item.status === 'connected-here' ? 'success' : 'warning'}>{t(`remoteHubNode.${item.status}`)}</Tag>

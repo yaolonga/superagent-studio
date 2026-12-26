@@ -24,7 +24,8 @@ export interface McpToolBackend {
   getStorage(): Promise<unknown>
   runDoctor(projectId?: string): Promise<unknown>
   listApprovals(): Promise<unknown>
-  listOperations(): Promise<unknown>
+  listOperations(filter?: { op?: string; query?: string }): Promise<unknown>
+  listScaffolds?(): Promise<unknown>
   dispatchTask(input: {
     projectId: string
     title: string
@@ -264,13 +265,35 @@ export function buildStudioMcpTools(backend: McpToolBackend): McpToolDefinition[
     {
       name: 'studio_list_operations',
       title: 'List Approvable Operations',
-      description: '列出可通过 studio_propose_operation 提交到人工审批队列的所有 Studio 管理操作标识、说明与参数摘要。',
+      description: '查询可通过 studio_propose_operation 提交到人工审批队列的 Studio 操作：不传 op 返回精简目录（可按 query 过滤）；传入 op 返回该操作的完整说明与参数 Schema。',
+      requiredScope: 'read',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          op: { type: 'string', description: '可选，传入单个 op 标识或 toolName 查看完整参数 Schema' },
+          query: { type: 'string', description: '可选，按关键词过滤目录' },
+        },
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
+      handler: async (raw) => {
+        const args = z.object({
+          op: z.string().trim().min(1).max(80).optional(),
+          query: z.string().trim().min(1).max(60).optional(),
+        }).strict().parse(raw ?? {})
+        return formatResult(await backend.listOperations(args))
+      },
+    },
+    {
+      name: 'studio_list_scaffolds',
+      title: 'List Development Scaffolds',
+      description: '列出可用于初始化新空仓库的项目开发模板（脚手架），包含变量要求、依赖工具链和推荐工作流。',
       requiredScope: 'read',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false },
       handler: async (raw) => {
         z.object({}).strict().parse(raw ?? {})
-        return formatResult(await backend.listOperations())
+        return formatResult(backend.listScaffolds ? await backend.listScaffolds() : { scaffolds: [] })
       },
     },
     {

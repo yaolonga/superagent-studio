@@ -45,6 +45,7 @@ const ProjectsPage = lazy(() => import('./pages/ProjectsPage').then(module => ({
 const ServerSettingsPage = lazy(() => import('./pages/ServerSettingsPage').then(module => ({ default: module.ServerSettingsPage })))
 const StoragePage = lazy(() => import('./pages/storage/StoragePage').then(module => ({ default: module.StoragePage })))
 const TemplatesPage = lazy(() => import('./pages/TemplatesPage').then(module => ({ default: module.TemplatesPage })))
+const ScaffoldsPage = lazy(() => import('./pages/scaffolds/ScaffoldsPage').then(module => ({ default: module.ScaffoldsPage })))
 const McpsPage = lazy(() => import('./pages/mcps/McpsPage').then(module => ({ default: module.McpsPage })))
 const SkillsPage = lazy(() => import('./pages/skills/SkillsPage').then(module => ({ default: module.SkillsPage })))
 const AssistantDrawer = lazy(() => import('./components/assistant/AssistantDrawer').then(module => ({ default: module.AssistantDrawer })))
@@ -731,6 +732,13 @@ export function App() {
                 <SkillsPage onToast={showToast} onConfirm={askConfirm} />
               ) : route.page === 'mcps' ? (
                 <McpsPage onToast={showToast} onConfirm={askConfirm} />
+              ) : route.page === 'scaffolds' ? (
+                <ScaffoldsPage
+                  overview={overview}
+                  identities={identities}
+                  onToast={showToast}
+                  onConfirm={askConfirm}
+                />
               ) : route.page === 'templates' ? (
                 <TemplatesPage onToast={showToast} onConfirm={askConfirm} />
               ) : route.page === 'identity' ? (

@@ -68,7 +68,7 @@ export function CliSelector({ choices, selected, disabled, onSelect, loading, er
       {refresh && <Button variant="outline" size="sm" icon={<Icon name="refresh" size={13} />} onClick={refresh}>{t('acpCliRefresh')}</Button>}
     </div>
     <Hint>{t('nodeExecutorHint')}{refresh ? ` ${t('acpCliProbeHint')}` : ''}</Hint>
-    <LoadState error={error} loading={!!loading} />
+    <LoadState error={error} loading={!!loading} compact />
     <div className="dt-cli-grid" role="group" aria-label={t('nodeExecutor')}>
       {visible.map(render)}
       {selected && !preferred && !loading && render({ id: selected, available: false })}

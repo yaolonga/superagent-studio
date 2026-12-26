@@ -16,7 +16,7 @@ function readLocalCliVersion(): string {
 }
 
 export interface IntegrationCliOptions {
-  command: 'status' | 'doctor' | 'dispatch' | 'executor' | 'storage' | 'approval' | 'token' | 'mcp'
+  command: 'status' | 'doctor' | 'dispatch' | 'executor' | 'storage' | 'approval' | 'token' | 'scaffold' | 'mcp'
   subAction?: string
   targetId?: string
   projectId?: string
@@ -75,7 +75,8 @@ function createHttpMcpBackend(client: ReturnType<typeof createStudioHttpClient>)
     getStorage: () => client.storageOverview(),
     runDoctor: (projectId) => client.doctor(projectId),
     listApprovals: () => client.listApprovals(),
-    listOperations: () => client.listOperations(),
+    listOperations: (filter) => client.listOperations(filter),
+    listScaffolds: () => client.listScaffolds(),
     dispatchTask: (input) => client.sendDispatch(input),
     proposeOperation: (input) => client.proposeOperation(input),
     projectLifecycle: (projectId, action) => client.projectAction(projectId, action),
@@ -282,6 +283,52 @@ export async function runIntegrationCliCommand(options: IntegrationCliOptions): 
         )
       }
       return 0
+    }
+
+    if (options.command === 'scaffold') {
+      const sub = options.subAction ?? 'list'
+      if (sub === 'list') {
+        const data = await client.listScaffolds()
+        if (asJson) {
+          printJson(data)
+          return 0
+        }
+        const items: any[] = data?.scaffolds ?? []
+        if (!items.length) {
+          process.stdout.write('暂无开发模板。\n')
+          return 0
+        }
+        process.stdout.write('ID                       SOURCE    FILES   NAME\n')
+        for (const item of items) {
+          process.stdout.write(
+            `${String(item.id).padEnd(25)}${String(item.source?.kind ?? '-').padEnd(10)}${String(item.fileCount ?? 0).padEnd(8)}${String(item.name)}\n`,
+          )
+        }
+        return 0
+      }
+      if (!options.targetId) throw new StudioClientError(`scaffold ${sub} 需要模板 ID`, { exitCode: 2 })
+      if (sub === 'show') {
+        const data = await client.getScaffold(options.targetId)
+        printJson(data)
+        return 0
+      }
+      if (sub === 'check-tools') {
+        const data = await client.checkScaffoldTools(options.targetId)
+        if (asJson) {
+          printJson(data)
+          return 0
+        }
+        const tools: any[] = data?.tools ?? []
+        for (const tool of tools) {
+          process.stdout.write(`${tool.available ? '[OK]' : '[MISS]'} ${tool.tool} ${tool.version || tool.error || ''}\n`)
+        }
+        return tools.some((t) => !t.available) ? 1 : 0
+      }
+      if (sub === 'preview') {
+        printJson(await client.previewScaffold(options.targetId))
+        return 0
+      }
+      throw new StudioClientError(`未知 scaffold 子命令：${sub}（可选 list、show、check-tools、preview）`, { exitCode: 2 })
     }
 
     if (options.command === 'token') {

@@ -99,7 +99,7 @@ export function SkillCatalog({ state }: { state: SkillsState }) {
 
       <div className="scroll-pane">
         {loading ? (
-          <div className="muted">正在加载技能库…</div>
+          <div className="skeleton" role="status">正在加载技能库…</div>
         ) : filteredSkills.length === 0 ? (
           <EmptyState
             icon="skills"

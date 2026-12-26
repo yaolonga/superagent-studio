@@ -96,9 +96,9 @@ export function StudioUpdateCard({
         网页与 CLI 共用更新服务。Studio从正式 Release 下载构建包，校验后由启动器应用。
       </p>
       {loading ? (
-        <p className="muted" role="status">
+        <div className="skeleton inline" role="status">
           正在读取安装方式与更新任务…
-        </p>
+        </div>
       ) : null}
       {studio.error ? <p role="alert">{studio.error}</p> : null}
       {status?.installation.reason ? (

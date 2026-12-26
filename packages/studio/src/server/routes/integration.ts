@@ -32,6 +32,7 @@ import {
   serviceAction,
 } from '../services/profile.js'
 import { getStorageOverview, scanAllStorage } from '../services/storage/store.js'
+import { listScaffolds } from '../services/scaffolds/catalog.js'
 import { locateStudioPackage } from '../services/updates/studio/context.js'
 
 const DEFAULT_INTEGRATION_CONVERSATION_ID = 'integration-mcp'
@@ -124,15 +125,38 @@ function listPendingApprovals(store: AssistantStore) {
   return items.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
 }
 
-function listApprovableOperations() {
-  return STUDIO_WRITE_OPS.map((def) => ({
-    op: def.op,
-    toolName: def.toolName,
-    label: def.label,
-    destructive: Boolean(def.destructive),
-    description: def.description,
-    parameters: def.parameters,
-  }))
+function listApprovableOperations(options?: { op?: string; query?: string }) {
+  const targetOp = options?.op?.trim()
+  if (targetOp) {
+    const found = STUDIO_WRITE_OPS.find((def) => def.op === targetOp || def.toolName === targetOp)
+    if (!found) return null
+    return {
+      operation: {
+        op: found.op,
+        toolName: found.toolName,
+        label: found.label,
+        destructive: Boolean(found.destructive),
+        description: found.description,
+        parameters: found.parameters,
+      },
+    }
+  }
+  const q = options?.query?.trim().toLowerCase()
+  const filtered = q
+    ? STUDIO_WRITE_OPS.filter((def) =>
+      def.op.toLowerCase().includes(q)
+      || def.label.toLowerCase().includes(q)
+      || def.description.toLowerCase().includes(q))
+    : STUDIO_WRITE_OPS
+  return {
+    total: filtered.length,
+    operations: filtered.map((def) => ({
+      op: def.op,
+      label: def.label,
+      ...(def.destructive ? { destructive: true } : {}),
+    })),
+    hint: '传 op 参数可查看该操作的完整 description 与 parameters schema。',
+  }
 }
 
 async function readProjectLogs(projectId: string, linesRaw: number, requestedFile?: string) {
@@ -278,8 +302,16 @@ export function createInProcessMcpBackend(ctx: IntegrationRouteContext): McpTool
       return { approvals: listPendingApprovals(ctx.assistantStore) }
     },
 
-    async listOperations() {
-      return { operations: listApprovableOperations() }
+    async listOperations(filter) {
+      const result = listApprovableOperations(filter)
+      if (!result) {
+        throw new Error(`未找到操作：${filter?.op}。请不传 op 调用 studio_list_operations 查看精简目录。`)
+      }
+      return result
+    },
+
+    async listScaffolds() {
+      return { scaffolds: listScaffolds() }
     },
 
     async dispatchTask(input) {
@@ -457,7 +489,14 @@ export async function routeIntegration(
     return true
   }
   if (url.pathname === '/api/integration/operations' && req.method === 'GET') {
-    ctx.json(res, 200, await backend.listOperations())
+    const op = url.searchParams.get('op') || undefined
+    const query = url.searchParams.get('query') || undefined
+    const result = listApprovableOperations({ op, query })
+    if (!result) {
+      ctx.json(res, 404, { error: `未找到操作：${op}` })
+      return true
+    }
+    ctx.json(res, 200, result)
     return true
   }
   if (url.pathname === '/api/integration/approvals' && req.method === 'GET') {

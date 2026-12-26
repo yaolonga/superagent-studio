@@ -46,6 +46,7 @@ export const globalSections: readonly (Section & { id: GlobalSection })[] = [
     { page: 'plugins', label: 'DSH 插件', icon: 'plugins' },
     { page: 'skills', label: '技能', icon: 'skills' },
     { page: 'mcps', label: 'MCP 服务', icon: 'mcps' },
+    { page: 'scaffolds', label: '开发模板', icon: 'folder' },
     { page: 'templates', label: '工作流模板', icon: 'templates' },
   ] },
   { id: 'management', label: '管理', icon: 'config', items: [

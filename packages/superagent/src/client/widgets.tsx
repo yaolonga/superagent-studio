@@ -149,10 +149,14 @@ export function StageMark({ state, icon, label }: { state: DotState; icon: IconN
   return <span className="dt-stage" data-state={state}>{state === 'ongoing' ? <StateDot state="ongoing" /> : <Icon name={icon}
     size={14} />}{label}</span>
 }
-export function LoadState({ error, loading }: { error?: Error | undefined; loading: boolean }) {
+export function LoadState({ error, loading, compact = false }: { error?: Error | undefined; loading: boolean; compact?: boolean }) {
   const { t } = usePanel()
   if (error) return <p className="dt-error" role="alert">{error.message}</p>
-  return loading ? <Hint>{t('loading')}</Hint> : null
+  if (!loading) return null
+  return <div className={compact ? 'dt-loading is-compact' : 'dt-loading'} role="status" aria-live="polite">
+    <span className="dt-loading-ring" aria-hidden="true" />
+    <span>{t('loading')}</span>
+  </div>
 }
 export function LoadMore({ onMore }: { onMore: () => void }) {
   const { t } = usePanel()

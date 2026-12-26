@@ -287,6 +287,10 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 .dt-spinner circle { fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; }
 .dt-spinner circle:first-child { opacity: 0.25; }
 .dt-spinner circle:last-child { stroke-dasharray: 18 150; }
+.dt-loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px; width: 100%; min-height: min(320px, 44vh); padding: 32px 16px; text-align: center; font-size: 13px; letter-spacing: 0.2px; color: var(--dsw-alias-label-secondary); }
+.dt-loading-ring { flex: none; width: 28px; height: 28px; border-radius: 50%; border: 2.5px solid color-mix(in srgb, var(--dsw-alias-label-primary) 14%, transparent); border-top-color: var(--dsw-alias-label-primary); box-shadow: 0 0 0 5px color-mix(in srgb, var(--dsw-alias-label-primary) 4%, transparent); animation: dt-spin 0.75s cubic-bezier(0.4, 0.15, 0.6, 0.85) infinite; }
+.dt-loading.is-compact { flex-direction: row; justify-content: flex-start; gap: 8px; width: auto; min-height: 0; padding: 8px 0; text-align: left; font-size: 12.5px; color: var(--dsw-alias-label-tertiary); }
+.dt-loading.is-compact .dt-loading-ring { width: 14px; height: 14px; border-width: 1.8px; box-shadow: none; }
 @keyframes dt-spin { to { transform: rotate(360deg); } }
 .dt-disclosure-row { display: flex; align-items: center; gap: 4px; min-height: 28px; min-width: 0; border-radius: 8px; cursor: pointer; font-size: 13px; line-height: 20px; color: var(--dsw-alias-label-secondary); }
 .dt-disclosure-row:hover { color: var(--dsw-alias-label-primary); }
@@ -311,7 +315,7 @@ div.dt-preview-head { color: var(--dsw-alias-label-secondary); }
 @keyframes dt-toast-in { from { opacity: 0; transform: translate(-50%, -6px); } to { opacity: 1; transform: translate(-50%, 0); } }
 @keyframes dt-toast-fade { to { opacity: 0; visibility: hidden; } }
 @media (prefers-reduced-motion: reduce) {
-  .dt-tab, .dt-segment, .dt-switch-thumb, .dt-spinner g, .dt-btn-busy .dt-btn-icon svg, .dt-tooltip { transition: none; animation: none; }
+  .dt-tab, .dt-segment, .dt-switch-thumb, .dt-spinner g, .dt-loading-ring, .dt-btn-busy .dt-btn-icon svg, .dt-tooltip { transition: none; animation: none; }
   .dt-toast { animation: dt-toast-fade 1000ms ease var(--dt-toast-hold, 3000ms) forwards; }
 }
 .dt-page .dt-tab { height: 34px; padding: 0 2px; border: 0; border-radius: 0; color: var(--dsw-alias-label-tertiary); font-size: 14px; }

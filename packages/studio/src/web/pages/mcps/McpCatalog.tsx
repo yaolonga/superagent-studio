@@ -107,7 +107,7 @@ export function McpCatalog({ state }: { state: McpsState }) {
 
       <div className="scroll-pane">
         {loading ? (
-          <div className="muted">正在加载 MCP 服务…</div>
+          <div className="skeleton" role="status">正在加载 MCP 服务…</div>
         ) : filteredMcps.length === 0 ? (
           <EmptyState
             icon="mcps"

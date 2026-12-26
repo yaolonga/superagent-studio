@@ -275,9 +275,9 @@ export function PluginsPage({ catalog, onToast, onConfirm, onMarkPendingRestart,
             ) : null}
 
             {marketBusy ? (
-              <div className="skeleton">正在从市场拉取索引…</div>
+              <div className="skeleton" role="status">正在从市场拉取索引…</div>
             ) : !market ? (
-              <div className="muted">正在加载市场索引…</div>
+              <div className="skeleton" role="status">正在加载市场索引…</div>
             ) : !market.results.length ? (
               <div className="muted">
                 没有匹配的插件。{market.errors?.length ? market.errors.join('; ') : ''}

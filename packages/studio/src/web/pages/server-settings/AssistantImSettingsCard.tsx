@@ -302,7 +302,7 @@ export function AssistantImSettingsCard({ onToast }: Props) {
     return [...map.values()]
   }, [availableUsers, feishu.allowUsers])
 
-  if (loading) return <div className="muted">正在加载全局助手 IM 接入配置…</div>
+  if (loading) return <div className="skeleton compact" role="status">正在加载全局助手 IM 接入配置…</div>
 
   const stateMeta = STATE_LABEL[status?.state ?? 'disabled']
 

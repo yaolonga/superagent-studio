@@ -125,7 +125,11 @@ export interface StudioHttpClient {
   storageOverview(): Promise<any>
   storageScan(): Promise<any>
   listApprovals(): Promise<any>
-  listOperations(): Promise<any>
+  listOperations(filter?: { op?: string; query?: string }): Promise<any>
+  listScaffolds(): Promise<any>
+  getScaffold(id: string): Promise<any>
+  checkScaffoldTools(id: string): Promise<any>
+  previewScaffold(id: string, variables?: Record<string, unknown>): Promise<any>
   proposeOperation(input: {
     op: string
     args: Record<string, unknown>
@@ -246,7 +250,17 @@ export function createStudioHttpClient(config: StudioClientConfig): StudioHttpCl
     storageOverview: () => request('/api/storage'),
     storageScan: () => request('/api/storage/scan', { method: 'POST', timeoutMs: 90_000 }),
     listApprovals: () => request('/api/integration/approvals'),
-    listOperations: () => request('/api/integration/operations'),
+    listOperations: (filter) => {
+      const qs = new URLSearchParams()
+      if (filter?.op) qs.set('op', filter.op)
+      if (filter?.query) qs.set('query', filter.query)
+      const suffix = qs.toString()
+      return request(`/api/integration/operations${suffix ? `?${suffix}` : ''}`)
+    },
+    listScaffolds: () => request('/api/scaffolds'),
+    getScaffold: (id) => request(`/api/scaffolds/${encodeURIComponent(id)}`),
+    checkScaffoldTools: (id) => request(`/api/scaffolds/${encodeURIComponent(id)}/check-tools`, { method: 'POST', timeoutMs: 30_000 }),
+    previewScaffold: (id, variables = {}) => request(`/api/scaffolds/${encodeURIComponent(id)}/preview`, { method: 'POST', body: { variables } }),
     proposeOperation: (input) => request('/api/integration/approvals', { method: 'POST', body: input }),
     listTokens: (includeRevoked = false) => request(`/api/mcp/tokens${includeRevoked ? '?all=1' : ''}`),
     createToken: (label, scope) => request('/api/mcp/tokens', { method: 'POST', body: { label, scope } }),

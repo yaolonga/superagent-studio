@@ -12,7 +12,7 @@ import { SaveBar, useDraft } from './draft.tsx'
 import { PanelProvider, usePanel, usePanelData } from './provider.tsx'
 import { Field, Fields } from './settings-kit.tsx'
 import { setupText, type T } from './text.ts'
-import { CheckSetupButton, Hint, KeyValues, Section, SetupMessage } from './widgets.tsx'
+import { CheckSetupButton, Hint, KeyValues, LoadState, Section, SetupMessage } from './widgets.tsx'
 
 export type DeploymentForm = ConfigPageForm | undefined
 type Op = Parameters<ConfigPageForm['mutate']>[0][number]
@@ -89,7 +89,7 @@ function PluginPage({ form }: { form: DeploymentForm }) {
   const { state, error } = usePanelData()
   return <div className="dt-embedded">
     {state ? <DeploymentPage setup={state.setup} form={form} accounts />
-      : error ? <p className="dt-error" role="alert">{error.message}</p> : <p className="dt-hint">{t('loading')}</p>}
+      : <LoadState error={error} loading />}
   </div>
 }
 /** DSH Plugin Manager config view entry; renders nothing in `summary` mode because DSH displays the package description. */

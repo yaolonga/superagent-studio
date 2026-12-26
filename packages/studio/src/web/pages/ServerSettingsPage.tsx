@@ -4,6 +4,7 @@ import { type FormEvent, useCallback, useEffect, useState } from 'react'
 import { client, copyToClipboard } from '../api/client'
 import { AccessTokenSettingsCard } from './server-settings/AccessTokenSettingsCard'
 import { AssistantImSettingsCard } from './server-settings/AssistantImSettingsCard'
+import { McpServerSettingsCard } from './server-settings/McpServerSettingsCard'
 import { PortForwardSettingsCard } from './server-settings/PortForwardSettingsCard'
 import { Dropdown } from '../components/Dropdown'
 
@@ -16,11 +17,12 @@ const SERVER_TABS = [
   { id: 'listener', label: '服务监听' },
   { id: 'forward', label: '端口转发' },
   { id: 'token', label: '访问密钥' },
+  { id: 'mcp', label: 'MCP 接入' },
   { id: 'assistant-im', label: '助手 IM 接入' },
 ] as const
 
 export function ServerSettingsPage({ onToast, onConfirm }: Props) {
-  const [tab, setTab] = useState<'listener' | 'forward' | 'token' | 'assistant-im'>('listener')
+  const [tab, setTab] = useState<'listener' | 'forward' | 'token' | 'mcp' | 'assistant-im'>('listener')
   const [settings, setSettings] = useState<StudioServerSettingsResponse | null>(null)
   const [host, setHost] = useState('')
   const [port, setPort] = useState('')
@@ -230,6 +232,15 @@ export function ServerSettingsPage({ onToast, onConfirm }: Props) {
         </section>
 
         <section
+          id="server-panel-mcp"
+          role="tabpanel"
+          aria-labelledby="server-tab-mcp"
+          hidden={tab !== 'mcp'}
+        >
+          <McpServerSettingsCard onToast={onToast} onConfirm={onConfirm} />
+        </section>
+
+        <section
           id="server-panel-assistant-im"
           role="tabpanel"
           aria-labelledby="server-tab-assistant-im"
@@ -238,7 +249,7 @@ export function ServerSettingsPage({ onToast, onConfirm }: Props) {
           <AssistantImSettingsCard onToast={onToast} />
         </section>
 
-        <details className="server-start" hidden={tab === 'token' || tab === 'assistant-im'}>
+        <details className="server-start" hidden={tab === 'token' || tab === 'mcp' || tab === 'assistant-im'}>
           <summary>如何重启 SuperAgent Studio</summary>
           <div className="card-head">
             <div className="server-head-title">

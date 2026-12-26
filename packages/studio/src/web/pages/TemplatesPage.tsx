@@ -247,7 +247,7 @@ export function TemplatesPage({ onToast, onConfirm }: TemplatesPageProps) {
 
         <div className="scroll-pane">
           {loading ? (
-            <div className="muted">正在加载模板…</div>
+            <div className="skeleton" role="status">正在加载模板…</div>
           ) : filteredTemplates.length === 0 ? (
             <EmptyState
               icon="templates"

@@ -27,6 +27,7 @@ const HELP = `superagent-studio — SuperAgent Studio 本地 Web 应用
   superagent-studio executor list [--json]
   superagent-studio storage [status|scan] [--json]
   superagent-studio approval list [--json]
+  superagent-studio scaffold <list|show|check-tools|preview> [id] [--json]
   superagent-studio token <list|create|revoke> [选项]
   superagent-studio mcp [--scope read|dispatch|ops] [--allow-write] [--url <url>] [--token <tok>]
   superagent-studio shutdown [--scope studio|all]
@@ -53,6 +54,7 @@ const HELP = `superagent-studio — SuperAgent Studio 本地 Web 应用
   executor list        查看 Execution Hub 节点与接入项目
   storage [status|scan]查看或重新扫描主机与远程空间占用
   approval list        列出待人工确认的审批单
+  scaffold list|show|check-tools|preview 查看或预检项目开发模板
   token list|create|revoke 管理远程 MCP 分权 Bearer 令牌
   mcp                  启动 stdio MCP 服务（指定 --url 时代理到远程 POST /mcp）
   shutdown             只停止 Studio
@@ -178,6 +180,7 @@ if (
   options.command === 'storage' ||
   options.command === 'approval' ||
   options.command === 'token' ||
+  options.command === 'scaffold' ||
   options.command === 'mcp'
 ) {
   try {

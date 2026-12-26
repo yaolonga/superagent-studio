@@ -44,6 +44,7 @@ import { syncLocalAgentsFromProviders } from './services/local-agents/index.js'
 import { routeStudioUpdates } from './routes/studio-updates.js'
 import { routeProfileResources } from './routes/profile-resources.js'
 import { routeResourceLibraries } from './routes/resource-libraries.js'
+import { routeScaffolds } from './routes/scaffolds.js'
 import { routeStorage } from './routes/storage.js'
 import { startStorageBackgroundScan } from './services/storage/store.js'
 import { ensureBundledSuperagent, latestBootstrapJob, readBootstrapJob, startBootstrapJob } from './services/bootstrap.js'
@@ -860,6 +861,7 @@ const server = createServer(async (req, res) => {
 
     const resources = { req, res, url, readBody, readRawBody, json, assertProfileName }
     if (await routeResourceLibraries(resources)) return
+    if (await routeScaffolds(resources)) return
 
     if (req.method === 'POST' && url.pathname === '/api/provider') {
       const input = await readBody(req)

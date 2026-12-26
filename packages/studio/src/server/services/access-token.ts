@@ -48,7 +48,7 @@ export interface AccessTokenStoreOptions {
 export interface AccessTokenStore {
   get(): string
   verify(candidate: string | null | undefined): boolean
-  isAuthenticated(req: IncomingMessage): boolean
+  isAuthenticated(req: IncomingMessage, options?: { allowBearer?: boolean }): boolean
   describe(): StudioAccessTokenResponse
   setCustom(rawToken: unknown): StudioAccessTokenResponse
   reset(): StudioAccessTokenResponse
@@ -151,7 +151,7 @@ export function createAccessTokenStore(options: AccessTokenStoreOptions): Access
   return {
     get: () => current,
     verify: (candidate) => typeof candidate === 'string' && candidate.length > 0 && safeEqual(candidate, current),
-    isAuthenticated: (req) => {
+    isAuthenticated: (req, authOptions) => {
       const header = req.headers.cookie ?? ''
       for (const part of header.split(';')) {
         const eq = part.indexOf('=')
@@ -159,6 +159,11 @@ export function createAccessTokenStore(options: AccessTokenStoreOptions): Access
         if (part.slice(0, eq).trim() !== 'pm-token') continue
         const value = part.slice(eq + 1).trim()
         if (value.length > 0 && safeEqual(value, current)) return true
+      }
+      if (authOptions?.allowBearer) {
+        const auth = req.headers.authorization ?? ''
+        const match = /^Bearer\s+(\S+)$/i.exec(auth.trim())
+        if (match && match[1] && safeEqual(match[1], current)) return true
       }
       return false
     },

@@ -1,8 +1,18 @@
+import { createStudioHttpClient, resolveStudioClientConfig, StudioClientError } from '../client/studio-client.js'
 import { overview, removeProfile, serviceAction } from '../services/profile.js'
 
 type ProjectCommandOptions = {
-  projectAction: 'list' | 'status' | 'start' | 'stop' | 'delete'
+  projectAction: 'list' | 'status' | 'start' | 'stop' | 'restart' | 'delete' | 'tickets' | 'threads' | 'logs'
   projectName?: string
+  state?: string
+  filter?: string
+  limit?: string
+  lines?: string
+  file?: string
+  url?: string
+  token?: string
+  host?: string
+  port?: string
   all?: boolean
   json?: boolean
   yes?: boolean
@@ -56,6 +66,58 @@ function selectProjects(projects: ProjectView[], options: ProjectCommandOptions)
 }
 
 export async function runProjectCommand(options: ProjectCommandOptions): Promise<number> {
+  if (['restart', 'tickets', 'threads', 'logs'].includes(options.projectAction)) {
+    if (!options.projectName) throw new Error(`project ${options.projectAction} 需要项目名`)
+    try {
+      const client = createStudioHttpClient(resolveStudioClientConfig({
+        url: options.url,
+        token: options.token,
+        host: options.host,
+        port: options.port,
+      }))
+      if (options.projectAction === 'restart') {
+        const result = await client.projectAction(options.projectName, 'restart')
+        if (options.json) {
+          process.stdout.write(JSON.stringify(result, null, 2) + '\n')
+          return result?.ok && result?.verified !== false ? 0 : 1
+        }
+        if (!result?.ok || result?.verified === false) {
+          process.stderr.write(`${options.projectName}: ${result?.error || '重启未确认完成'}\n`)
+          return 1
+        }
+        process.stdout.write(`项目 ${options.projectName} 已重启\n`)
+        return 0
+      }
+      if (options.projectAction === 'tickets') {
+        const limit = Number(options.limit || 20) || 20
+        const data = await client.projectTickets(options.projectName, options.state ?? 'open', limit)
+        process.stdout.write(JSON.stringify(data, null, 2) + '\n')
+        return 0
+      }
+      if (options.projectAction === 'threads') {
+        const limit = Number(options.limit || 20) || 20
+        const data = await client.projectThreads(options.projectName, options.filter ?? 'subscribed', limit)
+        process.stdout.write(JSON.stringify(data, null, 2) + '\n')
+        return 0
+      }
+      const lines = Number(options.lines || 200) || 200
+      const data = await client.projectLogs(options.projectName, lines, options.file)
+      if (options.json) {
+        process.stdout.write(JSON.stringify(data, null, 2) + '\n')
+        return 0
+      }
+      if (data?.file) process.stdout.write(`# ${data.file}\n`)
+      process.stdout.write(`${data?.tail ?? '（没有日志）'}\n`)
+      return 0
+    } catch (error) {
+      if (error instanceof StudioClientError) {
+        process.stderr.write(`${error.message}\n`)
+        return error.exitCode
+      }
+      throw error
+    }
+  }
+
   const projects = await readProjects()
   if (options.projectAction === 'list' || options.projectAction === 'status') {
     const selected = selectProjects(projects, options)

@@ -129,6 +129,80 @@ CLI `update` 校验并准备匹配的新版，但不会直接切换全局 CLI，
 
 SuperAgent 不作为独立插件更新。每个正式 `@superagent-studio/studio` 包同时携带 Studio 与匹配版本的 `dsh-superagent` 运行包；本机 Agent 模型测试从 Studio 的 `@superagent-studio/agent-host` npm 依赖调用公开 CLI，AgentHost 不复制进插件运行目录。更新时只接受 Studio 与运行包版本匹配的完整安装包；不读取独立仓库或分支，也不单独安装、构建、升级或回滚插件。独立 AgentHost 产品仍保留原有独立发布范围。
 
+## CLI 运维与外部 AI 接入（MCP）
+
+除启动、更新与离线救灾命令外，CLI 还通过运行中 Studio 的 HTTP 接口提供统一运维与派单能力（自动读取本地 `server.json` 与访问密钥，也支持 `--url` / `--token` 或环境变量 `SUPERAGENT_STUDIO_URL`、`SUPERAGENT_STUDIO_TOKEN`）：
+
+```sh
+superagent-studio status --json
+superagent-studio doctor [--project demo] --json
+superagent-studio project restart demo --json
+superagent-studio project tickets demo --state open --limit 20
+superagent-studio project threads demo --filter subscribed --limit 20
+superagent-studio project logs demo --lines 200
+superagent-studio dispatch list [--project demo] --json
+superagent-studio dispatch status <dispatchId> --json
+superagent-studio dispatch send --project demo --title "标题" --text "任务内容与验收条件"
+superagent-studio dispatch followup --project demo --dispatch <dispatchId> --text "补充需求"
+superagent-studio executor list --json
+superagent-studio storage [status|scan] --json
+superagent-studio approval list --json
+```
+
+### MCP 权限分档
+
+MCP 工具按三档层级权限过滤，防止外部 AI 误操作：
+
+- `read`（12 个工具）：状态、项目、工单、线程、日志、交接单、执行器、空间快照、体检、待审批单、可审批操作目录。
+- `dispatch`（15 个工具，本地 `stdio` 默认）：包含 `read`，额外支持 `studio_dispatch_task`、`studio_dispatch_followup`、`studio_propose_operation`（仅提交到 Studio/飞书人工审批队列，不直接执行高危写操作）。
+- `ops`（18 个工具）：包含 `dispatch`，额外支持 `studio_project_lifecycle`（启停/重启）、`studio_ticket_action`（重试/停止工单）、`studio_scan_storage`（触发空间扫描）。
+
+### 本机 stdio 模式
+
+适合 Cursor、Claude Desktop、Antigravity、Codex 等本机 MCP 宿主，无需额外开放端口：
+
+```json
+{
+  "mcpServers": {
+    "superagent-studio": {
+      "command": "superagent-studio",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+可按需追加 `"--scope", "read"`、`"--scope", "ops"` 或 `"--allow-write"`。
+
+### 远程 Streamable HTTP 模式（`POST /mcp`）
+
+Studio 内置无状态 `POST /mcp` 端点，使用独立的分权 Bearer 令牌（`ssm_...`，磁盘仅存 SHA-256 摘要，创建时仅显示一次明文）：
+
+```sh
+superagent-studio token create --label "cursor-remote" --scope dispatch
+superagent-studio token list
+superagent-studio token revoke <tok_id>
+```
+
+远程客户端可直接连接 `http://<Studio地址>/mcp`（附带 `Authorization: Bearer ssm_...`），也可通过本地 `stdio` 代理接入（无需本地 WSL 或运行根）：
+
+```json
+{
+  "mcpServers": {
+    "superagent-studio-remote": {
+      "command": "superagent-studio",
+      "args": ["mcp", "--url", "http://10.1.102.48:3091"],
+      "env": {
+        "SUPERAGENT_STUDIO_TOKEN": "ssm_your_scoped_token"
+      }
+    }
+  }
+}
+```
+
+> [!WARNING]
+> `/mcp` 已拒绝跨源浏览器 `Origin` 请求，且分权令牌无法访问 `/api/mcp/tokens` 或管理台 Cookie 接口。跨公网或不可信网络部署时，请配合反向代理 TLS 与防火墙限制来源。
+
 ## 打包与发布
 
 根目录 GitHub Actions 使用项目固定的 `pnpm@10.33.2`。先执行随包运行包隔离测试，再只调用一次 `pnpm --filter @superagent-studio/studio pack`，由 Studio `prepack` 自动构建 Studio、依赖工作区和内置运行包。不要预先重复构建，也不要在发布阶段再次打包。

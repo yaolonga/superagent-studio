@@ -27,7 +27,7 @@ interface RouteHelpers {
   hub: ExecutionHub | null
 }
 
-const defaultStore = createAssistantStore()
+export const defaultStore = createAssistantStore()
 export const globalImManager = new GlobalImManager(defaultStore)
 export const notificationOutbox = new NotificationOutbox({
   deliver: async (item) => {

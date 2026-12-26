@@ -28,7 +28,8 @@ import { ROOT_DIR_NAME } from './infra/config.js'
 import { parsePanelRoute, proxyPanelHttp, proxyPanelUpgrade } from './infra/panel-proxy.js'
 import { RUNTIME_HOME, rtReadText, rtStat } from './infra/runtime.js'
 import { routeLocalAgents } from './routes/local-agents.js'
-import { globalImManager, notificationOutbox, routeAssistant, studioStreamManager } from './routes/assistant.js'
+import { defaultStore as assistantStore, globalImManager, notificationOutbox, routeAssistant, studioStreamManager } from './routes/assistant.js'
+import { routeIntegration, routeMcpHttp } from './routes/integration.js'
 import { configureScreenshotContext } from './services/assistant/screenshot.js'
 import { configureApprovalSelfMutationBypass } from './services/assistant/ops/shared.js'
 import { configureAssistantMutationGuard } from './services/assistant/tools.js'
@@ -195,7 +196,8 @@ const accessToken = createAccessTokenStore({
     (process.env.SUPERAGENT_MANAGER_TOKEN_OVERRIDE === undefined && Boolean(process.env.PM_TOKEN)),
 })
 
-const authed = (req: IncomingMessage): boolean => accessToken.isAuthenticated(req)
+const authed = (req: IncomingMessage, options?: { allowBearer?: boolean }): boolean =>
+  accessToken.isAuthenticated(req, options)
 
 const assertProfileName = (raw: string): string => {
   const name = decodeURIComponent(raw)
@@ -396,6 +398,35 @@ const server = createServer(async (req, res) => {
       return
     }
 
+    if (url.pathname === '/mcp') {
+      const resolveHubProjectName = (profileId: string) => {
+        try {
+          return readProject(profileId).alias?.trim() || profileId
+        } catch {
+          return profileId
+        }
+      }
+      await routeMcpHttp(req, res, url, {
+        json,
+        readBody,
+        hub: executionHub,
+        assistantStore,
+        listenAddress: formatServerAddress({ host: HOST, port: PORT }),
+        portForwardActiveCount: () => portForwarder?.activePorts.length ?? 0,
+        studioUpdateInProgress,
+        withMutationGuard: async (fn) => {
+          activeMutations++
+          try {
+            return await mutationContext.run({ ownsMutation: true }, fn)
+          } finally {
+            activeMutations = Math.max(0, activeMutations - 1)
+          }
+        },
+        resolveProjectName: resolveHubProjectName,
+      })
+      return
+    }
+
     if (!url.pathname.startsWith('/api/')) {
       if (!authed(req)) {
         res.writeHead(401)
@@ -413,7 +444,7 @@ const server = createServer(async (req, res) => {
       if (await routeExecutionHub(req, res, url, executionHub, { json, readBody })) return
     }
 
-    if (!authed(req)) {
+    if (!authed(req, { allowBearer: true })) {
       json(res, 401, { error: 'unauthorized' })
       return
     }
@@ -448,6 +479,25 @@ const server = createServer(async (req, res) => {
       if (await routeExecutionHub(req, res, url, executionHub, { json, readBody, managerAuthorized: true, resolveProjectName: resolveHubProjectName })) return true
       if (await routeLocalAgents(req, res, url, { json, readBody })) return true
       if (await routeStorage(req, res, url, { json, hub: executionHub })) return true
+      if (await routeIntegration(req, res, url, {
+        json,
+        readBody,
+        hub: executionHub,
+        assistantStore,
+        listenAddress: formatServerAddress({ host: HOST, port: PORT }),
+        portForwardActiveCount: () => portForwarder?.activePorts.length ?? 0,
+        studioUpdateInProgress,
+        withMutationGuard: async (fn) => {
+          if (ownsMutation) return fn()
+          activeMutations++
+          try {
+            return await mutationContext.run({ ownsMutation: true }, fn)
+          } finally {
+            activeMutations = Math.max(0, activeMutations - 1)
+          }
+        },
+        resolveProjectName: resolveHubProjectName,
+      })) return true
       if (await routeAssistant(req, res, url, { json, readBody, hub: executionHub })) return true
       return false
     }

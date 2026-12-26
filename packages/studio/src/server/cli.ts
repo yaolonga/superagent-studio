@@ -20,22 +20,50 @@ const HELP = `superagent-studio — SuperAgent Studio 本地 Web 应用
 
 用法:
   superagent-studio [start] [选项]
+  superagent-studio status [--json]
+  superagent-studio doctor [--project <id>] [--json]
   superagent-studio project <命令> [项目名] [选项]
+  superagent-studio dispatch <list|status|send|followup> [选项]
+  superagent-studio executor list [--json]
+  superagent-studio storage [status|scan] [--json]
+  superagent-studio approval list [--json]
+  superagent-studio token <list|create|revoke> [选项]
+  superagent-studio mcp [--scope read|dispatch|ops] [--allow-write] [--url <url>] [--token <tok>]
   superagent-studio shutdown [--scope studio|all]
   superagent-studio update [版本|latest] [更新选项] [启动选项]
   superagent-studio version
 
 命令:
   start                启动 SuperAgent Studio（默认命令）
+  status               查看运行中的 Studio、Hub 与项目汇总
+  doctor               运行环境体检诊断（可选 --project <id>）
   project list         列出项目
   project status       查看项目状态
-  project start <id>  启动项目
-  project stop <id>   停止项目
-  project delete <id> 删除并归档项目（需要 --yes）
+  project start <id>   启动项目
+  project stop <id>    停止项目
+  project restart <id> 重启项目（经运行中 Studio API）
+  project tickets <id> 查询项目工单（--state / --limit）
+  project threads <id> 查询项目线程（--filter / --limit）
+  project logs <id>    查看项目日志尾部（--lines / --file）
+  project delete <id>  删除并归档项目（需要 --yes）
+  dispatch list        列出任务交接单（--project / --conversation）
+  dispatch status <id> 查询单个交接单状态
+  dispatch send        向项目派发任务（--project / --title / --text）
+  dispatch followup    针对交接单追问（--project / --dispatch / --text）
+  executor list        查看 Execution Hub 节点与接入项目
+  storage [status|scan]查看或重新扫描主机与远程空间占用
+  approval list        列出待人工确认的审批单
+  token list|create|revoke 管理远程 MCP 分权 Bearer 令牌
+  mcp                  启动 stdio MCP 服务（指定 --url 时代理到远程 POST /mcp）
   shutdown             只停止 Studio
   shutdown --scope all 停止所有项目后再停止 Studio
   update               下载并校验正式版本，下次启动时生效
   version              打印已安装 CLI 的版本，不启动运行环境
+
+连接选项（用于 status/doctor/dispatch/executor/storage/approval/token/mcp 等）:
+      --url <url>      Studio 地址（默认自动读取 server.json，或 $SUPERAGENT_STUDIO_URL）
+      --token <tok>    访问密钥或 MCP 令牌（也可用 $SUPERAGENT_STUDIO_TOKEN）
+      --json           以 JSON 格式输出结果
 
 更新选项:
       --source <源>    release（默认，GitHub Release）或 npm
@@ -81,6 +109,19 @@ if (options.command === 'help') {
 if (options.command === 'version') {
   const pkg = JSON.parse(readFileSync(join(locateStudioPackage(), 'package.json'), 'utf8'))
   process.stdout.write(`${pkg.version}\n`)
+  process.exit(0)
+}
+// 远程 MCP 代理模式不依赖本地运行根或 WSL，直接透传 stdio JSON-RPC 到远程 POST /mcp。
+if (options.command === 'mcp' && (options.url?.trim() || process.env.SUPERAGENT_STUDIO_URL?.trim())) {
+  const remoteUrl = (options.url?.trim() || process.env.SUPERAGENT_STUDIO_URL?.trim() || '').replace(/\/+$/, '')
+  const remoteToken = options.token?.trim() || process.env.SUPERAGENT_STUDIO_TOKEN?.trim() || ''
+  if (!remoteToken) {
+    process.stderr.write('远程 MCP 模式需要通过 --token 或 SUPERAGENT_STUDIO_TOKEN 提供 scoped Bearer 令牌。\n')
+    process.exit(3)
+  }
+  const { proxyMcpMessageToRemote, runMcpStdioLoop } = await import('./mcp/protocol.js')
+  const mcpUrl = remoteUrl.endsWith('/mcp') ? remoteUrl : `${remoteUrl}/mcp`
+  await runMcpStdioLoop((message) => proxyMcpMessageToRemote(message, { mcpUrl, token: remoteToken }))
   process.exit(0)
 }
 
@@ -129,13 +170,57 @@ process.env.PORT = String(port)
 process.env.SUPERAGENT_STUDIO_HOME = runtime
 const managerContext = readStudioContext({ runtimeRoot: runtime, port, host })
 
-if (options.command === 'project' || options.command === 'shutdown') {
+if (
+  options.command === 'status' ||
+  options.command === 'doctor' ||
+  options.command === 'dispatch' ||
+  options.command === 'executor' ||
+  options.command === 'storage' ||
+  options.command === 'approval' ||
+  options.command === 'token' ||
+  options.command === 'mcp'
+) {
+  try {
+    const { runIntegrationCliCommand } = await import('./commands/integration.js')
+    process.exitCode = await runIntegrationCliCommand({
+      command: options.command,
+      subAction: options.subAction,
+      targetId: options.targetId,
+      projectId: options.projectId,
+      dispatchId: options.dispatchId,
+      conversationId: options.conversationId,
+      title: options.title,
+      text: options.text,
+      label: options.label,
+      mcpScope: options.mcpScope,
+      allowWrite: options.allowWrite,
+      all: options.all,
+      json: options.json,
+      url: options.url,
+      token: options.token,
+      host: options.host,
+      port: options.port,
+    })
+  } catch (error: any) {
+    process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
+    process.exitCode = 1
+  }
+} else if (options.command === 'project' || options.command === 'shutdown') {
   try {
     if (options.command === 'project') {
       const { runProjectCommand } = await import('./commands/projects.js')
       process.exitCode = await runProjectCommand({
         projectAction: options.projectAction!,
         projectName: options.projectName,
+        state: options.state,
+        filter: options.filter,
+        limit: options.limit,
+        lines: options.lines,
+        file: options.file,
+        url: options.url,
+        token: options.token,
+        host: options.host,
+        port: options.port,
         all: options.all,
         json: options.json,
         yes: options.yes,
